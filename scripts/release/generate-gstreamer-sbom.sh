@@ -9,6 +9,13 @@
 # comparator is ever revived and ships in a bundle.
 set -euo pipefail
 
+licence_texts() {
+    local prefix="$1"
+    find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICEN[CS]E*' \) | sort
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 if [[ $# -ne 1 ]]; then
     echo "usage: $0 <Photon.app>" >&2
     exit 2
@@ -21,7 +28,7 @@ MANIFEST="$(cd "$(dirname "$0")/../.." && pwd)/docs/licenses/gstreamer-macos-run
 mkdir -p "$NOTICE_DIR"
 
 # A release (package-macos.sh exports PHOTON_RELEASE_STAGING=1) must match the pinned manifest
-# exactly. A dev build (photon-macos-app.sh) only needs a bundle that runs, and Homebrew moves these 21
+# exactly. A dev build (photon-macos-app.sh) only needs a bundle that runs, and Homebrew moves these 22
 # packages independently, so there a mismatch is a warning: the installed version is recorded, the
 # SBOM says it is a dev document, and a staged file with no package mapping is left out of it.
 RELEASE=0
@@ -34,7 +41,7 @@ package_for_file() {
         libgstnice.dylib) echo libnice-gstreamer ;;
         libnice.*.dylib) echo libnice ;;
         libglib-*|libgio-*|libgmodule-*|libgobject-*) echo glib ;;
-        libcrypto.*|libssl.*) echo openssl@3 ;;
+        libcrypto.*|libssl.*) echo openssl@4 ;;
         libgnutls.*) echo gnutls ;;
         libintl.*) echo gettext ;;
         libX11*) echo libx11 ;;
@@ -51,7 +58,8 @@ package_for_file() {
         libidn2.*) echo libidn2 ;;
         libunistring.*) echo libunistring ;;
         libtasn1.*) echo libtasn1 ;;
-        libgst*|libusrsctp.*|gst-plugin-scanner) echo gstreamer ;;
+        libusrsctp.*) echo libusrsctp ;;
+        libgst*|gst-plugin-scanner) echo gstreamer ;;
         *) return 1 ;;
     esac
 }
@@ -66,8 +74,8 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
     fi
     actual="$(brew list --versions "$package" 2>/dev/null | awk '{print $2}' || true)"
     installed_as="$package"
-    # A DEV build may find a versioned formula replaced by its successor (Homebrew moved
-    # openssl@3 to openssl@4, and the bottles link the new one). Record the successor as drift and
+    # A DEV build may find a versioned formula replaced by its successor (as when Homebrew moved
+    # openssl@3 to openssl@4 and the bottles linked the new one). Record the successor as drift and
     # take its license text; a release still requires the pinned formula itself.
     if [[ -z "$actual" && "$RELEASE" != 1 && "$package" == *@* ]]; then
         successor="$(brew list --versions | awk -v stem="${package%@*}@" 'index($1, stem) == 1 { print $1, $2; exit }')"
@@ -97,7 +105,7 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
         [[ -n "$license_file" ]] || continue
         cp "$license_file" "$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
         copied=$((copied + 1))
-    done < <(find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' \) | sort)
+    done < <(licence_texts "$prefix")
     if [[ "$copied" -eq 0 && "$package" == glib ]]; then
         # Both are LGPL-2.1-or-later; Homebrew's GLib bottle omits a standalone copy.
         cp "$(brew --prefix gstreamer)/LICENSE" "$NOTICE_DIR/glib-LGPL-2.1.txt"
@@ -109,8 +117,8 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
     fi
 done < "$MANIFEST"
 
-if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 21 ]]; then
-    echo "ERROR: pinned runtime manifest must contain exactly 21 packages" >&2
+if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 22 ]]; then
+    echo "ERROR: pinned runtime manifest must contain exactly 22 packages" >&2
     exit 1
 fi
 
@@ -204,7 +212,7 @@ jq -Rn \
       dataLicense: "CC0-1.0",
       SPDXID: "SPDXRef-DOCUMENT",
       name: "Photon-macOS-GStreamer-runtime",
-      documentNamespace: "https://github.com/accreleus/photon/sbom/gstreamer-macos-1.28.6",
+      documentNamespace: "https://github.com/accreleus/photon/sbom/gstreamer-macos-1.28.10",
       creationInfo: ({creators: ["Tool: scripts/release/generate-gstreamer-sbom.sh"]}
         + (if $comment == "" then {} else {comment: $comment} end)),
       packages: ($packages | map({
@@ -225,6 +233,6 @@ jq -Rn \
       }))
     }' > "$SBOM"
 
-jq -e '.packages | length == 21' "$SBOM" >/dev/null
+jq -e '.packages | length == 22' "$SBOM" >/dev/null
 jq -e '.files | length > 40' "$SBOM" >/dev/null
 echo "==> generated GStreamer SPDX SBOM and installed license texts"

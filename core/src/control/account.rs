@@ -271,6 +271,12 @@ mod tests {
             }
             Ok(responses.remove(0))
         }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
+        }
     }
 
     fn json(status: u16, body: Value) -> HttpResponse {

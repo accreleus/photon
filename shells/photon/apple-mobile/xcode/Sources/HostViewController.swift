@@ -36,6 +36,8 @@ import UIKit
 /// Launch arguments, all optional:
 ///   --seed NAME            debug builds: the model over fixture capabilities, driven to NAME
 ///                          (`apple-mobile/src/seed.rs`); nothing is stored, nothing is sent
+///                          (except `offline`, which signs in to a local fake server and
+///                          keeps that sign-in)
 ///   --forget-dev-keychain  debug builds: delete this app's `.dev` Keychain items first
 ///   --script "T:key:K;…"   at T seconds after launch dispatch keystroke K (as a remote press;
 ///                          `select` is the remote's Select, as `photon_mobile_select`)

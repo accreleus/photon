@@ -23,6 +23,20 @@ struct EditSnapshot {
     selection_anchor: Option<usize>,
 }
 
+/// Overwrite a string's whole allocation with zeros and leave it empty (Photon delta 6). The
+/// allocation is kept, so nothing is freed with text still in it.
+pub(super) fn wipe(text: &mut String) {
+    // SAFETY: the vector is emptied first, so no byte of it is read as UTF-8 again, and every
+    // byte written is inside the allocation's capacity.
+    let bytes = unsafe { text.as_mut_vec() };
+    bytes.clear();
+    for byte in bytes.spare_capacity_mut() {
+        // Volatile, so the writes are not removed as dead stores.
+        unsafe { std::ptr::write_volatile(byte.as_mut_ptr(), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Internal editing state for input.
 #[derive(Clone, Default)]
 pub struct EditState {
@@ -40,6 +54,9 @@ pub struct EditState {
     pub(super) marked_range: Option<(usize, usize)>,
     /// Whether currently dragging to select
     pub(super) is_dragging: bool,
+    /// Whether a click placed the caret in this edit. `editing` does not tell: an edit also
+    /// begins with a key, or when the platform asks the focused field for its selection.
+    pub(super) clicked: bool,
     /// Previous text states. This is intentionally not exposed through Debug:
     /// password inputs may retain their own undo history here.
     undo_stack: Vec<EditSnapshot>,
@@ -101,6 +118,16 @@ impl EditState {
     /// call this, so undo returns to the previous text edit rather than a
     /// navigation position.
     pub(super) fn begin_text_edit(&mut self) {
+        // Photon delta 7 (#283): an edit ends the composition, so that the platform's next
+        // replacement goes to the selection and not to where the marked text used to be.
+        self.marked_range = None;
+        // An edit ends a drag, and an anchor at the caret (a press; "select all" or a double
+        // click in an empty field) goes with it: left there, it would select what is inserted,
+        // and the next letter would replace that (#326, #341).
+        self.is_dragging = false;
+        if self.selection_anchor == Some(self.cursor) {
+            self.clear_selection();
+        }
         if self.undo_stack.len() == Self::MAX_UNDO_HISTORY {
             // Recycle the evicted snapshot's text allocation. Once the
             // bounded history is warm, routine edits must not allocate just
@@ -140,6 +167,7 @@ impl EditState {
     /// thread-local widget state after focus leaves the field.
     pub(super) fn finish_edit(&mut self) -> String {
         self.editing = false;
+        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -149,9 +177,20 @@ impl EditState {
         std::mem::take(&mut self.text)
     }
 
+    /// The field closed (Photon delta 6, `close.rs`): the edit ends and nothing of it is kept.
+    /// Its text and every remembered state are overwritten where they are, not only dropped.
+    pub(super) fn close(&mut self) {
+        for snapshot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            wipe(&mut snapshot.text);
+        }
+        wipe(&mut self.text);
+        self.abandon_edit();
+    }
+
     /// Discard an uncommitted edit without retaining its raw text or history.
     pub(super) fn abandon_edit(&mut self) {
         self.editing = false;
+        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -169,6 +208,7 @@ impl EditState {
             selection_anchor: Some(0), // Select all by default
             marked_range: None,
             is_dragging: false,
+            clicked: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -575,6 +615,7 @@ impl EditState {
         self.cursor = pos;
         self.selection_anchor = Some(pos);
         self.is_dragging = true;
+        self.clicked = true;
     }
 
     /// Select word at the given position

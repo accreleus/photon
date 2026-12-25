@@ -146,7 +146,10 @@ through its public methods to `review`, `sign-in`, `library`, `servers`, `https-
 `not-remembered`, `home`, `search`, `game` (the first tile's page), `account`, `account:<section>`
 (`model::account::Section::name`, e.g. `account:devices`) or `launch` (the first tile's Play: the loader, then the stream; it plays only in
 a `--fake-engine` build, since the canned control plane has no peer for the real engine); nothing
-is stored and nothing leaves the process),
+is stored and nothing leaves the process), or `--seed offline`, which is not over the fixtures: the
+real app adds the `fake-quasar` at `PHOTON_DEV_API` (only `https://127.0.0.1:<port>` is taken),
+trusts its certificate if its SHA-256 is `PHOTON_DEV_TLS_SHA256`, signs in and opens the library
+(`scripts/check/check-photon-mobile-sim.sh`),
 `--forget-dev-keychain` (debug builds: delete this app's `.dev` Keychain items first),
 `--script "T:key:K;…"` (dispatch keystroke K at T seconds, as a remote press; K `select` is the
 remote's Select, `photon_mobile_select`), `--opaque`, `--zoom Z` (tvOS, default 1: the screens

@@ -14,6 +14,11 @@
 //! passed as `SIMCTL_CHILD_PHOTON_FAKE_ENGINE_STEP_MS` to `simctl launch`). Against the canned
 //! control plane the real GStreamer engine has no peer to connect to, so with it the loader ends
 //! at its failure card.
+//!
+//! One seed is not over fixtures: `offline` ([`Seed::offline`]) presses the same steps on the app's
+//! real capabilities (Keychain, list file, core's HTTP and certificate review) against a
+//! `fake-quasar` on this Mac, for `scripts/check/check-photon-mobile-sim.sh`, which has no way to
+//! press the UI.
 
 #![cfg(feature = "seed")]
 
@@ -31,10 +36,16 @@ use quasar_client_core::storage::Storage;
 
 /// The server every seed adds (a documentation name).
 const SERVER: &str = "https://quasar.example:8443";
+/// The canned control plane takes any password.
+const FIXTURE_PASSWORD: &str = "fixture password";
 /// A plain-HTTP server (a documentation address).
 const LAN_SERVER: &str = "http://192.0.2.10:8080";
 /// How long a step waits for the model before the seed gives up.
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The same for `offline`, whose answers cross a socket on a simulator that has just booted.
+const OFFLINE_STEP_TIMEOUT: Duration = Duration::from_secs(60);
+/// The fixture account `shells/photon/fake-quasar` signs in (its `EMAIL` and `PASSWORD`).
+const FAKE_ACCOUNT: (&str, &str) = ("player@fake-quasar.example", "fake-password");
 
 /// One call on the model, or a wait for what it shows.
 #[derive(Clone, Copy)]
@@ -42,8 +53,11 @@ enum Step {
     Address(&'static str),
     Submit,
     Trust,
+    /// Trust the offered certificate only if its SHA-256 is this one (lower-case hex).
+    TrustPinned(&'static str),
     AcceptLan,
-    SignIn,
+    /// Sign in with this e-mail and password.
+    SignIn(&'static str, &'static str),
     ChangeServer,
     /// Press the first library tile's Play (`library.app.<id>.launch`).
     Launch,
@@ -60,9 +74,27 @@ pub struct Seed {
     pub name: &'static str,
     /// The vault cannot provide a device key, so no sign-in is kept.
     no_device_key: bool,
+    /// Over the app's real capabilities, not the fixtures (`offline`).
+    real: bool,
+    step_timeout: Duration,
     steps: Vec<Step>,
     next: usize,
     waiting_since: Option<Instant>,
+}
+
+/// The address and the certificate's SHA-256 the `offline` seed was given (`PHOTON_DEV_API`,
+/// `PHOTON_DEV_TLS_SHA256`: the first two fields `fake-quasar` prints). Only this machine's
+/// loopback address is taken: the seed presses Sign in by itself, so it must not reach a server
+/// anywhere else.
+fn offline_stack() -> Result<(String, String), &'static str> {
+    let api = std::env::var("PHOTON_DEV_API").map_err(|_| "PHOTON_DEV_API is not set")?;
+    let sha256 =
+        std::env::var("PHOTON_DEV_TLS_SHA256").map_err(|_| "PHOTON_DEV_TLS_SHA256 is not set")?;
+    let port = api.strip_prefix("https://127.0.0.1:").unwrap_or_default();
+    if port.parse::<u16>().is_err() {
+        return Err("PHOTON_DEV_API is not https://127.0.0.1:<port>");
+    }
+    Ok((api, sha256.to_ascii_lowercase()))
 }
 
 fn review(screen: &Screen) -> bool {
@@ -149,14 +181,18 @@ impl Seed {
     /// - `launch`: signed in, the first tile's Play pressed: the loader, then the session's
     ///   stream and HUD. Only a build with an engine offers Play (core's `can_start_sessions`);
     ///   without one the seed stops at the library, which says the build cannot play.
+    /// - `offline`: [`Seed::offline`].
     pub fn named(name: &str) -> Option<Seed> {
         use Step::*;
+        if name == "offline" {
+            return Seed::offline();
+        }
         let to_review = vec![Address(SERVER), Submit, Await("the review", review)];
         let to_sign_in = [to_review.clone(), vec![Trust, Await("sign-in", sign_in)]].concat();
         let to_library = [
             to_sign_in.clone(),
             vec![
-                SignIn,
+                SignIn(ACCOUNT, FIXTURE_PASSWORD),
                 // A sign-in lands on Home; the library is a tab away.
                 Await("signed in", signed_in),
                 Activate(photon::elements::NAV_LIBRARY),
@@ -167,7 +203,7 @@ impl Seed {
         let to_account = [
             to_sign_in.clone(),
             vec![
-                SignIn,
+                SignIn(ACCOUNT, FIXTURE_PASSWORD),
                 Await("signed in", signed_in),
                 GoTo(Destination::Account),
                 Await("account", account),
@@ -180,6 +216,8 @@ impl Seed {
             return Some(Seed {
                 name: "account-section",
                 no_device_key: false,
+                real: false,
+                step_timeout: STEP_TIMEOUT,
                 steps: [to_account, vec![Activate(id)]].concat(),
                 next: 0,
                 waiting_since: None,
@@ -213,7 +251,11 @@ impl Seed {
             "home" => (
                 "home",
                 false,
-                [to_sign_in.clone(), vec![SignIn, Await("Home", home)]].concat(),
+                [
+                    to_sign_in.clone(),
+                    vec![SignIn(ACCOUNT, FIXTURE_PASSWORD), Await("Home", home)],
+                ]
+                .concat(),
             ),
             "game" => (
                 "game",
@@ -230,7 +272,7 @@ impl Seed {
                 [
                     to_sign_in.clone(),
                     vec![
-                        SignIn,
+                        SignIn(ACCOUNT, FIXTURE_PASSWORD),
                         Await("signed in", signed_in),
                         GoTo(Destination::Search),
                         Await("search", search),
@@ -260,10 +302,54 @@ impl Seed {
         Some(Seed {
             name,
             no_device_key,
+            real: false,
+            step_timeout: STEP_TIMEOUT,
             steps,
             next: 0,
             waiting_since: None,
         })
+    }
+
+    /// `offline`: a new server added, its certificate trusted if it is the expected one, signed in
+    /// with the form, then the Library tab, all against `fake-quasar` on this Mac and over the
+    /// app's real capabilities. It starts from an app with no saved server.
+    fn offline() -> Option<Seed> {
+        use Step::*;
+        let (api, sha256) = match offline_stack() {
+            Ok((api, sha256)) => (api, sha256),
+            Err(why) => {
+                photon::log_line!("photon-mobile: seed offline: {why}; starting normally");
+                return None;
+            }
+        };
+        // Debug only: both live for the run.
+        let api: &'static str = Box::leak(api.into_boxed_str());
+        let sha256: &'static str = Box::leak(sha256.into_boxed_str());
+        let (email, password) = FAKE_ACCOUNT;
+        Some(Seed {
+            name: "offline",
+            no_device_key: false,
+            real: true,
+            step_timeout: OFFLINE_STEP_TIMEOUT,
+            steps: vec![
+                Address(api),
+                Submit,
+                Await("the review", review),
+                TrustPinned(sha256),
+                Await("sign-in", sign_in),
+                SignIn(email, password),
+                Await("signed in", signed_in),
+                Activate(photon::elements::NAV_LIBRARY),
+                Await("the library", library),
+            ],
+            next: 0,
+            waiting_since: None,
+        })
+    }
+
+    /// Whether the model is built over the app's real capabilities (`offline`).
+    pub fn is_real(&self) -> bool {
+        self.real
     }
 
     /// The fixture capabilities around the host's own video, game input (real controllers drive
@@ -311,7 +397,7 @@ impl Seed {
                         self.waiting_since = None;
                     } else {
                         let since = *self.waiting_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() > STEP_TIMEOUT {
+                        if since.elapsed() > self.step_timeout {
                             photon::log_line!(
                                 "photon-mobile: seed {}: gave up waiting for {what}",
                                 self.name
@@ -324,10 +410,30 @@ impl Seed {
                 Step::Address(address) => model.address_changed(address),
                 Step::Submit => model.submit_address(),
                 Step::Trust => model.trust_certificate(),
+                Step::TrustPinned(expected) => {
+                    let offered = match model.screen() {
+                        Screen::AddServer(add) => match add.step {
+                            AddStep::Review(offer) => {
+                                offer.fingerprint.replace(':', "").to_ascii_lowercase()
+                            }
+                            _ => String::new(),
+                        },
+                        _ => String::new(),
+                    };
+                    if offered != expected {
+                        photon::log_line!(
+                            "photon-mobile: seed {}: not the expected certificate; not trusted",
+                            self.name
+                        );
+                        self.next = self.steps.len();
+                        return true;
+                    }
+                    model.trust_certificate();
+                }
                 Step::AcceptLan => model.accept_lan(),
-                Step::SignIn => {
-                    model.email_changed(ACCOUNT);
-                    model.password_changed("fixture password");
+                Step::SignIn(email, password) => {
+                    model.email_changed(email);
+                    model.password_changed(password);
                     model.sign_in();
                 }
                 Step::ChangeServer => model.change_server(),

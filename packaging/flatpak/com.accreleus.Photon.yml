@@ -3,16 +3,17 @@
 # Build, install, run and bundle with the script beside this file (from anywhere):
 #   packaging/flatpak/photon-flatpak.sh build | install | run | bundle
 #
-# GPUI needs no GTK, so the plain freedesktop runtime is enough: 26.08 carries GStreamer 1.28.6
-# with webrtcbin, nice, dtls, srtp, sctp, opus, pulse, pipewire and va (vah264dec, vah265dec).
-# Hardware decode comes from the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed
-# automatically to match the host), and nvcodec from GL.nvidia-* when the host has the NVIDIA
-# driver. The GPUI shell's Wayland present tail takes only VA, on the compositor's GPU (core's
-# `media_gstreamer::linux::choose_decoder_with`).
+# GPUI needs no GTK, so the plain freedesktop runtime is enough. GStreamer and libnice are built here
+# into /app (the modules before `photon`), so their versions are Photon's and not the runtime's; what
+# they use below them (glib, libva, libpulse, OpenSSL, libsrtp2, Opus, SVT-AV1) is the runtime's. What
+# is bundled and under which licences: docs/licenses/gstreamer-linux.md. Hardware decode is VA-API only,
+# through the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed automatically to match
+# the host). nvcodec is not built: the GPUI shell's Wayland present tail takes only VA decoders, on the
+# compositor's GPU (core's `media_gstreamer::linux::choose_decoder_with`).
 #
 # Not yet for a published build: the photon module fetches crates and the GPUI fork from git at
-# build time (`--share=network` in its build-args). Flathub needs vendored sources
-# (flatpak-cargo-generator) instead.
+# build time (`--share=network` in its build-args), and so does gst-plugin-rtp. Flathub needs vendored
+# sources (flatpak-cargo-generator) instead.
 app-id: com.accreleus.Photon
 runtime: org.freedesktop.Platform
 runtime-version: "26.08"
@@ -29,7 +30,7 @@ finish-args:
   - --socket=wayland
   # Session audio and the microphone (the PulseAudio API, served by PipeWire on current desktops).
   - --socket=pulseaudio
-  # The GPU: GPUI's renderer and the VA-API (and NVIDIA) decoders, through /dev/dri render nodes.
+  # The GPU: GPUI's renderer and the VA-API decoders, through /dev/dri render nodes.
   - --device=dri
   # Gamepads: gilrs reads the evdev nodes under /dev/input (Flatpak >= 1.15.6; older versions need
   # --device=all instead).
@@ -43,11 +44,171 @@ finish-args:
   # Keeps the display awake while a stream plays (ScreenSaver.Inhibit; the portal's idle inhibit
   # is the fallback and needs no permission).
   - --talk-name=org.freedesktop.ScreenSaver
+  # Only the plugins built below. The runtime has its own, older GStreamer plugins and points
+  # GST_PLUGIN_SYSTEM_PATH at them; GStreamer reads the `_1_0` name first and then never looks at the
+  # other, for each of these. The second path repeats the first, because an empty value is not the same
+  # everywhere: Flatpak before `unset-environment` took it as "not set", and GStreamer then falls back to
+  # the unversioned name. The libraries follow without help: the sandbox's linker cache lists /app/lib
+  # before /usr/lib. `photon-flatpak.sh runtime` proves all of it on an installed build.
+  - --env=GST_PLUGIN_SYSTEM_PATH_1_0=/app/lib/gstreamer-1.0
+  - --env=GST_PLUGIN_PATH_1_0=/app/lib/gstreamer-1.0
+  - --env=GST_PLUGIN_SCANNER_1_0=/app/libexec/gstreamer-1.0/gst-plugin-scanner
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
 
+cleanup:
+  # libnice installs its STUN test server and client whatever its options say.
+  - /bin/stunbdc
+  - /bin/stund
+  - /include
+  - /lib/pkgconfig
+  - /libexec/gstreamer-1.0/gst-completion-helper
+  - /share/aclocal
+  - /share/cmake
+  - /share/gdb
+  - /share/gstreamer-1.0
+  - /share/man
+  - '*.a'
+  - '*.la'
+
 modules:
+  # GStreamer from its release archives, which upstream publishes with a SHA-256 each, and libnice from
+  # its own. libnice is between them: its plugin needs GStreamer, and webrtcbin needs libnice.
+  #
+  # Every plugin is off unless named, and a named one that cannot be built fails the build. They are
+  # what Photon's Linux pipeline creates (core/src/media_gstreamer) and nothing else;
+  # scripts/release/check-flatpak-runtime.sh holds the same list and compares. Three are there for
+  # the decode probe (`probe_decode`), which encodes a few frames and decodes them: videotestsrc,
+  # videoconvertscale, and svtav1 for the GPUs that decode AV1 and cannot encode it. Sound goes through
+  # the PulseAudio API both ways: the runtime's PipeWire plugin belongs to its GStreamer.
+  - name: gstreamer
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dtools=enabled
+      - -Dpackage-origin=https://github.com/accreleus/photon
+    post-install:
+      # gst-inspect-1.0 is what the preflight asks; the other tools are not shipped.
+      - find /app/bin -name 'gst-*' ! -name gst-inspect-1.0 -delete
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/COPYING"
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gstreamer-COPYING
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz
+        sha256: 041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8
+
+  - name: gst-plugins-base
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dorc=enabled
+      - -Dpackage-origin=https://github.com/accreleus/photon
+      - -Dapp=enabled
+      - -Daudioconvert=enabled
+      - -Daudioresample=enabled
+      - -Dopus=enabled
+      - -Dvideoconvertscale=enabled
+      - -Dvideotestsrc=enabled
+    post-install:
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/COPYING"
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gst-plugins-base-COPYING
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz
+        sha256: b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab
+
+  - name: gst-plugins-good
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dorc=enabled
+      - -Dpackage-origin=https://github.com/accreleus/photon
+      - -Dpulse=enabled
+      - -Drtp=enabled
+      - -Drtpmanager=enabled
+    post-install:
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/COPYING"
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gst-plugins-good-COPYING
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz
+        sha256: 1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80
+
+  - name: libnice
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dgstreamer=enabled
+      - -Dcrypto-library=openssl
+    post-install:
+      - for text in COPYING COPYING.LGPL COPYING.MPL; do install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/$text"
+        "/app/share/licenses/com.accreleus.Photon/gstreamer/libnice-$text" || exit 1; done
+    sources:
+      - type: archive
+        url: https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz
+        sha256: cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
+
+  - name: gst-plugins-bad
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dorc=enabled
+      - -Dpackage-origin=https://github.com/accreleus/photon
+      - -Ddrm=enabled
+      - -Ddtls=enabled
+      - -Dsctp=enabled
+      - -Dsrtp=enabled
+      - -Dsvtav1=enabled
+      - -Dudev=enabled
+      - -Dva=enabled
+      - -Dvideoparsers=enabled
+      - -Dwebrtc=enabled
+    post-install:
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/COPYING"
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gst-plugins-bad-COPYING
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/ext/sctp/usrsctp/LICENSE.md"
+        /app/share/licenses/com.accreleus.Photon/gstreamer/usrsctp-LICENSE.md
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz
+        sha256: d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae
+
+  # rtpav1depay, the only AV1 RTP depayloader GStreamer has, is in the Rust plugins. A plain cargo
+  # build of that one crate: its library is the plugin (cargo-c only adds the install step).
+  #
+  # From git, pinned by commit: upstream publishes no release archive, GitLab makes its tag archives on
+  # request and does not keep their bytes the same, and the crate of this version on crates.io is an
+  # older state of the source than the 1.28.10 tag.
+  - name: gst-plugin-rtp
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /tmp/photon-cargo
+        CARGO_BUILD_JOBS: "4"
+    build-commands:
+      - cargo build --release --locked -p gst-plugin-rtp --lib
+      - install -Dm755 target/release/libgstrsrtp.so /app/lib/gstreamer-1.0/libgstrsrtp.so
+      - install -Dm644 LICENSE-MPL-2.0
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gst-plugin-rtp-LICENSE-MPL-2.0
+    sources:
+      - type: git
+        url: https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs.git
+        tag: gstreamer-1.28.10
+        commit: d0857091eee3c8f8628e2769bee753c23b66f62c
+
   - name: photon
     buildsystem: simple
     build-options:
@@ -77,6 +238,10 @@ modules:
       # gathered before the build, outside the sandbox (`photon-flatpak.sh notices`, which the
       # release workflow runs); a local build without them still builds.
       - install -Dm644 LICENSE /app/share/licenses/com.accreleus.Photon/LICENSE
+      # The notices that stand only in source files of the GStreamer and libnice built above
+      # (scripts/release/gstreamer_linux_notices.py).
+      - install -Dm644 packaging/licenses/gstreamer-linux/SOURCE-NOTICES.txt
+        /app/share/licenses/com.accreleus.Photon/gstreamer/SOURCE-NOTICES.txt
       - if [ -d packaging/flatpak/generated ]; then install -Dm644
         -t /app/share/licenses/com.accreleus.Photon packaging/flatpak/generated/*; fi
     sources:

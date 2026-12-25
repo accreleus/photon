@@ -119,7 +119,7 @@ mod tests {
             for i in 0..=MAX_THREAD_LOCAL_INPUT_STATES {
                 origins.insert(
                     ElementId::Name(SharedString::from(format!("origin-{i}"))),
-                    i as f32,
+                    (i as f32, 0),
                 );
             }
         });
@@ -166,7 +166,7 @@ mod tests {
         TEXT_ORIGINS.with(|origins| {
             origins
                 .borrow_mut()
-                .insert(ElementId::Name(SharedString::from("count-test")), 42.0);
+                .insert(ElementId::Name(SharedString::from("count-test")), (42.0, 0));
         });
         let (focus, edit, origins) = input_state_count();
         assert_eq!(focus, 0);

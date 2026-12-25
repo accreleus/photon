@@ -158,6 +158,8 @@ pub struct LocalPrefs {
     pub text_size: TextSize,
     pub swap_ab: bool,
     pub launch_fullscreen: bool,
+    /// Stream quality's "Use relays over TCP" (on until turned off).
+    pub tcp_relays: bool,
     pub window: Option<SavedWindow>,
     /// Where a stream's sound plays (U12, Account › Audio); `None` is System default.
     pub audio_output: Option<SavedOutput>,
@@ -173,6 +175,7 @@ impl Default for LocalPrefs {
             text_size: TextSize::default(),
             swap_ab: false,
             launch_fullscreen: true,
+            tcp_relays: true,
             window: None,
             audio_output: None,
             touch: super::touch::TouchPrefs::default(),
@@ -184,11 +187,12 @@ impl LocalPrefs {
     /// `key=value` lines: nothing to parse wrongly, and an unknown line is ignored.
     pub fn encode(&self) -> Vec<u8> {
         let mut text = format!(
-            "theme={}\ntext_size={}\nswap_ab={}\nlaunch_fullscreen={}\ntouch_pad={}\ntouch_split={}\n",
+            "theme={}\ntext_size={}\nswap_ab={}\nlaunch_fullscreen={}\ntcp_relays={}\ntouch_pad={}\ntouch_split={}\n",
             self.theme.name(),
             self.text_size.name(),
             self.swap_ab,
             self.launch_fullscreen,
+            self.tcp_relays,
             self.touch.pad.key(),
             self.touch.split
         );
@@ -232,6 +236,7 @@ impl LocalPrefs {
                 Some(("launch_fullscreen", value)) => {
                     prefs.launch_fullscreen = value.trim() != "false";
                 }
+                Some(("tcp_relays", value)) => prefs.tcp_relays = value.trim() != "false",
                 Some(("window", value)) => prefs.window = SavedWindow::decode_frame(value),
                 Some(("window_fullscreen", value)) => fullscreen = value.trim() == "true",
                 Some(("window_display", value)) => display = SavedWindow::decode_display(value),
@@ -745,6 +750,8 @@ pub const STREAMING_SAVE: &str = "account.streaming.save";
 pub const APPEARANCE_COUCH: &str = "account.appearance.couch";
 /// Stream quality's "Launch in full screen" (this Mac, U11).
 pub const STREAMING_FULLSCREEN: &str = "account.streaming.fullscreen";
+/// Stream quality's "Use relays over TCP" (this device, #292).
+pub const STREAMING_TCP_RELAYS: &str = "account.streaming.tcp-relays";
 pub const INPUT_LAYOUT: &str = "account.input.layout";
 /// Audio's sound output: opens its list (U12).
 pub const AUDIO_OUTPUT: &str = "account.audio.output";
@@ -923,6 +930,11 @@ impl PasswordDraft {
         use zeroize::Zeroize;
         field.zeroize();
         field.push_str(text);
+    }
+
+    /// Whether any of the three fields holds text.
+    pub fn holds_text(&self) -> bool {
+        !(self.current.is_empty() && self.new.is_empty() && self.confirm.is_empty())
     }
 
     /// Forget what was typed and what was said about it (entering or leaving Account).
@@ -1500,10 +1512,15 @@ pub struct AccountInput<'a> {
     pub swap_ab: bool,
     /// A launch goes full screen on this Mac (U11).
     pub launch_fullscreen: bool,
+    /// "Use relays over TCP"; `None` where this app does not make the connection itself (the
+    /// browser does), so there is nothing to set.
+    pub tcp_relays: Option<bool>,
     /// What the device is called (`Form::noun`): the cards' "Kept on this Mac".
     pub form: Form,
     /// Couch mode is on (Appearance's switch; `model::couch`).
     pub couch: bool,
+    /// A controller's Home turns Couch mode on here (`GameInput::home_enters_couch`).
+    pub home_couch: bool,
     pub now_ms: i64,
     /// A stream is live on this Mac (a password change is refused then).
     pub stream_live: bool,
@@ -1881,6 +1898,16 @@ fn streaming(input: &AccountInput) -> Vec<Block> {
                 .into(),
         ),
     });
+    // Kept on this device and sent to core, which owns what it means (`relay::TcpRelays`).
+    if let Some(on) = input.tcp_relays {
+        blocks.push(switch_block(
+            STREAMING_TCP_RELAYS,
+            "Use relays over TCP",
+            on,
+            true,
+            Some(quasar_client_core::session_view::connection::TCP_RELAYS_HINT),
+        ));
+    }
     // The web client's "Launch in full screen and capture input", kept on the device: here the
     // window's native full screen (capture is the session's own). Only a desktop window has one:
     // an iPhone, an iPad and an Apple TV are always full screen and have no chord to name.
@@ -2395,12 +2422,20 @@ fn appearance(input: &AccountInput) -> Vec<Block> {
             "Couch mode",
             input.couch,
             true,
-            Some(crate::chord_text!(
-                "The TV layout, full screen and dark, for a controller from the sofa. Also \
+            Some(if input.home_couch {
+                crate::chord_text!(
+                    "The TV layout, full screen and dark, for a controller from the sofa. Also \
                      View > Couch Mode ({}) or a controller's Home button. Back on Home leaves \
                      it.",
-                Couch
-            )),
+                    Couch
+                )
+            } else {
+                crate::chord_text!(
+                    "The TV layout, full screen and dark, for a controller from the sofa. Also \
+                     View > Couch Mode ({}). Back on Home leaves it.",
+                    Couch
+                )
+            }),
         ));
     }
     blocks

@@ -46,8 +46,8 @@ threads, windows and the video layer.
      Highlights, Jump back in and Favourites; a tile opens its game's page.
    - **Library** (U4, The library, below): a grid of 2:3 tiles grouped by source, with a search
      field, the kind filter (All, Favourites, Games, Desktops, Launchers), the four sorts, the
-     genre filter, letter sections and the A–Z index, a heart and Play on each tile, and an empty
-     state for each filter. A tile opens its game's page; its Play (on the cover, on hover or
+     genre filter, letter sections and the A–Z index, a heart and Play on each tile (on touch and
+     a TV, on the focused tile, and the heart on a favourite), and an empty state for each filter. A tile opens its game's page; its Play (on the cover, on hover or
      focus) goes straight into the game with the person's default for it, whether or not its page
      was ever opened: that game's own last settings when it has some (kept for the sign-in), else
      no profile (the server starts its own pick, the account's default launch profile when one is
@@ -390,7 +390,7 @@ platform-free (it reads chord labels from the pure `platform::keys`).
 | Gamepads | `Gamepads::poll`, `connected_gamepads` | GameController (`platform/apple_gamepad.rs`) | GameController (the same module); on tvOS UIKit's navigation buttons are left to UIKit outside a session | not yet: none | gilrs over evdev (`platform/linux/gamepad.rs`) | none |
 | Audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`) plays the stream; iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio, `platform/linux/audio.rs`); no mic permission exists to ask | none (`NoAudio`) |
 | Secure storage | `SecureVault`, `secure_vault` | login keychain (`platform/keychain.rs`) | the app's Keychain | not yet: secrets are refused, so no sign-in is kept (`platform/android_rules.rs`) | the Secret Service through oo7 (`platform/linux/vault.rs`), never prompting; else a 0600 file under `$XDG_DATA_HOME/photon[-dev]/`, with a logged warning naming why | in memory (the same) |
-| List file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` (`O_NOFOLLOW`, 0600, `RENAME_EXCL`) | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` (`RENAME_NOREPLACE`) | `portable_fs` (`std::fs`; Windows is a TODO) |
+| List file I/O, a chosen folder | `fs::{open_list, open_named, create_private_dir, create_new_private, rename_exclusive, open_lock, Folder}` | `unix_fs` (`O_NOFOLLOW`, 0600, `RENAME_EXCL`, `openat`) | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` (`RENAME_NOREPLACE`) | `portable_fs` (`std::fs`; Windows is a TODO) |
 | Wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host (holds counted, `awake::SharedSwitch`) | not yet: refused | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (`platform/linux/wake.rs`); each take its own hold | refused (logged) |
 | App menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design (GPUI has no menu bar there): the command palette covers them | none: the actions must be reachable in the window |
 | Device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`, phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; accessibility settings not yet (defaults) | `Form::Desktop`; the OS from `/etc/os-release`, the display from GPUI; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys), read at start-up and on activation (`platform/linux/settings.rs`) | unknown, `Form::Desktop`, defaults |
@@ -505,8 +505,10 @@ should keep closing it. F11 goes to the game while captured, as ⌃⌘F does tod
 
 ## Build and run
 
-Needs Homebrew GStreamer (`pkg-config` finds `/opt/homebrew`; GStreamer 1.28.7 on the owner's
-MacBook Pro).
+Needs Homebrew GStreamer (`pkg-config` finds `/opt/homebrew`) at the release lock's version, 1.28.10
+(`docs/licenses/gstreamer-macos-release-lock.json`). `scripts/build/install-locked-gstreamer.sh`
+lists what differs, and with `--yes` installs that runtime; it says first what that leaves behind in
+Homebrew and how to go back. Another 1.28.x builds, but the gate refuses it.
 
 ```sh
 cd shells/photon
@@ -576,17 +578,24 @@ packaging/flatpak/photon-flatpak.sh build     # flatpak-builder --user, cargo at
 packaging/flatpak/photon-flatpak.sh install   # this user, from the local repo
 packaging/flatpak/photon-flatpak.sh run       # preflight (vah264dec, webrtcbin, …), then the app
 packaging/flatpak/photon-flatpak.sh bundle    # one photon.flatpak file
+packaging/flatpak/photon-flatpak.sh runtime   # proof that only the bundled GStreamer is loaded
+packaging/flatpak/photon-flatpak.sh size      # installed size, with and without the bundled media
 ```
 
-The preflight lists the sandbox's VA decoders with their render nodes, and any NVIDIA ones, which
-the Wayland video surface never uses (nvcodec cannot export dmabufs; core picks the VA decoder on
-the compositor's GPU). A release Flatpak has no `PHOTON_DEV_*` hooks, no automation and no fake
+It bundles its own GStreamer and libnice (`docs/licenses/gstreamer-linux.md`) and does not use the
+runtime's. `photon-portable.yml` builds it on a hosted runner with the `flatpak` input.
+
+The preflight lists the sandbox's VA decoders with their render nodes. The package has no NVIDIA
+decoder: the Wayland video surface cannot use one (nvcodec cannot export dmabufs; core picks the VA
+decoder on the compositor's GPU). A release Flatpak has no `PHOTON_DEV_*` hooks, no automation and no fake
 engine. The manifest's `finish-args` say why each permission is there;
 `docs/research/linux-packaging-spike.md` has what was verified.
 
 ### The gate: `scripts/check/check-photon-macos.sh`
 
-Run before every photon PR. fmt, clippy (default, `snapshots`, `automation`,
+Run before every photon PR. It stops at once when any package of the installed media runtime is not the
+release lock's, and says how to install the locked one (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, for
+emergencies, and the last line then says so). Then fmt, clippy (default, `snapshots`, `automation`,
 `automation,fake-engine` and the `fake-quasar` crate), the portable check (the stub platform with
 the macOS backend off: `scripts/check/check-photon-portable.sh`), `cargo test` plain, with
 `--features snapshots`, with `--features automation`, for `fake-quasar` and with
@@ -2438,7 +2447,9 @@ those, and the create, frame, background and foreground entry points go through 
 shortcuts, arrows, Return and Tab), `tests/touch.rs`
 (taps on the phone's form with the keyboard up and down), `tests/library_launch.rs` (Launch drawn
 and focused only when the build can play), `tests/a11y_press` (a press asked for by a screen reader
-acts on the control it names, once, #274), `tests/capture.rs`, `tests/element_ids.rs` (the
+acts on the control it names, once, #274), `tests/list_scroll.rs` (a list that outgrows its room
+scrolls and follows the selection), `tests/capture.rs`, `tests/overlay_press.rs` (a press on
+a floating layer never reaches the page behind it), `tests/element_ids.rs` (the
 element ids drawn are the ids `elements()` lists) and `tests/a11y_tree.rs` (VoiceOver evidence, below).
 
 **VoiceOver evidence** (`tests/a11y_tree.rs`, council round 1; design language §6): the key screens

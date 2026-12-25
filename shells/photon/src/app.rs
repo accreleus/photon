@@ -909,7 +909,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
     app.on_action(move |_: &Zoom, cx| on_window(cx, &|window, _| window.zoom_window()));
     app.on_action(move |_: &ShowShortcuts, cx| {
         on_window(cx, &|window, cx| {
-            let sheet = photon::screens::shortcut_sheet();
+            let sheet = photon::screens::shortcut_sheet(true);
             // The sheet's one button closes it; its answer is not needed.
             drop(window.prompt(
                 gpui::PromptLevel::Info,
@@ -1826,7 +1826,7 @@ impl Render for PhotonView {
         // The strip's compact form keys off the window's width (`theme::compact`). Set only on a
         // change: setting a global notifies its observers, and doing so on every render would
         // ask for the next one, a frame loop that never idles.
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         let ui = Ui {
             actions: view::actions(&self.model, &screen, cx),
             focus: self.focus.clone(),

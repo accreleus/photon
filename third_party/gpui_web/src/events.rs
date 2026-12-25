@@ -9,6 +9,7 @@ use gpui::{
 };
 use wasm_bindgen::prelude::*;
 
+use crate::composition::{self, Composition};
 use crate::ime_mirror::ImeMirror;
 use crate::window::WebWindowInner;
 
@@ -206,9 +207,16 @@ impl WebWindowInner {
     fn listen_input(
         self: &Rc<Self>,
         event_name: &'static str,
-        handler: impl FnMut(JsValue) + 'static,
+        mut handler: impl FnMut(JsValue) + 'static,
     ) -> EventListenerHandle {
-        EventListenerHandle::add(self.ime_mirror.event_target(), event_name, handler)
+        // PHOTON (W6): while the element gives up focus and takes it again to end a
+        // composition, nothing it reports is input (`WebWindowInner::drop_composition`).
+        let this = Rc::clone(self);
+        EventListenerHandle::add(self.ime_mirror.event_target(), event_name, move |event| {
+            if !this.restarting_input.get() {
+                handler(event);
+            }
+        })
     }
 
     fn listen_non_passive(
@@ -737,6 +745,25 @@ impl WebWindowInner {
                 return;
             }
 
+            // PHOTON (W6, issue #321): a key the browser gives to a composition stays with
+            // it (Tab and shortcuts are the app's even then: `key_is_the_compositions`). The
+            // app does not act on it; what it types comes through the composition and input
+            // events. The browser's side is as before: the default is prevented while
+            // composing, and otherwise the element is put in step.
+            if composition::key_is_the_compositions(
+                event.is_composing(),
+                event.key_code(),
+                key == "tab",
+                composition::is_shortcut(modifiers.control, modifiers.platform, modifiers.alt),
+            ) {
+                if this.is_composing.get() || event.is_composing() {
+                    event.prevent_default();
+                } else {
+                    this.schedule_ime_mirror_sync();
+                }
+                return;
+            }
+
             let keystroke = Keystroke {
                 modifiers,
                 key,
@@ -844,6 +871,13 @@ impl WebWindowInner {
             // Composition text is delivered through the composition events;
             // the mirror is reconciled once on compositionend.
             if this.is_composing.get() || event.is_composing() {
+                return;
+            }
+            // PHOTON (W6): nor is anything else of a composition that was dropped, with or
+            // without the browser's flag.
+            if this.composition.get() == Composition::Dropped
+                && composition::input_is_the_compositions(&event.input_type())
+            {
                 return;
             }
 
@@ -1021,6 +1055,12 @@ impl WebWindowInner {
             if this.is_composing.get() || event.is_composing() {
                 return;
             }
+            // PHOTON (W6): as in `register_input`.
+            if this.composition.get() == Composition::Dropped
+                && composition::input_is_the_compositions(&event.input_type())
+            {
+                return;
+            }
 
             match event.input_type().as_str() {
                 // Enter means "submit", not "insert a newline into the
@@ -1129,6 +1169,10 @@ impl WebWindowInner {
     fn register_composition_start(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
         self.listen_input("compositionstart", move |_event: JsValue| {
+            // PHOTON (W6): it belongs to the text input that has focus now.
+            this.composition
+                .set(Composition::started(this.focused_text_input()));
+            this.composed_text.set(false);
             this.is_composing.set(true);
         })
     }
@@ -1138,10 +1182,28 @@ impl WebWindowInner {
         self.listen_input("compositionupdate", move |event: JsValue| {
             let event: web_sys::CompositionEvent = event.unchecked_into();
             let data = event.data().unwrap_or_default();
+            // PHOTON (W6): a composition stays with the text input it began in. One that
+            // was dropped is not applied; and one whose text input ended its edit while it
+            // kept focus (the text of the last update is no longer marked there) is dropped
+            // now, if the look after its frame has not done so already.
+            match this.composition.get() {
+                Composition::Dropped => return,
+                Composition::Idle => {
+                    this.composition
+                        .set(Composition::started(this.focused_text_input()));
+                    this.composed_text.set(false);
+                }
+                Composition::Running(_) => {
+                    if this.drop_composition_left_in_place() {
+                        return;
+                    }
+                }
+            }
             this.is_composing.set(true);
             this.with_input_handler(|handler| {
                 handler.replace_and_mark_text_in_range(None, &data, None);
             });
+            this.composed_text.set(!data.is_empty());
         })
     }
 
@@ -1151,6 +1213,14 @@ impl WebWindowInner {
             let event: web_sys::CompositionEvent = event.unchecked_into();
             let data = event.data().unwrap_or_default();
             this.is_composing.set(false);
+            this.composed_text.set(false);
+            // PHOTON (W6): the end of a composition that was dropped commits nothing; the
+            // element, which the browser composed in until now, is emptied again.
+            if !this.composition.replace(Composition::Idle).applies() {
+                this.ime_mirror.clear();
+                this.schedule_ime_mirror_sync();
+                return;
+            }
             this.with_input_handler(|handler| {
                 // Only commit the final text when a marked range still
                 // exists. When a caret move ended the composition, the

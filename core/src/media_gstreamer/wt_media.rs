@@ -47,7 +47,6 @@ use crate::media_shared::present::{
     FrameTimings, NullMetalSink, PresentFrame,
 };
 use crate::media_shared::SessionObserver;
-use crate::player::WebTransportCoordinates;
 use crate::pyrowave::metal::{self as pw_metal, DecodeTarget, MetalDecoder};
 use crate::webtransport::session::{
     self, FrameSlot, WtClose, WtCommand, WtEvent, WtOptions, WtTarget,
@@ -90,6 +89,8 @@ struct PumpContext {
     /// The standard-codec branch's fatal errors: a decoder that cannot go on falls back.
     fatal_rx: Option<mpsc::UnboundedReceiver<FatalReason>>,
     audio_held: Arc<AtomicBool>,
+    /// The standard codecs this client offered to decode over WebTransport for the session.
+    advertised: crate::advertised_codecs::AdvertisedCodecs,
 }
 
 /// A standard-codec stream that decodes nothing for this long after its first access unit has a
@@ -179,16 +180,36 @@ struct GpuDone {
 
 impl WtMedia {
     /// Starts the connection and the present path on `surface`.
+    ///
+    /// Everything about the session, its codecs included, is read from `session` itself.
     pub(crate) fn start(
-        coords: &WebTransportCoordinates,
-        session_id: uuid::Uuid,
-        max_pixels: u64,
+        session: &crate::player::MediaSession,
+        surface: NativeSurface,
+        observer: Arc<dyn SessionObserver>,
+        telemetry: CandidateTelemetry,
+        config: crate::media_candidate::CandidateConfig,
+    ) -> Result<Self, crate::media_candidate::CandidateFailure> {
+        let pyrowave = crate::pyrowave::metal::decoder_available();
+        Self::start_offering(session, pyrowave, surface, observer, telemetry, config)
+    }
+
+    /// [`Self::start`], given whether the `hello` offers PyroWave.
+    fn start_offering(
+        session: &crate::player::MediaSession,
+        pyrowave: bool,
         surface: NativeSurface,
         observer: Arc<dyn SessionObserver>,
         telemetry: CandidateTelemetry,
         config: crate::media_candidate::CandidateConfig,
     ) -> Result<Self, crate::media_candidate::CandidateFailure> {
         use crate::media_candidate::CandidateFailure;
+        let coords = session
+            .webtransport
+            .as_ref()
+            .ok_or_else(|| CandidateFailure::Contract("no WebTransport coordinates".into()))?;
+        let stream = &session.stream;
+        let max_pixels =
+            (u64::from(stream.width.max(1)) * u64::from(stream.height.max(1))).max(1920 * 1080);
         let cert_hashes = crate::webtransport::trust::decode_cert_hashes(
             coords
                 .cert_hashes
@@ -199,12 +220,12 @@ impl WtMedia {
         let target = WtTarget {
             url: coords.url.clone(),
             token: coords.token.clone(),
-            session_id: session_id.to_string(),
+            session_id: session.session_id.to_string(),
             cert_hashes,
             trust: config.trust.clone(),
         };
         let options = WtOptions {
-            pyrowave: crate::pyrowave::metal::decoder_available(),
+            pyrowave,
             audio_red: true,
             fec: true,
             max_pixels,
@@ -255,6 +276,7 @@ impl WtMedia {
             max_pixels,
             fatal_rx: Some(fatal_rx),
             audio_held: audio_held.clone(),
+            advertised: session.advertised_codecs.for_webtransport(),
         };
         let pump = std::thread::Builder::new()
             .name("photon-webtransport".into())
@@ -663,6 +685,13 @@ struct Branches {
     pipeline: gst::Pipeline,
     video: Option<(gst_app::AppSrc, String)>,
     audio: Option<gst_app::AppSrc>,
+    /// The current configuration's audio is what the audio branch decodes.
+    audio_is_opus: bool,
+}
+
+/// Whether the audio branch plays `codec`: Opus and nothing else.
+fn plays_audio(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("opus")
 }
 
 impl Branches {
@@ -673,6 +702,7 @@ impl Branches {
             pipeline,
             video: None,
             audio: None,
+            audio_is_opus: false,
         }
     }
 
@@ -700,6 +730,14 @@ impl Branches {
 
     /// The `appsrc ! parse ! vtdec ! present tail` branch for `ack`'s codec.
     fn ensure_video(&mut self, ack: &HelloAck, ctx: &PumpContext) -> Result<(), String> {
+        // The stream declares its codec, at the start and again on a codec switch. One this
+        // client did not offer gets no caps, parser or decoder: the session falls back.
+        if !ctx.advertised.allows(&ack.video.codec) {
+            return Err(
+                crate::advertised_codecs::OfferRefused::codec("video", &ack.video.codec)
+                    .to_string(),
+            );
+        }
         let caps = Self::video_caps(ack)?;
         if let Some((src, codec)) = &self.video {
             if *codec == ack.video.codec {
@@ -751,7 +789,18 @@ impl Branches {
         Ok(())
     }
 
-    fn ensure_audio(&mut self, held: &Arc<AtomicBool>) -> Result<(), String> {
+    /// Where the stream's audio packets go, or `None` while its codec is not the branch's.
+    fn audio_input(&self) -> Option<&gst_app::AppSrc> {
+        self.audio.as_ref().filter(|_| self.audio_is_opus)
+    }
+
+    /// The Opus branch, when the stream's audio is Opus. Any other declared codec gets none, and
+    /// silences one already built: the session goes on without sound.
+    fn ensure_audio(&mut self, codec: &str, held: &Arc<AtomicBool>) -> Result<(), String> {
+        self.audio_is_opus = plays_audio(codec);
+        if !self.audio_is_opus {
+            return Err(crate::advertised_codecs::OfferRefused::codec("audio", codec).to_string());
+        }
         if self.audio.is_some() {
             return Ok(());
         }
@@ -867,6 +916,7 @@ fn pump(
         let mut last_bytes: Option<(Instant, u64)> = None;
         let mut branches = Branches::new();
         let mut announced = false;
+        let mut audio_lost = false;
         let mut fatal_rx = ctx.fatal_rx.take().expect("set at start");
         let mut watchdog = tokio::time::interval(Duration::from_millis(250));
         // (first access unit of this configuration, frames decoded before it)
@@ -951,7 +1001,8 @@ fn pump(
                         WtEvent::Configured(ack) => {
                             if !announced {
                                 announced = true;
-                                announce(&ctx, ack.audio.is_some());
+                                let sound = ack.audio.as_ref().is_some_and(|audio| plays_audio(&audio.codec));
+                                announce(&ctx, sound);
                             }
                             ctx.telemetry.event(CandidateEvent::Diagnostic {
                                 message: format!(
@@ -982,11 +1033,10 @@ fn pump(
                                     let _ = handle.commands.send(WtCommand::Close);
                                 }
                             }
-                            if ack.audio.is_some() {
-                                if let Err(e) = branches.ensure_audio(&ctx.audio_held) {
-                                    // Audio never ends the session.
-                                    crate::log_line!("photon-webtransport: audio branch failed: {e}");
-                                }
+                            if let Some(audio) = &ack.audio {
+                                // Audio never ends the session.
+                                let branch = branches.ensure_audio(&audio.codec, &ctx.audio_held);
+                                report_audio(&ctx, &mut audio_lost, branch);
                             }
                         }
                         // The pump gives the session a frame slot, so frames never come as events.
@@ -1002,16 +1052,14 @@ fn pump(
                             }
                         }
                         WtEvent::Audio(packet) => {
-                            if let Some(src) = &branches.audio {
+                            if let Some(src) = branches.audio_input() {
                                 let _ = src.push_buffer(gst::Buffer::from_mut_slice(packet.opus));
                             }
                         }
                         // The HUD's latency and bitrate, as the WebRTC engine reports them: the
                         // control stream's ping round trip, and the receive rate from the bytes
                         // counter differenced between two stats.
-                        WtEvent::Pong { rtt, .. } => {
-                            ctx.telemetry.metric(MetricName::InputRttMs, MeasurementSource::CandidateInternal, rtt.as_secs_f64() * 1000.0);
-                        }
+                        WtEvent::Pong { rtt, .. } => report_pong(&ctx.telemetry, rtt),
                         WtEvent::Stats(stats) => {
                             let now = Instant::now();
                             if let Some((at, bytes)) = last_bytes {
@@ -1086,6 +1134,37 @@ fn submit_ready(
     }
 }
 
+/// Tell policy, once, that the session has no sound, as the WebRTC engine does for its audio peer,
+/// and that it has it again when a later configuration's audio can be played.
+fn report_audio(ctx: &PumpContext, lost: &mut bool, branch: Result<(), String>) {
+    let t = &ctx.telemetry;
+    match branch {
+        Ok(()) if std::mem::take(lost) => announce_audio(t),
+        Ok(()) => {}
+        Err(e) => {
+            crate::log_line!("photon-webtransport: audio branch failed: {e}");
+            if !std::mem::replace(lost, true) {
+                t.event(CandidateEvent::Diagnostic {
+                    message: format!("webtransport audio failed: {e}"),
+                });
+                t.event(CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts: 0,
+                });
+            }
+        }
+    }
+}
+
+fn announce_audio(t: &CandidateTelemetry) {
+    t.event(CandidateEvent::PeerConnected {
+        peer: PeerConnection::Audio,
+    });
+    t.event(CandidateEvent::TrackReady {
+        track: TrackKind::Audio,
+    });
+}
+
 /// The loader's signals, in the terms the WebRTC engine reports them: the transport is up, both
 /// media paths are connected and have tracks, and input is ready (reliable and ordered, the
 /// control stream). The first presented frame follows from the present path itself.
@@ -1099,12 +1178,7 @@ fn announce(ctx: &PumpContext, audio: bool) {
         track: TrackKind::Video,
     });
     if audio {
-        t.event(CandidateEvent::PeerConnected {
-            peer: PeerConnection::Audio,
-        });
-        t.event(CandidateEvent::TrackReady {
-            track: TrackKind::Audio,
-        });
+        announce_audio(t);
     }
     t.event(CandidateEvent::InputChannelReady {
         ordered: true,
@@ -1177,6 +1251,21 @@ mod health_tests {
     }
 }
 
+/// A reply on the control stream: the HUD's round trip, and the session's transport heard
+/// (`MetricName::VideoPeerHeard`, what policy's `Playing` stall clock reads).
+fn report_pong(telemetry: &CandidateTelemetry, rtt: Duration) {
+    telemetry.metric(
+        MetricName::InputRttMs,
+        MeasurementSource::CandidateInternal,
+        rtt.as_secs_f64() * 1000.0,
+    );
+    telemetry.metric(
+        MetricName::VideoPeerHeard,
+        MeasurementSource::CandidateInternal,
+        1.0,
+    );
+}
+
 /// The candidate end to end against the scripted agent (feature `webtransport-agent`): a
 /// headless attach over WebTransport plays PyroWave, and a connection that cannot be trusted
 /// falls back to WebRTC with the contract's reason.
@@ -1184,6 +1273,7 @@ mod health_tests {
 mod tests {
     use crate::timing::Duration;
 
+    use crate::advertised_codecs::{AdvertisedCodecs, OfferRefused};
     use crate::media_candidate::{
         CandidateCommand, CandidateRuntime, MediaCandidate, NativeSurface,
     };
@@ -1192,6 +1282,7 @@ mod tests {
     use crate::webtransport::agent::{self, AgentScript, AgentVideo};
 
     use super::*;
+    use crate::player::WebTransportCoordinates;
 
     const TOKEN: &str = "t";
 
@@ -1235,6 +1326,8 @@ mod tests {
             },
             reattach: false,
             webtransport: Some(coords),
+            advertised_codecs: Default::default(),
+            udp_relays_only: false,
         }
     }
 
@@ -1326,6 +1419,92 @@ mod tests {
         assert_eq!(agent.log().byes, vec!["client_closed".to_owned()]);
     }
 
+    /// #213 review, the WebTransport engine's side of policy's stall clocks, against the
+    /// scripted agent:
+    /// - its first attach reports no `AttachServed` (policy holds a first attach unproven until
+    ///   its `FirstFrame` anyway);
+    /// - a reply on the control stream is reported as the transport heard (`VideoPeerHeard`);
+    /// - a `Reattach` while WebTransport is live replaces the run with WebRTC: it reports new
+    ///   peer connections, and the WebTransport run is retired, so nothing it still reports
+    ///   reaches policy as the new run heard.
+    #[test]
+    fn a_reattach_over_live_webtransport_retires_its_run_and_reports_new_peer_connections() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut script = AgentScript::new(TOKEN, &uuid::Uuid::nil().to_string(), agent_video());
+        script.audio = false;
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let mut c = candidate();
+        c.execute(CandidateCommand::Attach(session(WebTransportCoordinates {
+            url: agent.url(),
+            token: TOKEN.into(),
+            cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+        })))
+        .unwrap();
+        let served = |events: &[CandidateEvent]| -> Vec<bool> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let heard = |metrics: &[crate::media_candidate::MetricSample]| {
+            metrics
+                .iter()
+                .any(|sample| sample.name == MetricName::VideoPeerHeard)
+        };
+        let mut events = Vec::new();
+        let mut was_heard = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline
+            && !(was_heard
+                && events
+                    .iter()
+                    .any(|e| matches!(e, CandidateEvent::FirstFrame)))
+        {
+            let output = c.drain();
+            was_heard |= heard(&output.metrics);
+            events.extend(output.events);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CandidateEvent::FirstFrame)),
+            "{events:?}"
+        );
+        assert!(was_heard, "a control-stream reply is the transport heard");
+        assert_eq!(served(&events), Vec::<bool>::new(), "{events:?}");
+
+        let webtransport_run = c.observer.clone().expect("the WebTransport run's observer");
+        c.execute(CandidateCommand::Reattach {
+            signaling: SignalingCoordinates {
+                url: "ws://127.0.0.1:9/signal".into(),
+                token: "fresh".into(),
+                ice_servers: vec![],
+            },
+            mode: crate::media_candidate::ReattachMode::REQUEST_ALL,
+        })
+        .unwrap();
+        assert!(c.wt.is_none(), "WebTransport is left");
+        assert!(c.session.is_some(), "WebRTC started on the fresh token");
+        assert_eq!(served(&c.drain().events), vec![true]);
+        // What the replaced run still reports is not the WebRTC run's.
+        webtransport_run.telemetry.metric(
+            MetricName::VideoPeerHeard,
+            MeasurementSource::CandidateInternal,
+            1.0,
+        );
+        assert!(
+            !heard(&c.drain().metrics),
+            "the retired run's reply reached policy"
+        );
+        c.execute(CandidateCommand::Stop).unwrap();
+    }
+
     /// A fallback past the launch token's TTL does not attach the dead token: it asks policy for
     /// fresh signaling and keeps the session, and the `Reattach` that brings it starts WebRTC.
     #[test]
@@ -1362,6 +1541,10 @@ mod tests {
         .unwrap();
         assert!(c.session.is_some(), "WebRTC started on the fresh token");
         assert_eq!(c.attached.as_ref().unwrap().signaling.token, "fresh");
+        // WebRTC after WebTransport is new peer connections, and the engine says so (#213).
+        assert!(c.drain().events.contains(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
         c.execute(CandidateCommand::Stop).unwrap();
     }
 
@@ -1387,6 +1570,9 @@ mod tests {
             "{events:?}"
         );
         assert!(c.session.is_some());
+        assert!(c.drain().events.contains(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
         c.execute(CandidateCommand::Stop).unwrap();
     }
 
@@ -1411,9 +1597,7 @@ mod tests {
             crate::media_gstreamer::CandidateObserver::new(telemetry.clone()),
         );
         let media = WtMedia::start(
-            &coords,
-            uuid::Uuid::nil(),
-            1920 * 1080,
+            &session(coords),
             runtime.surface,
             observer,
             telemetry,
@@ -1468,6 +1652,355 @@ mod tests {
                 reason.as_deref(),
                 Some("decoder_unsupported" | "decode_error")
             ),
+            "{events:?}"
+        );
+        c.execute(CandidateCommand::Stop).unwrap();
+    }
+
+    /// The pump's context for a session that offered `advertised`, with nothing presenting.
+    fn pump_context(advertised: AdvertisedCodecs) -> PumpContext {
+        let output = Arc::new(Mutex::new(
+            crate::media_candidate::CandidateOutput::default(),
+        ));
+        let (fatal_tx, fatal_rx) = mpsc::unbounded_channel();
+        PumpContext {
+            telemetry: CandidateTelemetry {
+                output,
+                runtime: CandidateRuntime {
+                    surface: NativeSurface::headless(320, 192),
+                    clock: Arc::new(crate::media_gstreamer::tests::FixedClock),
+                    config: Default::default(),
+                },
+                observed: Default::default(),
+                discarded: Default::default(),
+                retired: Default::default(),
+                replaced: Default::default(),
+                displaced: Default::default(),
+            },
+            pacer: PresentPacer::default(),
+            latency: Arc::new(Mutex::new(LatencyInstrument::new())),
+            native_surface_supported: true,
+            fatal_tx,
+            outcome: Default::default(),
+            stop: Default::default(),
+            max_pixels: 320 * 192,
+            fatal_rx: Some(fatal_rx),
+            audio_held: Default::default(),
+            advertised: advertised.for_webtransport(),
+        }
+    }
+
+    fn declares(codec: &str) -> HelloAck {
+        serde_json::from_value(serde_json::json!({
+            "wt_proto": 1,
+            "config_id": 1,
+            "video": {"codec": codec, "description_b64": "AWQAKv/hAAA=", "width": 320,
+                      "height": 192, "fps": 60},
+        }))
+        .unwrap()
+    }
+
+    /// Audio that cannot be played is reported once, as the WebRTC engine reports it, and so is its
+    /// return.
+    #[test]
+    fn audio_that_cannot_be_played_is_reported_once() {
+        let ctx = pump_context(AdvertisedCodecs::default());
+        let mut lost = false;
+        let refused = || Err(OfferRefused::codec("audio", "aac").to_string());
+        for branch in [Ok(()), refused(), refused(), Ok(()), Ok(()), refused()] {
+            report_audio(&ctx, &mut lost, branch);
+        }
+        let events = std::mem::take(&mut ctx.telemetry.output.lock().unwrap().events);
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts: 0,
+                } => Some("lost"),
+                CandidateEvent::PeerConnected {
+                    peer: PeerConnection::Audio,
+                } => Some("back"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, ["lost", "back", "lost"], "{events:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CandidateEvent::Diagnostic { message } if message.contains("the host offered audio as aac")
+        )));
+    }
+
+    /// A stream whose declared codec this client did not offer gets no element, at the start or
+    /// on a switch from one it did. AV1 is never offered on this transport.
+    #[test]
+    fn a_stream_is_built_only_for_a_codec_this_client_offered() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let all = AdvertisedCodecs {
+            h264: true,
+            hevc: true,
+            av1: true,
+        };
+        for (codec, advertised) in [
+            ("h264", AdvertisedCodecs { h264: false, ..all }),
+            ("h265", AdvertisedCodecs { hevc: false, ..all }),
+            ("hevc", AdvertisedCodecs { hevc: false, ..all }),
+            ("av1", all),
+        ] {
+            let ctx = pump_context(advertised);
+            let mut branches = Branches::new();
+            assert_eq!(
+                branches.ensure_video(&declares(codec), &ctx),
+                Err(OfferRefused::codec("video", codec).to_string()),
+                "{codec}"
+            );
+            assert!(branches.video.is_none(), "{codec}");
+            assert!(branches.pipeline.children().is_empty(), "{codec}");
+        }
+        // The codecs it did offer are not refused. What VideoToolbox then makes of them is
+        // the machine's business, so only the refusal is ruled out.
+        for (codec, other) in [("h264", "h265"), ("h265", "h264")] {
+            let ctx = pump_context(AdvertisedCodecs {
+                h264: codec == "h264",
+                hevc: codec == "h265",
+                av1: false,
+            });
+            let mut branches = Branches::new();
+            if let Err(error) = branches.ensure_video(&declares(codec), &ctx) {
+                assert_ne!(error, OfferRefused::codec("video", codec).to_string());
+            }
+            let built = branches.pipeline.children().len();
+            assert_eq!(
+                branches.ensure_video(&declares(other), &ctx),
+                Err(OfferRefused::codec("video", other).to_string()),
+                "a switch from {codec} to {other}"
+            );
+            assert_eq!(branches.pipeline.children().len(), built);
+        }
+    }
+
+    /// The pump is given the session's own set, neither wider nor narrower: H.265 is played when
+    /// that is what the session offered, and refused when it is not.
+    #[test]
+    fn the_pump_is_given_the_sessions_codecs() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let refusal = OfferRefused::codec("video", "h265").to_string();
+        for offered in [true, false] {
+            let mut script = AgentScript::new(
+                TOKEN,
+                &uuid::Uuid::nil().to_string(),
+                AgentVideo::Standard {
+                    codec: "h265".into(),
+                    frames: vec![vec![0x5a; 2000]],
+                    width: 320,
+                    height: 192,
+                },
+            );
+            script.audio = false;
+            let agent = agent::start(rt.handle(), script, 0).unwrap();
+            let mut attached = session(WebTransportCoordinates {
+                url: agent.url(),
+                token: TOKEN.into(),
+                cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+            });
+            attached.advertised_codecs = AdvertisedCodecs {
+                h264: !offered,
+                hevc: offered,
+                av1: false,
+            };
+            let mut c = candidate();
+            let runtime = c.runtime.clone().unwrap();
+            let telemetry = c.telemetry(&runtime);
+            let observer: Arc<dyn SessionObserver> = Arc::new(
+                crate::media_gstreamer::CandidateObserver::new(telemetry.clone()),
+            );
+            // No PyroWave offered, so nothing here asks for a GPU.
+            let media = WtMedia::start_offering(
+                &attached,
+                false,
+                runtime.surface,
+                observer,
+                telemetry,
+                runtime.config.clone(),
+            )
+            .unwrap();
+            let cause = || match &*media.outcome.lock().unwrap() {
+                Some(WtOutcome::Fallback { cause, .. }) => Some(cause.clone()),
+                _ => None,
+            };
+            let events = drain_until(&mut c, Duration::from_secs(12), |events| {
+                cause().is_some()
+                    || events
+                        .iter()
+                        .any(|e| matches!(e, CandidateEvent::DecoderObserved { .. }))
+            });
+            let refused = cause() == Some(refusal.clone());
+            assert_eq!(
+                refused,
+                !offered,
+                "offered {offered}: {:?} {events:?}",
+                cause()
+            );
+            media.stop();
+        }
+    }
+
+    /// A stream whose audio is declared as another codec is announced without sound: no audio peer
+    /// connection and no audio track, and the loss is reported.
+    #[test]
+    fn audio_that_is_not_opus_is_never_announced() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut script = AgentScript::new(
+            TOKEN,
+            &uuid::Uuid::nil().to_string(),
+            AgentVideo::Standard {
+                codec: "h265".into(),
+                frames: vec![vec![0x5a; 2000]],
+                width: 320,
+                height: 192,
+            },
+        );
+        script.audio_codec = "aac".into();
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let mut attached = session(WebTransportCoordinates {
+            url: agent.url(),
+            token: TOKEN.into(),
+            cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+        });
+        attached.advertised_codecs = AdvertisedCodecs {
+            h264: false,
+            hevc: true,
+            av1: false,
+        };
+        let mut c = candidate();
+        let runtime = c.runtime.clone().unwrap();
+        let telemetry = c.telemetry(&runtime);
+        let observer: Arc<dyn SessionObserver> = Arc::new(
+            crate::media_gstreamer::CandidateObserver::new(telemetry.clone()),
+        );
+        // No PyroWave offered, so nothing here asks for a GPU.
+        let media = WtMedia::start_offering(
+            &attached,
+            false,
+            runtime.surface,
+            observer,
+            telemetry,
+            runtime.config.clone(),
+        )
+        .unwrap();
+        let lost = |event: &CandidateEvent| {
+            matches!(
+                event,
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    ..
+                }
+            )
+        };
+        let events = drain_until(&mut c, Duration::from_secs(12), |events| {
+            events.iter().any(lost)
+        });
+        media.stop();
+        assert_eq!(
+            events.iter().filter(|event| lost(event)).count(),
+            1,
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::PeerConnected {
+                    peer: PeerConnection::Video
+                }
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::PeerConnected {
+                    peer: PeerConnection::Audio
+                } | CandidateEvent::TrackReady {
+                    track: TrackKind::Audio
+                }
+            )),
+            "{events:?}"
+        );
+    }
+
+    /// The audio branch is Opus or nothing, and stops being fed when the stream's audio changes.
+    #[test]
+    fn the_audio_branch_is_built_for_opus_alone() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let held = Arc::new(AtomicBool::new(false));
+        let mut branches = Branches::new();
+        for codec in ["aac", "", "opus/48000"] {
+            assert_eq!(
+                branches.ensure_audio(codec, &held),
+                Err(OfferRefused::codec("audio", codec).to_string())
+            );
+            assert!(
+                branches.audio.is_none() && !branches.audio_is_opus,
+                "{codec:?}"
+            );
+            assert!(branches.pipeline.children().is_empty(), "{codec:?}");
+        }
+        // A branch already built (stood in for here: a sound device is the machine's business).
+        branches.audio = Some(gst_app::AppSrc::builder().build());
+        for _ in 0..2 {
+            branches.ensure_audio("Opus", &held).unwrap();
+            assert!(
+                branches.audio_input().is_some(),
+                "fed, and again after a switch back"
+            );
+            branches.ensure_audio("aac", &held).unwrap_err();
+            assert!(branches.audio_input().is_none(), "it is fed nothing more");
+        }
+    }
+
+    /// The whole attach: a host that declares H.265 to a session that offered H.264 is left for
+    /// WebRTC, where the same codecs hold, and no decoder is reported.
+    #[test]
+    fn a_declared_codec_this_client_did_not_offer_falls_back() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut script = AgentScript::new(
+            TOKEN,
+            &uuid::Uuid::nil().to_string(),
+            AgentVideo::Standard {
+                codec: "h265".into(),
+                frames: vec![vec![0x5a; 2000]],
+                width: 320,
+                height: 192,
+            },
+        );
+        script.audio = false;
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let mut c = candidate();
+        c.execute(CandidateCommand::Attach(session(WebTransportCoordinates {
+            url: agent.url(),
+            token: TOKEN.into(),
+            cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+        })))
+        .unwrap();
+        let events = drain_until(&mut c, Duration::from_secs(12), |ev| {
+            ev.iter()
+                .any(|e| matches!(e, CandidateEvent::TransportFallback { .. }))
+        });
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CandidateEvent::TransportFallback { reason, cause, .. }
+                    if reason == "decoder_unsupported"
+                        && *cause == OfferRefused::codec("video", "h265").to_string()
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CandidateEvent::DecoderObserved { .. })),
             "{events:?}"
         );
         c.execute(CandidateCommand::Stop).unwrap();

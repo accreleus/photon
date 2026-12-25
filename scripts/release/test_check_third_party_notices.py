@@ -411,7 +411,7 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
             set(audited.keys()),
         )
         vendored = mod.load_vendored_tsv(licenses_dir / "vendored-notices.tsv")
-        self.assertEqual(len(vendored), 58)
+        self.assertEqual(len(vendored), 64)
         # Two rows of one crate: its AUTHORS above its licence text.
         accesskit = vendored[("accesskit", "0.25.2", "MIT")]
         self.assertEqual(accesskit.mode, "replace")

@@ -1,6 +1,7 @@
 // node --test shells/photon-web/web/startup.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   WORKER_ERROR_CHANNEL,
   BUILD_FAILURE_MS,
@@ -13,6 +14,8 @@ import {
   probeRenderer,
   buildDeviceFacts,
   fallbackStickyForError,
+  dropHeldKeys,
+  startAnewWhenRestored,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -341,4 +344,202 @@ test("fallbackStickyForError pins deterministic wasm compile/link/runtime errors
   assert.equal(fallbackStickyForError(new WebAssembly.RuntimeError("unreachable")), "build");
   assert.equal(fallbackStickyForError(new TypeError("HTTP 503")), false);
   assert.equal(fallbackStickyForError(new Error("transient")), false);
+});
+
+/** A page's keys: [dropHeldKeys] listening first, then what reaches the rest of the page. */
+function keysPage() {
+  const target = new EventTarget();
+  dropHeldKeys(target);
+  const seen = [];
+  for (const type of ["keydown", "keyup"]) {
+    target.addEventListener(type, (event) => seen.push(`${type} ${event.code}`), true);
+  }
+  const send = (type, code, repeat = false) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { code, repeat });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return { seen, send };
+}
+
+test("a key held since before the page opened reaches nothing, its release included", () => {
+  for (const code of ["Enter", "Space"]) {
+    const { seen, send } = keysPage();
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(send("keyup", code), true);
+    assert.deepEqual(seen, []);
+    // Pressed again on the page: the press, its repeats and its release are the page's.
+    assert.equal(send("keydown", code), false);
+    assert.equal(send("keydown", code, true), false);
+    assert.equal(send("keyup", code), false);
+    assert.deepEqual(seen, [`keydown ${code}`, `keydown ${code}`, `keyup ${code}`]);
+    // Its press is over: a second release, or repeats out of nowhere, are not.
+    assert.equal(send("keyup", code), true);
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(seen.length, 3);
+  }
+});
+
+test("another key's press does not let a held one through", () => {
+  const { seen, send } = keysPage();
+  send("keydown", "Enter", true);
+  send("keydown", "ShiftLeft");
+  send("keydown", "Enter", true);
+  send("keyup", "Enter");
+  send("keyup", "ShiftLeft");
+  assert.deepEqual(seen, ["keydown ShiftLeft", "keyup ShiftLeft"]);
+});
+
+test("the bootstrap drops held keys before the page listens to any", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const at = (call) => {
+    const found = bootstrap.indexOf(call);
+    assert.notEqual(found, -1, call);
+    return found;
+  };
+  assert.ok(at("dropHeldKeys(globalThis);") < at("media.install(glue);"));
+  assert.ok(at("media.install(glue);") < at("await glue.default("));
+});
+
+/** A page as [startAnewWhenRestored] sees it: what was done, in order, and whether it is drawn. */
+function leftPage({ leavingThrows = false, hideThrows = false } = {}) {
+  const target = new EventTarget();
+  const page = { done: [], hidden: false };
+  startAnewWhenRestored(target, {
+    leaving: () => {
+      page.done.push("leaving");
+      if (leavingThrows) throw new Error("made-up failure");
+    },
+    hide: () => {
+      page.done.push("hide");
+      if (hideThrows) throw new Error("made-up failure");
+      page.hidden = true;
+    },
+    reload: () => page.done.push("reload"),
+  });
+  // What the module adds later: its own record for a reload.
+  target.addEventListener("pagehide", () => page.done.push("record"));
+  const send = (type, persisted) =>
+    target.dispatchEvent(Object.assign(new Event(type), { persisted }));
+  return { page, send };
+}
+
+test("a page that goes away ends its forms, is taken off the screen, then writes its record", () => {
+  for (const persisted of [false, true]) {
+    const { page, send } = leftPage();
+    send("pagehide", persisted);
+    assert.deepEqual(page.done, ["leaving", "hide", "record"]);
+    assert.equal(page.hidden, true);
+  }
+});
+
+test("a kept page that is shown again loads itself anew, and does not show itself before that", () => {
+  const { page, send } = leftPage();
+  send("pagehide", true);
+  send("pageshow", true);
+  assert.deepEqual(page.done, ["leaving", "hide", "record", "reload"]);
+  assert.equal(page.hidden, true, "the page did not show itself again");
+});
+
+test("a page shown for the first time changes nothing", () => {
+  const { page, send } = leftPage();
+  send("pageshow", false);
+  assert.deepEqual(page.done, []);
+  assert.equal(page.hidden, false);
+  // Nor one whose event says nothing about being kept.
+  send("pageshow", undefined);
+  assert.deepEqual(page.done, []);
+});
+
+test("a page shown after it went away loads itself anew, whatever the event says", () => {
+  // It was hidden as it went: no hidden page may stay, also where the browser does not say
+  // that it kept the page.
+  for (const persisted of [false, undefined]) {
+    const { page, send } = leftPage();
+    send("pagehide", persisted);
+    send("pageshow", persisted);
+    assert.deepEqual(page.done, ["leaving", "hide", "record", "reload"]);
+    assert.equal(page.hidden, true);
+  }
+  // A page the browser says it kept, though no `pagehide` was seen: anew as well.
+  const { page, send } = leftPage();
+  send("pageshow", true);
+  assert.deepEqual(page.done, ["reload"]);
+});
+
+test("each step of a page that goes away runs whatever the one before it did", () => {
+  const forms = leftPage({ leavingThrows: true });
+  forms.send("pagehide", true);
+  assert.deepEqual(forms.page.done, ["leaving", "hide", "record"]);
+  assert.equal(forms.page.hidden, true);
+  const canvas = leftPage({ hideThrows: true });
+  canvas.send("pagehide", true);
+  assert.deepEqual(canvas.page.done, ["leaving", "hide", "record"]);
+});
+
+test("the bootstrap listens for a page that goes away before the module starts", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const at = (call) => {
+    const found = bootstrap.indexOf(call);
+    assert.notEqual(found, -1, call);
+    return found;
+  };
+  assert.ok(at("startAnewWhenRestored(globalThis, {") < at("await glue.default("));
+  assert.ok(at('    document.dispatchEvent(new Event("photon:leaving"));\n  },')
+    < at("  hide: () => {\n    leaving = true;\n    hidePage();\n  },"));
+  assert.ok(at("    hidePage();\n  },") < at("reload: () => location.reload(),"));
+  at('const hidePage = () => { document.documentElement.style.visibility = "hidden"; };');
+  assert.equal(bootstrap.includes('visibility = "visible"'), false, "the page does not show itself again");
+});
+
+test("a page that leaves for the sign-in page is off the screen before it goes", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const from = bootstrap.indexOf("function leave(to) {");
+  const body = bootstrap.slice(from, bootstrap.indexOf("\n}\n", from));
+  assert.notEqual(from, -1);
+  assert.ok(body.indexOf("hidePage();") !== -1, "it hides the page");
+  assert.ok(body.indexOf("hidePage();") < body.indexOf("location.replace(to);"));
+  assert.notEqual(body.indexOf("location.replace(to);"), -1);
+});
+
+test("a page that comes back loads itself anew, also when the stores hold the sign-in it started with", async () => {
+  // A page the browser kept and shows again starts anew, whatever its stores hold by then:
+  // the sign-in it started with, another one, or none. What it reads there
+  // says nothing about now, and the page never decides to stay: it loads itself anew, always,
+  // and nothing compares the stores from the moment it went away.
+  const { signedIn, followStoredSignIn, TOKEN_KEY, EXPIRES_KEY, USER_KEY } = await import("./routes.js");
+  const NOW = Date.parse("2026-12-09T00:00:00Z");
+  const holding = (token) => {
+    const entries = new Map(token ? [[TOKEN_KEY, token], [EXPIRES_KEY, "2026-12-10T00:00:00Z"],
+      [USER_KEY, JSON.stringify({ id: "made-up-account-1" })]] : []);
+    return { entries, getItem: (k) => entries.get(k) ?? null, removeItem: (k) => { entries.delete(k); } };
+  };
+  for (const stores of [[holding("t1"), holding(null)], [holding(null), holding("t1")], [holding("t1"), holding("t1")]]) {
+    const target = new EventTarget();
+    const done = [];
+    const stored = followStoredSignIn(signedIn(stores, NOW), stores, () => done.push("sign-in ended"));
+    startAnewWhenRestored(target, {
+      leaving: () => stored.pageLeft(),
+      hide: () => {},
+      reload: () => done.push("reload"),
+    });
+    target.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    target.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    // Both stores say what they said when the page started, and it reloads all the same.
+    assert.deepEqual(done, ["reload"]);
+    // Whatever the stores turn out to hold after that is the next load's to read.
+    for (const store of stores) store.entries.clear();
+    stored.look({ key: null }, NOW);
+    stored.look({ key: TOKEN_KEY, newValue: null }, NOW);
+    assert.deepEqual(done, ["reload"]);
+  }
+  // The bootstrap: the page is marked as left before anything else of that step.
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  assert.ok(bootstrap.includes(`  leaving: () => {
+    stored.pageLeft();
+    document.dispatchEvent(new Event("photon:leaving"));
+  },`));
+  const startup = readFileSync(new URL("./startup.js", import.meta.url), "utf8");
+  assert.ok(startup.includes("if (left || event.persisted) reload();"), "no condition from a store");
 });

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::PoisonError;
 
 use js_sys::Uint8Array;
+use quasar_client_core::control::exchange::{Exchange, XhrOutcome};
 use quasar_client_core::control::{
     ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
 };
@@ -25,8 +26,10 @@ use photon::runtime::ControlPlane;
 /// The longest any request may take (core's native transport uses the same bound).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Set when the server refused the bearer token (`401` on a request that carried one); the
-/// page's thread reads it ([`take_signed_out`]) and sends the person to sign-in.
+/// Set when the server refused the bearer token: a `401` on a request that carried one, unless
+/// its body says that it was a password the person typed, and not the token, that the server
+/// did not accept (`sign_in::token_refused`). The page's thread reads it ([`take_signed_out`])
+/// and sends the person to sign-in.
 static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Whether the server refused the token since the last call.
@@ -64,7 +67,25 @@ impl XhrControlPlane {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
-    fn send(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+    /// Send `request` and say how it ended, in what a browser lets a page see. What each ending
+    /// means is core's ([`XhrOutcome::exchange`]).
+    fn send(&self, request: &HttpRequest) -> XhrOutcome {
+        match self.prepare(request) {
+            Ok((xhr, body)) => {
+                if let Err(thrown) = xhr.send_with_opt_str(body.as_deref()) {
+                    return XhrOutcome::Threw {
+                        name: exception_name(&thrown),
+                        message: js_error(thrown),
+                    };
+                }
+                self.returned(request, &xhr)
+            }
+            Err(message) => XhrOutcome::Refused(message),
+        }
+    }
+
+    /// Everything up to `send()`: an error here means that nothing was sent.
+    fn prepare(&self, request: &HttpRequest) -> Result<(XmlHttpRequest, Option<String>), String> {
         if web_sys::window().is_some() {
             // The page's thread may not block: this is a bug in the caller, not a network error.
             return Err("a control-plane request was made on the page's thread".into());
@@ -102,10 +123,18 @@ impl XhrControlPlane {
             }
             None => None,
         };
-        xhr.send_with_opt_str(body.as_deref()).map_err(js_error)?;
-        let status = xhr.status().map_err(js_error)?;
+        Ok((xhr, body))
+    }
+
+    /// After `send()` came back.
+    fn returned(&self, request: &HttpRequest, xhr: &XmlHttpRequest) -> XhrOutcome {
+        // An unreadable status is no status.
+        let status = xhr.status().unwrap_or(0);
         if status == 0 {
-            return Err(format!("{} could not be reached", self.base));
+            return XhrOutcome::Threw {
+                name: None,
+                message: format!("{} could not be reached", self.base),
+            };
         }
         let bytes = match xhr.response() {
             Ok(value) if value.is_instance_of::<js_sys::ArrayBuffer>() => {
@@ -113,11 +142,6 @@ impl XhrControlPlane {
             }
             _ => Vec::new(),
         };
-        if bytes.len() > MAX_CONTROL_RESPONSE_BYTES {
-            return Err(format!(
-                "the response was larger than {MAX_CONTROL_RESPONSE_BYTES} bytes"
-            ));
-        }
         let headers = xhr
             .get_all_response_headers()
             .unwrap_or_default()
@@ -129,15 +153,38 @@ impl XhrControlPlane {
             .headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
-        if status == 401 && authorised && self.reports_sign_out {
+        let body = if bytes.len() > MAX_CONTROL_RESPONSE_BYTES {
+            Err(format!(
+                "the response was larger than {MAX_CONTROL_RESPONSE_BYTES} bytes"
+            ))
+        } else {
+            Ok(bytes)
+        };
+        // A `401` to a request with the token is the token's, whatever the path, unless the answer
+        // names a password as the reason: a wrong current password on a change of password is no
+        // dead sign-in. A dead token on that same request still ends the page.
+        let refused = status == 401
+            && authorised
+            && self.reports_sign_out
+            && body
+                .as_ref()
+                .is_ok_and(|bytes| crate::sign_in::token_refused(bytes));
+        if refused {
             SIGNED_OUT.store(true, Ordering::Release);
         }
-        Ok(HttpResponse {
+        XhrOutcome::Returned {
             status,
             headers,
-            body: bytes,
-        })
+            body,
+        }
     }
+}
+
+/// The `name` of what a call threw (`NetworkError`, `TimeoutError`): a `DOMException`'s.
+fn exception_name(value: &wasm_bindgen::JsValue) -> Option<String> {
+    js_sys::Reflect::get(value, &"name".into())
+        .ok()?
+        .as_string()
 }
 
 fn js_error(value: wasm_bindgen::JsValue) -> String {
@@ -148,9 +195,25 @@ fn js_error(value: wasm_bindgen::JsValue) -> String {
         .unwrap_or_else(|| format!("{value:?}"))
 }
 
+/// The answer, or the one error `execute` has for every other ending.
+fn response(outcome: XhrOutcome) -> Result<HttpResponse, String> {
+    match outcome {
+        XhrOutcome::Returned {
+            status,
+            headers,
+            body,
+        } => body.map(|body| HttpResponse {
+            status,
+            headers,
+            body,
+        }),
+        XhrOutcome::Refused(message) | XhrOutcome::Threw { message, .. } => Err(message),
+    }
+}
+
 impl HttpTransport for XhrControlPlane {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        match self.send(&request) {
+        match response(self.send(&request)) {
             Ok(response) => {
                 self.note(None);
                 Ok(response)
@@ -160,6 +223,17 @@ impl HttpTransport for XhrControlPlane {
                 Err(ApiError::Transport(message))
             }
         }
+    }
+
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        let exchange = self.send(&request).exchange();
+        self.note(match &exchange {
+            Exchange::Answered(_) => None,
+            Exchange::Unanswered(silent) => {
+                Some(TransportFailure::Unreachable(silent.message.clone()))
+            }
+        });
+        exchange
     }
 
     fn set_request_limit(&self, limit: Option<Duration>) {
@@ -193,11 +267,11 @@ impl ControlPlane for XhrControlPlane {
             headers: Vec::new(),
             body: None,
         };
-        let _ = self.send(&request);
+        let _ = response(self.send(&request));
         let mut best: Option<Duration> = None;
         for _ in 0..3 {
             let started = Instant::now();
-            match self.send(&request) {
+            match response(self.send(&request)) {
                 Ok(response) if response.status >= 500 => return None,
                 Ok(_) => {
                     let elapsed = started.elapsed();

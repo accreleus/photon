@@ -452,7 +452,13 @@ pub(crate) fn row_label(row: &OptionRow) -> String {
 /// the check. A row that cannot be picked takes no press and dims its control (the label, the
 /// tags, the check); the line under it is its reason, and the reason stays at full opacity in
 /// `text-2` (4.5:1) so it can be read (§6).
-fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -> gpui::Div {
+fn option_row(
+    row: &OptionRow,
+    cycle: &Rc<Vec<String>>,
+    ends: Option<(&str, &str)>,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
     let figures = ui.form.monospace_family();
     let mixed = |text: String, ink: u32| theme::mixed(text, figures, ink, FontWeight::NORMAL);
     // Codec names are words ("Auto", "H.264"); "60 fps" and "1080p" are readings.
@@ -543,7 +549,69 @@ fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -
         )
         .w_full(),
     )
+    .relative()
     .w_full()
+    .children(option_reveal(&row.id, ends, ui))
+}
+
+/// Keeps the focused row in the options' view, which scrolls when its rows outgrow it (a narrow
+/// window stacks the columns): the first frame focus is on `id`, the list moves just far enough to
+/// show it. Focus that stays leaves the list to the wheel. `ends`: the first and the last row
+/// focus can be on, in a list with the figures and the verdict under its rows; nothing there takes
+/// focus, so a key or a controller gets to them from the last row.
+fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl IntoElement> {
+    let shown = Rc::clone(&ui.focus.options_shown);
+    if ui.ring.focused.as_deref() != Some(id) || shown.borrow().as_deref() == Some(id) {
+        return None;
+    }
+    let first = ends.is_some_and(|(first, _)| first == id);
+    let last = ends.is_some_and(|(_, last)| last == id);
+    let (id, scroll) = (id.to_owned(), ui.focus.options_scroll.clone());
+    let place = gpui::canvas(
+        move |row, window, _| {
+            let view = scroll.bounds();
+            if view.size.height <= px(0.0) {
+                return;
+            }
+            *shown.borrow_mut() = Some(id);
+            let mut offset = scroll.offset();
+            let wanted = if first {
+                px(0.0)
+            } else if last {
+                -scroll.max_offset().y
+            } else {
+                offset.y
+            };
+            let to = offset_showing(
+                wanted,
+                offset.y,
+                (row.top(), row.bottom()),
+                (view.top(), view.bottom()),
+            );
+            if to == offset.y {
+                return;
+            }
+            offset.y = to;
+            scroll.set_offset(offset);
+            // A jump, not a motion: the next frame is drawn there (as `view::reveal_hud`).
+            window.on_next_frame(|window, _| window.refresh());
+        },
+        |_, (), _, _| {},
+    );
+    Some(place.absolute().top_0().left_0().size_full())
+}
+
+/// The scroll offset nearest `wanted` that shows a row laid out at `row` (its top and bottom, at
+/// the offset `now`) inside `view`: all of it, or its top where the view is lower than the row.
+pub(super) fn offset_showing(
+    wanted: gpui::Pixels,
+    now: gpui::Pixels,
+    row: (gpui::Pixels, gpui::Pixels),
+    view: (gpui::Pixels, gpui::Pixels),
+) -> gpui::Pixels {
+    let top_in_view = now + view.0 - row.0;
+    let bottom_in_view = now + view.1 - row.1;
+    wanted.min(bottom_in_view).max(top_in_view)
 }
 
 /// The beam's leading-edge form (§1.1, design language §3.2 Launch-options panel): a stroke of
@@ -560,21 +628,25 @@ fn beam_lead(ui: &Ui) -> gpui::Div {
         .bg(theme::raw(beam.rgba))
 }
 
-/// One column (`.qp-col`): its caption, its rows, the hints under them.
+/// One column (`.qp-col`): its caption, its rows, the hints under them. `stacked`: the full width,
+/// under the column before it.
 #[allow(clippy::too_many_arguments)]
 fn option_column(
     title: &str,
     rows: &[OptionRow],
     hints: &[&String],
     width: Option<f32>,
+    stacked: bool,
     first: bool,
     cycle: &Rc<Vec<String>>,
+    ends: Option<(&str, &str)>,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
     let mut column = div()
         .when_some(width, |column, width| column.flex_none().w(len(width)))
-        .when(width.is_none(), |column| column.flex_1())
+        .when(stacked, |column| column.flex_none().w_full())
+        .when(width.is_none() && !stacked, |column| column.flex_1())
         .min_w_0()
         .flex()
         .flex_col()
@@ -582,11 +654,16 @@ fn option_column(
         .px(len(tokens::S5))
         .py(len(tokens::S4))
         .when(!first, |column| {
-            column.border_l_1().border_color(color(tokens::LINE_2))
+            if stacked {
+                column.border_t_1()
+            } else {
+                column.border_l_1()
+            }
+            .border_color(color(tokens::LINE_2))
         })
         .child(caption(title).pb(len(tokens::S1)));
     for row in rows {
-        column = column.child(option_row(row, cycle, ui, cx));
+        column = column.child(option_row(row, cycle, ends, ui, cx));
     }
     for hint in hints {
         column = column.child(
@@ -673,7 +750,15 @@ const OPTIONS_SCRIM: u32 = tokens::DRAWER_SCRIM;
 /// Tab stays inside it, a click on the scrim closes it, and the frame's Escape (Back) and B close
 /// it too.
 pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
-    let panel = game.options.as_ref()?;
+    let Some(panel) = game.options.as_ref() else {
+        // The next opening starts at its top.
+        ui.focus.options_shown.take();
+        ui.focus.options_scroll.set_offset(Default::default());
+        return None;
+    };
+    if ui.focus.options_shown.borrow().as_deref() != ui.ring.focused.as_deref() {
+        ui.focus.options_shown.take();
+    }
     let cycle: Rc<Vec<String>> = Rc::new(
         crate::elements::launch_panel_elements(panel)
             .into_iter()
@@ -682,6 +767,13 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             .collect(),
     );
     let figures = ui.form.monospace_family();
+    // A narrow window (a browser's, a phone's) has no room for three columns beside each other:
+    // the head's figures go under the title, the columns and the foot under each other.
+    let narrow = theme::compact(cx);
+    // And a short one as well (a phone held landscape) none for the figures and the verdict
+    // outside the list: they scroll with it, under its rows, and only the title and the buttons
+    // stay (#252 review). Short: the window is lower than the panel wants to be.
+    let short = narrow && theme::viewport_height(cx) < PANEL_H + tokens::S6 + tokens::S6;
     let spec = |label: &str, value: &str| {
         div()
             .flex()
@@ -721,40 +813,70 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             cx,
         ),
     );
+    let title = div()
+        .flex()
+        .flex_col()
+        .gap(len(tokens::S1))
+        .min_w_0()
+        .child(caption("Launch options"))
+        .child(theme::type_role(theme::TypeRole::SectionTitle, panel.app_name.clone()).truncate());
+    let specs = div()
+        .flex()
+        .child(spec("Resolution", &panel.spec.resolution))
+        .child(spec("Frame rate", &panel.spec.fps))
+        .child(spec("Bitrate", &panel.spec.bitrate))
+        .child(spec("Codec", &panel.spec.codec));
+    let specs = if narrow {
+        specs
+            .flex_wrap()
+            .gap_x(len(tokens::S5))
+            .gap_y(len(tokens::S2))
+    } else {
+        specs.ml_auto().gap(len(tokens::S6))
+    };
+    let (head_specs, list_specs) = if short {
+        (None, Some(specs))
+    } else {
+        (Some(specs), None)
+    };
+    let bar_y = if short { tokens::S3 } else { tokens::S4 };
     let head = div()
         .flex_none()
         .flex()
-        .items_end()
-        .gap(len(tokens::S6))
         .px(len(tokens::S6))
-        .pt(len(tokens::S5))
-        .pb(len(tokens::S4))
+        .pt(len(if short { tokens::S3 } else { tokens::S5 }))
+        .pb(len(bar_y))
         .border_b_1()
-        .border_color(color(tokens::LINE_2))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(len(tokens::S1))
-                .min_w_0()
-                .child(caption("Launch options"))
-                .child(
-                    theme::type_role(theme::TypeRole::SectionTitle, panel.app_name.clone())
-                        .truncate(),
-                ),
-        )
-        .child(
-            div()
-                .ml_auto()
-                .flex()
-                .gap(len(tokens::S6))
-                .child(spec("Resolution", &panel.spec.resolution))
-                .child(spec("Frame rate", &panel.spec.fps))
-                .child(spec("Bitrate", &panel.spec.bitrate))
-                .child(spec("Codec", &panel.spec.codec)),
-        )
-        .child(close);
+        .border_color(color(tokens::LINE_2));
+    let head = if narrow {
+        head.flex_col()
+            .gap(len(tokens::S3))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(len(tokens::S3))
+                    .child(title.flex_1())
+                    .child(close),
+            )
+            .children(head_specs)
+    } else {
+        head.items_end()
+            .gap(len(tokens::S6))
+            .child(title)
+            .children(head_specs)
+            .child(close)
+    };
     let columns = &panel.columns;
+    let rows = || {
+        [&columns.codec, &columns.fps, &columns.resolution]
+            .into_iter()
+            .flatten()
+            .filter(|row| row.enabled)
+    };
+    let ends = short
+        .then(|| Some((rows().next()?.id.as_str(), rows().next_back()?.id.as_str())))
+        .flatten();
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
     let res_hints: Vec<&String> = columns.resolution_hint.iter().collect();
@@ -763,14 +885,18 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&ui.focus.options_scroll)
         .flex()
+        .when(narrow, |body| body.flex_col())
         .child(option_column(
             "Codec",
             &columns.codec,
             &codec_hints,
-            Some(CODEC_COL_W),
+            (!narrow).then_some(CODEC_COL_W),
+            narrow,
             true,
             &cycle,
+            ends,
             ui,
             cx,
         ))
@@ -778,9 +904,11 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             "Frame rate",
             &columns.fps,
             &fps_hints,
-            Some(FPS_COL_W),
+            (!narrow).then_some(FPS_COL_W),
+            narrow,
             false,
             &cycle,
+            ends,
             ui,
             cx,
         ))
@@ -789,8 +917,10 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             &columns.resolution,
             &res_hints,
             None,
+            narrow,
             false,
             &cycle,
+            ends,
             ui,
             cx,
         ));
@@ -828,19 +958,26 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             FontWeight::NORMAL,
         )));
     let mut words = div()
-        .flex_1()
+        .when(!narrow, |words| words.flex_1())
         .min_w_0()
         .flex()
         .flex_col()
         .gap(len(tokens::S1))
         .child(verdict);
-    if let Some(notice) = &panel.notice {
-        words = words.child(
-            div()
-                .text_size(text_len(metrics::OPTION_NOTICE_TEXT))
-                .text_color(color(tokens::DANGER_TEXT))
-                .child(notice.clone()),
-        );
+    // Why a press on one of the foot's buttons did nothing: beside them, on a short panel too.
+    let notice = panel.notice.as_ref().map(|notice| {
+        div()
+            .text_size(text_len(metrics::OPTION_NOTICE_TEXT))
+            .text_color(color(tokens::DANGER_TEXT))
+            .child(notice.clone())
+    });
+    let mut foot_notice = None;
+    if let Some(notice) = notice {
+        if short {
+            foot_notice = Some(notice);
+        } else {
+            words = words.child(notice);
+        }
     } else if let Some(hint) = &panel.default_hint {
         words = words.child(
             div()
@@ -849,21 +986,43 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                 .child(hint.clone()),
         );
     }
+    let (body, foot_words) = if short {
+        let under = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(len(tokens::S3))
+            .px(len(tokens::S6))
+            .py(len(tokens::S4))
+            .border_t_1()
+            .border_color(color(tokens::LINE_2))
+            .children(list_specs)
+            .child(words);
+        (body.child(under), None)
+    } else {
+        (body, Some(words))
+    };
     let foot = div()
         .flex_none()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(len(tokens::S6))
+        .map(|foot| {
+            if narrow {
+                foot.flex_col().gap(len(tokens::S3))
+            } else {
+                foot.items_center().justify_between().gap(len(tokens::S6))
+            }
+        })
         .px(len(tokens::S6))
-        .py(len(tokens::S4))
+        .py(len(bar_y))
         .border_t_1()
         .border_color(color(tokens::LINE_2))
-        .child(words)
+        .children(foot_notice)
+        .children(foot_words)
         .child(
             div()
                 .flex_none()
                 .flex()
+                .when(narrow, |buttons| buttons.flex_wrap())
                 .items_center()
                 .gap(len(tokens::S3))
                 .child(foot_button(
@@ -1105,5 +1264,44 @@ mod row_label_tests {
         );
         assert!(label.contains(row.sub.as_deref().unwrap()), "{label}");
         assert!(label.contains(row.title.as_deref().unwrap()), "{label}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `offset_showing` in points.
+    fn showing(wanted: f32, now: f32, row: (f32, f32), view: (f32, f32)) -> f32 {
+        let to = offset_showing(
+            px(wanted),
+            px(now),
+            (px(row.0), px(row.1)),
+            (px(view.0), px(view.1)),
+        );
+        f32::from(to)
+    }
+
+    #[test]
+    fn a_row_is_shown_with_the_least_move() {
+        let view = (100.0, 200.0);
+        assert_eq!(showing(-50.0, -50.0, (120.0, 160.0), view), -50.0);
+        assert_eq!(showing(-50.0, -50.0, (80.0, 120.0), view), -30.0, "above");
+        assert_eq!(showing(-50.0, -50.0, (180.0, 220.0), view), -70.0, "below");
+    }
+
+    /// The last row asks for the end of the list, where the figures and the verdict are, and gets
+    /// no further than its own top; the first asks for the start and keeps its bottom.
+    #[test]
+    fn an_end_row_never_leaves_the_view_for_what_is_beside_it() {
+        let view = (100.0, 200.0);
+        // Room for the row and what is under it: the very end.
+        assert_eq!(showing(-300.0, -250.0, (150.0, 190.0), view), -300.0);
+        // 90 points under the row and 100 of view: its top stays at the view's.
+        assert_eq!(showing(-330.0, -250.0, (160.0, 200.0), view), -310.0);
+        assert_eq!(showing(0.0, -40.0, (90.0, 130.0), view), 0.0);
+        assert_eq!(showing(0.0, -40.0, (190.0, 230.0), view), -70.0);
+        // A row higher than the view shows its top.
+        assert_eq!(showing(-330.0, -250.0, (160.0, 290.0), view), -310.0);
     }
 }

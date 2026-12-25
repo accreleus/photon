@@ -17,7 +17,7 @@ pub struct FixtureView {
 impl Render for FixtureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         photon::theme::sync_layout(photon::theme::Layout::DESKTOP, window, cx);
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         photon::theme::sync(
             cx,
             photon::design::Appearance::Dark,

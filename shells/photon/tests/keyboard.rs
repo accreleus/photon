@@ -59,6 +59,9 @@ struct Counts {
     email_edits: Rc<RefCell<Vec<String>>>,
     password_edits: Rc<RefCell<Vec<String>>>,
     account_field_edits: Rc<RefCell<Vec<(String, String)>>>,
+    palette_edits: Rc<RefCell<Vec<String>>>,
+    /// Arrows that asked to move focus (`Actions::move_focus`).
+    focus_moves: Rc<Cell<u32>>,
 }
 
 struct Rig {
@@ -126,6 +129,11 @@ fn rig(screen: Screen) -> Rig {
                 };
                 cell.set(cell.get() + 1);
             });
+            let edits = Rc::clone(&c.palette_edits);
+            actions.palette_query =
+                Rc::new(move |text, _, _| edits.borrow_mut().push(text.to_owned()));
+            let moves = Rc::clone(&c.focus_moves);
+            actions.move_focus = Rc::new(move |_, _, _| moves.set(moves.get() + 1));
             let edits = Rc::clone(&c.account_field_edits);
             actions.account_field =
                 Rc::new(move |id: &str, text: &str, _: &mut Window, _: &mut App| {
@@ -745,6 +753,65 @@ fn described_text_escape_clears_and_shift_tab_moves_without_saving() {
     assert_eq!(rig.counts.described_save.get(), 0);
 }
 
+/// The library with the palette open over it.
+fn palette_screen() -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "library-palette")
+        .expect("the palette's fixture")
+        .screen
+}
+
+/// In a text field over the frame Left and Right move the caret, and never the focus: also at the
+/// start and at the end of the text, where there is nowhere left for the caret to go.
+fn left_and_right_move_the_caret_in(screen: Screen, id: &'static str) {
+    let mut rig = rig(screen);
+    let text = |rig: &Rig| -> String {
+        if id == photon::elements::PALETTE_SEARCH {
+            return rig.counts.palette_edits.borrow().last().cloned().unwrap();
+        }
+        let edits = rig.counts.account_field_edits.borrow();
+        let (field, text) = edits.last().unwrap();
+        assert_eq!(field, id);
+        text.clone()
+    };
+    let field = rig.button(id);
+    rig.focus(&field);
+    rig.press("a b left x");
+    assert!(
+        text(&rig).contains("axb"),
+        "{id}: Left, in {:?}",
+        text(&rig)
+    );
+    rig.press("left right y");
+    assert!(
+        text(&rig).contains("axyb"),
+        "{id}: Right, in {:?}",
+        text(&rig)
+    );
+    let far = |key: &str| vec![key; text(&rig).len() + 2].join(" ");
+    let (left, right) = (far("left"), far("right"));
+    rig.press(&left);
+    assert!(rig.focused(&field), "{id}: Left at the start stays");
+    rig.press("s");
+    assert!(text(&rig).starts_with('s'), "{id}: the start");
+    rig.press(&right);
+    assert!(rig.focused(&field), "{id}: Right at the end stays");
+    rig.press("e");
+    assert!(text(&rig).ends_with('e'), "{id}: the end");
+    assert_eq!(rig.counts.focus_moves.get(), 0, "{id}: no focus move");
+}
+
+fn left_and_right_move_the_caret_in_the_palette() {
+    left_and_right_move_the_caret_in(palette_screen(), photon::elements::PALETTE_SEARCH);
+}
+
+fn left_and_right_move_the_caret_in_account_fields() {
+    use photon::model::account::{PASSWORD_CURRENT, RENAME_FIELD};
+    left_and_right_move_the_caret_in(account_password_screen(), PASSWORD_CURRENT);
+    left_and_right_move_the_caret_in(account_rename_screen(), RENAME_FIELD);
+}
+
 /// Site pin (`account_view::field_view`, password & rename fields): Tab advances focus (window
 /// order on the password card, modal cycle in the rename dialog), Enter does not submit, typing
 /// flows to `account_field`, and Escape clears via `ClearSearch`.
@@ -1233,6 +1300,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "described_text_escape_clears_and_shift_tab_moves_without_saving",
         described_text_escape_clears_and_shift_tab_moves_without_saving,
+    ),
+    (
+        "left_and_right_move_the_caret_in_the_palette",
+        left_and_right_move_the_caret_in_the_palette,
+    ),
+    (
+        "left_and_right_move_the_caret_in_account_fields",
+        left_and_right_move_the_caret_in_account_fields,
     ),
     (
         "account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape",

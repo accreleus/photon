@@ -674,6 +674,16 @@ pub enum Panel {
     Draft(crate::model::launch_options::Draft),
 }
 
+/// The fake games, the first with a name longer than a narrow stage is wide and no logo.
+fn long_named() -> Vec<LibraryItem> {
+    let mut items = fake_items_with_details();
+    if let Some(item) = items.iter_mut().find(|item| item.id == fake_id(1)) {
+        item.name = "Rally Forever: The Long Way Round the Quiet Meridian".to_owned();
+        item.logo_url = None;
+    }
+    items
+}
+
 /// A game page for `items` through the model's own rules (`model::game::game_page`): `loaded`,
 /// the app's menu, the preferences and the history have answered; otherwise they are on their
 /// way.
@@ -1109,6 +1119,19 @@ fn base_fixtures() -> Vec<Fixture> {
                 step: AddStep::Checking {
                     base: SERVER.to_owned(),
                     held_launch: true,
+                },
+                has_saved_servers: false,
+            }),
+            Focused::Nothing,
+        ),
+        // Started by a link for a game on another saved server (#279).
+        fixture(
+            "launch-other-server",
+            Screen::AddServer(AddServer {
+                address: String::new(),
+                step: AddStep::OtherServer {
+                    name: "Living room".to_owned(),
+                    last: Some("Study".to_owned()),
                 },
                 has_saved_servers: false,
             }),
@@ -1684,6 +1707,43 @@ fn base_fixtures() -> Vec<Fixture> {
                 Focused::Element(crate::elements::GAME_OPTIONS_LAUNCH),
             )
         },
+        // A narrow window (a browser's at a phone's width): the page's title and the panel's
+        // columns under each other (#186). A name longer than the stage is wide, with no logo to
+        // stand for it, wraps.
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "game-long-name-w420-h860",
+                game_frame(game_of(long_named(), fake_id(1), true, Panel::Closed)),
+                Focused::Nothing,
+            )
+        },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "game-loaded-w420-h860",
+                game_frame(game_of(
+                    fake_items_with_details(),
+                    fake_id(1),
+                    true,
+                    Panel::Closed,
+                )),
+                Focused::Nothing,
+            )
+        },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "options-default-w420-h860",
+                game_frame(game_of(
+                    fake_items_with_details(),
+                    fake_id(1),
+                    true,
+                    Panel::Open,
+                )),
+                Focused::Element(crate::elements::GAME_OPTIONS_LAUNCH),
+            )
+        },
         // Reduce Transparency: the panel's glass is its opaque surface over the stage.
         Fixture {
             art: FixtureArt::Loaded,
@@ -2210,6 +2270,10 @@ fn base_fixtures() -> Vec<Fixture> {
 ///
 /// A phone is held landscape throughout (852 x 393 points, an iPhone 15). Every combination exists on every form (the TV has an Account page too).
 const FORM_VARIANTS: &[(&str, &[&str])] = &[
+    // The launch options are lowest on a phone held landscape (#252 review).
+    ("options-default", &["-phone-w852-h393"]),
+    // The last row focused, on the lowest phone: the list ends under it, and it stays in view.
+    ("options-focus", &["-phone-w667-h375"]),
     ("hud-pill-bottom", SESSION_FORMS),
     ("hud-bar", SESSION_FORMS),
     ("hud-shelf-games", SESSION_FORMS),
@@ -2788,6 +2852,7 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,
@@ -2968,6 +3033,17 @@ fn hud_at(level: Level, tab: Option<HudTab>, dock: Dock) -> crate::model::hud::H
     view.figures = hud::figures(&readout);
     view.cards = hud::stat_cards(&readout, &fake_stats_history());
     view.rows = hud::stat_rows(&readout);
+    view.connection = quasar_client_core::session_view::connection::lines(
+        &quasar_client_core::relay::ConnectionDetails {
+            path: Some(quasar_client_core::relay::IcePath::Relay(None)),
+            relays: quasar_client_core::relay::RelaySummary {
+                udp: 1,
+                tcp: 1,
+                ..Default::default()
+            },
+            failed: false,
+        },
+    );
     view.verdict = Some(VerdictLine {
         word: "Healthy".to_owned(),
         plain: "Smooth".to_owned(),

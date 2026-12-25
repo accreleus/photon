@@ -600,7 +600,12 @@ impl AppModel {
     /// After a new published state: ask for the play history once the library has loaded (the
     /// sorts and captions read it), settle answered favourites, and see whether a launch is still
     /// holding the heartbeat.
-    pub(super) fn follow_library(&mut self, state: &PlayerState, publishes: u64) {
+    pub(super) fn follow_library(
+        &mut self,
+        state: &PlayerState,
+        publishes: u64,
+        starts_finished: u64,
+    ) {
         if !self.library.history_asked && matches!(state.library, LibraryState::Ready { .. }) {
             if let Some(runtime) = self.runtime() {
                 self.library.history_asked = true;
@@ -608,9 +613,11 @@ impl AppModel {
             }
         }
         self.expire_favourites(publishes);
-        if state.session.is_some() || state.problem.is_some() {
+        // A session or a problem from before the launch is no answer to it.
+        if (state.session.is_some() || state.problem.is_some())
+            && !self.live.launch_out(starts_finished)
+        {
             self.library.launching_since_ms = None;
-            self.live.launching.set(None);
         }
     }
 

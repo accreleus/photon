@@ -18,6 +18,9 @@
 #     carry only a root LICENSE.md pointer; ee9a7ada (2026-03-18) is the commit that includes
 #     the licence text. Its "Copyright 2026" line is upstream's, reproduced verbatim.
 #
+# The jni* and ndk* rows are Android only (`third-party-notices.sh --android`). Upstream's ndk
+# LICENSE-MIT has no copyright line.
+#
 # Mode:
 #   replace — replace cargo-about's generic SPDX fallback body with the verbatim vendored file.
 #   prepend — prepend the verbatim vendored upstream notice header above the SPDX permission
@@ -41,6 +44,9 @@ gpu-descriptor	0.3.2	MIT	vendor/gpu-descriptor-0.3.2/MIT	5226e27d5fbc683db56c528
 gpu-descriptor-types	0.2.0	MIT	vendor/gpu-descriptor-types-0.2.0/MIT	5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8	replace	https://github.com/zakarumych/gpu-descriptor@9f2fb9546591322e7b77ee1e79385e01effd85e4:license/MIT
 harfrust	0.5.2	MIT	vendor/harfrust-0.5.2/LICENSE	3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2	replace	https://github.com/harfbuzz/harfrust@efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca:LICENSE
 httlib-huffman	0.3.4	MIT	vendor/httlib-huffman-0.3.4/LICENSE	e9c2aae5b318871e726b787374b6acc637e4ea002301e938c620d14b437fb0fe	replace	https://github.com/xpepermint/httlib-rs@b7e958aa0f7e0a9a10d8b31f1a782863e85542f8:LICENSE
+jni	0.22.5	MIT	vendor/jni-0.22.5/LICENSE-MIT	fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960	replace	https://github.com/jni-rs/jni-rs@f396f5a9d21583e62df38d78bb66b705167bdde3:LICENSE-MIT
+jni-macros	0.22.5	MIT	vendor/jni-macros-0.22.5/LICENSE-MIT	fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960	replace	https://github.com/jni-rs/jni-rs@f396f5a9d21583e62df38d78bb66b705167bdde3:LICENSE-MIT
+jni-sys-macros	0.4.1	MIT	vendor/jni-sys-macros-0.4.1/LICENSE-MIT	1d85bd754b04ceec93e98e890edd1fa3c6a22e81bcb32135806beeccefa51cd1	replace	https://github.com/jni-rs/jni-sys@64d77b7a5f119d7b55b4e2c169a4668067ff59e6:LICENSE-MIT
 lyon	1.0.19	MIT	vendor/lyon-1.0.19/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@56219c95c658d4f39de7b190d98e57d5773ba241:LICENSE-MIT
 lyon_algorithms	1.0.22	MIT	vendor/lyon_algorithms-1.0.22/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
 lyon_geom	1.0.20	MIT	vendor/lyon_geom-1.0.20/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
@@ -48,6 +54,9 @@ lyon_path	1.0.19	MIT	vendor/lyon_path-1.0.19/LICENSE-MIT	80f275e90d799911ed3830a
 lyon_tessellation	1.0.23	MIT	vendor/lyon_tessellation-1.0.23/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
 mac-notification-sys	0.6.15	MIT	vendor/mac-notification-sys-0.6.15/LICENSE-MIT	1299b4d9d15e9d67e4ac0e7d47ae9404887ca3cf0764aadeec7588d5a6e8e0cc	replace	https://github.com/h4llow3En/mac-notification-sys@deb559683962d314a7693478476bf8d052efa84e:LICENSE-MIT
 malloc_buf	0.0.6	MIT	vendor/malloc_buf-0.0.6/LICENSE	aced7b57e474a63edb5a724954222bf7659c01ceef0e648a03af799582991db7	replace	https://github.com/SSheldon/malloc_buf@d9a3e539642bd90e07df458d226b19cdfa606863:LICENSE
+ndk	0.9.0	MIT	vendor/ndk-0.9.0/LICENSE-MIT	508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1	replace	https://github.com/rust-mobile/ndk@49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25:LICENSE-MIT
+ndk-context	0.1.1	MIT	vendor/ndk-context-0.1.1/LICENSE-MIT	508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1	replace	https://github.com/rust-windowing/android-ndk-rs@10f2ba388fca20f7349996ebae26ccda7a6fda5c:LICENSE-MIT
+ndk-sys	0.6.0+11769913	MIT	vendor/ndk-sys-0.6.0+11769913/LICENSE-MIT	508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1	replace	https://github.com/rust-mobile/ndk@49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25:LICENSE-MIT
 objc-sys	0.3.5	MIT	vendor/objc-sys-0.3.5/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@4fc083f1c6d6784577e38b0ee8dbd344481e2fd2:LICENSE.txt
 objc2	0.5.3	MIT	vendor/objc2-0.5.3/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@5237cbf081d04ef75a1f6a207b4018e7c1ae7438:LICENSE.txt
 objc2	0.6.5	MIT	vendor/objc2-0.6.5/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt

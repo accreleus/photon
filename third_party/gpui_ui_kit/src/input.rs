@@ -85,7 +85,9 @@ thread_local! {
     static EDIT_STATES: RefCell<HashMap<ElementId, Rc<RefCell<EditState>>>> = RefCell::new(HashMap::new());
 }
 thread_local! {
-    static TEXT_ORIGINS: RefCell<HashMap<ElementId, f32>> = RefCell::new(HashMap::new());
+    // Each field's left text edge as its last click took it, and the number of characters the
+    // field held then (`InputEntity::kept_text_origin`).
+    static TEXT_ORIGINS: RefCell<HashMap<ElementId, (f32, usize)>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static FOCUS_SUBS: RefCell<HashMap<ElementId, Subscription>> = RefCell::new(HashMap::new());
@@ -99,6 +101,7 @@ thread_local! {
 }
 
 mod cleanup;
+mod close;
 #[cfg(not(feature = "bench"))]
 mod edit_state;
 #[cfg(feature = "bench")]
@@ -108,6 +111,7 @@ mod misc;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
+pub use close::close_input_edit;
 use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
@@ -646,6 +650,16 @@ impl InputEntity {
         window.refresh();
     }
 
+    /// The left edge of the text as the last click in this field took it. It rests on how many
+    /// characters there were (a click behind them counts as their end; in an empty field it is
+    /// the click's own place), so there is none for a text of another length (#326).
+    fn kept_text_origin(&self, text_len: usize) -> Option<f32> {
+        TEXT_ORIGINS
+            .with(|origins| origins.borrow().get(&self.props.id).copied())
+            .filter(|(_, len)| *len == text_len)
+            .map(|(origin, _)| origin)
+    }
+
     fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -680,14 +694,22 @@ impl InputEntity {
         let click_x: f32 = event.position.x.into();
         let id = self.props.id.clone();
 
-        let stored_origin = TEXT_ORIGINS.with(|o| o.borrow().get(&id).copied());
         let char_pos_f = click_x / char_width;
-        let origin = stored_origin.unwrap_or_else(|| {
-            let cp = char_pos_f.round().min(text_len as f32);
-            (click_x - cp * char_width).max(0.0)
-        });
+        let origin = if self.props.password {
+            // A click in a password field goes to the end: a caret among the masked letters
+            // goes unnoticed. The drag that may follow selects from there (#326).
+            click_x - text_len as f32 * char_width
+        } else {
+            // The edge is kept from click to click within one edit only (#326).
+            self.kept_text_origin(text_len)
+                .filter(|_| state.clicked)
+                .unwrap_or_else(|| {
+                    let cp = char_pos_f.round().min(text_len as f32);
+                    (click_x - cp * char_width).max(0.0)
+                })
+        };
         TEXT_ORIGINS.with(|o| {
-            o.borrow_mut().insert(id, origin);
+            o.borrow_mut().insert(id, (origin, text_len));
         });
 
         let char_pos = if self.props.multiline {
@@ -727,8 +749,7 @@ impl InputEntity {
             let text_len = edit_text.chars().count();
             let char_width = 8.0_f32;
             let move_x: f32 = event.position.x.into();
-            let id = self.props.id.clone();
-            let origin = TEXT_ORIGINS.with(|o| o.borrow().get(&id).copied().unwrap_or(0.0));
+            let origin = self.kept_text_origin(text_len).unwrap_or(0.0);
             let char_pos = if self.props.multiline {
                 self.multiline_layout.as_ref().map_or(text_len, |layout| {
                     let byte = layout
@@ -1363,10 +1384,12 @@ impl EntityInputHandler for InputEntity {
 
         self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        // A plain replace commits any composition in flight.
-        state.set_marked_range(None);
+        // A plain replace commits any composition in flight. Photon delta 7 (#283): with no
+        // range it replaces the text being composed, as the platforms mean it, and only
+        // without such text the selection; so a composition is refined where it stands.
+        let marked = state.marked_range.take();
         let range = range.map_or_else(
-            || Self::current_selected_char_range(&state),
+            || marked.map_or_else(|| Self::current_selected_char_range(&state), |(a, b)| a..b),
             |range| {
                 Self::utf16_to_char(&state.text, range.start)
                     ..Self::utf16_to_char(&state.text, range.end)
@@ -1394,18 +1417,19 @@ impl EntityInputHandler for InputEntity {
 
         self.replace_text_in_range(range, new_text, window, cx);
         // Retain the composition range: the text just inserted, ending
-        // at the cursor replace_text_in_range left behind.
-        let end = self.edit_state.borrow().cursor;
-        let inserted = new_text.chars().count();
-        self.edit_state
-            .borrow_mut()
-            .set_marked_range(Some((end.saturating_sub(inserted), end)));
+        // at the cursor replace_text_in_range left behind. Photon delta 7 (#283): exactly
+        // that text (not rounded to whole characters: a marked accent after a letter is
+        // replaced alone), no mark at all once the composition is emptied, and the
+        // selection that comes with it counted from the start of that text.
+        let mut state = self.edit_state.borrow_mut();
+        let marked_end = state.cursor;
+        let marked_start = marked_end.saturating_sub(new_text.chars().count());
+        state.marked_range = (marked_start != marked_end).then_some((marked_start, marked_end));
         if let Some(selected_range) = new_selected_range {
-            let mut state = self.edit_state.borrow_mut();
-            let start =
-                state.snap_to_grapheme(Self::utf16_to_char(&state.text, selected_range.start));
-            let end = state.snap_to_grapheme(Self::utf16_to_char(&state.text, selected_range.end));
-            state.selection_anchor = Some(start);
+            let within = |utf16| marked_start + Self::utf16_to_char(new_text, utf16);
+            let start = state.snap_to_grapheme(within(selected_range.start));
+            let end = state.snap_to_grapheme(within(selected_range.end));
+            state.selection_anchor = (start != end).then_some(start);
             state.cursor = end;
             let selection = Self::selection_from_state(&state);
             drop(state);
@@ -1975,9 +1999,13 @@ impl RenderOnce for Input {
         FOCUS_SUBS.with(|subs| {
             let mut subs = subs.borrow_mut();
             if !subs.contains_key(&id) {
-                let entity_weak = entity.downgrade();
+                // Photon delta 6 (`close.rs`): the field that is drawn now commits, whichever
+                // entity draws it; a field that is gone ends its edit.
+                let focus_out_id = id.clone();
+                let focus_out_handle = focus_handle.clone();
                 let sub = window.on_focus_out(&focus_handle, cx, move |_event, window, cx| {
-                    if let Some(entity) = entity_weak.upgrade() {
+                    let still_focused = focus_out_handle.is_focused(window);
+                    if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
                             model.commit_edit(window, cx);
                         });
@@ -1987,6 +2015,15 @@ impl RenderOnce for Input {
             }
         });
 
+        // Photon delta 6 (`close.rs`): a field that was away starts from its owner's value.
+        close::note_drawn(
+            &id,
+            &entity,
+            &edit_state,
+            self.password,
+            &self.value,
+            focus_handle.is_focused(window),
+        );
         entity.update(cx, |model, _cx| {
             edit_state
                 .borrow_mut()
@@ -2008,3 +2045,10 @@ impl RenderOnce for Input {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "input/composing_tests.rs"]
+mod composing_tests;
+
+#[cfg(test)]
+#[path = "input/click_tests.rs"]
+mod click_tests;

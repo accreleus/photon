@@ -46,6 +46,34 @@ impl Route {
             Route::Game(_) => "game",
         }
     }
+
+    /// Where the route is in an address, after the browser build's `/play`: `` for Home,
+    /// `/library`, `/search`, `/account`, `/game/<app id>`. The web client's own paths under
+    /// `/app`, so `web/routes.js` maps one onto the other.
+    pub fn address(self) -> String {
+        match self {
+            Route::Home => String::new(),
+            Route::Library => "/library".to_owned(),
+            Route::Search => "/search".to_owned(),
+            Route::Account => "/account".to_owned(),
+            Route::Game(app_id) => format!("/game/{app_id}"),
+        }
+    }
+
+    /// The route an address names ([`Route::address`], a trailing slash allowed); `None` for one
+    /// that names none.
+    pub fn from_address(address: &str) -> Option<Route> {
+        match address.strip_suffix('/').unwrap_or(address) {
+            "" => Some(Route::Home),
+            "/library" => Some(Route::Library),
+            "/search" => Some(Route::Search),
+            "/account" => Some(Route::Account),
+            other => {
+                let id = other.strip_prefix("/game/")?;
+                Uuid::try_parse(id).ok().map(Route::Game)
+            }
+        }
+    }
 }
 
 /// A top-level nav item of the frame, in the bar's order. ⌘1…⌘4 jump to them in this order; a
@@ -142,8 +170,28 @@ impl History {
         }
     }
 
+    /// A history on `current` with `back` behind it, oldest first (at most [`HISTORY_LIMIT`], the
+    /// newest kept), and nothing to go forward to.
+    pub fn at(back: &[Route], current: Route) -> Self {
+        History {
+            back: back[back.len().saturating_sub(HISTORY_LIMIT)..].to_vec(),
+            current,
+            forward: Vec::new(),
+        }
+    }
+
     pub fn current(&self) -> Route {
         self.current
+    }
+
+    /// What Back returns to, oldest first.
+    pub fn behind(&self) -> &[Route] {
+        &self.back
+    }
+
+    /// The route Forward goes to.
+    pub fn next(&self) -> Option<Route> {
+        self.forward.last().copied()
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -237,6 +285,28 @@ mod tests {
         assert_eq!(history.current(), Route::Library);
         assert!(!history.back(), "nothing before the first route");
         assert_eq!(history.current(), Route::Library);
+    }
+
+    #[test]
+    fn every_route_has_an_address_that_names_it() {
+        let game = Route::Game(Uuid::from_u128(7));
+        for route in [
+            Route::Home,
+            Route::Library,
+            Route::Search,
+            Route::Account,
+            game,
+        ] {
+            assert_eq!(Route::from_address(&route.address()), Some(route));
+            assert_eq!(
+                Route::from_address(&format!("{}/", route.address())),
+                Some(route)
+            );
+        }
+        assert_eq!(game.address(), "/game/00000000-0000-0000-0000-000000000007");
+        for other in ["/game", "/game/", "/game/x", "/session/1", "library", "//"] {
+            assert_eq!(Route::from_address(other), None, "{other}");
+        }
     }
 
     #[test]

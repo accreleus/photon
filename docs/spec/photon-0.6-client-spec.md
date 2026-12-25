@@ -178,12 +178,12 @@ GStreamer `webrtcbin` remains the engine (ADR-0002, provisional). Evidence: 0 fu
 | Platform | Engine | Decode | State | Ticket |
 |---|---|---|---|---|
 | macOS | GStreamer 1.28.x from Homebrew prefix, staged into the bundle | `vtdec_hw`, patched applemedia (HEVC reorder, AV1 codec data) | Working, user-confirmed 2026-09-04 | none |
-| tvOS | GStreamer 1.28.6 xcframework, static, patched applemedia | `vtdec_hw` | Built; device verification pending | P06-055 |
+| tvOS | GStreamer 1.28.10 xcframework, static, patched applemedia | `vtdec_hw` | Built; device verification pending | P06-055 |
 | iOS/iPadOS | Same xcframework (it carries iOS slices), static registration | `vtdec_hw`, patched | Not built: `NoMediaEngine` | P06-005, P06-045 |
 | Linux | Runtime or bundled GStreamer 1.28 | `nvh264dec`/`nvh265dec`, VA | Smoke-tested on gpu-test; zero-copy unmeasured | P06-060, P06-092 |
 | Android (deferred) | GStreamer Android (official binaries, one shared `libgstreamer_android.so`) | MediaCodec through `androidmedia`, to the SurfaceView | Nothing exists | P06-003, P06-066 |
 
-**iOS.** Take GStreamer to iOS as the feasibility document recommends (`docs/research/ios-media-engine-feasibility-2026-09-03.md` §6). tvOS already does the hard part: `scripts/build/fetch-tvos-gstreamer.sh` pins the official 1.28.6 xcframework, and `build-gstreamer-patched-tvos.sh` links the patched plugin. The items that document marks unverified (objc2 on iOS, IOSurface API shape, AVAudioSession ownership) are the spike's job (P06-005).
+**iOS.** Take GStreamer to iOS as the feasibility document recommends (`docs/research/ios-media-engine-feasibility-2026-09-03.md` §6). tvOS already does the hard part: `scripts/build/fetch-tvos-gstreamer.sh` pins the official 1.28.10 xcframework, and `build-gstreamer-patched-tvos.sh` links the patched plugin. The items that document marks unverified (objc2 on iOS, IOSurface API shape, AVAudioSession ownership) are the spike's job (P06-005).
 
 **GStreamer LGPL compliance on iOS and tvOS.** The Apple mobile binaries are static-only, and LGPL 2.1 §6 requires that a user can relink. Photon is MIT (P06-090), so source is available. This is an engineering task (P06-081): publish per release the source, build scripts, patched plugin sources and a relinkable object archive of the app, with in-app notices, and test that a relink works. The alternative is a dynamic GStreamer framework, which upstream does not ship for iOS and would mean owning a Cerbero build; use it only if relinkable objects prove impractical. Engineering uses developer installs until P06-081 lands. macOS and Linux link dynamically and are not affected.
 

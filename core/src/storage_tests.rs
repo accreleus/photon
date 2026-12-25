@@ -3051,6 +3051,9 @@ impl crate::control::HttpTransport for FakeControlPlane {
             ),
         })
     }
+    fn exchange(&self, request: crate::control::HttpRequest) -> crate::control::exchange::Exchange {
+        crate::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 impl crate::control::TransportBaseUrl for FakeControlPlane {

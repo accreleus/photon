@@ -125,6 +125,44 @@ pub(super) fn abs_capture_time_ext_id(sdp: &str) -> Option<u32> {
     None
 }
 
+/// The codec negotiated on `source`, when this client offered to decode it for the session.
+///
+/// Asked before anything is built for the pad: a pad carrying any other codec gets no
+/// depayloader, parser or decoder, and the error is the refusal itself
+/// ([`crate::advertised_codecs::OfferRefused`]).
+pub(super) fn offered_video_codec(
+    source: &gst::Pad,
+    advertised: crate::advertised_codecs::AdvertisedCodecs,
+) -> anyhow::Result<VideoCodec> {
+    let codec = negotiated_video_codec(source)?;
+    if !advertised.allows(codec.label()) {
+        return Err(crate::advertised_codecs::OfferRefused::codec("video", codec.label()).into());
+    }
+    Ok(codec)
+}
+
+/// Build the decode branch for the video pad webrtcbin exposed, for the codec negotiated on it
+/// and only when this client offered that codec ([`offered_video_codec`]).
+pub(super) fn attach_negotiated_video_branch(
+    pipeline: &gst::Pipeline,
+    source: &gst::Pad,
+    advertised: crate::advertised_codecs::AdvertisedCodecs,
+    present_pacer: PresentPacer,
+    instrumentation: VideoBranchInstrumentation,
+    fatal_tx: mpsc::UnboundedSender<FatalReason>,
+) -> anyhow::Result<(VideoCodec, VideoFlow)> {
+    let codec = offered_video_codec(source, advertised)?;
+    let flow = attach_video_branch(
+        pipeline,
+        source,
+        codec,
+        present_pacer,
+        instrumentation,
+        fatal_tx,
+    )?;
+    Ok((codec, flow))
+}
+
 pub(super) fn video_codec_from_caps(caps: &gst::CapsRef) -> anyhow::Result<VideoCodec> {
     let structure = caps
         .structure(0)

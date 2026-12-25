@@ -445,6 +445,7 @@ fn playing(player: &mut Player) {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,
@@ -1183,6 +1184,9 @@ impl crate::control::HttpTransport for OneAnswer {
         assert_eq!(request.path, "/v1/settings/descriptor");
         Ok(self.0.borrow_mut().take().expect("one request"))
     }
+    fn exchange(&self, request: crate::control::HttpRequest) -> crate::control::exchange::Exchange {
+        crate::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 // --- home layout (amendment 101) -----------------------------------------------------------
@@ -1194,6 +1198,9 @@ impl crate::control::HttpTransport for OneHomeAnswer {
         assert_eq!(request.method, HttpMethod::Get);
         assert_eq!(request.path, "/v1/me/home");
         Ok(self.0.borrow_mut().take().expect("one request"))
+    }
+    fn exchange(&self, request: crate::control::HttpRequest) -> crate::control::exchange::Exchange {
+        crate::control::exchange::Exchange::from_executed(self.execute(request))
     }
 }
 
@@ -1725,6 +1732,9 @@ impl crate::control::HttpTransport for Routes {
         };
         self.seen.lock().unwrap().push(request);
         Ok(HttpResponse::new(200, serde_json::to_vec(&body).unwrap()))
+    }
+    fn exchange(&self, request: crate::control::HttpRequest) -> crate::control::exchange::Exchange {
+        crate::control::exchange::Exchange::from_executed(self.execute(request))
     }
 }
 

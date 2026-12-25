@@ -228,8 +228,9 @@ pub(crate) fn runtime_probe() -> anyhow::Result<String> {
     attach_audio_branch(&pipeline, &source, &AudioProbe::default())?;
 
     Ok(format!(
-        "GStreamer {}: {} video, Opus audio, and the {} presentation tail are ready",
+        "{} (libnice {}): {} video, Opus audio, and the {} presentation tail are ready",
         gst::version_string(),
+        super::libnice_label(),
         codecs
             .iter()
             .map(|codec| codec.label())
@@ -1894,7 +1895,7 @@ pub(crate) fn start_session(
     telemetry: CandidateTelemetry,
     config: crate::media_candidate::CandidateConfig,
     reattach: bool,
-    ice_servers: Vec<crate::player::IceServerConfig>,
+    terms: super::SessionTerms,
 ) -> Result<InteractiveSession, CandidateFailure> {
     match surface.kind {
         NativeSurfaceKind::Headless => InteractiveSession::start_instrumented(
@@ -1904,7 +1905,7 @@ pub(crate) fn start_session(
             Some(telemetry),
             config,
             reattach,
-            ice_servers,
+            terms,
         ),
         NativeSurfaceKind::MetalLayer => {
             // SAFETY: NativeSurface validates a non-null CAMetalLayer handle and the harness
@@ -1918,7 +1919,7 @@ pub(crate) fn start_session(
                 Some(telemetry),
                 config,
                 reattach,
-                ice_servers,
+                terms,
             )
         }
         other => {

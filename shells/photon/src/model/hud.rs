@@ -1794,6 +1794,8 @@ pub struct HudView {
     pub stats_details_open: bool,
     pub cards: Vec<StatCard>,
     pub rows: Vec<StatRow>,
+    /// Detailed stats' connection details, a line each (`session_view::connection::lines`).
+    pub connection: Vec<String>,
     pub verdict: Option<VerdictLine>,
     pub stream_choices: Vec<Choice>,
     pub render_choices: Vec<Choice>,

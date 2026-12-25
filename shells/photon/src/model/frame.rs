@@ -248,9 +248,13 @@ impl AppModel {
         }
     }
 
-    /// Start a fresh history on [`START_ROUTE`]: a new server, a new sign-in.
+    /// Start a fresh history on [`START_ROUTE`]: a new server, a new sign-in. Until the first
+    /// library is loaded, on the place the app was started at ([`AppModel::start_at`]).
     pub(super) fn reset_navigation(&mut self) {
-        self.history = History::new(START_ROUTE);
+        self.history = match &self.start_place {
+            Some(place) => place.history(),
+            None => History::new(START_ROUTE),
+        };
     }
 
     /// After a new published state: when the frame has just come on screen (a sign-in, a
@@ -296,6 +300,10 @@ impl AppModel {
             if !element_asked {
                 self.restore_home_focus();
             }
+        }
+        // Opened on the Account page by its address: its first entry, which no route change made.
+        if returned && self.route() == Route::Account && self.start_place.is_some() {
+            self.account_enter();
         }
         // Back on a game page: its history line changed, and focus goes back to Play.
         if let (true, Route::Game(app_id)) = (returned, self.route()) {
@@ -353,11 +361,12 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return false;
         };
-        let state = runtime.snapshot().state;
+        let published = runtime.snapshot();
+        let state = &published.state;
         matches!(state.authentication, AuthenticationState::SignedIn { .. })
-            && self.session_shown(&state).is_none()
-            && self.card_shown(&state).is_none()
-            && self.pending_loader(&state).is_none()
+            && self.session_shown(state).is_none()
+            && self.card_shown(&published).is_none()
+            && self.pending_loader(&published).is_none()
     }
 
     // --- activating an element by id ---------------------------------------------------------

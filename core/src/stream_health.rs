@@ -757,8 +757,10 @@ impl StreamHealthAggregator {
                 // Queue-empty counts are a diagnostic for the audio buffer's tightness, not a
                 // statement about what the user heard, so they do not feed the health summary.
                 // The clock estimate is held whole in `totals`; a window of it means nothing.
+                // `VideoPeerHeard` is policy's liveness signal, not a stream property.
                 MetricName::ClockOffsetMs
                 | MetricName::ClockOffsetUncertaintyMs
+                | MetricName::VideoPeerHeard
                 | MetricName::AudioQueueUnderruns
                 | MetricName::QueueToPresentMs
                 | MetricName::RecoveryMs

@@ -39,8 +39,8 @@ use super::launch::{app_name, HeldCard};
 use super::loader::Failure;
 use super::CardKind;
 use crate::player::{
-    ActiveSession, LibraryState, PlaybackPhase, PlayerAction, PlayerState, SessionEndReason,
-    SessionRecord,
+    ActiveSession, LibraryState, PlaybackPhase, PlayerAction, PlayerState, RecoveryStand,
+    SessionEndReason, SessionRecord,
 };
 
 /// How long a dropped stream is given to come back before the session is ended: the web client's
@@ -105,6 +105,12 @@ pub enum State {
     Playing,
     /// The stream dropped and is being re-attached, within [`REJOIN_GRACE_MS`].
     Rejoining,
+    /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live.
+    /// core may still be asking for it (a re-attach is scheduled) or may have stopped (the
+    /// re-attach is parked, or the one it made waits for a frame); the alert's words say
+    /// which ([`rejoin_alert_while`]). Either way it is the player's call now
+    /// ([`StalledAction`]), and the alert names End, the one of the two a shell offers today.
+    RejoinStalled,
     /// Another device took the session.
     TakenOver,
     /// The host went away.
@@ -221,6 +227,65 @@ pub fn rejoining(phase: PlaybackPhase) -> bool {
     )
 }
 
+/// Whether `phase`, in a session that has played, is still the stream being brought back: the
+/// two above, and the phases a re-attach walks before its picture is back (`Connecting`,
+/// `Signaling`, `WaitingForFirstFrame`). On a launch those three are the loader's; after the
+/// first frame they are a recovery that has not shown a frame yet, and core can stay in them
+/// for as long as none arrives.
+pub fn rejoining_after_play(phase: PlaybackPhase) -> bool {
+    rejoining(phase)
+        || matches!(
+            phase,
+            PlaybackPhase::Connecting
+                | PlaybackPhase::Signaling
+                | PlaybackPhase::WaitingForFirstFrame
+        )
+}
+
+/// The rejoin has outlasted its grace: [`State::RejoinStalled`].
+pub fn rejoin_stalled(left_ms: u64) -> bool {
+    left_ms == 0
+}
+
+/// What the player can do about a stalled rejoin ([`State::RejoinStalled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StalledAction {
+    /// Leave the stream, which keeps the session running on the host, and attach to it afresh:
+    /// new peer connections on a fresh token, as a return from the background does.
+    Rejoin,
+    /// End the session.
+    End,
+}
+
+impl StalledAction {
+    /// Both, the primary first: rejoining keeps the session.
+    pub const ALL: [StalledAction; 2] = [StalledAction::Rejoin, StalledAction::End];
+
+    /// Its words. End's are the registry's (`ActionId::SessionEnd`).
+    pub fn label(self) -> &'static str {
+        match self {
+            StalledAction::Rejoin => "Rejoin",
+            StalledAction::End => crate::ui::ActionId::SessionEnd.spec().label(),
+        }
+    }
+
+    /// core's actions for it on session `session_id`, in the order to dispatch them. A rejoin is
+    /// a `Detach` (no `DELETE`: the session stays on the host), a fresh list of the account's
+    /// live sessions, then `RejoinTo`, which checks with the server that the session is still
+    /// there before it attaches.
+    pub fn actions(self, session_id: Uuid) -> Vec<PlayerAction> {
+        match self {
+            StalledAction::Rejoin => vec![
+                PlayerAction::Detach,
+                PlayerAction::DiscoverSessions,
+                PlayerAction::RejoinTo(session_id),
+            ],
+            StalledAction::End => vec![PlayerAction::Stop],
+        }
+    }
+}
+
 /// The time left to rejoin, entered at `since_ms`, at `now_ms`.
 pub fn rejoin_left_ms(since_ms: u64, now_ms: u64) -> u64 {
     REJOIN_GRACE_MS.saturating_sub(now_ms.saturating_sub(since_ms))
@@ -238,6 +303,40 @@ pub fn countdown(ms: u64) -> String {
 /// budget's bound ("up to"), and the session can end sooner (the server says the grace ran out).
 /// `media_alive`: only signaling dropped, the picture still moves.
 pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String) {
+    rejoin_alert_while(left_ms, media_alive, false)
+}
+
+/// [`rejoin_alert`], told whether core is still bringing the stream back (`still_trying`:
+/// [`RecoveryStand::Retrying`]). Past the grace the words follow what core is doing: while it
+/// still asks for the stream they say so, and only when it has stopped (a re-attach it could
+/// not make is parked, or one it made has held and waits for a frame no further step of
+/// core's will fetch) do they say the stream is not coming back on its own.
+pub fn rejoin_alert_while(
+    left_ms: u64,
+    media_alive: bool,
+    still_trying: bool,
+) -> (String, String, String) {
+    // Past the grace nothing counts down, and the alert says what the player can do instead of
+    // a time that has run out. Only what the player can do today: End session is in the
+    // session controls. Rejoining without ending ([`StalledAction::Rejoin`]) has no control on
+    // any form yet.
+    if rejoin_stalled(left_ms) && !media_alive {
+        let title = "The stream hasn't come back".to_owned();
+        if still_trying {
+            return (
+                title,
+                "Photon is still trying to bring it back. You can end the session and start it \
+                 again."
+                    .to_owned(),
+                "still trying".to_owned(),
+            );
+        }
+        return (
+            title,
+            "It isn't coming back on its own. End the session and start it again.".to_owned(),
+            "stalled".to_owned(),
+        );
+    }
     let left = format!("up to {} left", countdown(left_ms));
     if media_alive {
         (
@@ -409,10 +508,13 @@ pub struct Tracker {
     target_fps: Option<u32>,
     /// The stream has been rejoining since then, and whether its picture still moves.
     rejoin: Option<(u64, bool)>,
+    /// core has a re-attach scheduled for the rejoin in progress: it is still asking for the
+    /// stream. `false` once that is parked, or while an attach it made waits for a frame.
+    rejoin_trying: bool,
     /// It was rejoining when it was last seen (a failure then is a rejoin that ran out).
     was_rejoining: bool,
     /// What the rejoin alert said at the last look (its countdown and whether the picture moved).
-    shown: Option<(String, bool)>,
+    shown: Option<(String, bool, bool)>,
 }
 
 impl Tracker {
@@ -504,18 +606,24 @@ impl Tracker {
                 push_bounded(&mut self.presented_fps, presented_fps);
                 push_bounded(&mut self.latency, latency_ms);
             }
-        } else if self.played_at.is_some() && rejoining(session.phase) {
+        } else if self.played_at.is_some() && rejoining_after_play(session.phase) {
             self.last_seen = Some(now);
             let alive = session.background_media_active;
             let since = self.rejoin.map_or(now, |(since, _)| since);
             self.rejoin = Some((since, alive));
+            // What core says it is doing, not whether an attempt happens to be scheduled on
+            // this beat: read from the schedule, the words said "it isn't coming back on its
+            // own" on every beat between two re-attaches of a path that core re-attached 61
+            // times in the hour (#213 gate 3).
+            self.rejoin_trying = session.recovery == RecoveryStand::Retrying;
             self.was_rejoining = true;
         } else if !session.phase.is_terminal() {
             self.rejoin = None;
         }
+        let trying = self.rejoin_trying;
         let shown = self
             .rejoin
-            .map(|(since, alive)| (countdown(rejoin_left_ms(since, now)), alive));
+            .map(|(since, alive)| (countdown(rejoin_left_ms(since, now)), alive, trying));
         let changed = shown != self.shown;
         self.shown = shown;
         changed
@@ -531,6 +639,11 @@ impl Tracker {
     /// The rejoin in progress: since when (the model's clock), and whether the picture moves.
     pub fn rejoin(&self) -> Option<(u64, bool)> {
         self.rejoin
+    }
+
+    /// core is still bringing the stream back in the rejoin in progress.
+    pub fn rejoin_trying(&self) -> bool {
+        self.rejoin.is_some() && self.rejoin_trying
     }
 
     /// The session ended while it was being rejoined (its failure is a rejoin that ran out).
@@ -947,6 +1060,12 @@ impl Life {
         self.reload = Some((session_id, app_id, left_unix_ms));
     }
 
+    /// Forget a pending reload rejoin: the account that is signed in is not the one whose page
+    /// played that session.
+    pub fn forget_reload(&mut self) {
+        self.reload = None;
+    }
+
     /// Promote a pending reload rejoin into a returned suspended session once `signed_in`.
     pub fn follow_reload(&mut self, signed_in: bool) {
         if !signed_in {
@@ -1075,7 +1194,11 @@ impl Life {
     /// `now_ms`; `None` otherwise.
     pub fn rejoin_alert(&self, now_ms: u64) -> Option<(String, String, String)> {
         let (since, alive) = self.tracker.rejoin()?;
-        Some(rejoin_alert(rejoin_left_ms(since, now_ms), alive))
+        Some(rejoin_alert_while(
+            rejoin_left_ms(since, now_ms),
+            alive,
+            self.tracker.rejoin_trying(),
+        ))
     }
 
     /// Derive the lifecycle's named state, subject session/app, rejoin countdown and summary.
@@ -1101,9 +1224,15 @@ impl Life {
             view.session_id = session.id;
             view.app_id = Some(session.app_id);
             view.state = match self.tracker.rejoin() {
-                Some((since, _)) => {
-                    view.rejoin_left_ms = Some(rejoin_left_ms(since, inputs.now_ms));
-                    State::Rejoining
+                Some((since, alive)) => {
+                    let left_ms = rejoin_left_ms(since, inputs.now_ms);
+                    view.rejoin_left_ms = Some(left_ms);
+                    // A picture that still moves is only waiting for its signaling: not stalled.
+                    if rejoin_stalled(left_ms) && !alive {
+                        State::RejoinStalled
+                    } else {
+                        State::Rejoining
+                    }
                 }
                 None => State::Playing,
             };

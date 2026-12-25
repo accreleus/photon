@@ -9,13 +9,15 @@
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @STARTUP@, @MEDIA@, @FONTS@, @FIXTURES@ and @THREADS@ are
 // filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
-  CLASSIC_KEY, classicPath, loginPath, webToken, dropWebToken, TOKEN_KEY,
+  CLASSIC_KEY, classicPath, loginPath, chooseSignIn, signInForModule, followStoredSignIn,
+  afterEndPath, revokeRequest,
   webDeviceKey, clearProbeStamps, browserDecode,
 } from "@ROUTES@";
 import {
   checkIsolation, watchWorkers, startWatchdog,
   checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
-  probeRenderer, buildDeviceFacts, fallbackStickyForError,
+  probeRenderer, buildDeviceFacts, fallbackStickyForError, dropHeldKeys,
+  startAnewWhenRestored,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -27,8 +29,9 @@ const FONTS = "@FONTS@".split(" ").filter(Boolean);
 // The worker script every thread starts from; the module reads it from here.
 globalThis.photonPlay = Object.freeze({ worker: "@WORKER@" });
 
-const here = location.pathname + location.search;
-const classic = classicPath(location.pathname);
+// The address follows the route on screen (`photon:moved`), so both are read when they are used.
+const here = () => location.pathname + location.search;
+const classic = () => classicPath(location.pathname);
 const params = new URLSearchParams(location.search);
 // Fixture pages exist only in a `--fixtures` build; elsewhere the parameter means nothing.
 const fixture = "@FIXTURES@" === "1" && params.has("fixture");
@@ -63,43 +66,95 @@ function fallBack(reason, sticky = false) {
     return;
   }
   if (sticky) setClassic(String(reason), sticky);
-  location.replace(classic);
+  location.replace(classic());
 }
 
-/** Sign in, then back here. `refused`: the server refused the token, which is dropped from both
- *  stores first, so a sign-in page that returns at once to `next` when it sees one cannot loop. */
-function signIn(refused = false) {
+const authStores = [localStorage, sessionStorage];
+// What the page drew goes off the screen: as it is left, and as it leaves for the sign-in page.
+const hidePage = () => { document.documentElement.style.visibility = "hidden"; };
+
+/** Leave for `to`: the sign-in page, or /play loaded anew. Once; the page is off the screen
+ *  from here on, whether the next one comes or not. */
+function leave(to) {
   if (leaving || fixture) return;
   leaving = true;
   cancelWatchdog();
   stopWatchingWorkers();
-  if (refused) dropWebToken([localStorage, sessionStorage]);
-  location.replace(loginPath(here));
+  hidePage();
+  location.replace(to);
 }
 
 // --- the sticky flag -----------------------------------------------------------------------------
 if (checkClassicFlag(localStorage, { params, build: GLUE, fixture, key: CLASSIC_KEY })) {
   leaving = true;
-  location.replace(classic);
+  location.replace(classic());
 }
 
 // --- the classic link: a real HTML link, before the canvas ---------------------------------------
 const link = document.getElementById("classic-link");
 if (link) {
-  link.href = classic;
+  const follow = () => { link.href = classic(); };
+  follow();
+  document.addEventListener("photon:moved", follow);
   link.addEventListener("click", () => setClassic("chosen", "choice"));
 }
 
-// --- sign-in ---------------------------------------------------------------------------------------
-if (!leaving && !fixture && !webToken([localStorage, sessionStorage], Date.now())) {
-  signIn();
-}
-// Signed out in another tab (the persistent store is shared; sessionStorage is per tab).
-// Only when no store holds a usable token any more (this tab's sessionStorage may).
-addEventListener("storage", (event) => {
-  if (event.key !== TOKEN_KEY && event.key !== null) return; // null: localStorage.clear()
-  if (!webToken([localStorage, sessionStorage], Date.now())) signIn();
+// --- a page that is left, and one restored by Back or Forward ---------------------------------------
+// Before anything of the module listens: the forms end, the page is taken off the screen, and
+// only then does the module write its record for a reload. A page that comes back loads itself
+// anew, always: what it could read in the stores by then decides nothing (`stored.pageLeft`).
+// From here on it is leaving for good: nothing it still hears (a refused request, a lost
+// graphics device) may go somewhere else or change what is stored, over the load of a return.
+startAnewWhenRestored(globalThis, {
+  leaving: () => {
+    stored.pageLeft();
+    document.dispatchEvent(new Event("photon:leaving"));
+  },
+  hide: () => {
+    leaving = true;
+    hidePage();
+  },
+  reload: () => location.reload(),
 });
+
+// --- sign-in ---------------------------------------------------------------------------------------
+// The sign-in this page starts with (`routes.js`), chosen once, here, where the page really
+// becomes /play: after the classic flag, and never in a fixture page.
+const startedWith = leaving || fixture ? null : chooseSignIn(authStores, Date.now());
+// The module is told which store and whose, and may ask whether a token is the chosen one. Never
+// the token: it reads that one store itself, and does not start from another sign-in there.
+globalThis.photonSignIn = signInForModule(startedWith, authStores);
+// What the page knows of its sign-in from here on (`routes.js` `followStoredSignIn`, the rule the
+// web app and /play share). While it runs on the sign-in it started with, the stored one decides
+// about it: when another tab has written the user's key, emptied the store, or left a sign-out
+// note for the account the page holds, the page reads the stored sign-in again; the same account
+// stored, it goes on, nobody or another account, it ends. Compared again when the page is visible
+// again (an event may be lost) and once the module has started; the listener stands before the
+// module reads. A sign-out or a sign-in made inside the page (`photon:sign-in`, `detail`: the
+// account's id, empty after a sign-out) ends that: the page then runs on a sign-in of its own,
+// which only its account's sign-out note ends.
+//
+// A page that ends does not pass its address on (`afterEndPath`), and revokes its own token if
+// that is the stored one no more: best effort, the page is going.
+const stored = followStoredSignIn(startedWith, authStores, (end) => {
+  if (leaving) return;
+  if (end.revoke) {
+    try {
+      fetch(...revokeRequest(end.revoke)).catch(() => {});
+    } catch { /* best effort */ }
+  }
+  leave(afterEndPath(end, here()));
+});
+addEventListener("storage", (event) => stored.look(event, Date.now()));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") stored.look({ key: null }, Date.now());
+});
+document.addEventListener("photon:sign-in", (event) => {
+  if (event.detail) stored.signedInInside(String(event.detail));
+  else stored.signedOutInside(Date.now());
+});
+// A load that finds nobody signed in: no page is ending, and the address is kept for the return.
+if (!startedWith) leave(loginPath(here()));
 
 // --- what the module and the renderer report -------------------------------------------------------
 // A panic, or a module that cannot open its window: this build would likely fail the same way on
@@ -108,7 +163,11 @@ document.addEventListener("photon:fail", (event) => fallBack(event.detail || "pl
 // A lost GPU device is not recovered here: the classic view, for this build (a day at most).
 document.addEventListener("gpui:device-lost", (event) =>
   fallBack(`graphics device lost: ${event.detail}`, "build"));
-document.addEventListener("photon:signed-out", () => signIn(true));
+// The server refused the page's token, or the module did not start from the chosen sign-in: the
+// page ends, and goes by what is stored now.
+document.addEventListener("photon:signed-out", () => {
+  if (!leaving) leave(afterEndPath(stored.refused(Date.now()), here()));
+});
 // The probe passed but the renderer cannot start graphics in this browser: it will fail the same
 // way on the next load, so hold the fallback for this build (a day at most) rather than download
 // the bundle again on every visit.
@@ -232,8 +291,10 @@ async function boot() {
     // Arm the startup watchdog only once the wasm/font downloads have completed, so slow links
     // are not forced back to the classic view; pauses automatically while the tab is hidden.
     cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
+    dropHeldKeys(globalThis);
     media.install(glue);
     await glue.default({ module_or_path: module });
+    stored.look({ key: null }, Date.now());
     media.start(glue);
   } catch (error) {
     fallBack(`could not start: ${error?.message ?? error}`, fallbackStickyForError(error));

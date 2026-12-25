@@ -190,6 +190,30 @@ fn cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel) + 'static) 
     Rc::new(move |window, app| listener(&(), window, app))
 }
 
+thread_local! {
+    /// The model's count of ended forms as the view last saw it ([`end_closed_forms`]).
+    static FORM_ENDS_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A form with a secure field ended in the model (`AppModel::form_ends`): the edits the kit
+/// keeps for those fields end too, before the next frame is built, so each field starts from
+/// the model's value. The kit sees a field's value only once a frame, and a form that is
+/// filled and sent within one frame never showed it the value it took.
+fn end_closed_forms(model: &AppModel) {
+    let ends = model.form_ends();
+    if FORM_ENDS_SEEN.with(|seen| seen.replace(ends)) == ends {
+        return;
+    }
+    for id in [
+        crate::elements::SIGN_IN_PASSWORD,
+        crate::model::account::PASSWORD_CURRENT,
+        crate::model::account::PASSWORD_NEW,
+        crate::model::account::PASSWORD_CONFIRM,
+    ] {
+        gpui_ui_kit::input::close_input_edit(&gpui::ElementId::Name(id.into()));
+    }
+}
+
 /// A field's `on_text_change`: keep the text, and re-render so the kit input gets it back as its
 /// value (a controlled input keeps uncommitted edits only while its value is unchanged).
 fn field<V: ModelView>(
@@ -247,10 +271,21 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
 /// `drawn` is the screen this frame draws: the arrows' focus map is made from it, so a move can
 /// only land on an element that is on screen.
 pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Context<V>) -> Actions {
+    end_closed_forms(model);
     let mut actions = Actions::inert();
     actions.address_changed = field(cx, AppModel::address_changed);
     actions.email_changed = field(cx, AppModel::email_changed);
-    actions.password_changed = field(cx, AppModel::password_changed);
+    // Text for a secure field is taken only from the form that was drawn: once the model has
+    // ended that form (`AppModel::form_ends`), what its field still sends before the next frame
+    // is refused, whatever sends it (a key, an input method, a fill, a paste).
+    let drawn_ends = model.form_ends();
+    let password = cx.listener(move |this: &mut V, text: &str, _, cx| {
+        if this.model().form_ends() == drawn_ends {
+            this.model().password_changed(text);
+        }
+        cx.notify();
+    });
+    actions.password_changed = Rc::new(move |text, window, app| password(text, window, app));
     let remember = cx.listener(|this: &mut V, checked: &bool, _, cx| {
         this.model().remember_changed(*checked);
         cx.notify();
@@ -313,8 +348,13 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
     actions.activate = activate;
     actions.library_query = field(cx, AppModel::library_query_changed);
     actions.palette_query = field(cx, AppModel::palette_query_changed);
-    let account_field = cx.listener(|this: &mut V, change: &(String, String), _, cx| {
-        this.model().account_field_changed(&change.0, &change.1);
+    let account_field = cx.listener(move |this: &mut V, change: &(String, String), _, cx| {
+        use crate::model::account::{PASSWORD_CONFIRM, PASSWORD_CURRENT, PASSWORD_NEW};
+        let secure =
+            [PASSWORD_CURRENT, PASSWORD_NEW, PASSWORD_CONFIRM].contains(&change.0.as_str());
+        if !secure || this.model().form_ends() == drawn_ends {
+            this.model().account_field_changed(&change.0, &change.1);
+        }
         cx.notify();
     });
     actions.account_field = Rc::new(move |id, text, window, app| {

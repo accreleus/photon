@@ -26,6 +26,31 @@ fn main() {
     std::process::exit(2);
 }
 
+/// The command line (`photon::command_line`), or its error said and exit code 2, before any
+/// window exists.
+#[cfg(any(photon_macos, photon_linux))]
+#[allow(clippy::print_stderr)] // the command line's own answer
+fn command_line() -> photon::command_line::CommandLine {
+    photon::command_line::CommandLine::parse(std::env::args_os().skip(1)).unwrap_or_else(|error| {
+        eprintln!("photon: {error}");
+        std::process::exit(2);
+    })
+}
+
+/// Where the automation driver is served: `asked`, in a build that has one.
+#[cfg(any(photon_macos, photon_linux))]
+fn automation_socket(asked: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    if cfg!(feature = "automation") {
+        return asked;
+    }
+    if asked.is_some() {
+        photon::log_line!(
+            "photon: --automation needs a debug build with the `automation` feature; ignored"
+        );
+    }
+    None
+}
+
 #[cfg(photon_linux)]
 mod linux_app;
 
@@ -40,23 +65,15 @@ fn main() {
 
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
+    let line = command_line();
+    if line.launch.is_some() {
+        // TODO(Linux): `docs/design/frontend-integration.md`, "Registration".
+        photon::log_line!("photon: launching a game from the command line is macOS only; ignored");
+    }
 
     // `--automation <unix-socket>`: also serve the automation driver there (debug builds with the
     // `automation` feature only).
-    #[cfg(feature = "automation")]
-    let automation = photon::automation::socket_arg(std::env::args().skip(1));
-    #[cfg(not(feature = "automation"))]
-    let automation: Option<std::path::PathBuf> = {
-        if std::env::args()
-            .skip(1)
-            .any(|arg| arg == "--automation" || arg.starts_with("--automation="))
-        {
-            photon::log_line!(
-                "photon: --automation needs a debug build with the `automation` feature; ignored"
-            );
-        }
-        None
-    };
+    let automation = automation_socket(line.automation);
 
     Application::with_platform(gpui_linux::current_platform(false)).run(move |cx| {
         photon::theme::install(cx);
@@ -126,15 +143,13 @@ fn main() {
     quasar_client_core::ffi_media::prepare_media_runtime();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
+    let line = command_line();
 
     // `--probe-media-runtime`: build every negotiated decode branch from the GStreamer this
     // process loads (the bundled one inside Photon.app), print `ok: …` or `error: …`, exit 0/1.
     // How `scripts/build/photon-macos-app.sh` proves a bundle, as the Swift shell's flag does.
     #[allow(clippy::print_stdout)] // the command-line report this flag exists to print
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--probe-media-runtime")
-    {
+    if line.probe_media_runtime {
         let probe = quasar_client_core::ffi_media::media_runtime_probe();
         println!(
             "{}: {}",
@@ -148,10 +163,7 @@ fn main() {
     // between runs"). Not compiled into a release build.
     #[cfg(debug_assertions)]
     #[allow(clippy::print_stdout)] // the command-line report this flag exists to print
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--forget-dev-keychain")
-    {
+    if line.forget_dev_keychain {
         let mut failed = false;
         let report = photon::storage::forget_dev_keychain();
         if report.is_empty() {
@@ -182,37 +194,25 @@ fn main() {
 
     // `--automation <unix-socket>`: also serve the automation driver there (debug builds with the
     // `automation` feature only).
-    #[cfg(feature = "automation")]
-    let automation = photon::automation::socket_arg(std::env::args().skip(1));
-    #[cfg(not(feature = "automation"))]
-    let automation: Option<std::path::PathBuf> = {
-        if std::env::args()
-            .skip(1)
-            .any(|arg| arg == "--automation" || arg.starts_with("--automation="))
-        {
-            photon::log_line!(
-                "photon: --automation needs a debug build with the `automation` feature; ignored"
-            );
-        }
-        None
-    };
+    let automation = automation_socket(line.automation);
 
-    // A launch asked for on the command line (`launch_link`): handed to a Photon that is already
-    // running, else kept for this one's window.
+    // A launch asked for on the command line (`launch_link`): given to a Photon that is running or
+    // starting, else kept for this one's window.
     #[allow(clippy::print_stderr)] // the command line's own answer, before any window exists
-    let request = {
-        use photon::platform::macos::instance::{hand_over, HandOver};
-        let request = match photon::launch_link::from_args(std::env::args_os().skip(1)) {
+    let (request, start_lock) = {
+        use photon::platform::macos::instance::{start, Start};
+        let request = match line.launch.map(|launch| launch.request()).transpose() {
             Ok(request) => request,
             Err(error) => {
                 eprintln!("photon: {error}");
                 std::process::exit(2);
             }
         };
-        match request.map(hand_over) {
-            None | Some(HandOver::NotRunning) => request,
-            Some(HandOver::Done) => std::process::exit(0),
-            Some(HandOver::Failed) => {
+        match start(request) {
+            // Kept until this process exits, however it does.
+            Start::Here(lock) => (request, lock.map(|lock| &*Box::leak(Box::new(lock)))),
+            Start::HandedOver => std::process::exit(0),
+            Start::Failed => {
                 eprintln!("photon: the running Photon could not be asked to start the game");
                 std::process::exit(1);
             }
@@ -248,6 +248,14 @@ fn main() {
             cx,
             photon::screens::menus(photon::screens::MenuState::blank(photon::device::Form::Mac)),
         );
+        // Before anything else quitting waits for: nothing is given to this Photon any more.
+        if let Some(lock) = start_lock {
+            cx.on_app_quit(move |_| {
+                lock.closing();
+                async {}
+            })
+            .detach();
+        }
         // Where the window was when the app last quit (this Mac's preferences, U11): on its
         // display if that one is connected, else clamped onto the main one.
         let placement = placement(cx);
@@ -286,6 +294,10 @@ fn main() {
             })
         })
         .expect("photon: could not open the window");
+        // Another Photon started for a game gives it to this one from here on.
+        if let Some(lock) = start_lock {
+            lock.ready();
+        }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });

@@ -55,6 +55,8 @@ pub struct AgentScript {
     /// `switch_after`).
     pub standard: Option<AgentVideo>,
     pub audio: bool,
+    /// The codec the audio is declared as. The packets are Opus whatever it says.
+    pub audio_codec: String,
     /// Refuse `hello` with this `error.code`.
     pub refuse: Option<String>,
     /// Answer `session_not_ready` this many times first.
@@ -87,6 +89,7 @@ impl AgentScript {
             video,
             standard: None,
             audio: true,
+            audio_codec: "opus".into(),
             refuse: None,
             not_ready: 0,
             drop_every: None,
@@ -253,7 +256,7 @@ fn hello_ack(
     };
     let mut ack = json!({"type": "hello_ack", "wt_proto": 1, "config_id": config_id,
         "video": video_json,
-        "audio": if script.audio { json!({"codec": "opus", "channels": 2, "sample_rate": 48000,
+        "audio": if script.audio { json!({"codec": script.audio_codec, "channels": 2, "sample_rate": 48000,
                                           "ptime_ms": 10}) } else { Value::Null },
         "mic": Value::Null, "fec": Value::Null, "retransmit_window_ms": 250});
     if red && script.audio {

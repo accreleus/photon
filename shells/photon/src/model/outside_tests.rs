@@ -6,7 +6,7 @@ use crate::elements;
 use crate::launch_link::LaunchRequest;
 use crate::model::nav::Route;
 use crate::model::outside::{HOLD_MS, OVER_STREAM_MS};
-use quasar_client_core::player::{LibraryState, SessionsList};
+use quasar_client_core::player::{ActiveSession, LibraryState, PlaybackPhase, SessionsList};
 
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
 const RALLY: u128 = 1;
@@ -310,33 +310,327 @@ fn a_request_for_another_server_is_refused_and_never_switches() {
     assert_eq!(rig.runtime_count(), 0);
 }
 
-/// Started for a launch: the server it names opens in place of the one used last.
-#[test]
-fn started_for_a_launch_the_named_server_opens_first() {
-    let store = Store::new();
-    let (_, other) = two_servers(&store);
-    let started = |request| {
-        let mut rig = Rig::launching(&store, request);
-        rig.background();
-        rig.worker(0);
-        rig.runtime(0).publish(loaded());
-        rig.model.tick();
-        let open = match rig.model.current {
-            Some(crate::model::Current::Saved(id)) => id,
-            _ => panic!("no saved server open"),
-        };
-        (open, rig.runtime_count(), launches(&rig.runtime(0)).len())
-    };
-    assert_eq!(started(Some(named(other))), (other, 1, 1));
-    assert_eq!(started(None).2, 0);
-    // One that is not saved leaves the start as it is.
-    let store = Store::new();
-    let (default, _) = two_servers(&store);
-    let mut rig = Rig::launching(&store, Some(named(app(0xbad))));
-    assert!(rig.model.notes.launch_refused().is_some());
+/// The names in the question a start for another server asks, if it does.
+fn question(rig: &Rig) -> Option<(String, Option<String>)> {
+    match rig.screen() {
+        Screen::AddServer(crate::screens::AddServer {
+            step: AddStep::OtherServer { name, last },
+            ..
+        }) => Some((name, last)),
+        _ => None,
+    }
+}
+
+/// Everything the start waits for is there: which server is open, and what was launched.
+fn opened(rig: &mut Rig) -> (uuid::Uuid, usize) {
     rig.background();
     rig.worker(0);
-    assert!(matches!(rig.model.current, Some(crate::model::Current::Saved(id)) if id == default));
+    rig.runtime(0).publish(loaded());
+    rig.model.tick();
+    let open = match rig.model.current {
+        Some(crate::model::Current::Saved(id)) => id,
+        _ => panic!("no saved server open"),
+    };
+    assert_eq!(rig.runtime_count(), 1);
+    (open, launches(&rig.runtime(0)).len())
+}
+
+/// #279: started for a launch on a server other than the one used last, Photon opens neither
+/// until the person says which. Only "Switch server" opens the other one and makes it the last.
+#[test]
+fn started_for_a_launch_on_another_server_it_asks_first() {
+    let last_used = |store: &Store| store.open().last_used().unwrap().id;
+    let start = || {
+        let store = Store::new();
+        let (last, other) = two_servers(&store);
+        let mut rig = Rig::launching(&store, Some(named(other)));
+        let name = |id| store.open().server(id).unwrap().name;
+        assert_eq!(question(&rig), Some((name(other), Some(name(last)))));
+        // However long the answer takes, and whatever else is asked for meanwhile.
+        rig.clock.advance(Duration::from_millis(HOLD_MS * 4));
+        rig.model.open_link(&link(2));
+        rig.background();
+        rig.model.tick();
+        assert!(question(&rig).is_some());
+        assert_eq!(rig.runtime_count(), 0);
+        assert_eq!(last_used(&store), last);
+        // Focus is on the answer that changes nothing.
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(
+                elements::ADD_SERVER_CANCEL_LAUNCH.to_owned()
+            ))
+        );
+        (store, rig, last, other)
+    };
+
+    let (store, mut rig, _, other) = start();
+    rig.model.activate(elements::ADD_SERVER_SWITCH).unwrap();
+    assert_eq!(question(&rig), None);
+    assert!(rig.model.launch_held(), "its time starts at the answer");
+    assert_eq!(opened(&mut rig), (other, 1));
+    assert_eq!(last_used(&store), other);
+
+    for back in [false, true] {
+        let (store, mut rig, last, _) = start();
+        if back {
+            rig.model.form_back();
+        } else {
+            rig.model
+                .activate(elements::ADD_SERVER_CANCEL_LAUNCH)
+                .unwrap();
+        }
+        assert_eq!(question(&rig), None);
+        assert!(!rig.model.launch_held());
+        assert_eq!(opened(&mut rig), (last, 0), "as in any start");
+        assert_eq!(last_used(&store), last);
+    }
+}
+
+/// Nothing to ask: no launch, one for the server used last, one that names no server, or one for
+/// a server that is not saved.
+#[test]
+fn a_start_that_changes_no_server_does_not_ask() {
+    for (names, launched) in [(None, 0), (Some(true), 1), (Some(false), 1)] {
+        let store = Store::new();
+        let (last, _) = two_servers(&store);
+        let request = names.map(|named| LaunchRequest {
+            app_id: app(RALLY),
+            server: named.then_some(last),
+        });
+        let mut rig = Rig::launching(&store, request);
+        assert_eq!(question(&rig), None);
+        assert_eq!(opened(&mut rig), (last, launched));
+    }
+    let store = Store::new();
+    let (last, _) = two_servers(&store);
+    let mut rig = Rig::launching(&store, Some(named(app(0xbad))));
+    assert_eq!(question(&rig), None);
+    assert!(rig.model.notes.launch_refused().is_some());
+    assert_eq!(opened(&mut rig), (last, 0));
+}
+
+/// `app(n)`'s session, core's launch number `launch`, stopped or playing.
+fn session(n: u128, launch: u64, phase: PlaybackPhase) -> ActiveSession {
+    let mut session = crate::model::fixture::active_session(app(n));
+    session.id = Some(app(0x5e00 + u128::from(launch)));
+    session.phase = phase;
+    session.progress.launch = launch;
+    session
+}
+
+fn with_session(session: ActiveSession) -> PlayerState {
+    PlayerState {
+        session: Some(session),
+        ..loaded()
+    }
+}
+
+/// A problem with `words`.
+fn problem(words: &str) -> quasar_client_core::player::PlayerProblem {
+    quasar_client_core::player::PlayerProblem {
+        kind: quasar_client_core::player::ProblemKind::Control,
+        message: words.to_owned(),
+        retryable: true,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version: None,
+        latest_client_version: None,
+        launch_failure: None,
+        launch_refusal: None,
+        server_failure: None,
+        home_in_use_reason: None,
+    }
+}
+
+/// #279: until core has finished the launch's own action, whatever it publishes is no answer to
+/// it: the session or problem that was there, or a new problem of a request that ran before it
+/// (the play history, the capability report). Nothing else goes, a link's or a person's, and the
+/// loader stays. Its own refusal is the answer, in the same words as the last one too.
+#[test]
+fn nothing_but_its_own_answer_lets_a_second_launch_go() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let old_session = with_session(session(3, 1, PlaybackPhase::Stopped));
+    let old_problem = PlayerState {
+        problem: Some(problem("sign in again")),
+        ..loaded()
+    };
+    let unrelated = |state: &PlayerState| PlayerState {
+        problem: Some(problem("the play history could not be read")),
+        ..state.clone()
+    };
+    for before in [loaded(), old_session, old_problem] {
+        let (mut rig, runtime) = ready(&store);
+        runtime.publish(before.clone());
+        rig.model.tick();
+        rig.model.open_link(&link(RALLY));
+        assert_eq!(launches(&runtime).len(), 1);
+        rig.model.tick();
+        for meanwhile in [before.clone(), unrelated(&before), before.clone()] {
+            runtime.publish_meanwhile(meanwhile);
+            rig.model.open_link(&link(2));
+            rig.model.tick();
+            assert!(rig.model.launch_refused().is_some(), "Play is held too");
+            assert!(rig.model.tile_play(app(2)).is_err());
+            rig.model.open_link(&link(RALLY));
+            assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
+            assert_eq!(
+                rig.model.notes.launch_refused().expect("said").body,
+                "Another game is already starting."
+            );
+            assert!(rig.model.loader_up());
+            assert!(!rig.model.failure_held());
+        }
+        runtime.publish(PlayerState {
+            problem: Some(problem("sign in again")),
+            ..before
+        });
+        rig.model.tick();
+        assert!(!rig.model.loader_up());
+        rig.model.open_link(&link(2));
+        assert_eq!(launches(&runtime).len(), 2, "the first was refused");
+    }
+}
+
+/// A press takes its place from what has been sent, not from what has been answered: with an
+/// earlier start still out (the debug launch, which no guard follows), that one's refusal does not
+/// answer it, and that one's session is not its own.
+#[test]
+fn a_press_takes_its_place_behind_every_start_sent() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let refused = PlayerState {
+        problem: Some(problem("no")),
+        ..loaded()
+    };
+    for resume in [false, true] {
+        for earlier in ["refused", "started"] {
+            let (mut rig, runtime) = ready(&store);
+            crate::model::launch(runtime.as_ref(), app(RALLY), false);
+            if resume {
+                rig.model.resume_session(app(0x11fe), app(RALLY)).unwrap();
+            } else {
+                rig.model.tile_play(app(RALLY)).unwrap();
+            }
+            rig.model.tick();
+            let mut up = with_session(session(RALLY, 1, PlaybackPhase::Launching));
+            up.session.as_mut().unwrap().progress.start = 1;
+            if earlier == "refused" {
+                runtime.publish_finished(refused.clone(), 1);
+                rig.model.tick();
+                assert!(rig.model.loader_up(), "resume: {resume}");
+                assert!(rig.model.launch_refused().is_some(), "resume: {resume}");
+                runtime.publish_finished(refused.clone(), 2);
+            } else {
+                // Its own was refused: one stream at a time.
+                up.problem = refused.problem.clone();
+                runtime.publish_finished(up, 2);
+            }
+            rig.model.tick();
+            assert!(
+                rig.model.loading.launches.following().is_none(),
+                "answered; resume: {resume}, the earlier one {earlier}"
+            );
+            assert!(rig.model.live.launching.get().is_none());
+        }
+    }
+}
+
+/// The library's heartbeat waits for the launch's own answer too.
+#[test]
+fn the_library_heartbeat_waits_for_the_launchs_own_answer() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    let old = with_session(session(3, 1, PlaybackPhase::Stopped));
+    runtime.publish(old.clone());
+    rig.model.tick();
+    rig.model.open_link(&link(RALLY));
+    rig.model.tick();
+    runtime.publish_meanwhile(old);
+    rig.model.tick();
+    assert!(rig.model.library.launching_since_ms.is_some());
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Launching)));
+    rig.model.tick();
+    assert!(rig.model.library.launching_since_ms.is_none());
+}
+
+/// Play on the same game right after a cancel, before core has published anything of the cancelled
+/// launch: that launch's late end is neither the new one's session nor its answer.
+#[test]
+fn play_after_a_cancel_does_not_take_the_cancelled_launch_for_its_own() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    rig.model.tile_play(app(RALLY)).unwrap();
+    rig.model.tick();
+    assert!(rig.model.cancel_launch());
+    rig.model.tile_play(app(RALLY)).unwrap();
+    rig.model.tick();
+    assert!(rig.model.loader_up());
+    assert_eq!(
+        launches(&runtime).len(),
+        1,
+        "it waits for the cancelled one"
+    );
+    runtime.publish(with_session(session(RALLY, 1, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    assert_eq!(launches(&runtime).len(), 2);
+    rig.model.tick();
+    assert!(rig.model.loader_up(), "the new one is still out");
+    assert!(rig.model.launch_refused().is_some());
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Playing)));
+    rig.model.tick();
+    assert!(!rig.model.loader_up());
+    // Nothing is left winding down.
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    rig.model.open_link(&link(2));
+    assert_eq!(launches(&runtime).len(), 3);
+}
+
+/// While the loader covers a launch nothing goes from outside, whatever the guard says by then.
+#[test]
+fn a_link_under_the_loader_is_refused() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    rig.model.tile_play(app(3)).unwrap();
+    rig.model.tick();
+    rig.model.live.launch_over();
+    assert!(rig.model.launch_refused().is_none());
+    rig.model.open_link(&link(RALLY));
+    assert_eq!(launches(&runtime).len(), 1);
+    assert_eq!(
+        rig.model.notes.launch_refused().expect("said").body,
+        "Another game is already starting."
+    );
+}
+
+/// What must still go: a link once the last launch's session has ended, and one for another game
+/// once a launch was cancelled and its session is gone.
+#[test]
+fn a_link_after_a_launch_that_is_over_goes() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    rig.model.open_link(&link(RALLY));
+    for phase in [PlaybackPhase::Playing, PlaybackPhase::Stopped] {
+        runtime.publish(with_session(session(RALLY, 1, phase)));
+        rig.model.tick();
+    }
+    rig.model.open_link(&link(2));
+    assert_eq!(launches(&runtime).len(), 2, "after it ended");
+
+    rig.model.tick();
+    assert!(rig.model.cancel_launch());
+    runtime.publish(with_session(session(2, 2, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    rig.model.open_link(&link(3));
+    let sent = launches(&runtime);
+    assert_eq!(sent.len(), 3, "after a cancel: {sent:?}");
+    assert!(sent[2].contains(&app(3).to_string()), "{sent:?}");
 }
 
 /// Review of #210, High 1: the person's own Play, waiting for a cancelled session to close, is
@@ -838,6 +1132,29 @@ fn an_answer_from_before_a_sign_out_is_not_the_next_ones() {
         .export_folder_chosen(later, Ok(Some(new.0.clone())));
     rig.background();
     assert_eq!(std::fs::read_dir(&new.0).unwrap().count(), 3);
+}
+
+/// The files go into the folder that was there when the person chose it.
+#[test]
+fn the_export_goes_to_the_folder_that_was_chosen() {
+    if crate::platform::NAME == "stub" {
+        return; // Weaker there (`platform::portable_fs`).
+    }
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, _runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let ask = rig.model.take_export_ask().unwrap();
+    let folder = TempFolder::new();
+    let (games, moved) = (folder.0.join("games"), folder.0.join("moved"));
+    std::fs::create_dir(&games).unwrap();
+    rig.model.export_folder_chosen(ask, Ok(Some(games.clone())));
+    std::fs::rename(&games, &moved).unwrap();
+    std::fs::create_dir(&games).unwrap();
+    rig.background();
+    assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(&games).unwrap().count(), 0);
 }
 
 #[test]

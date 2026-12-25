@@ -45,7 +45,9 @@
 //! take `--seed NAME` from the host: the model is then built over fixture
 //! capabilities (`photon::model::fixture`: an in-memory vault and list, a table-driven review, a
 //! canned control plane under core's real player) and driven through its public methods to the
-//! named state. Nothing is stored and nothing leaves the process in that mode.
+//! named state. Nothing is stored and nothing leaves the process in that mode. The one exception is
+//! `--seed offline`, which drives the real app against a `fake-quasar` on the same Mac
+//! (`seed::Seed::named`).
 
 #![cfg(any(target_os = "ios", target_os = "tvos"))]
 
@@ -318,6 +320,7 @@ fn screen_key(screen: &Screen) -> u8 {
             AddStep::Checking { .. } => 4,
             AddStep::Review(_) => 5,
             AddStep::LanWarning { .. } => 6,
+            AddStep::OtherServer { .. } => 18,
         },
         Screen::SignIn(_) => 7,
         Screen::Frame(frame) => match &frame.page {
@@ -443,6 +446,14 @@ impl MobileView {
         }
         #[cfg(feature = "seed")]
         let model = match &seed {
+            // The offline stack's seed presses the real app's screens.
+            Some(seed) if seed.is_real() => {
+                photon::log_line!("photon-mobile: seeding {} over the real app", seed.name);
+                AppModel::new(
+                    real_platform(host, video, input, device),
+                    photon::storage::open(),
+                )
+            }
             Some(seed) => {
                 photon::log_line!(
                     "photon-mobile: seeding {} over fixture capabilities",
@@ -468,7 +479,7 @@ impl MobileView {
         // `preferences.json` beside the server list in the app container's Application Support,
         // as on macOS. A seeded run keeps them in memory, as it does its server list.
         #[cfg(feature = "seed")]
-        let keep_preferences = seed.is_none();
+        let keep_preferences = seed.as_ref().is_none_or(seed::Seed::is_real);
         #[cfg(not(feature = "seed"))]
         let keep_preferences = true;
         if keep_preferences {
@@ -667,7 +678,7 @@ impl Render for MobileView {
             cx,
         );
         // The strip's compact form keys off the view's width (`theme::compact`), as on macOS.
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         // A pad's Start hold in a session: core's router asked for the HUD.

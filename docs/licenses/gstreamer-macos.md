@@ -4,8 +4,8 @@ Photon's original source remains MIT licensed. The macOS GStreamer candidate dyn
 the following pinned native media stack and ships it as replaceable files under
 `Photon.app/Contents/Frameworks`, `PlugIns/gstreamer`, and `Helpers`:
 
-- GStreamer 1.28.6 and its plugin scanner;
-- libnice 0.1.23 and the matching GStreamer plugin;
+- GStreamer 1.28.10 and its plugin scanner;
+- libnice 0.1.24 and the matching GStreamer plugin;
 - `webrtc`, `dtls`, `srtp`, `sctp`, `rtpmanager`, `rtp`, `coreelements`,
   `typefindfunctions`, `videoparsersbad`, `rsrtp`, `applemedia`, `app`, `opus`, `audioconvert`,
   `audioresample`, and `osxaudio` plugins.
@@ -24,9 +24,10 @@ closure: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice-gstreame
 OpenSSL (Apache-2.0), GnuTLS and its dependencies (LGPL/GPL formula-level combinations), X11/XCB
 (MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus/SRTP/p11-kit
 (BSD-3-Clause), and GMP/nettle/libidn2/libunistring/libtasn1 under their published dual or LGPL
-terms. `libusrsctp` is supplied by the GStreamer formula and retains its upstream BSD license.
+terms. `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
+formula and retains its upstream BSD license, so it has its own package row.
 
-The `rsrtp` plugin (gst-plugins-rs `gst-plugin-rtp` 0.15.3) is staged for one reason: its
+The `rsrtp` plugin (gst-plugins-rs `gst-plugin-rtp` 0.15.4) is staged for one reason: its
 `rtpav1depay` is the only AV1 RTP depayloader GStreamer ships, and it is the twin of the
 `rtpav1pay` Quasar's encoder uses. It is built and installed by the same pinned `gstreamer`
 formula, so it is not a separate package row; it is **MPL-2.0**, which is why the GStreamer row's

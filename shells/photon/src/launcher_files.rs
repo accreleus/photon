@@ -6,14 +6,13 @@
 //! Photon's is never replaced.
 
 use std::collections::HashMap;
-use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Component, Path};
 
 use quasar_client_core::storage::ServerId;
 use uuid::Uuid;
 
-use crate::launch_link::{read_launcher_file, LaunchRequest};
+use crate::launch_link::{request_in, LaunchRequest};
+use crate::platform::fs::Folder;
 
 /// The files' extension, which a frontend lists them by.
 pub const EXTENSION: &str = "photon";
@@ -162,35 +161,27 @@ enum There {
     Other,
 }
 
-fn there(path: &Path) -> There {
-    match fs::symlink_metadata(path) {
+fn there(folder: &Folder, name: &str) -> There {
+    match folder.open_file(name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => There::Nothing,
         // Not through a symlink: what it points at is not in this folder.
-        Ok(meta) if meta.is_file() => match read_launcher_file(path) {
-            Ok(request) => There::Launcher(request),
-            Err(_) => There::Other,
-        },
-        _ => There::Other,
+        Err(_) => There::Other,
+        Ok(file) => request_in(file).map_or(There::Other, There::Launcher),
     }
 }
 
-/// Write a new file at `path`, failing if anything is there. One left half written goes.
-fn create(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+/// Write a new file `name`, failing if anything is there. One left half written goes.
+fn create(folder: &Folder, name: &str, text: &str) -> io::Result<()> {
+    let mut file = folder.create_new(name)?;
     file.write_all(text.as_bytes()).inspect_err(|_| {
-        let _ = fs::remove_file(path);
+        let _ = folder.remove(name);
     })
 }
 
-/// Write one launcher file for each of `apps` (id and title) on `server` into `folder`, which
-/// must exist. Blocking: not for the UI thread.
-pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::Result<Report> {
-    if !fs::metadata(folder)?.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
+/// Write one launcher file for each of `apps` (id and title) on `server` into `folder`: the
+/// directory that was opened, by names that are never a path (`platform::fs::Folder`). Blocking:
+/// not for the UI thread.
+pub fn export(folder: &Folder, server: ServerId, apps: &[(Uuid, String)]) -> Report {
     let mut apps = apps.to_vec();
     apps.sort();
     apps.dedup_by_key(|(id, _)| *id);
@@ -200,26 +191,19 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
             app_id: *app_id,
             server: Some(server),
         };
-        let mut path = folder.join(format!("{stem}.{EXTENSION}"));
-        let mut at = there(&path);
+        let mut name = format!("{stem}.{EXTENSION}");
+        let mut at = there(folder, &name);
         let mut renamed = false;
         // Another launch's file has the name: another server's game of that title, or one of this
         // export's that only the file system takes for the same (é as one character or two). It
         // stays, and this one goes beside it.
         if matches!(at, There::Launcher(other) if other != request) {
-            path = folder.join(format!("{}.{EXTENSION}", with_id(&stem, *app_id)));
-            at = there(&path);
+            name = format!("{}.{EXTENSION}", with_id(&stem, *app_id));
+            at = there(folder, &name);
             renamed = true;
         }
-        let inside = path.strip_prefix(folder).is_ok_and(|name| {
-            matches!(
-                name.components().collect::<Vec<_>>()[..],
-                [Component::Normal(_)]
-            )
-        });
         let wrote = match at {
-            _ if !inside => Err(io::ErrorKind::InvalidFilename.into()),
-            There::Nothing => create(&path, &format!("{}\n", request.link())),
+            There::Nothing => create(folder, &name, &format!("{}\n", request.link())),
             There::Launcher(same) if same == request => Ok(()),
             There::Launcher(_) | There::Other => {
                 report.skipped += 1;
@@ -237,25 +221,31 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
             }
         }
     }
-    Ok(report)
+    report
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch_link::read_launcher_file;
     use std::collections::HashSet;
+    use std::fs;
     use std::path::PathBuf;
 
-    struct Folder(PathBuf);
+    struct Games(PathBuf);
 
-    impl Folder {
+    impl Games {
         /// `<temp>/<random>/games`, with the parent there to see what lands outside.
         fn new() -> Self {
             let folder = std::env::temp_dir()
                 .join(format!("photon-export-{}", Uuid::new_v4()))
                 .join("games");
             fs::create_dir_all(&folder).unwrap();
-            Folder(folder)
+            Games(folder)
+        }
+
+        fn export(&self, server: ServerId, apps: &[(Uuid, String)]) -> Report {
+            export(&Folder::open(&self.0).unwrap(), server, apps)
         }
 
         fn names(&self) -> Vec<String> {
@@ -272,7 +262,7 @@ mod tests {
         }
     }
 
-    impl Drop for Folder {
+    impl Drop for Games {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
@@ -332,9 +322,9 @@ mod tests {
 
     #[test]
     fn each_app_gets_a_file_that_launches_it() {
-        let folder = Folder::new();
+        let folder = Games::new();
         let apps = [app(1, "Rally Forever"), app(2, "Orbital Garden")];
-        let report = export(&folder.0, SERVER, &apps).unwrap();
+        let report = folder.export(SERVER, &apps);
         assert_eq!(report.message(), "2 launcher files are in the folder.");
         assert!(report.complete());
         assert_eq!(
@@ -349,7 +339,7 @@ mod tests {
             })
         );
         // Again: the same files, nothing left over.
-        assert_eq!(export(&folder.0, SERVER, &apps).unwrap(), report);
+        assert_eq!(folder.export(SERVER, &apps), report);
         assert_eq!(folder.names().len(), 2);
     }
 
@@ -361,26 +351,26 @@ mod tests {
             app(3, "Doom?"),
             app(4, "Quake"),
         ];
-        let folder = Folder::new();
-        export(&folder.0, SERVER, &apps).unwrap();
+        let folder = Games::new();
+        folder.export(SERVER, &apps);
         let names = folder.names();
         assert_eq!(names.len(), 4);
         assert!(names.contains(&format!("Doom ({}).photon", Uuid::from_u128(1))));
         assert!(names.contains(&format!("DOOM ({}).photon", Uuid::from_u128(2))));
         assert!(names.contains(&"Doom_.photon".to_owned()));
         apps.reverse();
-        let other = Folder::new();
-        export(&other.0, SERVER, &apps).unwrap();
+        let other = Games::new();
+        other.export(SERVER, &apps);
         assert_eq!(other.names(), names);
     }
 
     /// Names equal only to the file system: each app still has its own file.
     #[test]
     fn names_the_file_system_holds_equal_do_not_overwrite_each_other() {
-        let folder = Folder::new();
+        let folder = Games::new();
         let apps = [app(1, "Pok\u{e9}"), app(2, "Poke\u{301}")];
         for _ in 0..2 {
-            assert_eq!(export(&folder.0, SERVER, &apps).unwrap().written, 2);
+            assert_eq!(folder.export(SERVER, &apps).written, 2);
             let ids: HashSet<Uuid> = folder
                 .names()
                 .iter()
@@ -395,12 +385,12 @@ mod tests {
     /// server's file, which still launches its game.
     #[test]
     fn another_servers_file_of_the_same_title_is_kept() {
-        let folder = Folder::new();
+        let folder = Games::new();
         let other = Uuid::from_u128(0x5f);
-        export(&folder.0, SERVER, &[app(1, "Doom")]).unwrap();
+        folder.export(SERVER, &[app(1, "Doom")]);
         let before = folder.read("Doom.photon");
         for _ in 0..2 {
-            let report = export(&folder.0, other, &[app(2, "Doom"), app(3, "Myst")]).unwrap();
+            let report = folder.export(other, &[app(2, "Doom"), app(3, "Myst")]);
             assert_eq!((report.written, report.renamed, report.skipped), (2, 1, 0));
             assert!(report.message().contains("1 with a longer name"));
             assert_eq!(folder.names().len(), 3);
@@ -416,7 +406,7 @@ mod tests {
         }
         // The same app under a third server's id: both names are taken, neither is overwritten.
         let third = Uuid::from_u128(0x60);
-        let report = export(&folder.0, third, &[app(2, "Doom")]).unwrap();
+        let report = folder.export(third, &[app(2, "Doom")]);
         assert_eq!((report.written, report.skipped), (0, 1));
         assert_eq!(folder.read("Doom.photon"), before);
     }
@@ -425,12 +415,12 @@ mod tests {
     /// any other.
     #[test]
     fn a_name_nothing_was_written_under_is_not_counted_as_longer() {
-        let folder = Folder::new();
+        let folder = Games::new();
         let other = Uuid::from_u128(0x5f);
-        export(&folder.0, SERVER, &[app(1, "Doom")]).unwrap();
+        folder.export(SERVER, &[app(1, "Doom")]);
         let beside = format!("Doom ({}).photon", Uuid::from_u128(2));
         fs::write(folder.0.join(&beside), "my notes").unwrap();
-        let report = export(&folder.0, other, &[app(2, "Doom")]).unwrap();
+        let report = folder.export(other, &[app(2, "Doom")]);
         assert_eq!((report.written, report.renamed, report.skipped), (0, 0, 1));
         assert!(!report.message().contains("longer name"));
         assert_eq!(folder.read(&beside), "my notes");
@@ -438,12 +428,12 @@ mod tests {
 
     #[test]
     fn another_programs_file_is_left_alone() {
-        let folder = Folder::new();
+        let folder = Games::new();
         fs::write(folder.0.join("Doom.photon"), "my notes").unwrap();
         fs::write(folder.0.join("save.dat"), "x").unwrap();
         fs::create_dir(folder.0.join("Quake.photon")).unwrap();
         let apps = [app(1, "Doom"), app(2, "Quake"), app(3, "Myst")];
-        let report = export(&folder.0, SERVER, &apps).unwrap();
+        let report = folder.export(SERVER, &apps);
         assert_eq!((report.written, report.skipped, report.failed), (1, 2, 0));
         assert_eq!(
             report.message(),
@@ -452,14 +442,14 @@ mod tests {
         assert_eq!(folder.read("Doom.photon"), "my notes");
         assert_eq!(folder.read("save.dat"), "x");
         // One of ours for an app that left the library stays too.
-        export(&folder.0, SERVER, &[app(4, "Riven")]).unwrap();
+        folder.export(SERVER, &[app(4, "Riven")]);
         assert!(folder.names().contains(&"Myst.photon".to_owned()));
     }
 
     /// Whatever the titles say, everything written is directly in the folder.
     #[test]
     fn nothing_is_written_outside_the_folder() {
-        let folder = Folder::new();
+        let folder = Games::new();
         let titles = [
             "../escape",
             "..",
@@ -473,7 +463,7 @@ mod tests {
             "../games/../escape",
         ];
         let apps: Vec<_> = (1..).zip(titles).map(|(n, title)| app(n, title)).collect();
-        let report = export(&folder.0, SERVER, &apps).unwrap();
+        let report = folder.export(SERVER, &apps);
         assert_eq!(report.written, titles.len());
         assert_eq!(folder.names().len(), titles.len());
         for entry in fs::read_dir(&folder.0).unwrap() {
@@ -485,8 +475,31 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_gone_is_an_error() {
-        let folder = Folder::new();
-        assert!(export(&folder.0.join("gone"), SERVER, &[app(1, "Doom")]).is_err());
+        let folder = Games::new();
+        assert!(Folder::open(&folder.0.join("gone")).is_err());
         assert!(!folder.0.join("gone").exists());
+        // Gone once it was open: nothing is written, and the report says so.
+        let open = Folder::open(&folder.0).unwrap();
+        fs::remove_dir(&folder.0).unwrap();
+        let report = export(&open, SERVER, &[app(1, "Doom")]);
+        assert_eq!((report.written, report.failed), (0, 1));
+        assert!(!folder.0.exists());
+    }
+
+    /// A folder's files are named by one plain name, whatever a caller asks for.
+    #[test]
+    fn a_folder_takes_only_plain_names() {
+        let folder = Games::new();
+        let open = Folder::open(&folder.0).unwrap();
+        for name in ["", ".", "..", "/", "a/b", "a/", "../a", "/a", "./a", "a/.."] {
+            assert!(open.create_new(name).is_err(), "{name:?}");
+            assert!(open.open_file(name).is_err(), "{name:?}");
+            assert!(open.remove(name).is_err(), "{name:?}");
+        }
+        assert!(folder.names().is_empty());
+        open.create_new("a").unwrap();
+        assert!(open.create_new("a").is_err(), "never over one");
+        open.remove("a").unwrap();
+        assert!(folder.names().is_empty());
     }
 }

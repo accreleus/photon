@@ -170,6 +170,17 @@ fn hud_os() -> Os {
     Os::current()
 }
 
+std::thread_local! {
+    static FINGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The press now beginning is a finger's or a pen's on a touch screen, or not. For a host whose
+/// toolkit turns such a tap into a mouse click before the views see it (the browser's), said as each press
+/// begins; never said elsewhere, where every press is a pointer's.
+pub fn press_by_finger(finger: bool) {
+    FINGER.set(finger);
+}
+
 /// How pointer presses activate a [`pressable`] control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerPolicy {
@@ -179,6 +190,10 @@ pub enum PointerPolicy {
     /// GPUI `.on_click` with `cx.stop_propagation()` (nested overlay buttons such as a tile's
     /// heart and Play disc so clicking them does not open the tile).
     ClickStopPropagation,
+    /// [`Self::ClickStopPropagation`] for a button drawn only under a hovering pointer (a tile's
+    /// Play disc at rest): a finger cannot hover, so its tap is not this button's and goes on to
+    /// what is drawn there, the tile (#186).
+    HoverClickStopPropagation,
     /// GPUI `.on_mouse_down(MouseButton::Left, ...)` with `cx.stop_propagation()` (touch HUD
     /// toggle pills over the direct-touch layer).
     MouseDownStopPropagation,
@@ -348,11 +363,29 @@ pub fn pressable(
         }
         if let Some(click) = press.as_ref().map(Rc::clone) {
             item = match policy.pointer {
-                PointerPolicy::Click => item.on_click(move |_, window, cx| click(window, cx)),
-                PointerPolicy::ClickStopPropagation => item.on_click(move |_, window, cx| {
+                // GPUI also makes a click of Enter or Space being released on the focused element:
+                // not a pointer's, and the key's press has already been taken below.
+                PointerPolicy::Click => item.on_click(move |event, window, cx| {
+                    if !event.is_keyboard() {
+                        click(window, cx);
+                    }
+                }),
+                PointerPolicy::ClickStopPropagation => item.on_click(move |event, window, cx| {
+                    if event.is_keyboard() {
+                        return;
+                    }
                     cx.stop_propagation();
                     click(window, cx);
                 }),
+                PointerPolicy::HoverClickStopPropagation => {
+                    item.on_click(move |event, window, cx| {
+                        if event.is_keyboard() || FINGER.get() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        click(window, cx);
+                    })
+                }
                 PointerPolicy::MouseDownStopPropagation => {
                     item.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                         click(window, cx);
@@ -387,6 +420,9 @@ pub fn pressable(
             item = item.track_focus_element(&handle).on_key_down(
                 move |event: &gpui::KeyDownEvent, window, cx| {
                     let modifiers = &event.keystroke.modifiers;
+                    // A press is the key going down, not its repeats: focus can move under a key
+                    // still held (a tile's Enter opens the game's page with focus on Play, #186).
+                    let press = key_press.as_ref().filter(|_| !event.is_held);
                     match event.keystroke.key.as_str() {
                         "enter"
                             if enter == EnterPolicy::PlainOnly
@@ -395,12 +431,12 @@ pub fn pressable(
                             return;
                         }
                         "enter" => {
-                            if let Some(press) = &key_press {
+                            if let Some(press) = press {
                                 press(window, cx);
                             }
                         }
                         "space" if space_activates => {
-                            if let Some(press) = &key_press {
+                            if let Some(press) = press {
                                 press(window, cx);
                             }
                         }
@@ -2319,6 +2355,8 @@ impl Field {
             .unwrap_or_else(|| self.placeholder.clone());
         let escape_leaves = self.escape_leaves_when_empty && self.value.is_empty();
         let changed = Rc::clone(&self.on_change);
+        // kit::field is where the toolkit Input is built
+        #[allow(clippy::disallowed_methods)]
         let input = Input::new(self.id.clone())
             .focus_handle(handle)
             .value(self.value)

@@ -94,45 +94,14 @@ jobs:
           xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           xcrun -sdk macosx metal --version
 
+      # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at other
+      # versions, installs every package of the runtime table and checks each one. meson and ninja
+      # build the patched applemedia plugin.
       - name: Install the pinned GStreamer runtime and build tools
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: |
           set -euo pipefail
-          TSV=docs/licenses/gstreamer-macos-runtime.tsv
-          CORE_COMMIT="$(jq -r '.homebrew_core_commit' docs/licenses/gstreamer-macos-release-lock.json)"
-          brew tap homebrew/core --force
-          CORE_REPO="$(brew --repository homebrew/core)"
-          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
-          git -C "$CORE_REPO" checkout --detach "$CORE_COMMIT"
-          # The image ships some of the runtime's packages already (gnutls, gettext, openssl@3, ...
-          # for its own tools), at whatever version it was built with, and `brew install` does not
-          # downgrade them. Remove every one that is not exactly the pin, so the install below
-          # brings the pinned bottle.
-          while IFS=$'\t' read -r package expected _; do
-            [[ -n "$package" && "$package" != \#* ]] || continue
-            installed="$(brew list --versions "$package" 2>/dev/null || true)"
-            if [[ -n "$installed" && "$installed" != "$package $expected" ]]; then
-              echo "replacing image package: $installed (pin $expected)"
-              brew uninstall --ignore-dependencies --force "$package"
-            fi
-          done < "$TSV"
-          # meson and ninja build the patched applemedia plugin.
-          brew install gstreamer libnice-gstreamer pkgconf meson ninja
+          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf meson ninja
           bash scripts/release/verify-gstreamer-release-toolchain.sh
-          # Every row of the runtime manifest, now rather than at SBOM time after the build.
-          bad=0
-          while IFS=$'\t' read -r package expected _; do
-            [[ -n "$package" && "$package" != \#* ]] || continue
-            installed="$(brew list --versions "$package" 2>/dev/null || true)"
-            if [[ "$installed" != "$package $expected" ]]; then
-              echo "::error::$package is '${installed:-not installed}', the pin is $expected."
-              bad=1
-            fi
-          done < "$TSV"
-          [[ "$bad" == 0 ]]
 
       - name: Validate the GStreamer redistribution approval
         env:
@@ -281,6 +250,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: The Flatpak and the macOS app bundle the same GStreamer and libnice
+        run: scripts/release/check-flatpak-runtime.sh --same-as-macos
+
       - name: Free disk space (the SDK and a release GPUI build need ~25 GB)
         run: |
           echo "PHOTON_FLATPAK_DIR=$RUNNER_TEMP/photon-flatpak" >> "$GITHUB_ENV"
@@ -330,6 +302,8 @@ jobs:
           # flatpak-builder moves the symbols out of the program it packs into this file.
           python3 -B scripts/release/check_desktop_notice.py \
             "$PHOTON_FLATPAK_DIR/build/files/lib/debug/bin/photon.debug" "$LIC/THIRD-PARTY-NOTICES.txt"
+          # The bundled GStreamer and libnice: the recorded sources, plugins and licence texts.
+          bash scripts/release/check-flatpak-runtime.sh "$PHOTON_FLATPAK_DIR/build/files"
 
       - name: Bundle
         run: |
@@ -338,11 +312,34 @@ jobs:
           OUT="$RUNNER_TEMP/Photon-$VERSION-linux-x86_64.flatpak"
           mv "$PHOTON_FLATPAK_DIR/bundle/photon.flatpak" "$OUT"
           echo "BUNDLE=$OUT" >> "$GITHUB_ENV"
+          bash packaging/flatpak/photon-flatpak.sh size
+
+      - name: The sandbox loads only the bundled GStreamer
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/photon-flatpak.sh install
+          dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh runtime
+
+      - name: Gather the bundled runtime's corresponding source
+        run: |
+          set -euo pipefail
+          # As for macOS above: LGPL-2.1 section 4, from the same place as the binaries.
+          SRC="$RUNNER_TEMP/Photon-$VERSION-linux-gstreamer-source"
+          mkdir -p "$SRC"
+          bash packaging/flatpak/photon-flatpak.sh sources "$SRC"
+          python3 scripts/release/gstreamer_linux_notices.py check "$SRC"
+          cp packaging/flatpak/com.accreleus.Photon.yml docs/licenses/gstreamer-linux-runtime.tsv \
+            docs/licenses/gstreamer-linux.md "$SRC/"
+          tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
+          ls -l "$SRC.tar"
+          echo "SOURCE_TAR=$SRC.tar" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: photon-linux
-          path: ${{ env.BUNDLE }}
+          path: |
+            ${{ env.BUNDLE }}
+            ${{ env.SOURCE_TAR }}
           if-no-files-found: error
 
   publish:
@@ -399,8 +396,17 @@ jobs:
             echo "## Licences and source"
             echo
             echo "Photon is MIT. Each download carries \`THIRD-PARTY-NOTICES.txt\` (the Rust crates it"
-            echo "is built from) and the font licences (SIL OFL 1.1). The Linux build uses the"
-            echo "freedesktop runtime's GStreamer and redistributes none of it."
+            echo "is built from) and the font licences (SIL OFL 1.1)."
+            echo
+            echo "The Linux Flatpak bundles GStreamer and libnice as replaceable shared libraries,"
+            echo "unmodified, mostly LGPL, with their licence texts under"
+            echo "\`/app/share/licenses/com.accreleus.Photon\`. The complete corresponding source is"
+            echo "attached here as **\`Photon-$VERSION-linux-gstreamer-source.tar\`**. The packages:"
+            echo
+            echo "| Package | Version | Licence | Source |"
+            echo "|---|---|---|---|"
+            awk -F '\t' '!/^#/ && NF >= 4 { printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }' \
+              docs/licenses/gstreamer-linux-runtime.tsv
             echo
             echo "The macOS app bundles a GStreamer runtime as replaceable dynamic libraries"
             echo "(\`Photon.app/Contents/Frameworks\`, \`PlugIns/gstreamer\`), mostly LGPL, with an SPDX"

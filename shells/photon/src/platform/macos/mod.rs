@@ -13,7 +13,8 @@
 //! - `mac_audio`: the microphone's permission and the outputs; `mac_device`: `NSProcessInfo`,
 //!   `NSScreen`, the accessibility settings and the window's frame; `awake`: IOKit's display-sleep
 //!   assertion. Secure storage is `platform::keychain`, shared with iOS and tvOS.
-//! - `instance`: another Photon already running, and handing it a launch link.
+//! - `instance`: another Photon running or starting, and handing it a launch link
+//!   (`platform::start_lock`).
 //! - The menu bar: GPUI's `set_menus`, which AppKit draws.
 //! - `pyrowave`: the PyroWave decoder piece, core's Metal decoder on the WebTransport path.
 

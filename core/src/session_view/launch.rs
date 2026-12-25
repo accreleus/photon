@@ -150,6 +150,7 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,
@@ -163,31 +164,33 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
     }
 }
 
-/// Whether core has answered a launch of `app_id` pressed at publish `since` (when `stale` was
-/// the session on record) with its end: a terminal session of that launch, or a problem and no
-/// session. Read straight off the published state, so it holds before a refresh takes it in.
+/// Whether a launch or resume of `app_id` is over: core has finished its action, and no live
+/// session came of it (`stale` was the session on record at the press).
+///
+/// Its action is known by its place in the queue: `sent_before` actions that start a session had
+/// been sent when it was pressed, `finished` of them are done by this state
+/// (`Player::starts_finished`), and core runs them in order. Until its own is done, no session and
+/// no problem in the state says anything about it. Read straight off the published state, so it
+/// holds before a refresh takes it in.
 pub fn launch_answered(
     app_id: Uuid,
-    since: u64,
+    sent_before: u64,
     stale: Option<&ActiveSession>,
-    problem_at_press: Option<&PlayerProblem>,
     state: &PlayerState,
-    publishes: u64,
+    finished: u64,
 ) -> bool {
-    if publishes <= since {
-        return false;
-    }
-    match state.session.as_ref() {
-        // Still the session the press saw (core refused before it built one: a resume of a
-        // session that is gone, a Take back too late): a new problem is the answer.
-        Some(session)
-            if stale.is_some_and(|stale| stale.progress.launch == session.progress.launch) =>
-        {
-            state.problem.is_some() && state.problem.as_ref() != problem_at_press
-        }
-        Some(session) => session.app_id == app_id && session.phase.is_terminal(),
-        None => state.problem.is_some(),
-    }
+    finished > sent_before
+        && !state.session.as_ref().is_some_and(|session| {
+            !of_earlier_start(session, sent_before)
+                && stale.is_none_or(|stale| stale.progress.launch != session.progress.launch)
+                && session.app_id == app_id
+                && !session.phase.is_terminal()
+        })
+}
+
+/// `session` came of a start sent before the press, one the press's snapshot may not show yet.
+fn of_earlier_start(session: &ActiveSession, sent_before: u64) -> bool {
+    (1..=sent_before).contains(&session.progress.start)
 }
 
 /// The toast for a refusal, the card for a failure, nothing for a plain stop. `rejoin`: the
@@ -213,7 +216,7 @@ pub fn ending(
         }));
     }
     let detail = || Some(problem.message.clone()).filter(|m| !m.trim().is_empty());
-    let failure = match loader::failure_card(problem) {
+    let mut failure = match loader::failure_card(problem) {
         Some(failure) if rejoin && failure.kind == CardKind::Failure => rejoin_expired(detail()),
         Some(failure) => failure,
         // A resume core refused outright (the session is no longer offered): its card, not a
@@ -221,6 +224,15 @@ pub fn ending(
         None if rejoin => rejoin_expired(detail()),
         None => return None,
     };
+    // The could-not-rejoin card says why too, when it was the codec and not the network.
+    if failure.kind == CardKind::RejoinExpired {
+        if let Some(cause) = loader::codec_cause(problem) {
+            failure.message = format!("{cause} {}", failure.message);
+        }
+    }
+    if let Some(note) = super::connection::failure_note(state) {
+        failure.message = format!("{} {note}", failure.message);
+    }
     // The Details (code, detail, log tail, Copy) start closed, however short the log.
     Some(Ending::Card(HeldCard {
         app_id,
@@ -300,14 +312,10 @@ pub struct FollowPress<O> {
     pub resume: bool,
     /// Opaque shell origin payload (route and focus targets), returned on [`Follow::cancel`].
     pub origin: O,
-    /// The runtime had published this many states at the press: anything about this launch comes
-    /// later.
-    pub since: u64,
+    /// How many actions that start a session had been sent before this one ([`launch_answered`]).
+    pub sent_before: u64,
     /// The session the snapshot held at the press (an earlier launch's): never this launch's.
     pub stale: Option<ActiveSession>,
-    /// The player's problem at the press: a different one while the press's session is still the
-    /// stale one is core's answer (a resume refused before it built a session).
-    pub problem_at_press: Option<PlayerProblem>,
     /// When the loader's clock started (the first frame that drew the press, else `now_ms`).
     pub started_ms: u64,
     /// Current monotonic time (ms) at absorption.
@@ -329,9 +337,8 @@ pub struct Follow<O> {
     choice: LaunchChoice,
     resume: bool,
     origin: Option<O>,
-    since: u64,
+    sent_before: u64,
     stale: Option<ActiveSession>,
-    problem_at_press: Option<PlayerProblem>,
     handoff_ms: u64,
     state: FollowState,
     view: Option<LoaderView>,
@@ -352,9 +359,8 @@ impl<O> Follow<O> {
             choice: press.choice,
             resume: press.resume,
             origin: Some(press.origin),
-            since: press.since,
+            sent_before: press.sent_before,
             stale: press.stale,
-            problem_at_press: press.problem_at_press,
             handoff_ms: press.handoff_ms,
             state: FollowState::Pending,
             view,
@@ -365,7 +371,7 @@ impl<O> Follow<O> {
     /// starting in [`FollowState::Bound`] with no view until the first [`Self::observe`].
     pub fn from_session(
         session: &ActiveSession,
-        publishes: u64,
+        finished: u64,
         origin: O,
         now_ms: u64,
         seed: u64,
@@ -378,9 +384,8 @@ impl<O> Follow<O> {
             choice: LaunchChoice::ServerDefault,
             resume: false,
             origin: Some(origin),
-            since: publishes.saturating_sub(1),
+            sent_before: finished.saturating_sub(1),
             stale: None,
-            problem_at_press: None,
             handoff_ms,
             state: FollowState::Bound,
             view: None,
@@ -465,13 +470,14 @@ impl<O> Follow<O> {
         !self.is_cancelled() && !self.is_ended() && !self.loader.revealed()
     }
 
-    /// Whether `state`'s session is this launch's: published after the press, of this app, not
-    /// the launch the press saw, and the same session once one was seen.
-    pub fn owns<'a>(&self, state: &'a PlayerState, publishes: u64) -> Option<&'a ActiveSession> {
+    /// Whether `state`'s session is this launch's: core has finished its action, and the session is
+    /// of this app, not the launch the press saw, and the same one once one was seen.
+    pub fn owns<'a>(&self, state: &'a PlayerState, finished: u64) -> Option<&'a ActiveSession> {
         let session = state.session.as_ref()?;
         // Core numbers its launches (`LaunchProgress::launch`): a session of the launch the press
         // saw is never this one's, even when it ended the same way.
-        let fresh = publishes > self.since
+        let fresh = finished > self.sent_before
+            && !of_earlier_start(session, self.sent_before)
             && self
                 .stale
                 .as_ref()
@@ -484,25 +490,24 @@ impl<O> Follow<O> {
         ((self.is_bound() || fresh) && same).then_some(session)
     }
 
-    /// Whether core has answered this launch with its end (a terminal session of its own, or a
-    /// problem and no session), whether or not an observation has taken the answer in.
-    pub fn answered(&self, state: &PlayerState, publishes: u64) -> bool {
+    /// Whether this launch is over ([`launch_answered`]), whether or not an observation has taken
+    /// that in.
+    pub fn answered(&self, state: &PlayerState, finished: u64) -> bool {
         launch_answered(
             self.app_id,
-            self.since,
+            self.sent_before,
             self.stale.as_ref(),
-            self.problem_at_press.as_ref(),
             state,
-            publishes,
+            finished,
         )
     }
 
-    /// Follow `state` at publish `publishes` and monotonic time `now_ms` (`app_name` for the
+    /// Follow `state`, with `finished` session starts done, at monotonic time `now_ms` (`app_name` for the
     /// loader's copy).
     pub fn observe(
         &mut self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         app_name: &str,
         now_ms: u64,
     ) -> FollowUpdate {
@@ -511,7 +516,7 @@ impl<O> Follow<O> {
         }
         let cancelled = matches!(self.state, FollowState::Cancelled { .. });
         let mut changed = false;
-        match self.owns(state, publishes).cloned() {
+        match self.owns(state, finished).cloned() {
             Some(session) if !session.phase.is_terminal() => {
                 self.session_id = session.id.or(self.session_id);
                 if cancelled {
@@ -560,7 +565,7 @@ impl<O> Follow<O> {
             }
             // This launch's own session went away without a terminal state (the player let it go),
             // or the launch was answered with a problem and no session at all.
-            None if self.is_bound() || self.answered(state, publishes) => {
+            None if self.is_bound() || self.answered(state, finished) => {
                 self.state = FollowState::Ended { cancelled };
                 self.view = None;
                 FollowUpdate {
@@ -654,49 +659,57 @@ impl<O> Follow<O> {
 
 // --- the pre-absorption press and queued-launch bookkeeping -------------------------------------
 
-/// A launch or resume the launch guard let go, as the press left it: the app, the choice, how many
-/// states the runtime had published, the session and problem that snapshot held, when the model
-/// first drew its loader, and whether it is a Continue playing / rejoin of a live session.
+/// A launch or resume the launch guard let go, as the press left it: the app, the choice, its place
+/// among the session starts sent, the session the snapshot held, when the model first drew its
+/// loader, and whether it is a Continue playing / rejoin of a live session.
 #[derive(Debug, Clone)]
 pub struct Press {
-    pub app_id: Uuid,
-    pub choice: LaunchChoice,
-    pub publishes: u64,
-    pub stale: Option<ActiveSession>,
-    /// The player's problem at the press ([`launch_answered`]).
-    pub problem_at_press: Option<PlayerProblem>,
+    app_id: Uuid,
+    choice: LaunchChoice,
+    /// How many actions that start a session had been sent before it ([`launch_answered`]).
+    sent_before: u64,
+    stale: Option<ActiveSession>,
     /// When the model first drew this press's loader (monotonic ms): the loader built when the
     /// press is absorbed starts from the same moment, so its timeline does not restart.
-    pub shown_ms: Cell<Option<u64>>,
+    shown_ms: Cell<Option<u64>>,
     /// A Continue playing / rejoin (`ReattachTo` / `RejoinTo`) of this live session, not a launch.
-    pub resume: Option<Uuid>,
+    resume: Option<Uuid>,
 }
 
 impl Press {
     /// Record a Play press from the snapshot at press time.
-    pub fn launch(app_id: Uuid, choice: LaunchChoice, publishes: u64, state: &PlayerState) -> Self {
+    pub fn launch(
+        app_id: Uuid,
+        choice: LaunchChoice,
+        sent_before: u64,
+        state: &PlayerState,
+    ) -> Self {
         Self {
             app_id,
             choice,
-            publishes,
+            sent_before,
             stale: state.session.clone(),
-            problem_at_press: state.problem.clone(),
             shown_ms: Cell::new(None),
             resume: None,
         }
     }
 
     /// Record a Continue playing / rejoin press from the snapshot at press time.
-    pub fn resume(session_id: Uuid, app_id: Uuid, publishes: u64, state: &PlayerState) -> Self {
+    pub fn resume(session_id: Uuid, app_id: Uuid, sent_before: u64, state: &PlayerState) -> Self {
         Self {
             app_id,
             choice: LaunchChoice::ServerDefault,
-            publishes,
+            sent_before,
             stale: state.session.clone(),
-            problem_at_press: state.problem.clone(),
             shown_ms: Cell::new(None),
             resume: Some(session_id),
         }
+    }
+
+    /// Whether this press is a Continue playing / background rejoin (`ReattachTo` / `RejoinTo`)
+    /// rather than a fresh launch.
+    pub fn is_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// What a press not yet absorbed shows: its loader with `seed` and the start time stamped on
@@ -718,14 +731,13 @@ impl Press {
 
     /// Whether core has already answered this press with an ending (a refusal toast or failure
     /// card) before a refresh has absorbed it.
-    pub fn ending(&self, state: &PlayerState, publishes: u64) -> Option<Ending> {
+    pub fn ending(&self, state: &PlayerState, finished: u64) -> Option<Ending> {
         let answered = launch_answered(
             self.app_id,
-            self.publishes,
+            self.sent_before,
             self.stale.as_ref(),
-            self.problem_at_press.as_ref(),
             state,
-            publishes,
+            finished,
         );
         let rejoin = self.resume.is_some();
         answered
@@ -735,7 +747,7 @@ impl Press {
 
     /// Convert this press into [`FollowPress`] for [`Launches::follow_press`], carrying forward
     /// its first-draw start time (`shown_ms`, or `now_ms` if never drawn before absorb).
-    pub fn into_follow_press<O>(
+    pub(crate) fn into_follow_press<O>(
         self,
         origin: O,
         now_ms: u64,
@@ -747,9 +759,8 @@ impl Press {
             choice: self.choice,
             resume: self.resume.is_some(),
             origin,
-            since: self.publishes,
+            sent_before: self.sent_before,
             stale: self.stale,
-            problem_at_press: self.problem_at_press,
             started_ms: self.shown_ms.get().unwrap_or(now_ms),
             now_ms,
             seed,
@@ -806,11 +817,11 @@ impl PendingLaunches {
         app_id: Uuid,
         choice: LaunchChoice,
         microphone: bool,
-        publishes: u64,
+        sent_before: u64,
         state: &PlayerState,
     ) -> PlayerAction {
         let action = choice.action(app_id, microphone);
-        self.press = Some(Press::launch(app_id, choice, publishes, state));
+        self.press = Some(Press::launch(app_id, choice, sent_before, state));
         action
     }
 
@@ -821,10 +832,12 @@ impl PendingLaunches {
         session_id: Uuid,
         app_id: Uuid,
         how: Resume,
-        publishes: u64,
+        sent_before: u64,
         state: &PlayerState,
     ) -> [PlayerAction; 2] {
-        self.press = Some(Press::resume(session_id, app_id, publishes, state));
+        // Whatever was winding down is no longer followed, so nothing would say that it had gone.
+        self.winding_down = false;
+        self.press = Some(Press::resume(session_id, app_id, sent_before, state));
         [PlayerAction::DiscoverSessions, how.action(session_id)]
     }
 
@@ -890,9 +903,10 @@ pub struct LoadingUpdate {
 pub enum Exit {
     /// Return to `app_id`'s game page with Play focused (`Failure`, `RejoinExpired`).
     ReturnToGame(Uuid),
-    /// A lifecycle card's own way out: Leave (`TakenOver` -> Home) or Back to library
-    /// (`HostLost` -> Library).
-    Leave(CardKind),
+    /// Leave a takeover card: go Home with Continue playing focused (`TakenOver`).
+    Home,
+    /// Leave a lost-host card: go back to the Library (`HostLost`).
+    Library,
 }
 
 /// The outcome of leaving a held failure card ([`Launches::card_back`]).
@@ -904,6 +918,26 @@ pub struct CardBack {
     pub dismiss_problem: bool,
 }
 
+/// An opaque token for a failure card removed by [`Launches::card_retry`] or
+/// [`Launches::take_back`], carrying the card and its `represented` problem so
+/// [`Launches::restore_card`] puts both back intact if the launch guard refuses. Cannot be
+/// constructed outside this module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenCard {
+    card: HeldCard,
+    represented: Option<PlayerProblem>,
+}
+
+impl TakenCard {
+    pub fn app_id(&self) -> Uuid {
+        self.card.app_id
+    }
+
+    pub fn choice(&self) -> &LaunchChoice {
+        &self.card.choice
+    }
+}
+
 /// The outcome of beginning a take-back from a taken-over card ([`Launches::take_back`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakeBack {
@@ -912,8 +946,9 @@ pub struct TakeBack {
     /// The app of that session.
     pub app_id: Uuid,
     /// The card removed, to pass to [`Launches::restore_card`] if the launch guard refuses.
-    pub card: HeldCard,
-    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`].
+    pub card: TakenCard,
+    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`] once the launch guard
+    /// accepts the resume.
     pub dismiss_problem: bool,
 }
 
@@ -927,6 +962,12 @@ pub struct ToastDismiss {
     pub dismiss_problem: bool,
 }
 
+/// An opaque token for a launch-refusal toast removed by [`Launches::toast_action`] (`TryAgain`).
+/// Cannot be constructed outside this module; pass back to [`Launches::restore_toast`] if the
+/// launch guard refuses the retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenToast(ShownToast);
+
 /// What acting on the held toast ([`Launches::toast_action`]) asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToastActionPlan {
@@ -936,7 +977,7 @@ pub enum ToastActionPlan {
     TryAgain {
         app_id: Uuid,
         choice: LaunchChoice,
-        toast: ShownToast,
+        toast: TakenToast,
     },
     /// Dismissed the toast and go to Home for the running session named by `session_id` (if any).
     OpenSession {
@@ -1063,12 +1104,12 @@ impl<O> Launches<O> {
     pub fn following_ending(
         &self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<Ending> {
         let following = self.following.as_ref().filter(|following| {
             !following.is_cancelled()
-                && (following.is_bound() || following.answered(state, publishes))
+                && (following.is_bound() || following.answered(state, finished))
         })?;
         let ended = state
             .session
@@ -1095,16 +1136,16 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<Ending> {
         if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
             return None;
         }
         if let Some(press) = pending.press() {
-            return press.ending(state, publishes);
+            return press.ending(state, finished);
         }
-        self.following_ending(state, publishes, rejoin_failed)
+        self.following_ending(state, finished, rejoin_failed)
     }
 
     /// The failure card to show: held, or about to be; never once signed out.
@@ -1112,14 +1153,14 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<HeldCard> {
         if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
             return None;
         }
         self.card.clone().or_else(|| {
-            match self.ending_now(pending, state, publishes, rejoin_failed) {
+            match self.ending_now(pending, state, finished, rejoin_failed) {
                 Some(Ending::Card(card)) => Some(card),
                 _ => None,
             }
@@ -1148,7 +1189,7 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         now_ms: u64,
         base_seed: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
@@ -1165,7 +1206,7 @@ impl<O> Launches<O> {
         {
             // Answered meanwhile: its toast or card shows instead.
             if self
-                .ending_now(pending, state, publishes, rejoin_failed)
+                .ending_now(pending, state, finished, rejoin_failed)
                 .is_some()
             {
                 return None;
@@ -1184,7 +1225,7 @@ impl<O> Launches<O> {
             return Some((queued.app_id, view));
         }
         if self
-            .ending_now(pending, state, publishes, rejoin_failed)
+            .ending_now(pending, state, finished, rejoin_failed)
             .is_some()
         {
             return None;
@@ -1225,6 +1266,22 @@ impl<O> Launches<O> {
         };
     }
 
+    /// [`Self::reset`] as the person signs out, except for a launch they have cancelled or a
+    /// session they have ended that the player is still winding down: it stays followed to its
+    /// end. It hides its session as before ([`Self::cancelling`]), also one the player has not
+    /// published yet, and it ends without a card or a toast, whatever the player then says went
+    /// wrong. It is one launch from the press to its end, and is not taken up again as a session
+    /// found running.
+    pub fn reset_at_sign_out(&mut self) {
+        let launches = self.launches;
+        let winding_down = self.following.take().filter(Follow::is_cancelled);
+        *self = Self {
+            launches,
+            following: winding_down,
+            ..Self::default()
+        };
+    }
+
     /// Start following a launch absorbed from a press: clears any held card or toast, advances the
     /// launch counter, and stores the new [`Follow`].
     pub fn follow_press(&mut self, press: FollowPress<O>, initial_app_name: Option<&str>) {
@@ -1261,7 +1318,7 @@ impl<O> Launches<O> {
     pub fn follow(
         &mut self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         now_ms: u64,
         base_seed: u64,
         handoff_ms: u64,
@@ -1294,7 +1351,7 @@ impl<O> Launches<O> {
                 self.launches += 1;
                 self.following = Some(Follow::from_session(
                     session,
-                    publishes,
+                    finished,
                     unsolicited_origin(),
                     now_ms,
                     base_seed ^ self.launches,
@@ -1308,7 +1365,7 @@ impl<O> Launches<O> {
             return update;
         };
         let name = app_name(state, following.app_id());
-        let obs = following.observe(state, publishes, &name, now_ms);
+        let obs = following.observe(state, finished, &name, now_ms);
         update.changed |= obs.changed;
         if obs.ended {
             let following = self.following.take().expect("followed above");
@@ -1447,7 +1504,8 @@ impl<O> Launches<O> {
         let card = self.card.take()?;
         let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
         let exit = match card.failure.kind {
-            CardKind::TakenOver | CardKind::HostLost => Exit::Leave(card.failure.kind),
+            CardKind::TakenOver => Exit::Home,
+            CardKind::HostLost => Exit::Library,
             CardKind::Failure | CardKind::RejoinExpired => Exit::ReturnToGame(card.app_id),
         };
         Some(CardBack {
@@ -1457,21 +1515,23 @@ impl<O> Launches<O> {
     }
 
     /// Begin retrying the held failure card: checks that a retryable card is held, removes it and
-    /// clears `represented`, and returns the card so the shell can run the launch guard (calling
-    /// [`Self::restore_card`] if the guard refuses).
-    pub fn card_retry(&mut self) -> Result<HeldCard, &'static str> {
+    /// `represented` into a [`TakenCard`], and returns the token so the shell can run the launch
+    /// guard (calling [`Self::restore_card`] if the guard refuses, which restores both the card
+    /// and `represented`).
+    pub fn card_retry(&mut self) -> Result<TakenCard, &'static str> {
         let card = self.card.as_ref().ok_or("no failure card")?;
         if !card.failure.retryable {
             return Err("this failure cannot be retried");
         }
         let card = self.card.take().expect("checked above");
-        self.represented = None;
-        Ok(card)
+        let represented = self.represented.take();
+        Ok(TakenCard { card, represented })
     }
 
-    /// Begin taking back a taken-over session: validates the held card, takes it, consumes
-    /// `represented`, and returns the resume target plus the card for [`Self::restore_card`] if
-    /// the launch guard refuses.
+    /// Begin taking back a taken-over session: validates the held card, moves it and `represented`
+    /// into [`TakeBack::card`], and reports whether `state.problem` matched `represented` so the
+    /// shell can dispatch [`PlayerAction::DismissProblem`] once the launch guard accepts (or call
+    /// [`Self::restore_card`] if the guard refuses, restoring both the card and `represented`).
     pub fn take_back(&mut self, state: Option<&PlayerState>) -> Result<TakeBack, &'static str> {
         let card = self.card.as_ref().ok_or("no card")?;
         if card.failure.kind != CardKind::TakenOver {
@@ -1479,18 +1539,25 @@ impl<O> Launches<O> {
         }
         let session_id = card.session_id.ok_or("the card names no session")?;
         let card = self.card.take().expect("checked above");
-        let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+        let represented = self.represented.take();
+        let dismiss_problem = state.is_some_and(|state| {
+            represented
+                .as_ref()
+                .is_some_and(|problem| state.problem.as_ref() == Some(problem))
+        });
         Ok(TakeBack {
             session_id,
             app_id: card.app_id,
-            card,
+            card: TakenCard { card, represented },
             dismiss_problem,
         })
     }
 
-    /// Put a failure card back after the launch guard refused a retry or take-back.
-    pub fn restore_card(&mut self, card: HeldCard) {
-        self.card = Some(card);
+    /// Put a failure card and its represented problem back after the launch guard refused a retry
+    /// or take-back.
+    pub fn restore_card(&mut self, taken: TakenCard) {
+        self.card = Some(taken.card);
+        self.represented = taken.represented;
     }
 
     /// Copy the held card's details text at `now_ms`, marking the card "Copied" until
@@ -1564,7 +1631,7 @@ impl<O> Launches<O> {
             ToastAction::TryAgain => Ok(ToastActionPlan::TryAgain {
                 app_id: toast.app_id,
                 choice: toast.choice.clone(),
-                toast,
+                toast: TakenToast(toast),
             }),
             ToastAction::OpenSession => {
                 let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
@@ -1582,8 +1649,8 @@ impl<O> Launches<O> {
     }
 
     /// Put a toast back after the launch guard refused its `TryAgain` action.
-    pub fn restore_toast(&mut self, toast: ShownToast) {
-        self.toast = Some(toast);
+    pub fn restore_toast(&mut self, toast: TakenToast) {
+        self.toast = Some(toast.0);
     }
 }
 

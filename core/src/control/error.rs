@@ -359,6 +359,22 @@ impl ApiError {
         }
     }
 
+    /// Whether this answer to `GET /v1/sessions/{id}` says nothing about the session (ADR-0007
+    /// C5): not that it is gone, not that this account may not see it, and nothing about the
+    /// token or this build. An unreadable body is one, and so is any other status.
+    pub fn says_nothing_about_a_session(&self) -> bool {
+        !matches!(
+            self,
+            ApiError::NotAuthenticated
+                | ApiError::Unauthorized
+                | ApiError::InvalidCredentials
+                | ApiError::Forbidden
+                | ApiError::HttpsRequired { .. }
+                | ApiError::NotFound
+                | ApiError::ClientTooOld { .. }
+        )
+    }
+
     /// The server's `Retry-After` hint, when this error carried one.
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {

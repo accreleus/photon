@@ -55,6 +55,7 @@ web-sys = { version = "0.3", features = [
     "CssStyleDeclaration", "Performance", "console", "Location", "History", "Storage",
     "StorageEvent", "XmlHttpRequest", "XmlHttpRequestResponseType", "Url", "UrlSearchParams",
     "Navigator", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "CustomEvent", "CustomEventInit",
+    "PointerEvent",
 ] }
 console_error_panic_hook = "0.1"
 anyhow = "1"

@@ -33,6 +33,8 @@ pub const ADD_SERVER_SUBMIT: &str = "add-server.submit";
 pub const ADD_SERVER_DETAILS: &str = "add-server.details";
 /// "Checking the server": cancels the launch asked for from outside that waits for it.
 pub const ADD_SERVER_CANCEL_LAUNCH: &str = "add-server.cancel-launch";
+/// The answer to a launch for a server other than the one used last: open that one.
+pub const ADD_SERVER_SWITCH: &str = "add-server.switch-server";
 /// "Saved servers" (only when servers are saved).
 pub const ADD_SERVER_SAVED_SERVERS: &str = "add-server.saved-servers";
 /// The certificate dialog's "Trust this certificate".
@@ -491,6 +493,7 @@ pub const ALL_FIXED: &[&str] = &[
     ADD_SERVER_SUBMIT,
     ADD_SERVER_DETAILS,
     ADD_SERVER_CANCEL_LAUNCH,
+    ADD_SERVER_SWITCH,
     ADD_SERVER_SAVED_SERVERS,
     CERTIFICATE_TRUST,
     CERTIFICATE_BACK,
@@ -760,6 +763,18 @@ fn elements_in(screen: &Screen, scope: Scope) -> Vec<Element> {
                         ActionId::LaunchCancel.spec().label(),
                     ));
                 }
+            }
+            AddStep::OtherServer { .. } => {
+                out.push(element(
+                    ADD_SERVER_SWITCH,
+                    Button,
+                    crate::screens::SWITCH_SERVER,
+                ));
+                out.push(element(
+                    ADD_SERVER_CANCEL_LAUNCH,
+                    Button,
+                    ActionId::LaunchCancel.spec().label(),
+                ));
             }
             AddStep::Review(_) => {
                 out.push(element(CERTIFICATE_TRUST, Button, "Trust this certificate"));

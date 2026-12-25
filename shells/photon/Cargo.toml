@@ -81,9 +81,24 @@ path = "tests/a11y_press/main.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A field that closes ends its edit, and a sign-in form starts empty for each server: through
+# the real screens and the real model.
+[[test]]
+name = "field_close"
+path = "tests/field_close.rs"
+harness = false
+required-features = ["snapshots"]
+
 [[test]]
 name = "library_launch"
 path = "tests/library_launch.rs"
+harness = false
+required-features = ["snapshots"]
+
+# A list that outgrows its room scrolls, stays there, and follows the selection.
+[[test]]
+name = "list_scroll"
+path = "tests/list_scroll.rs"
 harness = false
 required-features = ["snapshots"]
 
@@ -112,6 +127,13 @@ required-features = ["snapshots"]
 [[test]]
 name = "capture"
 path = "tests/capture.rs"
+harness = false
+required-features = ["snapshots"]
+
+# A press on a card, the strip or the on-screen keyboard never reaches the page behind it.
+[[test]]
+name = "overlay_press"
+path = "tests/overlay_press.rs"
 harness = false
 required-features = ["snapshots"]
 
