@@ -44,8 +44,9 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 
 | Script | What it does |
 | --- | --- |
-| `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. |
+| `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. Fails when the installed GStreamer or libnice is not the release lock's (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, loudly). |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
+| `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |
@@ -65,4 +66,4 @@ licence-compliance record; `test-package-macos-layout.sh` checks a packaged app'
 
 **`lib/`: sourced by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed GStreamer against the release lock).
