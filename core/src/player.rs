@@ -76,6 +76,7 @@ pub mod lifecycle;
 pub(crate) mod recovery_budget;
 mod settings;
 mod shell_rules;
+mod sign_out;
 pub(crate) mod signaling_episodes;
 pub(crate) mod stall_watch;
 pub use account::PasswordChangeError;
@@ -105,6 +106,7 @@ pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
 };
+pub use sign_out::SignOutFailure;
 use signaling_episodes::SignalingEpisodes;
 use stall_watch::{Escalation, FrameFlow, Seen, StallVerdict, StallWatch, Watched};
 
@@ -2506,7 +2508,7 @@ pub trait ControlPlane: Send {
     /// Revoke the held token on the server, then forget it. Afterwards the adapter holds no
     /// token and [`ControlPlane::session_token`] returns `None`, whether or not the revoke was
     /// delivered; the error only reports that the server may still accept it.
-    fn sign_out(&mut self) -> Result<(), ControlFailure>;
+    fn sign_out(&mut self) -> Result<(), SignOutFailure>;
     /// `POST /v1/me/devices` — the native capability probe native profile lift resolves against.
     fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure>;
     fn load_library(&mut self) -> Result<Vec<LibraryItem>, ControlFailure>;
@@ -4528,6 +4530,8 @@ impl Player {
         if self.has_live_session() && !ending {
             return self.invalid("stop the active stream before signing out");
         }
+        // Accepted. Before the release, so that a version gate that refuses it is still said.
+        self.end_problem_with_the_sign_in();
         if ending {
             // Finished here as far as it can be: no more waiting for the host's reason, which is
             // nothing to a person who has signed out (as after their own stop); the engine down
@@ -4549,8 +4553,8 @@ impl Player {
         //
         // The backoff gate is cleared first because this is the last attempt there will ever be;
         // waiting out a 250 ms schedule for an attempt that is about to become impossible is not a
-        // trade worth making. Everything else about the release — the budget, the accounting, the
-        // give-up note — stays on the shared path. Found by the #103 torture gate.
+        // trade worth making. Everything else about the release — the budget, the accounting —
+        // stays on the shared path. Found by the #103 torture gate.
         if self.server_cleanup_pending {
             if let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) {
                 self.next_stop_attempt_at_ms = None;
@@ -4560,20 +4564,19 @@ impl Player {
                     outcome,
                     ServerRelease::Released | ServerRelease::GaveUpGated { .. }
                 ) {
-                    self.note_unconfirmed_release(
-                        session_id,
-                        self.stop_attempts,
-                        "signing out revoked the token before the release was acknowledged",
-                    );
+                    self.log_release_left_at_sign_out();
                 }
             }
         }
-        if let Err(error) = self.control.sign_out() {
+        let revoked = self.control.sign_out();
+        self.clear_signed_in_state();
+        // Again, for what the teardown above raised: it is about the session that went away.
+        self.end_problem_with_the_sign_in();
+        if let Err(failure) = revoked {
             // The local token is dropped either way — a revoke that failed still means the user
             // asked to leave — but the failure is surfaced so a shared machine is not trusted.
-            self.record_control_failure(error);
+            self.note_unconfirmed_sign_out(failure);
         }
-        self.clear_signed_in_state();
     }
 
     /// Drop every piece of account state, after the token is already gone: revoked by
@@ -9418,14 +9421,13 @@ impl Player {
     /// a generic one precisely when things had gone worst.
     /// Say plainly that a server session may have been left behind.
     ///
-    /// `attempts` is the number actually spent, not [`MAX_STOP_ATTEMPTS`]: the sign-out path gets
-    /// exactly one, because sign-out revokes the token a retry would need, and reporting "after 10
-    /// attempts" there would be a straightforwardly false statement in a message whose whole job is
-    /// to be accurate enough for an operator to reconcile against the server.
+    /// `attempts` is the number actually spent, not [`MAX_STOP_ATTEMPTS`]: the message's whole job
+    /// is to be accurate enough for an operator to reconcile against the server. A sign-out says
+    /// nothing of it to the person ([`Self::log_release_left_at_sign_out`]).
     fn note_unconfirmed_release(&mut self, session_id: Uuid, attempts: u8, error: &str) {
-        // Naming the id is the point, and it also makes this idempotent: the give-up path and the
-        // sign-out path can both fire for one session, and appending the same sentence twice makes
-        // the message read as two separate leaks.
+        // Naming the id is the point, and it also makes this idempotent: two paths can give up on
+        // one session, and appending the same sentence twice makes the message read as two
+        // separate leaks.
         if self
             .state
             .problem
@@ -9532,6 +9534,14 @@ impl Player {
                         self.diagnostics
                             .record_log(LogLevel::Warning, &format!("engine stop failed: {error}"));
                     } else {
+                        // A sign-out clears the problem before it is recorded, so the refusal
+                        // has a line of its own: by kind, and once, not at every retried `Stop`.
+                        if self.cleanup_attempts == 1 {
+                            self.diagnostics.record_log(
+                                LogLevel::Warning,
+                                &format!("engine stop failed: {}", engine_failure_kind(&error)),
+                            );
+                        }
                         self.media_problem(error.to_string(), true);
                     }
                     complete = false;
@@ -10419,12 +10429,11 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         })
     }
 
-    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+    fn sign_out(&mut self) -> Result<(), SignOutFailure> {
         // Revoke with the token first, then forget it whatever the server said: "sign out"
-        // means this client holds no token afterwards. `logout` drops it only on success, so a
-        // revoke that could not be delivered (offline, a 5xx) used to leave it held, and a shell
-        // that writes back `session_token` after each publish would store it again.
-        let revoked = self.logout().map_err(map_api_error);
+        // means this client holds no token afterwards, or a shell that writes back
+        // `session_token` after each publish would store it again.
+        let revoked = self.revoke_token().map_err(SignOutFailure::from);
         self.forget_token();
         revoked
     }
@@ -10655,7 +10664,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
     ) -> Result<Option<SessionRecord>, ControlFailure> {
         self.delete_session_returning(&session_id.to_string())
             .map(|session| session.map(project_session))
-            .map_err(map_api_error)
+            .map_err(|error| {
+                crate::log_line!("player: session release: {}", answer_kind(&error));
+                map_api_error(error)
+            })
     }
 
     fn set_credential_transport(&mut self, transport: crate::control::CredentialTransport) {
@@ -11454,6 +11466,40 @@ fn api_error_status(error: &ApiError) -> String {
         ApiError::Decode(_) => "undecodable answer".to_owned(),
         ApiError::InvalidCredentials => "401 invalid_credentials".to_owned(),
     }
+}
+
+/// An engine's refusal for a log line, by kind alone: its own text can come from a library or the
+/// network and name anything.
+fn engine_failure_kind(error: &CandidateFailure) -> &'static str {
+    match error {
+        CandidateFailure::Contract(_) => "contract error",
+        CandidateFailure::Media(_) => "media error",
+        CandidateFailure::Unavailable(_) => "no media engine",
+    }
+}
+
+/// A failed request for a log line, by kind and HTTP status alone: [`api_error_status`] without
+/// the server's own code, which is an open string from the answer's body.
+fn answer_kind(error: &ApiError) -> String {
+    let status = match error {
+        ApiError::NotAuthenticated => return "not sent (not signed in)".to_owned(),
+        ApiError::Transport(_) => return "no answer".to_owned(),
+        ApiError::Decode(_) => return "an answer that could not be read".to_owned(),
+        ApiError::Validation(_) => 400,
+        ApiError::Unauthorized | ApiError::InvalidCredentials => 401,
+        ApiError::Forbidden | ApiError::HttpsRequired { .. } => 403,
+        ApiError::NotFound => 404,
+        ApiError::Conflict { .. }
+        | ApiError::Launch {
+            error: LaunchError::SessionQuotaExceeded,
+            ..
+        } => 409,
+        ApiError::ClientTooOld { .. } => 426,
+        ApiError::RateLimited { .. } => 429,
+        ApiError::Launch { .. } => 503,
+        ApiError::Server { status, .. } => *status,
+    };
+    format!("answered {status}")
 }
 
 fn map_api_error(error: ApiError) -> ControlFailure {

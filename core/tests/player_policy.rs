@@ -15,6 +15,7 @@ use quasar_client_core::input::{
 };
 use quasar_client_core::input_capture::{CaptureEvent, CaptureState};
 use quasar_client_core::launch_outcome::LaunchRefusal;
+use quasar_client_core::launch_wait::SilenceCause;
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
     CandidateKind, CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock,
@@ -29,7 +30,7 @@ use quasar_client_core::player::{
     LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
     LibraryItemKind, LibraryState, PlaybackEvent, PlaybackPhase, Player, PlayerAction, PlayerCodec,
     ProblemKind, ProfileOption, ProfilesState, RecoveryStand, ServerSessionState, SessionEndReason,
-    SessionRecord, SessionToken, SessionsList, SignInResult, SignalingCoordinates,
+    SessionRecord, SessionToken, SessionsList, SignInResult, SignOutFailure, SignalingCoordinates,
     StreamDescription, StreamTelemetry, TokenExpiry,
 };
 use quasar_client_core::signaling::PeerConnectionId;
@@ -212,7 +213,7 @@ struct FakeControl {
     request_limits: Arc<Mutex<Vec<Option<Duration>>>>,
     /// When set, the revoke fails with this; the token is forgotten anyway, as the real client
     /// does (`ControlClient::sign_out`).
-    sign_out_reply: Option<ControlFailure>,
+    sign_out_reply: Option<SignOutFailure>,
     /// Tripped from "another thread" the moment a launch is issued, to model a user pressing
     /// cancel while the request is in flight. Shared so a test can arm it *after* building the
     /// player it belongs to.
@@ -319,7 +320,7 @@ impl FakeControl {
     }
 
     /// Fail the revoke with `failure`; the token is still forgotten.
-    fn with_sign_out_reply(mut self, failure: ControlFailure) -> Self {
+    fn with_sign_out_reply(mut self, failure: SignOutFailure) -> Self {
         self.sign_out_reply = Some(failure);
         self
     }
@@ -399,7 +400,7 @@ impl ControlPlane for FakeControl {
         self.token.clone()
     }
 
-    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+    fn sign_out(&mut self) -> Result<(), SignOutFailure> {
         self.log.lock().unwrap().sign_outs += 1;
         self.log.lock().unwrap().calls.push("sign_out");
         self.token = None;
@@ -2141,6 +2142,111 @@ fn sign_out_is_refused_while_a_stream_is_live() {
         AuthenticationState::SignedIn { .. }
     ));
     assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
+}
+
+fn the_log(rig: &mut Rig) -> Vec<String> {
+    rig.player.dispatch(PlayerAction::BuildDiagnostics);
+    let bundle = rig.player.diagnostics().expect("a bundle");
+    let json: serde_json::Value = serde_json::from_str(&bundle.json).expect("valid json");
+    json["engine_log"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["line"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A session ended by the person, whose release the server does not acknowledge, and they sign
+/// out at once (#340's own steps). A person who has signed out can do nothing about a session:
+/// the log says that its end was not confirmed, without its id, and the form says nothing. The
+/// sign-in itself is over at the server in both cases: revoked now, or no longer valid.
+#[test]
+fn a_release_left_at_a_sign_out_is_for_the_log_and_not_for_the_form() {
+    let over = SignOutFailure::Refused {
+        answer: "answered 401".into(),
+        failure: ControlFailure::Authentication,
+    };
+    for revoke in [None, Some(over)] {
+        // The release that ends the session, and the one at the sign-out.
+        let mut control = running_control()
+            .with_stop_reply(ControlFailure::other("server error 503 (some_code)", true));
+        control.sign_out_reply = revoke.clone();
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.player.dispatch(PlayerAction::Stop);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        assert_eq!(state.problem, None, "{revoke:?}");
+        assert_eq!(rig.control.lock().unwrap().stops.len(), 2, "{revoke:?}");
+
+        let log = the_log(&mut rig);
+        assert!(
+            log.iter()
+                .any(|line| line.contains("end of a session not confirmed, attempts: 2")),
+            "{log:?}"
+        );
+        for kept_out in [session_id().to_string().as_str(), "some_code"] {
+            assert!(!log.iter().any(|line| line.contains(kept_out)), "{log:?}");
+        }
+    }
+}
+
+/// The same with the release's whole budget spent by the attempt at the sign-out: that attempt
+/// gives up with a problem of its own, which is not left on the form either.
+#[test]
+fn a_release_given_up_at_the_sign_out_is_not_on_the_form() {
+    let control = running_control().with_stop_reply(ControlFailure::other("busy", true));
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.player.dispatch(PlayerAction::Stop);
+    let mut now = 1_000;
+    while rig.control.lock().unwrap().stops.len() < 9 {
+        now += 10_000;
+        rig.tick(now);
+        assert!(now < 1_000_000, "the retries stopped");
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+    let state = rig.player.dispatch(PlayerAction::SignOut);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 10);
+    assert_eq!(state.problem, None);
+}
+
+/// What was wrong before the sign-out is about the sign-in that ended with it: it is not on the
+/// form, whether the server confirmed the sign-out or not. A build that must be updated is: it
+/// cannot sign in again either, and the notice of an unconfirmed sign-out does not hide it.
+#[test]
+fn only_a_required_update_outlives_a_sign_out() {
+    let unconfirmed = SignOutFailure::NotSent(SilenceCause::Unreachable);
+    let after = |failure: ControlFailure, revoke: Option<SignOutFailure>| {
+        let mut control = FakeControl::new();
+        control.sign_out_reply = revoke;
+        let armed = control.armed.clone();
+        let mut rig = Rig::signed_in(control);
+        armed.lock().unwrap().library = Some(failure);
+        let before = rig
+            .player
+            .dispatch(PlayerAction::LoadLibrary { now_unix_ms: 1 });
+        assert!(before.problem.is_some(), "the library did not load");
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        (before.problem, state.problem)
+    };
+
+    let raw = || ControlFailure::other("transport error: connection refused", true);
+    assert_eq!(after(raw(), None).1, None);
+    let notice = after(raw(), Some(unconfirmed.clone())).1.expect("a notice");
+    assert!(notice.message.starts_with("You are signed out here. "));
+
+    for revoke in [None, Some(unconfirmed)] {
+        let (before, now) = after(client_too_old(), revoke.clone());
+        assert_eq!(
+            before.as_ref().map(|problem| &problem.kind),
+            Some(&ProblemKind::Compatibility)
+        );
+        assert_eq!(now, before, "{revoke:?}");
+    }
 }
 
 /// Everything the app sends by itself and that needs a sign-in.
@@ -5683,7 +5789,7 @@ fn a_failed_exit_burst_then_sign_out_drops_the_record_and_focus_loss_sends_nothi
 #[test]
 fn a_sign_out_whose_revoke_fails_leaves_no_token_no_held_record_and_sends_no_burst() {
     let mut rig = Rig::signed_in(
-        running_control().with_sign_out_reply(ControlFailure::other("offline", true)),
+        running_control().with_sign_out_reply(SignOutFailure::NotSent(SilenceCause::Unreachable)),
     );
     play_and_fail_the_exit_burst(&mut rig);
     assert!(rig.player.session_token().is_some());
@@ -15841,6 +15947,30 @@ mod typed_lifecycle {
             rig.control.lock().unwrap().stops.len(),
             1,
             "no second DELETE"
+        );
+    }
+
+    /// The engine refuses to stop at the sign-out: the person is told nothing of it, and the log
+    /// says once what kind of failure it was, without the engine's text.
+    #[test]
+    fn an_engine_that_will_not_stop_at_a_sign_out_is_in_the_log_by_kind() {
+        let mut rig = stopping_with_the_engine_up(running_control());
+        *rig.media.stop_failures.lock().unwrap() = 100;
+
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        assert_eq!(state.problem, None);
+        let log = the_log(&mut rig);
+        let about_the_stop = log.iter().filter(|line| line.contains("engine stop"));
+        assert_eq!(
+            about_the_stop.collect::<Vec<_>>(),
+            ["engine stop failed: media error"],
+            "{log:?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.contains("stop refused")),
+            "the engine's own text: {log:?}"
         );
     }
 

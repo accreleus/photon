@@ -29,7 +29,7 @@ use quasar_client_core::media_candidate::{
 use quasar_client_core::player::{
     Account, AuthenticationState, CancellationToken, ControlFailure, ControlPlane, HealthSample,
     LaunchIntent, LaunchResult, LibraryItem, LibraryState, PlaybackPhase, Player, PlayerAction,
-    ProfileOption, ServerSessionState, SessionRecord, SessionToken, SignInResult,
+    ProfileOption, ServerSessionState, SessionRecord, SessionToken, SignInResult, SignOutFailure,
     SignalingCoordinates, StreamDescription, StreamTelemetry,
 };
 use quasar_harness::expectations::{FixturePack, WireSignature};
@@ -128,7 +128,7 @@ impl ControlPlane for FakeControl {
         })
     }
 
-    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+    fn sign_out(&mut self) -> Result<(), SignOutFailure> {
         Ok(())
     }
 

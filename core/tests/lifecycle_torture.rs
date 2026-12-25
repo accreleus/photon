@@ -40,8 +40,8 @@ use quasar_client_core::media_candidate::{
 use quasar_client_core::player::{
     Account, CancellationToken, ControlFailure, ControlPlane, HealthSample, HighlightItem,
     LaunchIntent, LaunchResult, LibraryItem, PlaybackPhase, Player, PlayerAction, ProfileOption,
-    ServerSessionState, SessionRecord, SessionToken, SignInResult, SignalingCoordinates,
-    StreamDescription, StreamTelemetry,
+    ServerSessionState, SessionRecord, SessionToken, SignInResult, SignOutFailure,
+    SignalingCoordinates, StreamDescription, StreamTelemetry,
 };
 use quasar_client_core::wire::{CodecSignature, MediaSignature, SdpSignature};
 use uuid::Uuid;
@@ -337,7 +337,7 @@ impl ControlPlane for FakeControl {
         })
     }
 
-    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+    fn sign_out(&mut self) -> Result<(), SignOutFailure> {
         self.log.lock().expect("log").signed_out = true;
         Ok(())
     }
@@ -579,12 +579,14 @@ struct Harness {
     max_outstanding: usize,
     /// Sessions the player has told the user it may have failed to release.
     ///
-    /// A leak the client *reports* is a different thing from one it hides: after sign-out the
-    /// bearer token is gone, so no retry can ever succeed, and naming the id in a problem the user
-    /// can act on is the best outcome available. Read out of the problem message because putting
-    /// the id there is the documented contract of that message — an operator reconciles against
-    /// the server with it.
+    /// A leak the client *reports* is a different thing from one it hides: once the release
+    /// budget is spent, naming the id in a problem the user can act on is the best outcome
+    /// available. Read out of the problem message because putting the id there is the documented
+    /// contract of that message — an operator reconciles against the server with it.
     reported_unreleased: BTreeSet<Uuid>,
+    /// Sessions whose release was refused once more by the attempt a sign-out makes, after which
+    /// there is no token to release them with ([`Step::SignOut`]).
+    given_up_at_sign_out: BTreeSet<Uuid>,
 }
 
 impl Harness {
@@ -621,6 +623,7 @@ impl Harness {
             visited: BTreeSet::new(),
             max_outstanding: 0,
             reported_unreleased: BTreeSet::new(),
+            given_up_at_sign_out: BTreeSet::new(),
         }
     }
 
@@ -650,7 +653,22 @@ impl Harness {
                 self.player.dispatch(PlayerAction::Stop);
             }
             Step::SignOut => {
+                let session = |player: &Player| {
+                    let session = player.state().session.as_ref();
+                    session.and_then(|session| session.id)
+                };
+                let held = session(&self.player);
+                let tried = self.log.lock().expect("log").stop_attempts.len();
                 self.player.dispatch(PlayerAction::SignOut);
+                // Signed out of a session whose release was tried once more and refused: no
+                // token is left for another try, and that one is what is owed. Policy says it in
+                // the log. One it never tried still counts as leaked.
+                if let Some(id) = held.filter(|_| session(&self.player).is_none()) {
+                    let log = self.log.lock().expect("log");
+                    if log.stop_attempts[tried..].contains(&id) && !log.released.contains(&id) {
+                        self.given_up_at_sign_out.insert(id);
+                    }
+                }
             }
             Step::SwapApp => {
                 self.player
@@ -918,6 +936,7 @@ impl Harness {
                 )
             })
             .filter(|id| !self.reported_unreleased.contains(id))
+            .filter(|id| !self.given_up_at_sign_out.contains(id))
             .collect();
         self.max_outstanding = self.max_outstanding.max(outstanding.len());
         if outstanding.len() > 1 {
@@ -999,11 +1018,12 @@ fn run(
                 Some(PlaybackPhase::TakenOver) | Some(PlaybackPhase::Rejected)
             )
         })
-        // A release the client could not complete and *said so* about is not a silent leak. This
-        // is the sign-out case: the token a `DELETE` needs is gone, so one last attempt is all
-        // there is, and naming the session in a problem the user can act on is the honest end of
-        // the story. What must never happen is the session disappearing with nothing said.
+        // A release the client could not complete and *said so* about is not a silent leak. At a
+        // sign-out the token a `DELETE` needs is about to go, so one last attempt is all there is:
+        // it must have been made. What must never happen is the session disappearing with nothing
+        // said and nothing tried.
         .filter(|id| !harness.reported_unreleased.contains(id))
+        .filter(|id| !harness.given_up_at_sign_out.contains(id))
         .collect();
     if !leaked.is_empty() {
         let phase = harness
