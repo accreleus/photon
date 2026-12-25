@@ -1,8 +1,10 @@
 # /play and screen readers (#274): design note
 
-Status: proposed, no code yet. Written 2026-12-25 from the source at `e55f74a6`. Nothing here was
-run in a browser or with a screen reader; what needs that is listed at the end. `core:` is gpui
-core, `sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`; `gpui_*` paths are in `third_party/`.
+Status: design accepted 2026-12-25. Slice 1 (the press) comes with this note. The mirror (slice 2)
+waits for #285 and for the way we carry changes to gpui core, which #63 decides. Written from the
+source at `e55f74a6`; nothing here was run in a browser or with a screen reader, and what needs that
+is listed at the end. `core:` is gpui core, `sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`;
+`gpui_*` paths are in `third_party/`.
 
 ## 1. Is the issue true? Yes, and the cause is one level lower than it says
 
@@ -28,7 +30,7 @@ What the shared UI already declares (`docs/evidence/a11y-tree/*.native.txt`, 18 
 | Good | 390 buttons, all named; navigation, regions, fields by kind, the launch steps, alerts and statuses; selected, expanded and toggled; bounds; focus |
 | Missing on every platform | **No headings and no plain text** (0 `Heading`, 0 `Label`). Disabled and modal are dropped (`gpui_ui_kit/src/accessibility.rs:293-297`) |
 | Awkward for the web | A game tile is a button with Play and Favourite buttons inside it. ARIA makes everything inside a `button` presentational, so they would vanish |
-| Wrong today | Few controls handle the AccessKit press themselves. Core then fakes a mouse click at the node's centre (`core:window.rs:7465-7483`), and a tile's Play disc sits exactly there (`tile-play-at` 0.5, `library_view.rs:458`). By reading, pressing "Rally Forever" launches the game instead of opening its page, on macOS too |
+| Wrong before slice 1 | Photon's controls did not handle the AccessKit press themselves. Core then fakes a mouse click at the node's centre (`core:window.rs:7465-7483`), and a tile's Play disc sits exactly there (`tile-play-at` 0.5, `library_view.rs:458`). Pressing a game's tile launched the game instead of opening its page, wherever the tile draws its Play |
 
 ## 2. Where the web tree comes from
 
@@ -39,13 +41,15 @@ What the shared UI already declares (`docs/evidence/a11y-tree/*.native.txt`, 18 
 | C. A mirror fed by the kit's `AccessibilityTree` | No change to core | No bounds, no nesting, no loader status, HUD toolbar or navigation. Photon never begins or ends its frames, so old nodes stay in it. It would be thrown away for A |
 | D. Hand-written DOM per page | Full control of the HTML | A second UI to keep in step with the first |
 
-**How core gets the change.** `third_party/gpui/`: a copy at `233ef4e`, patched in for
-`shells/photon-web` only, as the web backend and renderer are now. The copy is large (about
-132,000 lines of `src`, 4.9 MB) and goes in as its own commit, sources byte-identical. Our change
-to it is about 80 lines: the wiring moves to `window/a11y.rs` without the gates, and uses
-`try_send` (the channels are unbounded; `send_blocking` does not exist on wasm). Native shells keep
-the unmodified crate. The change is offered upstream and the copy goes when the fork carries it.
-In a fork of our own, gpui's sibling crates would come from two sources and all need patching.
+**How core gets the change.** It is about 80 lines: the wiring moves to `window/a11y.rs` without the
+gates and uses `try_send` (the channels are unbounded; `send_blocking` does not exist on wasm). The
+route is **decided in #63**, for core, web and renderer together, with this change as a requirement:
+
+| Route | Cost |
+|---|---|
+| A copy in `third_party/gpui/` | About 132,000 lines of `src` (4.9 MB) to carry and to copy again at each move; runs against #63 |
+| A pinned fork with our changes as commits | A repository to keep. gpui's sibling crates must all come from it, or their types do not match |
+| Upstream first | Nothing to carry, but the mirror waits for others, and the pin then moves with everything else upstream changed |
 
 ## 3. How it behaves
 
@@ -64,9 +68,8 @@ so the two sides cannot chase each other.
 **Focus, page to gpui.** A mirror node that receives focus sends `Action::Focus`. Keys pressed on it
 go through the text input element's handler, so Tab, Return and Escape do what they do now.
 
-**Actions.** A click on a mirror node sends `Action::Click`. `kit::pressable` gains a handler for it
-that calls the control's own press, so the right control acts whatever is drawn over its centre.
-This also corrects the tile on macOS.
+**Actions.** A click on a mirror node sends `Action::Click`, which each control handles itself
+(slice 1), so the right control acts whatever is drawn over its centre.
 
 **Pointer.** The mirror takes no pointer events: mouse and touch reach the canvas as before. Touch
 exploration (VoiceOver on iOS, TalkBack) may not find such nodes: it needs a device to tell.
@@ -94,19 +97,34 @@ compares it with what is in the DOM from a timer (100 ms; at once for a focus ch
 the frame. An unchanged tree writes nothing. The time core takes to build the tree on wasm is not
 measured yet.
 
-## 4. First slice: read and press every control
+## 4. Slice 1: a press acts on the control it names
+
+`kit::pressable` handles `Action::Click` with the control's own press, on every platform. Core does
+not fake the mouse click once an element has answered, so one press fires once. As a click does, it
+first moves focus to a control that is a tab stop. A disabled control offers no press, and the
+adapters pass none on.
+
+`shells/photon/tests/a11y_press/` proves it on macOS without a screen: a stand-in gpui platform takes
+the callbacks a real window is given, and asks for the press where every adapter does.
+
+Clickable without `pressable`, all left as they are: the picture (a click captures input; it offers
+no press, and the HUD's Capture button does the same), "Remember password" (the kit's `Checkbox`,
+which handles the press itself), text fields (they take focus), and the areas that have no role and
+are not in the tree: the scrims behind the palette, the launch options, the dialogs and the account
+menu, and the title bar's drag area. The on-screen gamepad's buttons go through `pressable` with no
+press of their own; a finger holds them, and a screen reader cannot.
+
+## 5. Slice 2: the mirror, read and press every control
 
 Once switched on, a screen reader reads the named controls in order, follows focus, and presses them.
 
 | File | Change | Lines, about |
 |---|---|---|
-| `third_party/gpui/` (own commit) | The copy, `PHOTON.md`, manifest | 132,000, mechanical |
-| `third_party/gpui/src/window.rs`, `window/a11y.rs` | The gates opened; gpui's test window records the calls | 80 |
+| gpui core `window.rs`, `window/a11y.rs`, by the route of #63 | The gates opened; gpui's test window records the calls | 80 |
 | `third_party/gpui_web/src/a11y_mirror.rs` (new) | Tree to DOM steps: roles, names, states, order, the secure rule. Plain `std` | 250, and 250 of tests |
 | `third_party/gpui_web/src/a11y.rs` (new) | The switch, callbacks, timer, applying the steps | 250 |
 | `gpui_web` `window.rs`, `events.rs`, `ime_mirror.rs`, `gpui_web.rs`, `PHOTON.md` | Hooks only | 40 |
-| `shells/photon/src/kit.rs` | `pressable` handles the press | 10 |
-| `shells/photon-web` `Cargo.toml`, lock, `src/live.rs` | The patch entry; pause while captured | 20 |
+| `shells/photon-web/src/live.rs` | Pause while captured | 10 |
 | `scripts/check/check-photon-web.sh` | Runs the new tests | 10 |
 
 A button with no press action is written as `aria-disabled`: gpui has no disabled state to pass on.
@@ -120,31 +138,28 @@ Tests that fail without it, all headless:
 2. **Core reaches the platform on wasm**, one `wasm-bindgen-test` under node: a stand-in window
    gets the callbacks, switching on brings a tree with a named button, and `Action::Click` presses
    it. This catches the gates coming back. It relies on gpui's `test-support` building for wasm32,
-   which is unverified; if it does not, a stand-in platform (about 250 lines) replaces it.
-3. **A press reaches its own control**, a second case beside test 2: `kit::pressable` with another
-   one over its centre, as on a tile. It runs on wasm only: native gpui has no public way to send
-   an action, so on macOS the corrected tile needs a VoiceOver check.
+   which is unverified; if it does not, slice 1's stand-in platform serves.
 
-Locally: test 1, then 2 and 3 in one run; the rest in hosted CI (`play-web.yml` covers these
-paths). The last recorded bundle left about 280 KB of the brotli budget.
+Locally: tests 1 and 2; the rest in hosted CI (`play-web.yml` covers these paths). The last
+recorded bundle left about 280 KB of the brotli budget.
 
 **Order of merging.** After #285, which moves the text input's listeners to a shared parent: the
-mirror can sit inside it, and `events.rs` then needs no change for keys. #252 also edits `live.rs`
-and `kit.rs`; the hooks there are a few lines.
+mirror can sit inside it, and `events.rs` then needs no change for keys. #252 also edits `live.rs`;
+the hook there is a few lines.
 
 **Left out:** headings and text, live regions, named text entry, a remembered choice, touch.
 
-## 5. Later slices
+## 6. Later slices
 
-1. Headings and page text in the shared UI (`theme::type_role`), for macOS as well; new tree dumps.
-2. Live regions for toasts and the launch wait.
-3. Text entry: the text input element takes the focused field's name, description and error.
-4. The choice is remembered and can be undone; measure, then decide on always on outside a session.
-5. Disabled and modal carried through gpui and the kit; a dialog hides the page behind it.
-6. Lists and grids: set size and position, scrolling to tiles that are not drawn yet.
-7. The change offered upstream; the copy of gpui dropped.
+3. Headings and page text in the shared UI (`theme::type_role`), for macOS as well; new tree dumps.
+4. Live regions for toasts and the launch wait.
+5. Text entry: the text input element takes the focused field's name, description and error.
+6. The choice is remembered and can be undone; measure, then decide on always on outside a session.
+7. Disabled and modal carried through gpui and the kit; a dialog hides the page behind it.
+8. Lists and grids: set size and position, scrolling to tiles that are not drawn yet.
 
-**Needs a person with a real screen reader:** VoiceOver with Safari and with Chrome, NVDA with
+**Needs a person with a real screen reader.** Slice 1: VoiceOver on macOS, on a game tile: VO-Space
+opens its page, and its Play launches. The mirror: VoiceOver with Safari and with Chrome, NVDA with
 Firefox and Chrome, then VoiceOver on iOS and TalkBack. Is the switch found unprompted? Do Home and
 Library read in order, once? Does a tile open its page, and Play launch? Is a password never spoken?
 Is End session reachable in a stream? Also by hand: frame times in a session with it on and off.
