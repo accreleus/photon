@@ -2620,6 +2620,356 @@ mod router_tests {
         assert!(drain(&router).is_empty());
     }
 
+    // --- amendment 80, the renumbering erratum (#207) ------------------------------------------
+    //
+    // When a controller disconnects: (1) every controller above it moves down one number;
+    // (2) before that, one all-rest `gp` goes out for the freed number and for each higher number
+    // in use, unless the host already holds it at rest; (3) the full current state of each moved
+    // controller goes out under its new number, even if unchanged.
+
+    /// A router that has announced `ids` at rest, numbered in order.
+    fn with_pads(ids: &[u64], now: Instant) -> Router {
+        let mut router = released();
+        router.gamepads(now, &ids.iter().copied().map(pad).collect::<Vec<_>>());
+        drain(&router);
+        router
+    }
+
+    fn rest(index: u32) -> InputEvent {
+        InputEvent::gamepad_zero_state(index)
+    }
+
+    /// What a host presenting `pads` pads holds after `events`: the last state per number, each at
+    /// rest until told otherwise, and a `gp` numbered `pads` or higher dropped without a word.
+    fn host_pads(pads: usize, events: &[InputEvent]) -> Vec<PadState> {
+        let mut held = vec![zero_state(); pads];
+        for event in events {
+            if let InputEvent::Gamepad {
+                index,
+                buttons,
+                axes,
+            } = event
+            {
+                if let Some(pad) = held.get_mut(*index as usize) {
+                    *pad = (buttons.clone(), axes.clone());
+                }
+            }
+        }
+        held
+    }
+
+    #[test]
+    fn erratum_1_every_controller_above_the_one_that_left_moves_down_one_number() {
+        let now = t0();
+        for leaver in 1..=4u64 {
+            let mut router = with_pads(&[1, 2, 3, 4], now);
+            let left: Vec<_> = (1..=4).filter(|id| *id != leaver).map(pad).collect();
+            router.gamepads(ms(now, 10), &left);
+            assert_eq!(router.gamepad_index(leaver), None);
+            for id in (1..=4).filter(|id| *id != leaver) {
+                let before = id as u32 - 1;
+                let expected = if id > leaver { before - 1 } else { before };
+                assert_eq!(
+                    router.gamepad_index(id),
+                    Some(expected),
+                    "{leaver} left: {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn erratum_2_the_freed_number_and_each_higher_one_rest_before_the_moved_state_goes_out() {
+        // Three pads, the middle one leaves mid-press while the one above it holds a button.
+        let now = t0();
+        let mut router = with_pads(&[1, 2, 3], now);
+        let a = pressed(2, GamepadButton::South);
+        let b = pressed(3, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[pad(1), a, b]);
+        assert_eq!(drain(&router), vec![gp(1, &a), gp(2, &b)]);
+        router.gamepads(ms(now, 20), &[pad(1), b]);
+        assert_eq!(
+            drain(&router),
+            vec![rest(1), rest(2), gp(1, &b)],
+            "0 did not move, so nothing is said about it"
+        );
+    }
+
+    #[test]
+    fn erratum_2_a_number_the_host_already_holds_at_rest_is_not_rested_again() {
+        // The leaver was at rest: only the number the survivor held is rested. And a number whose
+        // rest came from a release burst (the record forgets it) is at rest too.
+        let now = t0();
+        let mut router = with_pads(&[1, 2, 3], now);
+        let b = pressed(3, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[pad(1), pad(2), b]);
+        drain(&router);
+        router.gamepads(ms(now, 20), &[pad(1), b]);
+        assert_eq!(drain(&router), vec![rest(2), gp(1, &b)]);
+
+        router.target().burst();
+        assert_eq!(drain(&router), vec![rest(0), rest(1), rest(2)]);
+        router.gamepads(ms(now, 30), &[pad(3)]);
+        assert_eq!(drain(&router), vec![gp(0, &pad(3))]);
+    }
+
+    #[test]
+    fn erratum_2_a_stick_barely_off_rest_counts_as_held() {
+        // Inside the wait-for-rest threshold, but not the all-rest state: the host holds it.
+        let now = t0();
+        let mut router = with_pads(&[1], now);
+        let mut drift = pad(1);
+        drift.left_x = 0.05;
+        router.gamepads(ms(now, 10), &[drift]);
+        drain(&router);
+        router.gamepads(ms(now, 20), &[]);
+        assert_eq!(drain(&router), vec![rest(0)]);
+    }
+
+    #[test]
+    fn erratum_3_the_survivor_of_two_keeps_its_held_button_under_number_zero() {
+        // Also what each host sees: one presenting two pads and one presenting only pad 0, which
+        // never saw the press while it was number 1.
+        let now = t0();
+        let mut router = released();
+        let b = pressed(2, GamepadButton::East);
+        router.gamepads(now, &[pad(1), pad(2)]);
+        router.gamepads(ms(now, 10), &[pad(1), b]);
+        let before = drain(&router);
+        router.gamepads(ms(now, 20), &[b]);
+        let after = drain(&router);
+        assert_eq!(after, vec![rest(1), gp(0, &b)]);
+
+        let all: Vec<_> = before.into_iter().chain(after).collect();
+        assert_eq!(host_pads(2, &all), vec![b.wire_state(), zero_state()]);
+        assert_eq!(host_pads(1, &all), vec![b.wire_state()]);
+    }
+
+    #[test]
+    fn erratum_3_a_moved_controller_is_announced_even_at_rest_and_even_if_unchanged() {
+        let now = t0();
+        // At rest, onto a number the host already holds at rest.
+        let mut router = with_pads(&[1, 2, 3], now);
+        router.gamepads(ms(now, 1), &[pad(2), pad(3)]);
+        assert_eq!(
+            drain(&router),
+            vec![gp(0, &pad(2)), gp(1, &pad(3))],
+            "at once: the move does not wait out the rate cap"
+        );
+        // Holding the very button the one that left held.
+        let a = pressed(2, GamepadButton::South);
+        let also_a = pressed(3, GamepadButton::South);
+        router.gamepads(ms(now, 10), &[a, also_a]);
+        drain(&router);
+        router.gamepads(ms(now, 20), &[also_a]);
+        assert_eq!(drain(&router), vec![rest(0), rest(1), gp(0, &also_a)]);
+    }
+
+    #[test]
+    fn erratum_3_the_moved_state_is_the_current_one_not_the_last_one_sent() {
+        // The survivor's press changed in the same report the other left in.
+        let now = t0();
+        let mut router = with_pads(&[1, 2], now);
+        router.gamepads(ms(now, 10), &[pad(1), pressed(2, GamepadButton::East)]);
+        drain(&router);
+        let x = pressed(2, GamepadButton::West);
+        router.gamepads(ms(now, 20), &[x]);
+        assert_eq!(drain(&router), vec![rest(1), gp(0, &x)]);
+    }
+
+    #[test]
+    fn erratum_a_moved_controller_still_waiting_for_rest_is_announced_once_it_rests() {
+        // Held since it was plugged in, so the game has never had it: moving does not let the
+        // press through, and its first rest is announced under the new number.
+        let now = t0();
+        let mut router = with_pads(&[1], now);
+        let b = pressed(2, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[pad(1), b]);
+        router.gamepads(ms(now, 20), &[b]);
+        assert_eq!(router.gamepad_index(2), Some(0));
+        assert!(drain(&router).is_empty());
+        router.gamepads(ms(now, 30), &[pad(2)]);
+        assert_eq!(drain(&router), vec![gp(0, &pad(2))]);
+    }
+
+    #[test]
+    fn a_fifth_controller_takes_the_number_freed_when_one_of_the_four_leaves() {
+        // Ignored while four are connected (`disagreement_a_fifth_pad_is_ignored`); then it is a
+        // new controller under the lowest free number, 3 once the others have moved down.
+        let now = t0();
+        let mut router = with_pads(&[1, 2, 3, 4], now);
+        let d = pressed(4, GamepadButton::North);
+        router.gamepads(ms(now, 10), &[pad(1), pad(2), pad(3), d, pad(5)]);
+        drain(&router);
+        router.gamepads(ms(now, 20), &[pad(1), pad(3), d, pad(5)]);
+        assert_eq!(router.gamepad_index(5), Some(3));
+        assert_eq!(
+            drain(&router),
+            vec![rest(3), gp(1, &pad(3)), gp(2, &d)],
+            "the host already holds 3 at rest, which is the fifth's state: nothing to add"
+        );
+        let e = pressed(5, GamepadButton::South);
+        router.gamepads(ms(now, 30), &[pad(1), pad(3), d, e]);
+        assert_eq!(drain(&router), vec![gp(3, &e)]);
+    }
+
+    #[test]
+    fn a_fifth_controller_holding_a_button_waits_for_rest_when_it_takes_a_number() {
+        let now = t0();
+        let mut router = with_pads(&[1, 2, 3, 4], now);
+        let e = pressed(5, GamepadButton::South);
+        router.gamepads(ms(now, 10), &[pad(1), pad(2), pad(3), pad(4), e]);
+        router.gamepads(ms(now, 20), &[pad(1), pad(2), pad(3), e]);
+        assert_eq!(router.gamepad_index(5), Some(3));
+        assert!(drain(&router).is_empty(), "held from before: not a press");
+        router.gamepads(ms(now, 30), &[pad(1), pad(2), pad(3), pad(5)]);
+        router.gamepads(ms(now, 40), &[pad(1), pad(2), pad(3), e]);
+        assert_eq!(drain(&router), vec![gp(3, &e)]);
+    }
+
+    #[test]
+    fn a_pad_replaced_within_one_report_leaves_and_the_new_one_takes_the_last_number() {
+        // How every shell reports another pad in an old one's place: a new id. The survivor moves
+        // down and the newcomer waits for rest behind it.
+        let now = t0();
+        let mut router = with_pads(&[1, 2], now);
+        let a = pressed(1, GamepadButton::South);
+        router.gamepads(ms(now, 10), &[a, pad(2)]);
+        drain(&router);
+        let held = pressed(9, GamepadButton::South);
+        router.gamepads(ms(now, 20), &[held, pad(2)]);
+        assert_eq!(router.gamepad_index(2), Some(0));
+        assert_eq!(router.gamepad_index(9), Some(1));
+        assert_eq!(drain(&router), vec![rest(0), gp(0, &pad(2))]);
+    }
+
+    /// Pads 1 and 2 connected and announced, 2 holding East on the host.
+    fn two_pads_second_held(now: Instant) -> (Router, GamepadSnapshot) {
+        let mut router = with_pads(&[1, 2], now);
+        let b = pressed(2, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[pad(1), b]);
+        assert_eq!(drain(&router), vec![gp(1, &b)]);
+        (router, b)
+    }
+
+    /// Input flows again and pad 2, alone, is number 0: its held button is waited out, its rest is
+    /// announced under 0, and its next press reaches the game.
+    fn resumes_as_zero(router: &mut Router, from: Instant, b: GamepadSnapshot) {
+        router.gamepads(ms(from, 10), &[b]);
+        assert!(drain(router).is_empty(), "held across the gate: not sent");
+        router.gamepads(ms(from, 20), &[pad(2)]);
+        assert_eq!(drain(router), vec![gp(0, &pad(2))]);
+        router.gamepads(ms(from, 30), &[b]);
+        assert_eq!(drain(router), vec![gp(0, &b)]);
+        assert_eq!(router.gamepad_index(2), Some(0));
+    }
+
+    #[test]
+    fn a_controller_leaving_after_capture_was_released_renumbers_from_rest() {
+        let now = t0();
+        let mut router = with_pads(&[1, 2], now);
+        router.engage();
+        let b = pressed(2, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[pad(1), b]);
+        drain(&router);
+        router.release();
+        assert_eq!(drain(&router), vec![rest(0), rest(1)]);
+        resumes_as_zero(&mut router, ms(now, 20), b);
+    }
+
+    #[test]
+    fn a_controller_leaving_while_the_window_is_not_key_renumbers_from_rest() {
+        let now = t0();
+        // Noticed once the window is back: no shell polls while it is not key.
+        let (mut router, b) = two_pads_second_held(now);
+        router.set_window_key(false);
+        assert_eq!(drain(&router), vec![rest(0), rest(1)]);
+        router.set_window_key(true);
+        resumes_as_zero(&mut router, ms(now, 20), b);
+        // Reported while it is away.
+        let (mut router, b) = two_pads_second_held(now);
+        router.set_window_key(false);
+        drain(&router);
+        router.gamepads(ms(now, 20), &[b]);
+        assert!(drain(&router).is_empty());
+        router.set_window_key(true);
+        resumes_as_zero(&mut router, ms(now, 30), b);
+    }
+
+    #[test]
+    fn a_controller_leaving_while_the_menu_has_the_pads_renumbers_from_rest() {
+        let now = t0();
+        let (mut router, b) = two_pads_second_held(now);
+        router.set_pads_to_ui(true);
+        assert_eq!(drain(&router), vec![rest(1)]);
+        router.gamepads(ms(now, 20), &[b]);
+        router.gamepads(ms(now, 30), &[pad(2)]);
+        assert!(drain(&router).is_empty(), "the menu has the pad");
+        router.set_pads_to_ui(false);
+        resumes_as_zero(&mut router, ms(now, 40), b);
+    }
+
+    #[test]
+    fn a_controller_leaving_right_after_a_summon_renumbers_from_rest() {
+        let now = t0();
+        let (mut router, b) = two_pads_second_held(now);
+        router.summon_hud();
+        assert_eq!(drain(&router), vec![rest(0), rest(1)]);
+        resumes_as_zero(&mut router, ms(now, 20), b);
+    }
+
+    #[test]
+    fn a_controller_leaving_mid_start_hold_takes_the_summon_with_it() {
+        let now = t0();
+        let (mut router, b) = two_pads_second_held(now);
+        let start = pressed(1, GamepadButton::Start);
+        router.gamepads(ms(now, 20), &[start, b]);
+        drain(&router);
+        router.gamepads(ms(now, 300), &[b]);
+        assert_eq!(drain(&router), vec![rest(0), rest(1), gp(0, &b)]);
+        assert!(router.gamepads(ms(now, 900), &[b]).capture.is_none());
+    }
+
+    #[test]
+    fn a_start_hold_on_zero_outlives_another_controller_leaving() {
+        let now = t0();
+        let mut router = with_pads(&[1, 2, 3], now);
+        let start = pressed(1, GamepadButton::Start);
+        let b = pressed(3, GamepadButton::East);
+        router.gamepads(ms(now, 10), &[start, pad(2), b]);
+        drain(&router);
+        let routed = router.gamepads(ms(now, 520), &[start, b]);
+        assert!(routed.capture.is_some_and(|outcome| outcome.open_hud));
+        assert_eq!(
+            drain(&router),
+            vec![rest(2), gp(1, &b), rest(0), rest(1), rest(2)],
+            "moved first, then the summon rests every number"
+        );
+    }
+
+    #[test]
+    fn a_controller_leaving_while_playback_is_interrupted_renumbers_from_rest() {
+        let now = t0();
+        let (mut router, b) = two_pads_second_held(now);
+        router.target().exit_playback();
+        assert_eq!(drain(&router), vec![rest(0), rest(1)]);
+        router.gamepads(ms(now, 20), &[b]);
+        assert!(drain(&router).is_empty(), "core's gate is closed");
+        router.target().set_flow(true, Some(SESSION));
+        resumes_as_zero(&mut router, ms(now, 30), b);
+    }
+
+    #[test]
+    fn a_new_session_numbers_and_announces_the_controllers_that_are_left() {
+        let now = t0();
+        let (mut router, _) = two_pads_second_held(now);
+        router.target().exit_playback();
+        drain(&router);
+        router.target().set_flow(true, Some(NEXT_SESSION));
+        router.gamepads(ms(now, 20), &[pad(2), pad(3)]);
+        assert_eq!(drain(&router), vec![gp(0, &pad(2)), gp(1, &pad(3))]);
+    }
+
     #[test]
     fn disagreement_pads_are_forwarded_while_released_and_gated_on_the_window_being_key() {
         // Not capture-gated (macOS; the web gates on capture); Linux had no frontmost gate.

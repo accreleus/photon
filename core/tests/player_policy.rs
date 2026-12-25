@@ -13315,6 +13315,98 @@ fn the_input_router_drives_the_real_input_sink() {
     );
 }
 
+/// The `gp` messages the engine was given from `before` on, as the JSON on the wire.
+fn gp_json_since(rig: &Rig, before: usize) -> Vec<serde_json::Value> {
+    let log = rig.media.log.lock().unwrap();
+    log.commands
+        .iter()
+        .filter_map(|command| match command {
+            CandidateCommand::SendInput(payload) => Some(payload),
+            _ => None,
+        })
+        .skip(before)
+        .map(|payload| serde_json::from_slice(payload).expect("JSON"))
+        .filter(|message: &serde_json::Value| message["t"] == "gp")
+        .collect()
+}
+
+#[test]
+fn controllers_go_on_the_wire_numbered_from_zero_and_never_above_three() {
+    // Amendment 80: `gp.i` is the controller number, 0 to 3. The host drops the numbers it has no
+    // pad for and Photon is not told how many it has, so every controller up to four is sent.
+    use quasar_client_core::input::{GamepadButton, GamepadSnapshot};
+    use quasar_client_core::input_capture::{EngageMode, InputRouter};
+    use serde_json::json;
+
+    let numbers = |messages: &[serde_json::Value]| -> Vec<u64> {
+        messages.iter().map(|m| m["i"].as_u64().unwrap()).collect()
+    };
+    for (connected, expected) in [(1, 0..1), (2, 0..2), (4, 0..4), (5, 0..4)] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        let mut router = InputRouter::new(rig.player.input_sink(), EngageMode::DESKTOP);
+        router.set_window_key(true);
+        router.sync();
+        let before = rig.media.log.lock().unwrap().sent_input().len();
+        let expected: Vec<u64> = expected.collect();
+        let t = Instant::now();
+        // Ids as sparse as a platform's.
+        let mut pads: Vec<_> = (0..connected)
+            .map(|n| GamepadSnapshot::new(100 + 7 * n))
+            .collect();
+        router.gamepads(t, &pads);
+        assert_eq!(numbers(&gp_json_since(&rig, before)), expected, "at rest");
+        let before = rig.media.log.lock().unwrap().sent_input().len();
+        for pad in &mut pads {
+            pad.set(GamepadButton::South, 1.0);
+        }
+        router.gamepads(t + Duration::from_millis(10), &pads);
+        let sent = gp_json_since(&rig, before);
+        assert_eq!(numbers(&sent), expected, "pressed");
+        let mut buttons = vec![0.0; STANDARD_GAMEPAD_BUTTONS];
+        buttons[0] = 1.0;
+        for (message, i) in sent.iter().zip(&expected) {
+            assert_eq!(
+                *message,
+                json!({ "t": "gp", "i": i, "buttons": buttons, "axes": [0.0, 0.0, 0.0, 0.0] })
+            );
+        }
+    }
+}
+
+#[test]
+fn a_controller_leaving_renumbers_the_held_survivor_on_the_wire() {
+    // The erratum's order through the real sink: 1 rests, then the survivor's state as 0.
+    use quasar_client_core::input::{GamepadButton, GamepadSnapshot};
+    use quasar_client_core::input_capture::{EngageMode, InputRouter};
+    use serde_json::json;
+
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    let mut router = InputRouter::new(rig.player.input_sink(), EngageMode::DESKTOP);
+    router.set_window_key(true);
+    router.sync();
+    let t = Instant::now();
+    let first = GamepadSnapshot::new(1);
+    let mut second = GamepadSnapshot::new(2);
+    router.gamepads(t, &[first, second]);
+    second.set(GamepadButton::East, 1.0);
+    router.gamepads(t + Duration::from_millis(10), &[first, second]);
+    let before = rig.media.log.lock().unwrap().sent_input().len();
+    router.gamepads(t + Duration::from_millis(20), &[second]);
+    let rest = vec![0.0; STANDARD_GAMEPAD_BUTTONS];
+    let mut held = rest.clone();
+    held[1] = 1.0;
+    let axes = [0.0; STANDARD_GAMEPAD_AXES];
+    assert_eq!(
+        gp_json_since(&rig, before),
+        vec![
+            json!({ "t": "gp", "i": 1, "buttons": rest, "axes": axes }),
+            json!({ "t": "gp", "i": 0, "buttons": held, "axes": axes }),
+        ]
+    );
+}
+
 fn macos_key(keycode: u32, pressed: bool) -> quasar_client_core::input::RawInput {
     quasar_client_core::input::RawInput::Key {
         platform: quasar_client_core::input::InputPlatform::Macos,
