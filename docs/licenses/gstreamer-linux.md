@@ -41,6 +41,9 @@ the files it is from. The rule:
 - Files under the package's own LGPL or MPL-1.1 are not listed: the licence files and the source cover
   them.
 - Code that was copied without any comment is not found this way.
+- `gst/videoparsers/dirac_parse.c` and `dirac_parse.h` have no header. David Schleef added them on
+  2010-10-09 in the commit "videoparsers: Add dirac parser", together with `gstdiracparse.c`, which carries
+  the same author's copyright and the LGPL header, so the package's licence covers them.
 
 `scripts/release/gstreamer_linux_notices.py` writes the file from the source archives and a build log, and
 the hosted Flatpak build (`photon-portable.yml`) compares it with both. After a version bump:
