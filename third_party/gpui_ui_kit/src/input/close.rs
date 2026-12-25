@@ -5,7 +5,8 @@
 //! is drawn next under the same id is another one, which starts from its owner's value.
 //!
 //! - A secure field's edit ends as soon as no frame draws the field any more (its entity is
-//!   dropped), with or without focus, in an active window or not.
+//!   dropped), with or without focus, in an active window or not. From then on it is not the
+//!   window's secure text input either (`secure::forget_dropped`).
 //! - Any field's edit ends when focus leaves it, whether or not it is still drawn. A field
 //!   that is still drawn commits as before; one that is gone has nobody to commit to.
 //! - A field that comes back (a new entity under the same id) continues an edit only if it is
@@ -157,7 +158,12 @@ impl Drop for InputEntity {
                     .is_some_and(|shown| shown.entity.upgrade().is_some())
             })
             .unwrap_or(false);
-        if !drawn_by_another && let Ok(mut state) = self.edit_state.try_borrow_mut() {
+        if drawn_by_another {
+            return;
+        }
+        // It is not the window's secure text input any more either, wherever focus is.
+        super::secure::forget_dropped(&self.props.id);
+        if let Ok(mut state) = self.edit_state.try_borrow_mut() {
             state.close();
         }
     }

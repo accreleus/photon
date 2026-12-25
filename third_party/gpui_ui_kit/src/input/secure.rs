@@ -24,7 +24,8 @@
 //!      the owner passes in and is handed back, and clipboard and key-event strings, are not
 //!      the kit's to overwrite.
 //! 2. **The flag.** [`secure_text_input`]`(window)` is `true` while the text input with keyboard
-//!    focus in `window` is a secure text field that accepts input. A backend reads it when GPUI
+//!    focus in `window` is a secure text field that accepts input and that a frame still draws.
+//!    A backend reads it when GPUI
 //!    installs an input handler (`PlatformWindow::set_input_handler`), and treats a window with
 //!    no installed handler as not secure whatever the flag says. The installed handler's
 //!    `PlatformInputHandler::focus_id` is the field's identity: a different id is a different
@@ -90,6 +91,17 @@ pub(super) fn forget(id: &ElementId) {
     SECURE_FOCUS.with(|focus| focus.borrow_mut().retain(|_, focused| focused != id));
 }
 
+/// No frame draws the field `id` any more (its last entity is dropped): it is not the text
+/// input with keyboard focus, wherever the window's focus is. Called from a `Drop`, so it
+/// does nothing where the thread's own state is already gone or in use.
+pub(super) fn forget_dropped(id: &ElementId) {
+    let _ = SECURE_FOCUS.try_with(|focus| {
+        if let Ok(mut focus) = focus.try_borrow_mut() {
+            focus.retain(|_, focused| focused != id);
+        }
+    });
+}
+
 /// Every field but those in `retained` was removed.
 pub(super) fn forget_all_but<S: std::hash::BuildHasher>(retained: &HashSet<ElementId, S>) {
     SECURE_FOCUS.with(|focus| {
@@ -107,7 +119,8 @@ pub(super) fn forget_all() {
 #[cfg(test)]
 mod tests {
     use super::{
-        forget, forget_all, forget_all_but, note_focus_out, note_painted, secure_text_input,
+        forget, forget_all, forget_all_but, forget_dropped, note_focus_out, note_painted,
+        secure_text_input,
     };
     use gpui::{ElementId, SharedString, WindowId};
     use std::collections::HashSet;
@@ -201,5 +214,12 @@ mod tests {
 
         forget_all();
         assert!(!secure_text_input(one));
+
+        // A field that no frame draws any more, with the window's focus still on it.
+        note_painted(one, &id("password"), true, true);
+        note_painted(two, &id("confirm"), true, true);
+        forget_dropped(&id("password"));
+        assert!(!secure_text_input(one));
+        assert!(secure_text_input(two));
     }
 }
