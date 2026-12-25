@@ -6409,7 +6409,6 @@ impl Player {
         self.stall_pending_since_ms = Some(self.now_monotonic_ms);
         self.stall_parked = false;
         self.stall_failure_started_ms = None;
-        self.stall_attached_at_ms = None;
         if new_peer_connections {
             self.peer_connections_lost = true;
         }
@@ -6457,11 +6456,9 @@ impl Player {
                 ),
             );
         }
+        // Nothing is scheduled at this point (`schedule_next_attempt` returns here before it
+        // schedules), and nothing will be.
         self.stall_parked = true;
-        self.next_attempt_at_ms = None;
-        if let Some(session) = self.state.session.as_mut() {
-            session.next_attempt_at_ms = None;
-        }
     }
 
     /// What the stall clocks time right now ([`stall_watch`] has the two rules).

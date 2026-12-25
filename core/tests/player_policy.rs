@@ -18843,6 +18843,17 @@ mod stall_clocks {
         });
         assert!(rebuilt - failed > 120_000, "the rung came {rebuilt}");
         assert_eq!(modes(&rig)[2], ReattachMode::Rebuild);
+        // Nor is the failure after it: a 1006 five seconds into the rebuild's attach is a
+        // first failure with its budget whole, not one found 130 s into the old one.
+        run(&mut rig, rebuilt, rebuilt + 5_000, Feed::Heard);
+        rig.media.emit([DROPPED]);
+        run_until(
+            &mut rig,
+            rebuilt + 5_000,
+            rebuilt + 15_000,
+            Feed::Heard,
+            |rig| modes(rig).len() == 4,
+        );
         // And a rung whose own mints are then refused parks; it ends nothing either.
         let (mut rig, armed, at) = after_rung_one();
         rig.media.emit([DROPPED]);
