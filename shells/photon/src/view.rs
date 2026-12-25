@@ -190,6 +190,30 @@ fn cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel) + 'static) 
     Rc::new(move |window, app| listener(&(), window, app))
 }
 
+thread_local! {
+    /// The model's count of ended forms as the view last saw it ([`end_closed_forms`]).
+    static FORM_ENDS_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A form with a secure field ended in the model (`AppModel::form_ends`): the edits the kit
+/// keeps for those fields end too, before the next frame is built, so each field starts from
+/// the model's value. The kit sees a field's value only once a frame, and a form that is
+/// filled and sent within one frame never showed it the value it took.
+fn end_closed_forms(model: &AppModel) {
+    let ends = model.form_ends();
+    if FORM_ENDS_SEEN.with(|seen| seen.replace(ends)) == ends {
+        return;
+    }
+    for id in [
+        crate::elements::SIGN_IN_PASSWORD,
+        crate::model::account::PASSWORD_CURRENT,
+        crate::model::account::PASSWORD_NEW,
+        crate::model::account::PASSWORD_CONFIRM,
+    ] {
+        gpui_ui_kit::input::close_input_edit(&gpui::ElementId::Name(id.into()));
+    }
+}
+
 /// A field's `on_text_change`: keep the text, and re-render so the kit input gets it back as its
 /// value (a controlled input keeps uncommitted edits only while its value is unchanged).
 fn field<V: ModelView>(
@@ -247,6 +271,7 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
 /// `drawn` is the screen this frame draws: the arrows' focus map is made from it, so a move can
 /// only land on an element that is on screen.
 pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Context<V>) -> Actions {
+    end_closed_forms(model);
     let mut actions = Actions::inert();
     actions.address_changed = field(cx, AppModel::address_changed);
     actions.email_changed = field(cx, AppModel::email_changed);
