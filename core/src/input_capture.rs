@@ -1521,8 +1521,8 @@ mod router_tests {
 
     use super::*;
     use crate::input::{
-        GamepadButton, GamepadSnapshot, InputEvent, InputPlatform, RawInput, VideoGeometry,
-        BTN_LEFT, BTN_TASK, STANDARD_GAMEPAD_AXES, STANDARD_GAMEPAD_BUTTONS,
+        browser_gamepads, GamepadButton, GamepadSnapshot, InputEvent, InputPlatform, RawInput,
+        VideoGeometry, BTN_LEFT, BTN_TASK, STANDARD_GAMEPAD_AXES, STANDARD_GAMEPAD_BUTTONS,
     };
     use crate::keymap::{
         MACOS_FLAG_CAPS_LOCK, MACOS_FLAG_COMMAND, MACOS_FLAG_CONTROL, MACOS_FLAG_OPTION,
@@ -2841,6 +2841,87 @@ mod router_tests {
         assert_eq!(router.gamepad_index(2), Some(0));
         assert_eq!(router.gamepad_index(9), Some(1));
         assert_eq!(drain(&router), vec![rest(0), gp(0, &pad(2))]);
+    }
+
+    /// What the browser build's page reports for pads in `slots`: `(Gamepad.index, name, the
+    /// buttons held)`.
+    fn browser(slots: &[(u32, &str, &[usize])]) -> Vec<GamepadSnapshot> {
+        let report: Vec<_> = slots
+            .iter()
+            .map(|(index, name, held)| {
+                let buttons: Vec<f64> = (0..STANDARD_GAMEPAD_BUTTONS)
+                    .map(|button| f64::from(u8::from(held.contains(&button))))
+                    .collect();
+                serde_json::json!({
+                    "index": index, "id": name, "buttons": buttons, "axes": [0, 0, 0, 0],
+                })
+            })
+            .collect();
+        browser_gamepads(&serde_json::Value::from(report).to_string())
+    }
+
+    #[test]
+    fn a_lone_browser_pad_at_index_one_is_sent_as_zero() {
+        let now = t0();
+        let mut router = released();
+        router.gamepads(now, &browser(&[(1, "Pad A", &[])]));
+        router.gamepads(ms(now, 10), &browser(&[(1, "Pad A", &[0])]));
+        assert_eq!(
+            drain(&router),
+            vec![rest(0), gp(0, &pressed(1, GamepadButton::South))]
+        );
+        // And so is the one left at index 1 when the pad at 0 leaves, its button still held.
+        let mut router = released();
+        router.gamepads(now, &browser(&[(0, "Pad A", &[]), (1, "Pad A", &[])]));
+        router.gamepads(
+            ms(now, 10),
+            &browser(&[(0, "Pad A", &[]), (1, "Pad A", &[1])]),
+        );
+        drain(&router);
+        router.gamepads(ms(now, 20), &browser(&[(1, "Pad A", &[1])]));
+        assert_eq!(
+            drain(&router),
+            vec![rest(1), gp(0, &pressed(1, GamepadButton::East))]
+        );
+    }
+
+    #[test]
+    fn a_browser_slot_taken_by_another_pad_or_a_pad_in_another_slot_is_a_new_controller() {
+        // Either way the old controller has disconnected. Taking the newcomer for the old one
+        // would hand it a number and let a button it was already holding through as a press.
+        let now = t0();
+        for newcomer in [(0, "Pad B"), (2, "Pad A")] {
+            let mut router = released();
+            router.gamepads(now, &browser(&[(0, "Pad A", &[]), (1, "Pad C", &[])]));
+            router.gamepads(
+                ms(now, 10),
+                &browser(&[(0, "Pad A", &[0]), (1, "Pad C", &[])]),
+            );
+            drain(&router);
+            let (index, name) = newcomer;
+            router.gamepads(
+                ms(now, 20),
+                &browser(&[(1, "Pad C", &[]), (index, name, &[0])]),
+            );
+            assert_eq!(
+                drain(&router),
+                vec![rest(0), gp(0, &pad(1))],
+                "{newcomer:?}: the survivor is 0, the newcomer's held button waits"
+            );
+            router.gamepads(
+                ms(now, 30),
+                &browser(&[(1, "Pad C", &[]), (index, name, &[])]),
+            );
+            router.gamepads(
+                ms(now, 40),
+                &browser(&[(1, "Pad C", &[]), (index, name, &[0])]),
+            );
+            assert_eq!(
+                drain(&router),
+                vec![gp(1, &pressed(1, GamepadButton::South))],
+                "{newcomer:?}"
+            );
+        }
     }
 
     /// Pads 1 and 2 connected and announced, 2 holding East on the host.
