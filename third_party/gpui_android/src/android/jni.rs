@@ -48,12 +48,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Whether the deferred init-window callback has already been invoked.
-///
-/// Reset to `false` on `TerminateWindow` so that when the surface is
-/// recreated on resume the init callbacks run again.
-static INIT_WINDOW_DONE: AtomicBool = AtomicBool::new(false);
-
 /// Whether the GPUI native library has completed initialization.
 ///
 /// Set to `true` after the first frame is rendered. This can be queried
@@ -67,6 +61,8 @@ thread_local! {
     static ACTIVITY_EVENTS: RefCell<ActivityQueue> = RefCell::default();
     static ACTIVITY: RefCell<Activity> = RefCell::default();
     static APP_OBSERVER: RefCell<Option<AppObserver>> = const { RefCell::new(None) };
+    /// The window's surface, and whether the start-up callbacks have run.
+    static STARTUP: RefCell<Startup> = RefCell::default();
 }
 
 type AppObserver = Box<dyn FnMut(AppChange)>;
@@ -93,6 +89,10 @@ fn lifecycle_pending() -> bool {
     !ACTIVITY_EVENTS.with(|events| events.borrow().is_empty())
         || WINDOW_RESIZED_PENDING.load(Ordering::Relaxed)
         || CONFIG_CHANGED_PENDING.load(Ordering::Relaxed)
+}
+
+fn with_startup<T>(f: impl FnOnce(&mut Startup) -> T) -> T {
+    STARTUP.with(|startup| f(&mut startup.borrow_mut()))
 }
 
 fn app_shown() -> bool {
@@ -124,7 +124,7 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
-use crate::lifecycle::{Activity, ActivityEvent, ActivityQueue, AppChange};
+use crate::lifecycle::{Activity, ActivityEvent, ActivityQueue, AppChange, Startup};
 use crate::raw_input::KeyRoute;
 use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
 
@@ -918,7 +918,7 @@ fn drain_main_events(app: &AndroidApp) {
 /// window struct (and its GPUI callbacks) alive for the next `InitWindow`.
 fn apply_term_window(iteration: u64) {
     log::info!("deferred: TerminateWindow (iter={})", iteration);
-    INIT_WINDOW_DONE.store(false, Ordering::Relaxed);
+    with_startup(Startup::surface_lost);
     *LAST_CHROME_STYLE.lock().unwrap() = None;
     if let Some(platform) = PLATFORM.get() {
         if let Some(win) = platform.primary_window() {
@@ -950,6 +950,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
                 match existing.init_window(native_window, gpu_ctx) {
                     Ok(()) => {
                         log::info!("InitWindow: reinitialised existing window");
+                        with_startup(Startup::surface_bound);
                     }
                     Err(e) => {
                         log::error!("failed to reinit window surface: {e:#}");
@@ -961,11 +962,10 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
 
                 let cr = app.content_rect();
                 existing.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
-
-                INIT_WINDOW_DONE.store(true, Ordering::Relaxed);
             } else {
                 match platform.open_window(native_window, scale_factor, false) {
                     Ok(win) => {
+                        with_startup(Startup::surface_bound);
                         log::info!(
                             "window opened — id={:#x} scale={:.1}",
                             win.id(),
@@ -1086,17 +1086,15 @@ fn apply_app_change(change: AppChange) {
 }
 
 /// Run the one-shot finish-launching / init-window callbacks, then pump the
-/// first frame immediately so the surface never idles on black.
+/// first frame immediately so the surface never idles on black. When, is
+/// [`Startup::take_start`]'s: once, however the first surfaces come and go.
 fn maybe_run_init_callbacks(iteration: u64) {
-    // Off screen there is nothing to draw on: a lost surface resets the flag, and
-    // the frame below would follow it.
-    if INIT_WINDOW_DONE.load(Ordering::Relaxed) || !app_shown() {
-        return;
-    }
     let Some(platform) = PLATFORM.get() else {
         return;
     };
-    if platform.primary_window().is_none() {
+    if platform.primary_window().is_none()
+        || !with_startup(|startup| startup.take_start(app_shown()))
+    {
         return;
     }
     if let Some(finish_cb) = platform.take_finish_launching_callback() {
@@ -1110,7 +1108,6 @@ fn maybe_run_init_callbacks(iteration: u64) {
         init_cb(win);
     }
 
-    INIT_WINDOW_DONE.store(true, Ordering::Relaxed);
     NATIVE_INITIALIZED.store(true, Ordering::Release);
     log::info!("NATIVE_INITIALIZED = true");
 
@@ -1138,7 +1135,7 @@ fn pump_frame_if_needed(
     };
     let main_wake = platform.take_main_thread_wake();
     if !crate::event_stages::should_pump_frame(
-        INIT_WINDOW_DONE.load(Ordering::Relaxed),
+        with_startup(|startup| startup.ready()),
         app_shown(),
         force_frame_after_poll,
         platform_event_woke_frame,
@@ -1157,6 +1154,13 @@ fn pump_frame_if_needed(
     // in get_current_texture / present).
     drain_main_events(app);
     process_input_events(app);
+}
+
+/// The top of the event loop ends it then.
+fn should_quit() -> bool {
+    PLATFORM
+        .get()
+        .is_some_and(|platform| platform.should_quit())
 }
 
 /// The event loop that processes `android-activity` events and drives the
@@ -1184,7 +1188,6 @@ pub fn run_event_loop(app: &AndroidApp) {
     // Instead we check each loop iteration: if a primary window exists and
     // the callback is still pending, invoke it *after* poll_events has
     // returned so focus/input events have already been drained.
-    INIT_WINDOW_DONE.store(false, Ordering::Relaxed);
     let mut iteration: u64 = 0;
     let mut last_heartbeat = std::time::Instant::now();
     let mut attempted_existing_window_init = false;
@@ -1196,9 +1199,9 @@ pub fn run_event_loop(app: &AndroidApp) {
         let now = std::time::Instant::now();
         if now.duration_since(last_heartbeat) >= Duration::from_secs(5) {
             log::info!(
-                "run_event_loop: heartbeat — iteration={}, init_done={}, shown={}, active={}",
+                "run_event_loop: heartbeat — iteration={}, ready={}, shown={}, active={}",
                 iteration,
-                INIT_WINDOW_DONE.load(Ordering::Relaxed),
+                with_startup(|startup| startup.ready()),
                 app_shown(),
                 app_active(),
             );
@@ -1219,10 +1222,10 @@ pub fn run_event_loop(app: &AndroidApp) {
         let (poll_timeout, force_frame_after_poll, needs_frame_pump) = PLATFORM
             .get()
             .map(|platform| {
-                let needs_frame_pump = app_shown()
-                    && platform
-                        .primary_window()
-                        .is_some_and(|window| window.needs_frame_pump());
+                let demand = platform
+                    .primary_window()
+                    .is_some_and(|window| window.needs_frame_pump());
+                let needs_frame_pump = with_startup(|startup| startup.pumps(app_shown(), demand));
                 (
                     event_loop_poll_timeout_thermal(
                         needs_frame_pump,
@@ -1233,7 +1236,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                             }),
                         platform.next_delayed_task_in(Instant::now()),
                     ),
-                    !INIT_WINDOW_DONE.load(Ordering::Relaxed),
+                    !with_startup(|startup| startup.ready()),
                     needs_frame_pump,
                 )
             })
@@ -1268,7 +1271,7 @@ pub fn run_event_loop(app: &AndroidApp) {
         // as an init signal so GPUI can bind a renderer instead of idling on a
         // black surface forever.
         if !attempted_existing_window_init
-            && !INIT_WINDOW_DONE.load(Ordering::Relaxed)
+            && !with_startup(|startup| startup.has_surface())
             && !lifecycle_pending()
             && app.native_window().is_some()
         {
@@ -1288,7 +1291,14 @@ pub fn run_event_loop(app: &AndroidApp) {
         // the Java thread may be waiting for the next one to be heard.
         while let Some(event) = next_activity_event() {
             apply_activity_event(app, event, &mut attempted_existing_window_init, iteration);
+            if should_quit() {
+                break;
+            }
             drain_main_events(app);
+        }
+        // The app is gone, and its windows with it: nothing below is for them.
+        if should_quit() {
+            continue;
         }
 
         // 2. WindowResized
@@ -1303,6 +1313,9 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // Process input events.
         process_input_events(app);
+        if should_quit() {
+            continue;
+        }
 
         // Deferred initialisation callbacks (runs once).
         maybe_run_init_callbacks(iteration);

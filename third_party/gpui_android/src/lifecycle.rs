@@ -130,6 +130,52 @@ impl ActivityQueue {
     }
 }
 
+/// Whether the window has a surface to draw on, and whether the app was started.
+///
+/// Two facts, not one: the first surface may be gone again, or replaced, before
+/// the app got to start on it, and the start must then wait for the next one. It
+/// happens once, however many surfaces come after it.
+#[derive(Debug, Default)]
+pub struct Startup {
+    surface: bool,
+    started: bool,
+}
+
+impl Startup {
+    /// The window exists and is bound to a surface that is there.
+    pub fn surface_bound(&mut self) {
+        self.surface = true;
+    }
+
+    pub fn surface_lost(&mut self) {
+        self.surface = false;
+    }
+
+    pub fn has_surface(&self) -> bool {
+        self.surface
+    }
+
+    /// Whether to start the app now: true once, the first time the activity is
+    /// on screen (`shown`) with a surface.
+    pub fn take_start(&mut self, shown: bool) -> bool {
+        let start = shown && self.surface && !self.started;
+        self.started |= start;
+        start
+    }
+
+    /// The app has started and the window has a surface, so a frame can be drawn.
+    pub fn ready(&self) -> bool {
+        self.started && self.surface
+    }
+
+    /// Whether the event loop runs at the frame rate, for a frame somebody asked
+    /// for (`demand`). Not while none can be drawn: the demand is kept, and the
+    /// loop sleeps until the event that brings the surface or the activity back.
+    pub fn pumps(&self, shown: bool, demand: bool) -> bool {
+        shown && demand && self.ready()
+    }
+}
+
 /// Records a main-thread wake before its pipe notification is sent.
 pub(crate) fn mark_main_thread_wake_pending(pending: &AtomicBool) {
     pending.store(true, Ordering::Release);
@@ -156,7 +202,7 @@ mod tests {
     // tests include this file.
     use super::ActivityEvent::*;
     use super::AppChange as Change;
-    use super::{Activity, ActivityEvent, ActivityQueue};
+    use super::{Activity, ActivityEvent, ActivityQueue, Startup};
 
     use super::{active_state_changed, mark_main_thread_wake_pending, restore_taken_value};
 
@@ -309,5 +355,180 @@ mod tests {
             }
             assert_eq!((shown, active), (activity.shown(), activity.active()));
         }
+    }
+
+    /// The event loop's use of [`Startup`] (`jni.rs`), without Android.
+    #[derive(Default)]
+    struct Loop {
+        activity: Activity,
+        startup: Startup,
+        starts: usize,
+    }
+
+    impl Loop {
+        /// One turn of the loop: every event that came, then the start.
+        fn turn(&mut self, events: &[ActivityEvent]) {
+            for event in events {
+                match event {
+                    SurfaceCreated => self.startup.surface_bound(),
+                    SurfaceLost => self.startup.surface_lost(),
+                    _ => {}
+                }
+                self.activity.apply(*event);
+            }
+            self.starts += usize::from(self.startup.take_start(self.activity.shown()));
+        }
+
+        fn after(turns: &[&[ActivityEvent]]) -> Loop {
+            let mut this = Loop::default();
+            for events in turns {
+                this.turn(events);
+            }
+            this
+        }
+    }
+
+    const HOME: [ActivityEvent; 4] = [Paused, FocusLost, Stopped, SurfaceLost];
+
+    #[test]
+    fn the_app_starts_once_on_an_ordinary_launch() {
+        let mut app = Loop::after(&[&[Started, Resumed]]);
+        assert_eq!(app.starts, 0, "started with no surface");
+        app.turn(&[SurfaceCreated]);
+        assert!(app.starts == 1 && app.startup.ready());
+        app.turn(&[FocusGained]);
+        app.turn(&HOME);
+        assert!(!app.startup.ready(), "a frame with no surface");
+        app.turn(&LAUNCH);
+        assert!(app.starts == 1 && app.startup.ready());
+    }
+
+    /// Home before the first frame, in one turn of the loop or in two, or with
+    /// the stop heard before the surface goes: the app starts when it is back.
+    #[test]
+    fn home_before_the_start_puts_it_off() {
+        for leave in [
+            &[&[
+                Started,
+                Resumed,
+                SurfaceCreated,
+                Paused,
+                Stopped,
+                SurfaceLost,
+            ][..]][..],
+            &[
+                &[Started, Resumed, SurfaceCreated, Paused, Stopped],
+                &[SurfaceLost],
+            ],
+            &[&[
+                Started,
+                Resumed,
+                SurfaceCreated,
+                SurfaceLost,
+                Paused,
+                Stopped,
+            ]],
+        ] {
+            let mut app = Loop::after(leave);
+            assert_eq!(app.starts, 0, "started off screen: {leave:?}");
+            app.turn(&LAUNCH);
+            assert!(app.starts == 1 && app.startup.ready(), "{leave:?}");
+            app.turn(&HOME);
+            app.turn(&LAUNCH);
+            assert_eq!(app.starts, 1, "{leave:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_surface_that_is_replaced_does_not_lose_the_start() {
+        let mut app = Loop::after(&[&[Started, Resumed, SurfaceCreated, SurfaceLost]]);
+        assert_eq!(app.starts, 0);
+        app.turn(&[SurfaceCreated]);
+        assert!(app.starts == 1 && app.startup.ready());
+        // All of it in one turn, and with no word of the loss.
+        for events in [
+            &[Started, SurfaceCreated, SurfaceLost, SurfaceCreated][..],
+            &[Started, SurfaceCreated, SurfaceCreated],
+        ] {
+            let app = Loop::after(&[events]);
+            assert!(app.starts == 1 && app.startup.ready(), "{events:?}");
+        }
+    }
+
+    /// The screen locks during the launch: some locks keep the surface.
+    #[test]
+    fn a_lock_during_the_launch_puts_the_start_off() {
+        let mut app = Loop::after(&[&[Started, Resumed, SurfaceCreated, Paused, Stopped]]);
+        assert!(app.startup.has_surface() && app.starts == 0);
+        app.turn(&[Started]);
+        assert_eq!(app.starts, 1, "back on the surface it had");
+        app.turn(&[Resumed, FocusGained]);
+        assert_eq!(app.starts, 1);
+    }
+
+    #[test]
+    fn a_frame_asked_for_does_not_spin_the_loop_while_none_can_be_drawn() {
+        let mut startup = Startup::default();
+        assert!(!startup.pumps(true, true), "no surface yet");
+        startup.surface_bound();
+        assert!(!startup.pumps(true, true), "not started yet");
+        assert!(startup.take_start(true));
+        assert!(startup.pumps(true, true));
+        assert!(!startup.pumps(true, false), "nobody asked");
+        assert!(!startup.pumps(false, true), "off screen");
+        startup.surface_lost();
+        assert!(
+            !startup.pumps(true, true),
+            "on screen, between two surfaces"
+        );
+        startup.surface_bound();
+        assert!(startup.pumps(true, true), "the demand is met now");
+    }
+
+    /// Any events in any order, any number to a turn, over many launches: the app
+    /// has started exactly once since the first turn that ended on screen with a
+    /// surface, not at all before it, and a frame can be drawn only then.
+    #[test]
+    fn the_app_starts_exactly_once_whatever_the_order_of_events() {
+        const EVENTS: [ActivityEvent; 9] = [
+            Started,
+            Resumed,
+            Paused,
+            Stopped,
+            FocusGained,
+            FocusLost,
+            SurfaceCreated,
+            SurfaceLost,
+            LowMemory,
+        ];
+        let mut seed = 0x5eed_0300_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let mut put_off = 0;
+        for launch in 0..5_000 {
+            let mut app = Loop::default();
+            let (mut surface, mut had_one, mut due) = (false, false, false);
+            for _ in 0..30 {
+                let events: Vec<_> = (0..below(4)).map(|_| EVENTS[below(EVENTS.len())]).collect();
+                for event in &events {
+                    surface = match event {
+                        SurfaceCreated => true,
+                        SurfaceLost => false,
+                        _ => surface,
+                    };
+                    had_one |= surface;
+                }
+                app.turn(&events);
+                put_off += usize::from(had_one && !due && !(app.activity.shown() && surface));
+                due |= app.activity.shown() && surface;
+                assert_eq!(app.starts, usize::from(due), "launch {launch}");
+                assert_eq!(app.startup.ready(), due && surface, "launch {launch}");
+            }
+        }
+        assert!(put_off > 1_000, "too tame: put off in {put_off} turns");
     }
 }

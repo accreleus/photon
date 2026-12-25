@@ -192,7 +192,8 @@ Type-checked, and its rules tested on a host; no Android has run it yet.
    and the event loop looked at the flags in a fixed order, so a resume undid a pause that came after
    it. The loop also asked for the next event with flags still set, by the poll of the last frame, and
    could sleep on them. Destroying the activity quit the app from inside the poll, ahead of a stop not
-   acted on; it now waits its turn, and what the stop queued on the main thread runs first.
+   acted on; it now waits its turn, and what the stop queued on the main thread runs first. The loop ends
+   there, without another turn on the windows that went.
 31. **On screen and active are two things** (`lifecycle::{Activity, AppChange}`, `should_pump_frame`).
    A lost focus or a pause was the background, and no frame was drawn behind a dialog, the notification
    shade or beside another app. Frames now stop with the activity's stop and start with its start. The
@@ -204,6 +205,11 @@ Type-checked, and its rules tested on a host; no Android has run it yet.
    once and in that nesting.
 33. **A scroll ends with the focus** (`AndroidWindow::discard_scroll`). A fling's time went on in the
    background, and the first frame after a return jumped by it.
+34. **The app starts once, on the first surface it can use** (`lifecycle::Startup`, tested on any host).
+   One flag said both that the surface was set up and that the start-up callbacks had run. A first
+   surface lost before they ran, by Home or a lock during the launch, was followed by one that set the
+   flag, so they never ran and the window stayed blank. They are two facts now, and the loop does not
+   run at the frame rate while there is no surface to draw on.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
@@ -229,7 +235,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 33 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 34 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
