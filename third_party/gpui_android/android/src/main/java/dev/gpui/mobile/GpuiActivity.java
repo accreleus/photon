@@ -13,15 +13,18 @@ import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.text.Editable;
-import android.text.Selection;
-import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.SurroundingText;
 import android.view.inputmethod.TextAttribute;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -61,11 +64,27 @@ public class GpuiActivity extends NativeActivity {
 
     private static native boolean nativeIsInitialized();
     private static native void nativeOnDeepLink(String url);
-    private static native void nativeCommitText(String text);
-    private static native void nativeSetComposingText(String text);
-    private static native void nativeFinishComposingText();
-    private static native void nativeDeleteSurroundingText(int before, int after);
-    private static native void nativeReplaceNear(int start, int end, String text);
+    // Text input: text_input.rs keeps the input method's view of the field, by
+    // connection number. Nothing of it is held here.
+    private static native long nativeOpenConnection();
+    private static native long nativeEditorOptions();
+    private static native void nativeSuspendTextInput();
+    private static native boolean nativeCommitText(long connection, String text, int cursor);
+    private static native boolean nativeSetComposingText(long connection, String text, int cursor);
+    private static native boolean nativeSetComposingRegion(long connection, int start, int end);
+    private static native boolean nativeFinishComposingText(long connection);
+    private static native boolean nativeDeleteSurroundingText(
+            long connection, int before, int after, boolean codePoints);
+    private static native boolean nativeReplaceText(
+            long connection, int start, int end, String text, int cursor);
+    private static native boolean nativeSetSelection(long connection, int start, int end);
+    private static native boolean nativeIsTextKey(int keyCode, int unicode, boolean shortcut);
+    private static native boolean nativeTextKey(long connection, int keyCode, int unicode);
+    private static native String nativeTextBeforeCursor(long connection, int length);
+    private static native String nativeTextAfterCursor(long connection, int length);
+    private static native String nativeSelectedText(long connection);
+    private static native String nativeText(long connection);
+    private static native long nativeSelection(long connection);
     private static native String nativeAccessibilitySnapshot();
     private static native boolean nativeAccessibilityAction(long nodeId, int action);
 
@@ -111,6 +130,23 @@ public class GpuiActivity extends NativeActivity {
     }
 
     @Override
+    protected void onPause() {
+        // On this thread, so that it comes before any connection opened when the
+        // activity is back.
+        nativeSuspendTextInput();
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && inputView != null) {
+            // onPause ended the connection, which Android may otherwise keep.
+            inputView.restartInput();
+        }
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -124,21 +160,14 @@ public class GpuiActivity extends NativeActivity {
     }
 
     /**
-     * Called by Rust; safely moves focus and IME operations to the UI thread.
-     * Both arguments are {@link EditorInfo}'s, decided in text_input.rs.
+     * Called by Rust when a text field has focus; safely moves focus and IME
+     * operations to the UI thread. The connection opened here is the field's.
      */
-    public void gpuiShowKeyboard(int inputType, int imeOptions) {
+    public void gpuiShowKeyboard() {
         runOnUiThread(() -> {
-            // Before restartInput: the input method must not find one field's
-            // text under another field's type.
-            if (inputView.setEditorOptions(inputType, imeOptions)) {
-                inputView.resetEditable();
-            }
             inputView.requestFocus();
-            InputMethodManager manager =
-                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            InputMethodManager manager = inputView.restartInput();
             if (manager != null) {
-                manager.restartInput(inputView);
                 manager.showSoftInput(inputView, InputMethodManager.SHOW_IMPLICIT);
             }
         });
@@ -153,16 +182,6 @@ public class GpuiActivity extends NativeActivity {
                 manager.hideSoftInputFromWindow(inputView.getWindowToken(), 0);
             }
             inputView.clearFocus();
-            inputView.resetEditable();
-        });
-    }
-
-    /** Clears IME-owned context when focus moves to a different GPUI input. */
-    public void gpuiResetInputShadow() {
-        runOnUiThread(() -> {
-            if (inputView != null) {
-                inputView.resetEditable();
-            }
         });
     }
 
@@ -293,10 +312,7 @@ public class GpuiActivity extends NativeActivity {
     }
 
     private static final class GpuiInputView extends View {
-        private final Editable editable = new SpannableStringBuilder();
         private final GpuiAccessibilityProvider accessibilityProvider;
-        private int inputType = EditorInfo.TYPE_CLASS_TEXT;
-        private int imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
 
         GpuiInputView(Context context) {
             super(context);
@@ -305,12 +321,14 @@ public class GpuiActivity extends NativeActivity {
             setFocusableInTouchMode(true);
         }
 
-        /** Returns whether either changed. */
-        boolean setEditorOptions(int type, int options) {
-            boolean changed = inputType != type || imeOptions != options;
-            inputType = type;
-            imeOptions = options;
-            return changed;
+        /** Gives the input method a new connection. Returns its manager, if any. */
+        InputMethodManager restartInput() {
+            InputMethodManager manager = (InputMethodManager)
+                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (manager != null) {
+                manager.restartInput(this);
+            }
+            return manager;
         }
 
         @Override
@@ -323,87 +341,158 @@ public class GpuiActivity extends NativeActivity {
             return accessibilityProvider;
         }
 
-        void resetEditable() {
-            editable.clear();
-            Selection.setSelection(editable, 0);
-        }
-
-        private void trimEditable() {
-            int excess = InputShadowBufferPolicy.trimPrefixLength(editable.length());
-            if (excess > 0) {
-                editable.delete(0, excess);
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo attributes) {
+            long connection = nativeOpenConnection();
+            long options = nativeEditorOptions();
+            if (connection == 0 || options == 0) {
+                // No text field has focus.
+                attributes.inputType = EditorInfo.TYPE_NULL;
+                return null;
             }
+            attributes.inputType = (int) (options >>> 32);
+            attributes.imeOptions = (int) options;
+            attributes.initialSelStart = 0;
+            attributes.initialSelEnd = 0;
+            return new GpuiInputConnection(this, connection);
+        }
+    }
+
+    /**
+     * Passes every call on, with the number of the connection. Whether it is
+     * still the open one, what an edit does and what a query is told are decided
+     * in text_input.rs. No text is kept here: there is no {@link Editable}, so
+     * what {@link BaseInputConnection} would answer from one has to be here too.
+     */
+    private static final class GpuiInputConnection extends BaseInputConnection {
+        private final long connection;
+
+        GpuiInputConnection(View view, long connection) {
+            super(view, true);
+            this.connection = connection;
         }
 
         @Override
-        public InputConnection onCreateInputConnection(EditorInfo attributes) {
-            attributes.inputType = inputType;
-            attributes.imeOptions = imeOptions;
-            attributes.initialSelStart = editable.length();
-            attributes.initialSelEnd = editable.length();
-            return new BaseInputConnection(this, true) {
-                // Where the input method takes the cursor to be. It counts from
-                // initialSelStart and its own edits, not from `editable`, which
-                // is emptied with every frame.
-                private int cursor = editable.length();
-                private int composing;
-
-                @Override
-                public Editable getEditable() {
-                    return editable;
-                }
-
-                @Override
-                public boolean commitText(CharSequence text, int newCursorPosition) {
-                    nativeCommitText(text == null ? "" : text.toString());
-                    cursor += (text == null ? 0 : text.length()) - composing;
-                    composing = 0;
-                    boolean committed = super.commitText(text, newCursorPosition);
-                    trimEditable();
-                    return committed;
-                }
-
-                @Override
-                public boolean setComposingText(CharSequence text, int newCursorPosition) {
-                    nativeSetComposingText(text == null ? "" : text.toString());
-                    int length = text == null ? 0 : text.length();
-                    cursor += length - composing;
-                    composing = length;
-                    boolean composing = super.setComposingText(text, newCursorPosition);
-                    trimEditable();
-                    return composing;
-                }
-
-                @Override
-                public boolean finishComposingText() {
-                    nativeFinishComposingText();
-                    composing = 0;
-                    return super.finishComposingText();
-                }
-
-                @Override
-                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-                    nativeDeleteSurroundingText(beforeLength, afterLength);
-                    cursor = Math.max(0, cursor - Math.max(0, beforeLength));
-                    boolean deleted = super.deleteSurroundingText(beforeLength, afterLength);
-                    trimEditable();
-                    return deleted;
-                }
-
-                /** From Android 14, how a picked suggestion replaces a committed word. */
-                @Override
-                public boolean replaceText(int start, int end, CharSequence text,
-                        int newCursorPosition, TextAttribute textAttribute) {
-                    int from = Math.min(start, end);
-                    int to = Math.max(start, end);
-                    nativeReplaceNear(from - cursor, to - cursor, text.toString());
-                    cursor = from + text.length();
-                    composing = 0;
-                    resetEditable();
-                    return true;
-                }
-            };
+        public Editable getEditable() {
+            return null;
         }
+
+        private static String string(CharSequence text) {
+            return text == null ? "" : text.toString();
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            return nativeCommitText(connection, string(text), newCursorPosition);
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            return nativeSetComposingText(connection, string(text), newCursorPosition);
+        }
+
+        @Override
+        public boolean setComposingRegion(int start, int end) {
+            return nativeSetComposingRegion(connection, start, end);
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            return nativeFinishComposingText(connection);
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            return nativeDeleteSurroundingText(connection, beforeLength, afterLength, false);
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            return nativeDeleteSurroundingText(connection, beforeLength, afterLength, true);
+        }
+
+        /** From Android 14, how a picked suggestion replaces a committed word. */
+        @Override
+        public boolean replaceText(int start, int end, CharSequence text,
+                int newCursorPosition, TextAttribute textAttribute) {
+            return nativeReplaceText(connection, start, end, string(text), newCursorPosition);
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            return nativeSetSelection(connection, start, end);
+        }
+
+        /** A key that edits text goes the way of the other edits, in their order. */
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            int keyCode = event.getKeyCode();
+            int unicode = event.getUnicodeChar();
+            boolean shortcut =
+                    event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed();
+            if (!nativeIsTextKey(keyCode, unicode, shortcut)) {
+                return super.sendKeyEvent(event);
+            }
+            return event.getAction() != KeyEvent.ACTION_DOWN
+                    || nativeTextKey(connection, keyCode, unicode);
+        }
+
+        @Override
+        public CharSequence getTextBeforeCursor(int length, int flags) {
+            return nativeTextBeforeCursor(connection, length);
+        }
+
+        @Override
+        public CharSequence getTextAfterCursor(int length, int flags) {
+            return nativeTextAfterCursor(connection, length);
+        }
+
+        @Override
+        public CharSequence getSelectedText(int flags) {
+            String selected = nativeSelectedText(connection);
+            return selected == null || selected.isEmpty() ? null : selected;
+        }
+
+        @Override
+        public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
+            String before = nativeTextBeforeCursor(connection, beforeLength);
+            String selected = nativeSelectedText(connection);
+            String after = nativeTextAfterCursor(connection, afterLength);
+            long selection = nativeSelection(connection);
+            if (before == null || selected == null || after == null || selection < 0) {
+                return null;
+            }
+            int end = before.length() + selected.length();
+            return new SurroundingText(before + selected + after, before.length(), end,
+                    (int) (selection >>> 32) - before.length());
+        }
+
+        @Override
+        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            String text = nativeText(connection);
+            long selection = nativeSelection(connection);
+            if (text == null || selection < 0) {
+                return null;
+            }
+            ExtractedText extracted = new ExtractedText();
+            extracted.text = text;
+            extracted.partialStartOffset = -1;
+            extracted.partialEndOffset = -1;
+            extracted.selectionStart = (int) (selection >>> 32);
+            extracted.selectionEnd = (int) selection;
+            return extracted;
+        }
+
+        @Override
+        public int getCursorCapsMode(int reqModes) {
+            String before = nativeTextBeforeCursor(connection, CAPS_CONTEXT);
+            return before == null
+                    ? 0
+                    : TextUtils.getCapsMode(before, before.length(), reqModes);
+        }
+
+        /** Enough text before the cursor to tell a sentence's start. */
+        private static final int CAPS_CONTEXT = 64;
     }
 
     private static final class GpuiAccessibilityProvider extends AccessibilityNodeProvider {
