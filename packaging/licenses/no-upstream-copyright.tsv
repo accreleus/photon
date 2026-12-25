@@ -1,0 +1,16 @@
+# Crates audited to ship no upstream licence file or copyright notice (#171, #174).
+#
+# Format: <crate><TAB><locked-version><TAB><spdx-id><TAB><authors><TAB><reason>
+#
+# Each entry below has been re-verified against both the published crate tarball and the upstream
+# repository (LICENSE*, COPYING*, README*, source headers) and confirmed to carry no copyright
+# notice. For these exact locked versions only, scripts/release/third-party-notices.sh removes
+# cargo-about's generic SPDX copyright placeholder line without inventing a "Copyright" line, and
+# inserts one clearly labelled line carrying the authors from that version's Cargo.toml:
+#   Authors per Cargo.toml (upstream ships no copyright notice): <authors>
+#
+# Any other crate — or a bumped version of one listed here — that falls back to a placeholder fails
+# scripts/release/check-third-party-notices.py.
+block	0.1.6	MIT	Steven Sheldon	no LICENSE or copyright notice in tarball or upstream SSheldon/rust-block
+math-delaunay	0.5.4	ISC	Pierre F. Aubert pierre@spinorama.org	no LICENSE or copyright notice in tarball or upstream pierreaubert/math-audio
+seahash	4.1.0	MIT	ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>	no LICENSE or copyright notice in tarball or upstream gitlab.redox-os.org/redox-os/seahash; upstream master gained a LICENSE in 2023 (3088c5c9), also with no copyright line

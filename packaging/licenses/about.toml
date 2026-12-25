@@ -1,7 +1,8 @@
-# cargo-about policy for the Rust code compiled into Photon's shipped binaries (macOS app and
-# Flatpak). scripts/release/third-party-notices.sh runs it; a release build fails when a crate's
-# licence is not satisfiable from `accepted`, which is the Rust half of the "no GPL in a release"
-# gate (the native half is scripts/release/check-macos-bundle-licences.sh).
+# cargo-about policy for the Rust code compiled into Photon's shipped binaries (macOS app,
+# Flatpak, and the /play browser bundle). scripts/release/third-party-notices.sh runs it; a
+# release build fails when a crate's licence is not satisfiable from `accepted`, which is the Rust
+# half of the "no GPL in a release" gate (the native half is
+# scripts/release/check-macos-bundle-licences.sh).
 #
 # Order matters: when a crate offers a choice ("Apache-2.0 OR GPL-2.0-only"), the first accepted
 # licence in this list is the one Photon takes. Nothing GPL/LGPL/AGPL belongs here.
@@ -28,3 +29,133 @@ targets = [
 ]
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
+
+# -------------------------------------------------------------------------------------------------
+# Local file clarifications (#171, #174)
+#
+# cargo-about falls back to SPDX's generic licence template (with `<year> <copyright holders>` or
+# `<year> <owner>` placeholders) whenever a crate's licence file is combined with another licence
+# (so askalono scores below threshold), sits at the parent workspace root rather than inside the
+# crate directory, or is shadowed by an SPDX template file in a vendored subdir.
+#
+# Only strictly local files on disk (`clarify.files`) live here — never `clarify.git`, so release
+# notice generation needs zero network access. Crates.io packages whose upstream licence file lives
+# outside the published tarball or differs across locked versions of the same crate (for example
+# `objc2` 0.5.3 vs 0.6.5, `objc2-foundation` 0.2.2 vs 0.3.2, `objc2-app-kit` 0.2.2 [MIT] vs 0.3.2
+# [Zlib OR Apache-2.0 OR MIT], `zune-inflate` 0.2.54, `asn1-rs-impl` 0.2.0) are vendored verbatim
+# under `packaging/licenses/vendor/<crate>-<version>/`, SHA-256 verified via
+# `packaging/licenses/vendored-notices.tsv`, and substituted by exact `(crate, version, spdx_id)`
+# in `scripts/release/check-third-party-notices.py`. Removing name-only `clarify` overrides for
+# those crates also preserves each version's own Cargo.toml licence expression (including
+# `objc2-app-kit` 0.2.2's `MIT`).
+#
+# Crates audited to ship no upstream copyright notice at all are recorded by exact locked version
+# and Cargo.toml authors in `packaging/licenses/no-upstream-copyright.tsv` (never invented).
+# -------------------------------------------------------------------------------------------------
+
+# --- Photon's own workspace crates (root LICENSE) ------------------------------------------------
+
+[quasar-client-core.clarify]
+license = "MIT"
+[[quasar-client-core.clarify.files]]
+path = "../LICENSE"
+checksum = "8cb3e2d28412b6b52bb0ec620666965494fd0d15275d143d65ef972f19e7f045"
+
+[photon.clarify]
+license = "MIT"
+[[photon.clarify.files]]
+path = "../../LICENSE"
+checksum = "8cb3e2d28412b6b52bb0ec620666965494fd0d15275d143d65ef972f19e7f045"
+
+[photon-web.clarify]
+license = "MIT"
+[[photon-web.clarify.files]]
+path = "../../LICENSE"
+checksum = "8cb3e2d28412b6b52bb0ec620666965494fd0d15275d143d65ef972f19e7f045"
+
+# --- Crates with a local licence file that askalono skipped or mixed with a template -------------
+
+[chrono.clarify]
+license = "MIT OR Apache-2.0"
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+start = "Rust-chrono"
+end = "THE SOFTWARE."
+checksum = "8f62e89f5d579c48175357a870e1e8096ad2c3ef95b0655d9344d1e112a4d207"
+
+[exr.clarify]
+license = "BSD-3-Clause"
+[[exr.clarify.files]]
+path = "LICENSE.md"
+checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+
+# wayland-protocols-plasma ships its own LICENSE.txt alongside plasma-wayland-protocols/LICENSES/MIT.txt
+# (an SPDX REUSE template containing `<year> <copyright holders>`).
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"
+
+# --- Local git-checkout workspace crates (parent LICENSE on disk) --------------------------------
+
+[gpui-builder.clarify]
+license = "ISC"
+[[gpui-builder.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-design.clarify]
+license = "ISC"
+[[gpui-design.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-layout-expr.clarify]
+license = "ISC"
+[[gpui-layout-expr.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-pretext.clarify]
+license = "ISC"
+[[gpui-pretext.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-profiler.clarify]
+license = "ISC"
+[[gpui-profiler.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-ui-kit-macros.clarify]
+license = "ISC"
+[[gpui-ui-kit-macros.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[sotf-xim-ctext.clarify]
+license = "MIT"
+[[sotf-xim-ctext.clarify.files]]
+path = "../LICENSE"
+checksum = "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
+
+[sotf-xim-parser.clarify]
+license = "MIT"
+[[sotf-xim-parser.clarify.files]]
+path = "../LICENSE"
+checksum = "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
