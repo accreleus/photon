@@ -790,6 +790,21 @@ fn revoking_another_device_confirms_on_cancel_and_escape_backs_out() {
 }
 
 #[test]
+fn escape_closes_a_rename_whose_field_was_cleared() {
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    let rename = account::device_id(uuid::Uuid::from_u128(2), "rename");
+    rig.model.activate(&rename).unwrap();
+    rig.model.account_field_changed(account::RENAME_FIELD, "");
+    let _ = rig.model.take_focus();
+    assert!(rig.model.go_back());
+    assert!(account_of(&rig).dialog.is_none());
+    assert_eq!(rig.model.route(), Route::Account);
+    assert_eq!(rig.model.take_focus(), Some(FocusTarget::Element(rename)));
+}
+
+#[test]
 fn ending_a_live_session_from_my_sessions_confirms_first() {
     let store = Store::new();
     let (mut rig, runtime) = account_rig(&store);
