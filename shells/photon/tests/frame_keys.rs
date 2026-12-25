@@ -396,6 +396,10 @@ fn escape_goes_back_from_the_page_and_from_the_bar() {
     rig.press("escape");
     assert_eq!(rig.seen.back.get(), 2, "Escape on a nav item");
     assert!(rig.routes().is_empty(), "Escape navigated somewhere");
+    assert!(
+        rig.seen.activated.borrow().is_empty(),
+        "Escape pressed something"
+    );
 }
 
 fn arrows_move_focus_through_the_bar_and_the_page() {

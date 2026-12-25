@@ -109,8 +109,14 @@ AccessKit's on Linux when a client asks for an action the control does not list
 
 A modal covers the page for the pointer, not for a screen reader, which can still press what is
 behind it. The model's `activate` refuses such a press. Every page, dialog and strip control goes
-through it; the strip and the account menu did not before. Three controls still do not: the HUD's
-End session and the touch pad's two pills, which are never drawn under anything modal.
+through it; the strip and the account menu did not before. One exception: it does not refuse what is
+behind the on-screen keyboard, which `go_back` treats as modal (`model/frame.rs:140`); a mouse can
+press there too.
+
+Three controls still do not go through `activate`. The HUD's End session is never drawn under
+anything modal. The touch pad's two pills can be, in one corner: the HUD summoned in the middle of a
+game switch on a phone or tablet draws them under the switch's scene. A press there only changes a
+touch preference.
 
 `shells/photon/tests/a11y_press/` proves it on macOS without a screen: a stand-in gpui platform takes
 the callbacks a real window is given, and asks for the press where every adapter does.
