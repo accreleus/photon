@@ -19480,7 +19480,9 @@ mod stall_clocks {
     /// mint, and no more behind a frozen picture.
     #[test]
     fn a_reattach_mint_is_retried_only_on_what_a_wait_can_change() {
-        let cases: [(&str, fn() -> ApiError, bool); 10] = [
+        // What the mint answered, built as the server sends it, and whether it is retried.
+        type Case = (&'static str, fn() -> ApiError, bool);
+        let cases: [Case; 10] = [
             (
                 "404",
                 || ApiError::from_status(404, ErrorDetails::default()),
