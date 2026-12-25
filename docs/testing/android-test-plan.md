@@ -209,7 +209,8 @@ they went; none has on Android 9.
 
 Nothing of it has run on Android; the rules are tested on a host. The steps are in
 [`walk-first-look.md`](../../shells/photon/android/tests/walk-first-look.md), on Android 15 (a phone and a
-tablet) and again on Android 9 to 11, which take other calls.
+tablet), on Android 11, and on Android 9 or 10, which take other calls and for which no image is installed yet
+(owed).
 
 | Step | Expect |
 |---|---|
@@ -217,7 +218,7 @@ tablet) and again on Android 9 to 11, which take other calls.
 | Start, with the system light and dark (walk 1.4 to 1.7) | the dark launch screen, then the first frame on the same colour: no white and no home screen between |
 | The bars, the cutout and the home gesture, both ways up (walk 2.1 to 2.4) | the page runs under them, and nothing to read or press does |
 | Sign-in with the keyboard up (walk 2.5, 2.6) | the field and its button are above it |
-| A session (walk 3) | the whole display; a swipe from an edge shows the bars for a moment; the bars come back with the library |
+| A session (walk 3) | the whole display; a swipe from an edge shows the bars for a moment; they are hidden again after a dialog, the shade or a return, and back with the library |
 | Where taps, TalkBack's frames and the video land (walk 4) | on what is drawn |
 | Semibold and medium text (walk 5) | heavier than regular, on Android 15 as on Android 11 |
 | Font size, "Remove animations", "High contrast text", dark theme and "Display size" while the app runs (walk 6) | each is followed at once, the session goes on |
