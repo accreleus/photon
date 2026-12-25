@@ -124,8 +124,8 @@ doctor_linux() {
 
 # The Android SDK's packages, as `sdkmanager` names them, and the API level the library is linked
 # for (the APK's minSdk). The NDK is r29, which GStreamer's Android binaries are built with: every
-# native library in the APK shares one `libc++_shared.so`. CI reads this line; Gradle's `ndkVersion`
-# is the same version.
+# native library in the APK shares one `libc++_shared.so`. CI and Gradle read
+# this line.
 ANDROID_NDK=29.0.14206865
 ANDROID_PLATFORM=android-35
 ANDROID_BUILD_TOOLS=35.0.0
