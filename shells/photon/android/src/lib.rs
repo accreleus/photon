@@ -105,7 +105,10 @@ const FACES: [&[u8]; 6] = [
 ];
 const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
 
-/// The launch intent's string extra that names a seed (debug builds with the `seed` feature).
+/// The launch intent's string extra that names a seed (debug builds with the `seed` feature). It and
+/// the test hooks below are read through [`activity::test_hook`]: only from the launcher or the build
+/// script.
+#[cfg(debug_assertions)]
 const SEED_EXTRA: &str = "photon.seed";
 
 /// Whether this launch asked for the fake engine without a seed: the string extra
@@ -114,7 +117,7 @@ const SEED_EXTRA: &str = "photon.seed";
 /// decoders this app does not have. Only a debug build with the `fake-engine` feature reads it.
 #[cfg(all(feature = "fake-engine", debug_assertions))]
 fn fake_engine_opted_in() -> bool {
-    let asked = host::launch_intent_string_extra("photon.fake_engine").as_deref() == Some("1");
+    let asked = activity::test_hook("photon.fake_engine").as_deref() == Some("1");
     if asked {
         photon::log_line!(
             "photon-android: WARNING: fake engine opted in: decoder claims are synthetic"
@@ -137,7 +140,7 @@ const INPUT_TRACE_EXTRA: &str = "photon.input_trace";
 /// a thread of its own: the variable is read once, at the first input.
 fn trace_input_if_asked() {
     #[cfg(debug_assertions)]
-    if host::launch_intent_string_extra(INPUT_TRACE_EXTRA).as_deref() == Some("1") {
+    if activity::test_hook(INPUT_TRACE_EXTRA).as_deref() == Some("1") {
         std::env::set_var("PHOTON_INPUT_TRACE", "1");
     }
 }
@@ -489,11 +492,10 @@ impl AndroidView {
         });
 
         // Which seed, before the device: a seeded run claims decoders.
-        let asked = if cfg!(debug_assertions) {
-            host::launch_intent_string_extra(SEED_EXTRA)
-        } else {
-            None
-        };
+        #[cfg(debug_assertions)]
+        let asked = activity::test_hook(SEED_EXTRA);
+        #[cfg(not(debug_assertions))]
+        let asked = None::<String>;
         #[cfg(feature = "seed")]
         let seed = asked.as_deref().and_then(seed::Seed::named);
         #[cfg(feature = "seed")]
