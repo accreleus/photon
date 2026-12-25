@@ -261,8 +261,6 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
     actions.back = cb(cx, AppModel::back);
     actions.form_back = cb(cx, AppModel::form_escape);
     actions.sign_in = cb(cx, AppModel::sign_in);
-    actions.change_server = cb(cx, AppModel::change_server);
-    actions.sign_out = cb(cx, AppModel::sign_out);
     actions.cancel_remove = cb(cx, AppModel::cancel_remove);
     if let Some(runtime) = model.runtime_actions() {
         let launch = runtime.launch;

@@ -66,7 +66,6 @@ struct Seen {
     routes: Rc<RefCell<Vec<Route>>>,
     back: Rc<Cell<u32>>,
     forward: Rc<Cell<u32>>,
-    sign_out: Rc<Cell<u32>>,
     palette: Rc<Cell<u32>>,
     queries: Rc<RefCell<Vec<String>>>,
     activated: Rc<RefCell<Vec<String>>>,
@@ -125,7 +124,6 @@ fn rig_on(make: fn() -> Screen) -> Rig {
             };
             actions.go_back = count(&s.back);
             actions.go_forward = count(&s.forward);
-            actions.sign_out = count(&s.sign_out);
             let palette = Rc::clone(&s.palette);
             actions.palette = Rc::new(move |_, _, _| palette.set(palette.get() + 1));
             let activated = Rc::clone(&s.activated);
@@ -302,8 +300,11 @@ fn a_click_on_an_account_menu_item_presses_it_alone() {
         "the item's click, and no dismiss of the menu"
     );
     rig.click(elements::FRAME_SIGN_OUT);
-    assert_eq!(rig.seen.sign_out.get(), 1, "Sign out by a click");
-    assert_eq!(rig.seen.activated.borrow().len(), 1, "still no dismiss");
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT_SETTINGS, elements::FRAME_SIGN_OUT],
+        "Sign out by a click, still no dismiss"
+    );
 }
 
 /// A press outside the open menu (on a tile under it), left or right, closes the menu and does
@@ -436,7 +437,10 @@ fn return_and_space_press_a_bar_item_and_tab_walks_the_bar() {
     rig.press("enter");
     rig.focus(elements::NAV_LIBRARY);
     rig.press("space");
-    assert_eq!(rig.routes(), [Route::Home, Route::Library]);
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::NAV_HOME, elements::NAV_LIBRARY]
+    );
     // The strip goes on to its search field and the account avatar.
     rig.press("tab");
     assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_SEARCH));
@@ -521,7 +525,7 @@ fn tab_walks_on_into_the_open_account_menu() {
     rig.press("tab");
     assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_SIGN_OUT));
     rig.press("enter");
-    assert_eq!(rig.seen.sign_out.get(), 1);
+    assert_eq!(*rig.seen.activated.borrow(), [elements::FRAME_SIGN_OUT]);
     rig.press("shift-tab");
     assert_eq!(
         rig.focused().as_deref(),
