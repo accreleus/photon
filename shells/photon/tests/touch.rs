@@ -619,18 +619,23 @@ impl AndroidRig {
     fn tap(&mut self, x: f32, y: f32) -> Vec<Option<Keyboard>> {
         let before = self.asked.borrow().len();
         let position = point(px(x), px(y));
+        // The bar's empty room drags the window on macOS, where this runs, and Android has no such
+        // drag: gpui's headless window has none either and panics. A second click there does
+        // nothing in it, and a control takes it as it takes a first.
+        let bar = TOP + photon::theme::tokens::TOPBAR_H;
+        let click_count = if y <= bar { 2 } else { 1 };
         self.send(PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
             position,
             modifiers: Modifiers::default(),
-            click_count: 1,
+            click_count,
             first_mouse: false,
         }));
         self.send(PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
             position,
             modifiers: Modifiers::default(),
-            click_count: 1,
+            click_count,
         }));
         self.draw();
         self.asked.borrow()[before..].to_vec()
