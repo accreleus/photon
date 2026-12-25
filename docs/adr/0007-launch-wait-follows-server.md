@@ -13,17 +13,20 @@ give-up ends on this device, shows why, and leaves the session to the server. 0.
 automatic release (ACC-41) goes when this ships.
 
 Proposed 2026-12-25 for Photon 0.6.9 (#113), revised after two reviews of this text and
-two reviews of slice 1 (§7). It amends ADR-0006 decision 6 and is a separate
+three reviews of slice 1 (§7). It amends ADR-0006 decision 6 and is a separate
 ADR because ADR-0006 records who owns what. The rules and the state by event grid are in
 [the appendix](0007-appendix-transition-matrix.md), which is part of this decision and is what
 slice 1 implements as `core/src/launch_wait.rs`.
 
-Contract basis: the pinned protocol (`8f35715`) plus three texts that are merged and not yet
-pinned. Amendment 117 is a clarification that changes no shape, status code or server behaviour.
-Amendment 118 adds `budgets.assign_timeout_s`. The amendment 111 erratum settles what a `409`
-from the signaling-token mint means (its rule C14b). One more is a draft: an erratum to 117 on
-how a never-attached session ends, relayed 2026-12-25 and treated as coming. §10 says which fact
-comes from which. The lead decided the design builds on them now, with no submodule bump.
+Contract basis: four texts. Three are in the protocol revision this branch's base pins
+(`597b704`). Amendment 117 is a clarification that changes no shape, status code or server
+behaviour. Amendment 118 adds `budgets.assign_timeout_s`. The amendment 111 erratum settles
+what a `409` from the signaling-token mint means (its rule C14b). The fourth is merged and not
+yet pinned: the second erratum to amendment 111, which draws the line between this machine's
+attach retries and recovery (Q11). One more is a draft: an erratum to 117 on how a
+never-attached session ends, relayed 2026-12-25 and treated as coming. Two rulings of the
+contract owner from 2026-12-25 are not merged yet (G2's one re-`POST`, Q11's last paragraph).
+§10 says which fact comes from which.
 
 ## Why
 
@@ -49,6 +52,9 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   `pending`, `assigned` or `starting`: no signaling connect, no WebTransport `hello`, no fallback
   attach, no rejoin attach. Amendment 117 confirms nothing on the server waits for a client
   before `running`, and that the control plane keeps the host's offers for the first attach.
+  The attach rule checks it itself: a waiting record read in W or A is only logged (W.15,
+  A.17), so R.14 looks at the last record read and, when it is not `running`, goes to H for a
+  fresh one instead of attaching.
 - **D2.** At `running` the client attaches. A token is usable if it is unused and was received
   less than 55 s ago. The age is the difference of two readings of the client's own wall clock,
   so sleep counts. The server's `expires_at` is never compared with the client's clock: a client
@@ -66,7 +72,7 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   record still reads `assigned`, and X5 takes it in any state.
 
   `assigned` has two clocks, and a state this build does not know is held the same way.
-  `budgets.assign_timeout_s` (amendment 118, merged, not yet pinned) is the sum of the three
+  `budgets.assign_timeout_s` (amendment 118) is the sum of the three
   waits on the way out of `assigned`: assign ack, start ack and start watchdog, 110 today. It is
   an integer only while the session is `assigned` and the control plane has reached the first of
   those waits, and it is the same integer on every read. It is null before the assign is sent
@@ -192,7 +198,7 @@ or matches twice, on a live state with no bounded exit, and on a cycle edge that
 | X9 | `Stateless` | H, M, R, W, A | same | contact; kept as the last answer; `Retry-After` defers the next poll, 60 s at most |
 | X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
 | X11 | `End` | every live state | K or E | as X10, but with an id it always releases: End session is explicit |
-| X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now |
+| X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now, unless a mint is in flight |
 | X13 | `MintNotReconnectable` | H, R, W, A, C | C or same | a signaling-token `409` means the session has ended, whichever mint it answers, a late answer of a mint the launch has left included. H, R, W, A: C, as M.4. C: the reason becomes this one. From the transport-token route: ignored. (M has M.4 for the mint it waits on) |
 
 The events with their payloads, the launch's data, the state rules (P0.1 through K.11), the
@@ -212,7 +218,9 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
   one logical release whoever asks. End session on the card of an ended launch does not go
   through the machine, where E ignores it. It goes to the executor through the abandoned launch
   (G6, `Abandoned::end_session`): one release, asked at most once for a session id, after which
-  every Play queues behind it and the card offers neither Rejoin nor End session. No session created
+  every Play queues behind it and the card offers neither Rejoin nor End session
+  (`Abandoned::released`). The launch keeps that too: Keep waiting and Check again do nothing
+  once the release is out, and an end after it starts released. No session created
   means no release: P1, a refused `POST`, a `POST` never sent.
 - **G2. An unanswered `POST`** (sent, then a timeout, a reset, or an unreadable `2xx`) is never
   resubmitted blind, because amendment 117 confirms a second `POST` makes a second session. P2
@@ -222,18 +230,31 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
   known to honour it: one that has echoed a key on some record in this sign-in, which the Press
   carries as a fact. A key sent to a server that may ignore it is nothing to compare with.
   Without an echoed key the match is a guess: same app, not in the list the Press saw, and
-  `created_at` later than that list's `Date` header, so both times are the server's. A guess is adopted with origin `Adopted`: Cancel
-  detaches it, End session releases it, and nothing releases it automatically, since another
-  device may have launched the same game. K.6 on a guess ends unconfirmed and offers End
-  session.
+  `created_at` later than that list's `Date` header, so both times are the server's. A guess
+  is adopted with origin `Adopted`: Cancel detaches it, End session releases it, and nothing
+  releases it automatically, since another device may have launched the same game. Only a
+  match by key of a Press that sent one is exact (P2.1). K.6 on a guess ends unconfirmed and
+  offers End session.
   If the Press has neither a good list nor a key on a server known to echo it, there is nothing
-  to compare with, and the launch ends unconfirmed at P0.4: no second `POST`. With something to
-  compare and no match after 10 s and 3 lists, the `POST` goes again.
-  A launch that ends unconfirmed in P2 keeps its Press (`Ended.unconfirmed`), whether P2.4 or a
-  `401` or `426` there ended it. The next Play on that game, and Check again on its card, start
-  at P2 (`start_reconcile`) and look before anything is sent: a Play posts again when discovery
-  finds nothing, Check again never posts. An end at P0.4 keeps none, since discovery would have
-  nothing to match by; that is the leftover risk CN-8 closes.
+  to compare with, and the launch ends at P0.4 on a card that offers only Back: there is no
+  second `POST` and nothing a Check again could look for (G5).
+  With something to compare and no match after 10 s and 3 lists, the `POST` goes again, once a
+  launch at most. A guess by list cannot rule out that each `POST` made a session, so after
+  that one re-`POST` the launch looks once more and ends on the unconfirmed card. That is the
+  bound until the server echoes the idempotency key (confirmed by the contract owner
+  2026-12-25; the text lands in the next erratum to amendment 111, not yet merged). The server
+  change is under way: the key is created, sent and echoed, and two simultaneous `POST`s with
+  one key make exactly one session. The code is shaped for it: when the Press says the key is
+  echoed the launch may repeat the `POST` freely inside its admission deadline, and only the
+  path without an echoed key is capped at one. A `POST` that was never written, or was
+  refused with a typed retryable answer, made no session; sending it again is not a re-`POST`.
+  Once a `POST` of a launch has gone unanswered, every end before a session is found keeps the
+  Press (`Ended.unconfirmed`): P2.4, a `401` or `426`, a refusal of the re-`POST`, an end in P1
+  while the re-`POST` waits. P0.1 and P2.1 clear that. The next Play on that game, and Check
+  again on its card, start at P2 (`start_reconcile`) and look before anything is sent: a Play
+  posts again once when discovery finds nothing, Check again never posts. An end at P0.4
+  keeps none, since discovery would have nothing to match by; that is the leftover risk CN-8
+  closes.
 - **G3. Automatic give-ups release nothing.** 0.6.8 has one automatic release, for a launch
   response whose `transport` this build cannot play (ACC-41). The lead decided to drop it in
   slice 12: amendment 117 lets such a build attach the WebRTC tail, which is P0.1's last branch.
@@ -257,7 +278,7 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
 | rejected | the server's refusal (toast, as today) | as today | none exists |
 | server end with `end_reason` | keyed on `end_reason`, never on `state` and never on `failure_code`. `idle_timeout` and `client_disconnected` in the app's words: nobody connected, so the server closed it. That holds whether the record reads `stopped` or `failed` (CN-12): it is not a host fault and nothing retries it. A failure code this build does not know is ignored for classification | Try again | ended |
 | server end with no reason, or `404` | "The server stopped this session before it started", or "no longer exists" | Try again | ended |
-| lost contact; certificate | the cause; "it may still be starting" | Check again, Back | unknown |
+| lost contact; certificate (a launch that has a session, or P2) | the cause; "it may still be starting" | Check again, Back | unknown |
 | server stalled (D4 ceiling) | still preparing on the server; while it is `assigned` it holds your quota until you end it | Keep waiting, End session | live at last read |
 | could not connect (rung, media deadline, mint, ladder, no offer, `4409`) | the stage and the last error | Rejoin, End session | live at last read |
 | unplayable here | the codec or engine | End session, Back | live at last read |
@@ -265,7 +286,9 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
 | host closed (from C: a `bye`, `4404`, `session_ended`) | what the last read said | Rejoin if live, else Check again | as read |
 | reconnect refused (from C: a `409` on the signaling-token mint) | the session has ended | Try again | ended, whatever a lagging read said |
 | access refused (`403`) | this account cannot open this session | Back | no claim |
-| launch unconfirmed (P2) | could not confirm that the launch started | Check again, Back | unknown |
+| launch unconfirmed (P2, or P1 after an unanswered `POST`) | could not confirm that the launch started | Check again, Back | unknown |
+| launch unanswered, nothing to compare (P0.4) | could not confirm that the launch started, and there is no way to look for it from here | Back | unknown |
+| not sent (P1: no `POST` was written, or each was refused) | the cause (the certificate, or no answer); nothing was started | Try again, Back | none exists |
 | still running (from Check again) | the session is running on the server | Rejoin, End session | live |
 | taken over | as today | Take back, Leave | on another device |
 
@@ -290,6 +313,10 @@ afterwards still releases a session this Press created and still detaches a rejo
   X6). A waiting state shows the stalled card again. With no record read the session stays
   unknown: the lost-contact card, quoting the last answer when there was one.
   On an unconfirmed launch with no session, Check again is `start_reconcile` with no re-`POST`.
+
+No card offers an action that does nothing: Check again has a session to read or a Press to
+reconcile, Keep waiting has a session to follow, and the invariant walks assert both on every
+end. The one exception is G6's: once a session's release is out, neither goes on.
 
 - **G6. The abandoned launch.** After a give-up core keeps the session id, app, cause and last
   known state, and follows it by id with `GET /v1/sessions/{id}`: every 5 s while its card is up
@@ -317,7 +344,10 @@ rejoins it or asks about it again, and its card offers no Rejoin, even if a late
 `running`. Before that, Rejoin becomes the card's primary action only when the follow itself
 has read `running`, never on the state the launch ended with, and never for "unplayable here",
 where a rejoin would fail the same way. The follow keeps what a later record lacks (the app, CN-9's
-field). A
+field). The release is remembered by the launch as well as by the card: `keep_waiting` and
+`check_again` return nothing once it is out, so a stalled card cannot End session and then go
+on to attach, and a Check again after End-and-play cannot bring Rejoin and a second End
+session back. A
 coming amendment (decided, not merged) adds a field that says whether a device is attached and
 whether it is this one. When a record carries it, the prompt names the other device. The prompt
 is shown either way.
@@ -334,8 +364,8 @@ is shown either way.
 |---|---|---|---|---|---|---|---|
 | `POST /v1/sessions` | `LaunchCreated` | `LaunchUnknown` | `LaunchFinal` (the contract makes it terminal here) | `LaunchFinal` | holder closing: `LaunchRetryable`; else `LaunchFinal` | per `launch_outcome` | request written: `LaunchUnknown`; else `LaunchNotSent` |
 | `GET /v1/sessions/{id}` | a `Record…` event | `Stateless` | `PollForbidden` | `Gone` | `Stateless` | `Stateless` | `Unanswered` |
-| signaling token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry` | `Gone` | `MintNotReconnectable`, whatever the code | `MintRetry`, `503 agent_not_connected` included | `Unanswered` |
-| transport token | `MintToken` | `MintRetry` | `MintRetry` | `Gone` | `session_not_reconnectable`: `MintNotReconnectable`; `transport_unavailable`: `MintTransportUnavailable`; else `MintRetry` | `MintRetry` | `Unanswered` |
+| signaling token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry`; M.2 ends on it | `Gone` | `MintNotReconnectable`, whatever the code | `MintRetry`, `503 agent_not_connected` included; M.2 retries a `429` and a `5xx` and ends on any other `4xx` | `Unanswered` |
+| transport token | `MintToken` | `MintRetry` | `MintRetry`; M.2 leaves WebTransport on it | `Gone` | `session_not_reconnectable`: `MintNotReconnectable`; `transport_unavailable`: `MintTransportUnavailable`; else `MintRetry` | `MintRetry` | `Unanswered` |
 | `GET /v1/sessions` (P2, K) | `Found` or `NotFound` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` |
 
   On every route `401` is `Unauthorized` and `426` is `UpdateRequired`. The release route is the
@@ -351,6 +381,22 @@ is shown either way.
   `running` (M.5), and a late `409` from that route is ignored: by X13 outside M, and by M.4 once
   M has turned to the signaling mint. M.2 waits `Retry-After` clamped to 0.5 s through 60 s, so
   a `Retry-After: 0` cannot spin.
+
+  Which mint failures are retried is the machine's to decide, in M.2, from the status the
+  driver passes on (contract owner's ruling, relayed 2026-12-25). A mint is retried only on a
+  network error, an empty or unreadable answer, a `5xx` or a `429`. A `409` means the session
+  has ended. Any other failure ends that mint at once with no retry: on the signaling-token
+  route the launch ends on the could-not-connect card with the error; on the transport-token
+  route the launch leaves WebTransport and goes on over WebRTC, as M.5 does. A `404` shows the
+  "ended" card (X6), which the ruling accepts. `MintRetry` says which route answered, and an
+  answer from the route M is no longer minting on is ignored.
+
+  On the `POST`, the driver's `launch_outcome` still says which typed refusals are retryable,
+  but the waits are the machine's: P0.2's 0.5 s doubling to 8 s (or `Retry-After`) replaces
+  `launch_outcome`'s 2 s to 30 s, and the admission deadline replaces the 45 s
+  `CLOSING_WAIT` as what bounds a refusal that says the holder is closing. An untyped `502` or
+  `504` from a proxy on the `POST` is not a refusal: the request may have reached the server,
+  so it must be mapped to `LaunchUnknown`, never to `LaunchRetryable`.
 - **C4.** The native transport reports a body lost after the status as an answer. The browser
   transport is a synchronous XHR that reports status 0 for every send failure, so for a `POST`
   it cannot tell "never sent" from "sent" and maps both to `LaunchUnknown`. Slice 2 covers both
@@ -396,8 +442,10 @@ is shown either way.
 - **Q6. Id fence.** A record is an event only if its id is the launch's id. The machine holds
   the fence, not the driver: every answer about a session (the read's `404`, `403`, `401` and
   unreadable answers, a mint's token, error and `409`) carries the id it was asked for, and one
-  for another session is `Stale`. Before the launch has an id only a session-scoped `401` is
-  fenced; a `401` to the `POST` or to discovery is the launch's own.
+  for another session is `Stale`. Before the launch has an id (P0, P1, P2, K) it has asked for
+  no session read and no mint, so every such answer is another launch's and is `Stale`: two
+  late certificate failures cannot end it as the trust problem, and a late status cannot clear
+  its silence run. A `401` to the `POST` or to discovery names no session and is its own.
 - **Q7. Epochs count peer generations, not sockets.** Building new peers or stopping the engine
   closes the epoch. A reattach that keeps its peers (A.5) stays in it, so a first frame or a
   loss from a kept peer is current in M, R, H, W and A, never `Stale`. The engine re-arms its
@@ -405,7 +453,9 @@ is shown either way.
   epoch, closes, takeover refusals and WebTransport retries and fallbacks included, and queue
   nothing from a pipeline they have retired. A kept video peer that connects or decodes after
   its socket dropped is alive in H, M and R as well (H.8, H.9, M.17, M.18, R.15, R.16), so R.1
-  sends it straight to A.
+  sends it straight to A. A first frame of the open epoch plays in H, M and R as it does in W
+  and A, whether or not a connection or a decode was reported before it (H.5, M.8, R.7); it is
+  ignored only when that epoch's peers were reported dead or it has none.
 - **Q8. Rungs** are monotonic and come from first observations in the open epoch: Signaling
   until the video peer connects (WebRTC) or `hello_ack` arrives (WebTransport), Decode until the
   first decode sample, then Presentation. A decode sample implies the connection. Repeats change
@@ -416,6 +466,25 @@ is shown either way.
 - **Q10.** `check_invariants` gains: a live launch that has not played is in one machine state
   with a deadline armed.
 
+- **Q11. The seam with recovery** (second erratum to amendment 111, merged, not yet pinned).
+  An attach retried before this client's first `offer` for the session is not a rebuild and
+  starts no recovery episode. Those retries are this machine's alone (W.3 to W.6, W.17, the
+  attach count, the media deadline); bound E never applies. `OfferSeen` (W.1) is the boundary
+  and the launch keeps it until it ends (`Launch::offer_seen`). From first offer to first
+  frame the machine still decides the retry (A.4 to A.8): counted, with a back-off of 0.5 s or
+  more that a socket `open` does not reset, and `restart_ice` asked at once for each `pc` with
+  no live peer. Recovery owns every retry after the first frame.
+  Bound E does not cap the span from the first offer to the first frame of a first attach. In
+  that span no recovery episode runs unless a sign of media loss (amendment 110) or an
+  actionable report (the erratum's C7, C8) occurs on that peer connection; then the episode
+  and E start at that trigger. Otherwise the machine's media deadline bounds the span
+  (confirmed by the contract owner 2026-12-25; the text lands in the next erratum to
+  amendment 111, not yet merged). The machine does not contradict this and has no event for
+  the trigger: before the first frame it hears of a peer's trouble only as `Minor` (a blip, or
+  a recovery under way) or as `PeersLost` once the engine's recovery is spent, which A.4 counts
+  as a reattach. Starting the episode and E at the trigger is the engine's recovery, and
+  slice 9, which drives W and A in both engines, hands that case to it.
+
 ### 6. Constants
 
 Every number is in the appendix with its basis and what breaks at half and at double. Only the
@@ -424,7 +493,7 @@ case have evidence. The rest are design values, and L1 to L19 are where they get
 
 ### 7. Findings
 
-Tests: `mx` the generated matrix test and `lw` unit tests in `launch_wait.rs`, `pp`
+Tests: `mx` the generated matrix test and `lw` the tests in `core/src/launch_wait/tests/`, `pp`
 `player_policy.rs`, `fq` a fake-quasar scenario with its offline test, `tx` a transcript in
 `fixtures/transcripts/`, `http` the transport tests, `web` `shells/photon-web/web/*.test.mjs`.
 
@@ -432,34 +501,34 @@ Tests: `mx` the generated matrix test and `lw` unit tests in `launch_wait.rs`, `
 |---|---|---|
 | R1 reattach exhaustion (`4409`) during a fallback DELETEs | A.8, A.4, G1 | mx; pp `no_automatic_give_up_releases` |
 | R1 silence guard fires on the first failed poll after a resume | X12, C6 | lw `a_wake_clears_the_silence_run` |
-| R1 `Retry-After` counted as silence | C1, X9 | lw `retry_after_is_contact` |
+| R1 `Retry-After` counted as silence | C1, X9 | lw `a_retry_after_and_any_status_are_contact_not_silence` |
 | R1 hold guards bypass takeover's local-only teardown | G1, A.10 | mx |
 | R1 stale poll error hides `entitlement_revoked` | C7, X5 | pp `a_server_end_outranks_a_stale_poll_error` |
-| R2 hung control plane resets silence and skips the ceiling | Q2, C6 | lw `a_hung_control_plane_reaches_both_guards`; fq `HungControlPlane` |
+| R2 hung control plane resets silence and skips the ceiling | Q2, C6 | lw `a_hung_control_plane_ends_every_state_and_releases_nothing`; fq `HungControlPlane` |
 | R2 watchdog judges before the poll is applied | Q3 | pp `running_on_the_deadline_heartbeat_wins` |
-| R2 `running` on the last reattach inherits a spent ladder | H.2, D5 | lw `running_arms_one_deadline_and_a_full_ladder` |
+| R2 `running` on the last reattach inherits a spent ladder | H.2, D5 | lw `running_arms_one_media_deadline_wherever_it_arrives_and_it_survives_a_hold` |
 | R2 close `4500`/HostLost bypasses the hold | D1, A.6, G1 | mx; tx `launch-wait-host-lost.json` |
-| R2 HTTP errors without `Retry-After` counted as silence | C1 | lw `any_status_is_contact` |
+| R2 HTTP errors without `Retry-After` counted as silence | C1 | lw `a_retry_after_and_any_status_are_contact_not_silence` |
 | R2 end-reason override replaces a mint error | M.16, C7 | pp `the_last_mint_error_is_kept` |
-| R3 pre-first-frame ICE recovery escapes the ceiling | Q8, A.19 | lw `a_blip_keeps_rung_and_clock` |
+| R3 pre-first-frame ICE recovery escapes the ceiling | Q8, A.19 | lw `a_blip_keeps_rung_and_clock_and_a_closed_epoch_cannot_advance_the_rung` |
 | R3 `4500` on the deadline heartbeat after a takeover refusal DELETEs | A.6, G1 | mx; tx case in `signaling-takeover.json` |
-| R3 silence counted across a suspend | Q1, Q2 | lw `suspended_time_counts_as_zero` |
+| R3 silence counted across a suspend | Q1, Q2 | lw `a_20_s_and_a_10_min_sleep_in_each_state_on_both_clocks` |
 | R3 body truncated after the status counted as silence | C1, C4 | http `a_status_with_a_lost_body_is_an_answer` |
-| R3 `start_timeout_s` of `u64::MAX` disables the ceiling | D4 | lw `an_absurd_start_timeout_is_clamped` |
+| R3 `start_timeout_s` of `u64::MAX` disables the ceiling | D4 | lw `each_waiting_state_has_its_own_ceiling_and_an_unknown_state_gets_assigneds` |
 | R4 normal signaling close DELETEs a held launch | A.13, C.5 | pp `a_host_bye_before_the_first_frame_releases_nothing` |
 | R4 iOS/tvOS background release DELETEs a held launch | decided, not removed: G4 | pp `backgrounding_an_owned_launch_releases_in_every_state` |
 | R4 decode and presentation rungs fire while the record reads `starting` | D1, H.2 | mx |
-| R4 `Reconnecting` loses its deadline after `running` | Q8, Q10 | lw; torture invariant |
+| R4 `Reconnecting` loses its deadline after `running` | Q8, Q10 | lw `the_walks_keep_every_invariant` (Q10 on every step); torture invariant |
 | R4 a `401` is overridden | X4, Q3, C7 | pp `a_401_outranks_a_first_frame_on_its_heartbeat` |
 | R4 WebTransport fallback attaches before `running` | A.15, D1 | pp `a_fallback_goes_through_policy`; web |
-| R4 macOS `Instant` excludes sleep | Q1, Q2 | lw `a_wake_is_seen_on_either_kind_of_clock` |
+| R4 macOS `Instant` excludes sleep | Q1, Q2 | lw `a_20_s_and_a_10_min_sleep_in_each_state_on_both_clocks` |
 | R4 lingering WebTransport session cannot be resumed | D7 | pp `a_webtransport_session_is_rejoined_over_webrtc` |
 | R4 truncated `200` after first play leaves a non-retryable problem | C5 | pp `a_lost_body_while_playing_is_not_a_dead_end` |
 | R4 server-`stopping` fixture does not assert zero DELETEs | X5 | fq `StoppingWhileStarting` asserts none |
-| #113 comment: 85 s `assigned` then 45 s `starting` | D4 | lw `each_state_has_its_own_ceiling`; fq `SlowAssignedThenStarting` |
+| #113 comment: 85 s `assigned` then 45 s `starting` | D4 | lw `each_waiting_state_has_its_own_ceiling_and_an_unknown_state_gets_assigneds`; fq `SlowAssignedThenStarting` |
 | #126 item 1: an event queued in budget is discarded | Q3, Q4 | pp `a_first_frame_queued_in_budget_wins`, `a_frame_found_by_the_fence_drain_wins` |
 | #126: old decode metrics re-arm the stage; fallback skips the reset | Q7, A.15 | pp `a_closed_epoch_cannot_advance_the_rung` |
-| #126: pre-play `Reconnecting` with both peers stays on Signaling | Q8 | lw `a_connected_video_peer_is_on_decode` |
+| #126: pre-play `Reconnecting` with both peers stays on Signaling | Q8 | lw `a_blip_keeps_rung_and_clock_and_a_closed_epoch_cannot_advance_the_rung` |
 | #126: failed engine `Stop` replaces the `401`, hiding a `426` | C7 | pp `a_stop_failure_never_replaces_the_cause` |
 | #126: repeated-Stop test does not check the second failure | slice 7 | that test asserts both injected failures were taken |
 | #130 item 1: queued `1011` hides a buffered `4410` | the rebuild drain reads both the queued close and the socket inside its window, then ranks `4410`, `4404`, the rest | unit beside `drain_before_rebuild`; tx |
@@ -570,6 +639,28 @@ default, no double.
 | L8 | a `401` in P2 kept nothing, so the next Play could post twice | G2, X3, X4, `start_reconcile` | `an_unconfirmed_launch_is_reconciled_before_any_new_post` |
 | also | ten mutants survived | pinned | X12's floor in admission, M's fallback, W's no-offer wait and K's cap (`a_wake_floors_every_deadline_it_can_reach`); W.17 backoff; M.2's cap; P1.1's order; R.2's spent token; the assign bound on `pending`; `attached` kept by the follow |
 
+**Third review of slice 1.** No Critical and no High; five Medium, eight Low and the seam with
+recovery. Its parser found no mismatch between the appendix and the code over 517 pairs. None
+is rejected.
+
+| # | Finding | Closed by | Test |
+|---|---|---|---|
+| M1 | three ends showed Check again with nothing to check: P0.4 with nothing to compare, and both ends of P1 | G5: P0.4's card offers Back; P1's says nothing was sent and offers Try again | `a_card_never_offers_an_action_that_does_nothing` |
+| M2 | Keep waiting and Check again forgot that the session's release was out | G1, G6 | `a_released_session_is_not_followed_or_rejoined_again` |
+| M3 | nothing pinned P2.1's origin: a keyed Press with a guessed match could release another device's session | G2, P2.1 | `only_an_exact_match_of_a_keyed_press_is_this_presss_session` |
+| M4 | four mutants survived: H.8 and R.16 as no-ops, P2.2 without `repost`, `nobody_connected` read from the failure code | pinned | `a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r`, `an_unconfirmed_launch_is_reconciled_before_any_new_post`, `nobody_connected_is_read_from_the_end_reason_never_from_the_failure_code` |
+| M5 | the re-`POST` count was bounded only by the admission deadline: up to 14 | G2: one a launch unless the server echoes the key | `an_unanswered_post_goes_again_once_a_launch_at_most` |
+| L1 | the Press was kept only for ends in P2 | G2 | `a_press_is_kept_until_its_session_is_found` |
+| L2 | R could attach while the last record read was waiting | D1, R.14 | `no_attach_goes_out_while_the_last_record_read_is_not_running` |
+| L3 | `assign_timeout_s: 0` was a 30 s bound | D4: zero is no bound | `an_assign_bound_of_zero_is_no_bound` |
+| L4 | with no session yet, a late answer about one could end the launch or clear its silence run | Q6 | `before_a_launch_has_a_session_no_answer_about_one_is_its_own` |
+| L5 | every `Resumed` in M sent a mint, one in flight or not | X12 | `a_wake_does_not_add_a_second_mint_to_the_one_in_flight` |
+| L6 | H.5, M.8 and R.7 dropped a current-epoch frame that no connection or decode preceded | Q7 | `a_frame_of_the_open_epoch_plays_without_a_connection_reported_first` |
+| L7 | the card could not ask whether the release was out | G1: `Abandoned::released` | `a_released_session_is_not_followed_or_rejoined_again` |
+| L8 | this section named ten tests under names they do not have; §9's needs and its last column were wrong for slices 2 to 5 and 11; the appendix said the admission deadline is never re-armed; two replaced waits and the proxy `502` were unsaid | §7, §9, C3, the appendix | text |
+| seam | the first offer was not remembered, so a launch after A.5 equalled one that never saw an offer | Q11, W.1 | `the_first_offer_is_remembered_until_the_launch_ends` |
+| ruling | which mint failures are retried | C3, M.2 | `a_signaling_mint_is_retried_only_where_a_retry_can_help` |
+
 ### 8. Amendment 106 audit (#161)
 
 Pinned text: `transport-webtransport.md` §Hello. Native is `core/src/webtransport/session.rs`
@@ -602,18 +693,19 @@ with the `Playing` stall watchdog (#172/#159), judged from those issues' text: `
 | # | Slice | Gate read from | Needs | Before #172/#159 merges? |
 |---|---|---|---|---|
 | 1 | `launch_wait.rs` from the appendix: `step`, clocks, constants, the generated matrix test. Not wired | none | none | yes |
-| 2 | Creates D9's gate, `server_driven_wait`, off by default, and copies it into `CandidateConfig` and `PlayerState`, so slices 3 to 6 have something to read. C3, C4, C5: route answers, lost bodies, sent or not sent, the response's `Date`, both transports, each answer carrying the session id it was asked for (Q6). Parses `budgets.assign_timeout_s` (int or null) and the CN-8 and CN-9 fields when a server sends them, and records whether this sign-in has seen a key echoed (G2) | transport configuration; the new fields are data | none | yes |
-| 3 | Plumbing, no policy: event queue times (Q4), epochs as peer generations (Q7), clock mapping | `CandidateConfig` | none | engine side yes; `drain_media_events` after |
-| 4 | WebTransport inputs: transport-token route, token receipt time and one deadline in both handshakes, native close codes, `connect_timeout` | `CandidateConfig` | none | yes |
-| 5 | Suspend evidence from the shells into core (Q1), and Q2's detection of a discontinuity in the driver's clock | `PlayerState` | 1 | shell side yes |
+| 2 | Creates D9's gate, `server_driven_wait`, off by default, and copies it into `CandidateConfig` and `PlayerState`, so slices 3 to 6 have something to read. C3, C4, C5: route answers, lost bodies, sent or not sent, the response's `Date`, both transports, each answer carrying the session id it was asked for (Q6). Parses `budgets.assign_timeout_s` (int or null) and the CN-8 and CN-9 fields when a server sends them, and records whether this sign-in has seen a key echoed (G2) | transport configuration; the new fields are data | none | transport side yes; it also edits `core/src/player.rs` (the gate's field in `LaunchPolicy` and `PlayerState`), additive lines that are rebased over the watchdog's |
+| 3 | Plumbing, no policy: event queue times (Q4), epochs as peer generations (Q7), clock mapping | `CandidateConfig` | 2 | engine side yes; `drain_media_events` after |
+| 4 | WebTransport inputs: transport-token route, token receipt time and one deadline in both handshakes, native close codes, `connect_timeout` | `CandidateConfig` | 2 | yes |
+| 5 | Suspend evidence from the shells into core (Q1), and Q2's detection of a discontinuity in the driver's clock | `PlayerState` | 1, 2 | shell side yes |
 | 6 | G5, G6 in the session presentation model: outcome cards, follow by id, Rejoin, End session, End-and-replace, Queued Play rules, and the Keep waiting and Check again buttons (wired to the machine's entries in slice 7); C7's one problem at the end; CN-9's device in the prompt | `PlayerState` | 1, 2 | `session_view` and shell yes |
 | 7 | Driver, part 1: Q3 heartbeat order; P0, P1, P2, K and H; G1 to G4; `start_reconcile`, `keep_waiting` and `check_again`; CN-8's key on the `POST`; Q10 in `check_invariants` | `LaunchPolicy` | 1, 2, 3, 5, 6 | **no** |
 | 8 | Driver, part 2: M, R and C | `LaunchPolicy` | 3, 4, 7 | **no** |
 | 9 | Driver, part 3: W and A, holds, reattach, fallback through policy in both engines, D7 | `LaunchPolicy`, `CandidateConfig` | 3, 4, 8 | **no** |
 | 10 | Backgrounding and quit per state and origin; `kept_through_background` needs the first frame | `LaunchPolicy` | 7, 9 | **no** |
-| 11 | #138 and #130 item 1. Not gated: two fixes for other issues | none | none | yes |
+| 11 | #138 and #130 item 1. Not gated: two fixes for other issues | none | none | **no**: both edit `core/src/player.rs` (`apply_server_record`, the rebuild drain) |
 | 12 | Flip the gate; delete the old path and ACC-41's release; ADR accepted; ADR-0006 decision 6 and CONTEXT.md | all | all | **no** |
 
+Slices 3, 4 and 5 need 2 because each reads the gate that slice 2 creates.
 Slice 7 needs 3 because Q3's fence, Q4's queue times and H.5's kept-peer frame all read epochs.
 Slice 8 needs 3 for the same fence in R and 4 for the transport-token route M mints on. Slice 10
 covers every state, so it needs 9.
@@ -629,15 +721,16 @@ first whose code a player could see, and only with the gate on.
 
 ### 10. Contract needs
 
-Answered by three texts, all merged and not yet pinned: amendment 117, amendment 118 and the
-amendment 111 erratum. The From column says which. CN-12 is a draft erratum to 117, relayed
-2026-12-25 and treated as coming.
+Answered by four texts, all merged: amendment 117, amendment 118 and the amendment 111
+erratum, which the base pins, and the second erratum to amendment 111 (Q11), which is not
+pinned yet. The From column says which. CN-12 is a draft erratum to 117, relayed 2026-12-25
+and treated as coming.
 
 | # | From | Answer | Rule it sets |
 |---|---|---|---|
 | CN-1 | 117 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
 | CN-10 | 117 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.17 |
-| CN-2 | 117; `assign_timeout_s`: 118 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (integer or null; absent on older control planes, the same as null) is the sum of those three waits, 110 today, and the control plane's own work between them is not counted. It is an integer only while the session is `assigned` and the first wait has been reached, the same on every read; null before the assign is sent, after the session leaves `assigned`, and after a control-plane restart. Null is no bound: an integer that turns null withdraws it, and no integer returns for that session. The server runs no fourth clock: a session still `assigned` past the bound is not failed by it, and the client may stop waiting and `DELETE` | D4. One clock from the first read that carries an integer, never restarted or moved, plus the client's 60 s margin. While null or absent, and again after a withdrawal, the local 300 s ceiling from the first `assigned` read; after a withdrawal not before 45 s from the read that withdrew it. The automatic give-up does not `DELETE` (lead decision) |
+| CN-2 | 117; `assign_timeout_s`: 118 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (integer or null; absent on older control planes, the same as null) is the sum of those three waits, 110 today, and the control plane's own work between them is not counted. It is an integer only while the session is `assigned` and the first wait has been reached, the same on every read; null before the assign is sent, after the session leaves `assigned`, and after a control-plane restart. Null is no bound: an integer that turns null withdraws it, and no integer returns for that session. Zero is read as null (the decode on this base does the same, and the machine does it again by itself). The server runs no fourth clock: a session still `assigned` past the bound is not failed by it, and the client may stop waiting and `DELETE` | D4. One clock from the first read that carries an integer, never restarted or moved, plus the client's 60 s margin. While null or absent, and again after a withdrawal, the local 300 s ceiling from the first `assigned` read; after a withdrawal not before 45 s from the read that withdrew it. The automatic give-up does not `DELETE` (lead decision) |
 | CN-11 | 111 erratum, C14b | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
 | CN-3 | 117 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
 | CN-12 | draft erratum to 117 | From server 0.6.9 a session no client ever connected to ends as `failed`, not `stopped`, with `end_reason: idle_timeout` and the new failure code `client_never_connected`. Older servers keep `stopped` with `end_reason: idle_timeout` | X5, G5, G6: the two forms are one end. The machine, the follow and the cards key on `end_reason`, never on `state`; `failed` with `idle_timeout` is not retried and is not a host fault; an unknown failure code is tolerated on every path |
@@ -659,8 +752,12 @@ that video is being produced, which no rule here reads. The defaults below hold 
 sends the field, and the served field replaces them when present.
 
 - **CN-8. Idempotency key on `POST /v1/sessions`, echoed on the record.** With it, G2's match is
-  exact and K may release it, once some record in this sign-in has echoed a key. Without it, G2 guesses, adopts with origin `Adopted`, and releases
-  nothing automatically. The leftover risk is a second session after a commit slower than 10 s.
+  exact and K may release it, once some record in this sign-in has echoed a key. The server
+  change is under way: the key is created, sent and echoed, and two simultaneous `POST`s with
+  one key make exactly one session. Until a server echoes it, one re-`POST` a launch is the
+  bound (G2; confirmed by the contract owner 2026-12-25). Without it, G2 guesses, adopts with
+  origin `Adopted`, and releases nothing automatically. The leftover risk is a second session
+  after a commit slower than 10 s, and one more for each Play the player then makes.
 - **CN-9. An "attached" and "this device" field on the record.** With it, the End-and-replace
   prompt names the other device. Without it, the prompt asks all the same.
 
