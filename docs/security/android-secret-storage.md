@@ -49,7 +49,8 @@ Everything else is a Keystore that failed to answer, and never removes a key.
 answer also comes from a Keystore that cannot be reached, and making a key then would replace a good
 one. So there the vault first has the Keystore use a key of another name, the probe's, making it if
 needed. Only if that works, and the real key is still not found when it is looked for again, is there
-none. If the probe fails, the call is an error and nothing is made or removed.
+none. If the probe fails, the call is an error and nothing is made or removed. This makes the mistake
+unlikely, not impossible ("Limits").
 
 ## Backup and transfer
 
@@ -67,6 +68,10 @@ elsewhere anyway.
   Android 9 to 12 has no public code for it, nor for a corrupted key. Android 13 and later reports it
   with the code of a general KeyMint failure, and a key is never removed for that. A "reset secure
   storage" action that the person confirms is a follow-up.
+- **On Android 9 to 11 a good key can still be taken for a missing one.** It takes a Keystore that fails
+  between the probe and the second look, or, on Android 11, one that cannot read that key's own file
+  while the probe's works. The secrets are then lost and the person signs in again. No public call tells
+  these cases from a key that is not there, so this cannot be fully closed.
 - **No unlock is asked for.** The key is not bound to a fingerprint or a PIN
   (`setUserAuthenticationRequired` is not used), so a sign-in is restored without a prompt. Whoever
   holds the unlocked phone can use the app as its owner. It is also usable while the screen is
@@ -99,7 +104,8 @@ key?". The stand-in is told when a key is missing, lost or out of reach. That An
 classified that way is checked only on a device, by `KeystoreChecks`
 ([`shells/photon/android/README.md`](../../shells/photon/android/README.md#checking-the-secret-storage)).
 
-Not yet run as the code is now:
+Not yet run as the code is now
+([`walk-storage.md`](../../shells/photon/android/tests/walk-storage.md) has the steps):
 
 - `KeystoreChecks`, all 13 checks, on Android 13 or later: which errors mean a lost key, no key found
   without one being made, and a new key made without a StrongBox.
