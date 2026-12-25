@@ -77,9 +77,9 @@ fail() { echo "check-photon-mobile-sim: $PLATFORM: $*" >&2; exit 1; }
 
 cleanup() {
     local status=$?
-    [[ -n "$FAKE_PID" ]] && kill "$FAKE_PID" 2>/dev/null
+    [[ -n "$FAKE_PID" ]] && kill "$FAKE_PID" 2>/dev/null || true
     if [[ -n "$UDID" ]]; then
-        [[ "$BOOTED" == 1 ]] && simctl 90 shutdown "$UDID" >/dev/null 2>&1
+        [[ "$BOOTED" == 1 ]] && simctl 90 shutdown "$UDID" >/dev/null 2>&1 || true
         if [[ "$MADE" == 1 && "${PHOTON_SIM_KEEP:-0}" != 1 ]]; then
             simctl 90 delete "$UDID" >/dev/null 2>&1 \
                 || echo "check-photon-mobile-sim: could not delete the simulator $SIM_NAME" >&2
