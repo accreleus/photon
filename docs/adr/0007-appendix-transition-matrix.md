@@ -1,28 +1,67 @@
 # ADR-0007 appendix: the launch-wait transition matrix
 
-Part of [ADR-0007](0007-launch-wait-follows-server.md). It maps one to one onto
-`launch_wait::step`. Section numbers (`D`, `G`, `C`, `Q`, `CN`) refer to the ADR.
+Part of [ADR-0007](0007-launch-wait-follows-server.md) and the specification slice 1 implements as
+`launch_wait::step`. Section letters (`D`, `G`, `C`, `Q`, `CN`) refer to the ADR.
+
+## Shape
+
+```text
+start_launch(press)        -> (P0, [Post])
+start_rejoin(id)           -> (H with no record, origin Rejoin, [Poll])
+step(state, event, clock)  -> (state, actions)
+```
+
+`clock` is `{ awake_ms, wall_ms }`. Deadlines use `awake_ms` (Q1, Q2). `wall_ms` is the client's
+own wall clock and is read for one thing, a token's age (D2). `step` does no IO.
+
+`step` applies, in order: the contact update and the `Stale` mapping; the global rule for this
+event in this state, if any; else the state's rule; else the state's default; then `StopEngine`
+if the launch has just entered C, or E other than Playing.
+
+## The launch's data
+
+Kept across states:
+
+| Field | Meaning |
+|---|---|
+| `origin` | `Launch` (this Press created it), `Rejoin`, or `Adopted` (a guessed discovery match, G2) |
+| `id`, `app` | the session, once known |
+| `want` | `WebTransport` or `WebRTC`. Becomes `WebRTC` for good at A.15, M.5 or M.16's 10 s |
+| `tokens` | signaling and transport, each `{ value, received_wall_ms, used }`. Usable: unused and under 55 s old |
+| `wt_fresh_token_used` | set by A.14, once per launch |
+| `attaches`, `closes_4409`, `refusals` | counters with limits 5, 3 and 5 retries (the sixth refusal ends) |
+| `not_before` | awake time before which no attach goes out: the later of the attach backoff and a video hold |
+| `media_deadline` | armed at the first `running` record; paused while a video hold waits; never re-armed |
+| `epoch`, `peers_alive` | the peer generation (Q7) and whether its video peer is connected and not reported lost |
+| `contact` | `{ unanswered, first_sent_awake_ms, last_cause, certificate_failures }` for C6 |
+| `last_answer` | the latest `Stateless` or mint error, for the card |
+| `press_list` | whether the Press saw a good session list, with its ids and its `Date` header |
+
+Per state: P1 `{ due, last_refusal }`. P2 `{ since, lists }`. H `{ record_state, ceiling_at,
+fresh_owed }`. M `{ kind, since, next_at }`, where `next_at` starts at `max(now, not_before)`.
+R `{ token }`. W `{ attached_at, opened_at }`. A `{ connected_at, decoded_at, rung_elapsed,
+hold_until }`. C `{ why, since, reads }`. K `{ post_in_flight, since, lists }`.
 
 ## Events
 
-The driver maps IO to these and adds nothing. A media event carries its epoch; one from a closed
-epoch becomes `Stale` before any rule is tried.
+The driver maps IO to these and adds nothing. A media event carries its epoch and its queue time
+in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is tried.
 
-| Group | Events | Source |
-|---|---|---|
-| launch | `LaunchCreated`, `LaunchRetryable`, `LaunchFinal`, `LaunchUnknown`, `LaunchNotSent` | `POST /v1/sessions` (C3) |
-| any route | `Unauthorized` (`401`), `UpdateRequired` (`426`) | every control answer |
-| session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
-| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the two token routes |
-| discovery | `Found`, `NotFound`, `DiscoveryFailed` | `GET /v1/sessions`, in P2 and K only |
-| driver | `Attached`, `AttachFailed` | the engine accepted or refused the attach command |
-| media | `OfferSeen` (the first host offer of an epoch), `VideoConnected` (video peer connected, or `hello_ack`), `Decoded`, `FirstFrame`, `PeersLost` (recovery spent, disconnected), `Unplayable` | the engine |
-| closes | `SocketLost` (`1001`, `1006`, `1011`, `4400`, `4401`, any unknown code), `HostAway` (`4500`), `NotAssigned` (`4409`), `SessionClosed` (`4404`, WebTransport `session_ended` or a `bye` that is not a takeover), `HostBye` (`1000`), `TakenOver` (`4410`, `taken_over`) | signaling close or WebTransport close code |
-| takeover | `VideoRefused` (`takeover_rate_limited` on video), `VideoAbandoned` (`takeover_abandoned` on video) | signaling `error` |
-| WebTransport | `WtRetryable` (`auth_failed`, stream lost), `WtFallback` (deadline passed, connect failed, `unsupported_version`, `takeover_rate_limited`, decoder, unknown code) | the engine, after it closed the connection |
-| other media | `Minor` (ICE blips and recoveries, every audio event, later offers, `session_not_ready` retries, trickle), `Stale` | the engine |
-| legacy | `LegacyHostLost` | an older server's `host_lost` detail appearing on a live record |
-| player and time | `Cancel` (Escape, loader Cancel, Leave, quit, window close, sign-out, backgrounding), `End` (End session, End-and-replace), `Resumed`, `Tick` | shell, clock |
+| Group | Events | Payload | Source |
+|---|---|---|---|
+| launch | `LaunchCreated`, `LaunchRetryable`, `LaunchFinal`, `LaunchUnknown`, `LaunchNotSent` | record and both tokens; `Retry-After`; the refusal; none; the cause | `POST /v1/sessions` (C3) |
+| any route | `Unauthorized` (`401`), `UpdateRequired` (`426`) | versions, for `426` | every control answer |
+| session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | the record; `Retry-After` on `Stateless`; `Unanswered` carries when the request was sent (awake) and the cause (certificate, unreachable, timeout) | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
+| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the token and its kind; the error and `Retry-After` | the two token routes |
+| discovery | `Found`, `NotFound`, `DiscoveryFailed` | `Found`: the record and `exact` (matched by key). A guess that fails G2's test is `NotFound` | `GET /v1/sessions`, in P2 and K only |
+| driver | `Attached`, `AttachFailed` | whether a live video peer was kept | the engine accepted or refused the attach command |
+| media | `SocketOpen`, `OfferSeen` (the first host video offer of an epoch), `VideoConnected` (video peer connected, or `hello_ack`), `Decoded`, `FirstFrame`, `PeersLost` (recovery spent, disconnected), `Unplayable` | epoch, queue time | the engine |
+| closes | `SocketLost` (`1001`, `1006`, `1011`, `4400`, `4401`, a failed dial, any unknown code), `HostAway` (`4500`), `NotAssigned` (`4409`), `SessionClosed` (`4404`, WebTransport `session_ended` or a `bye` that is not a takeover), `HostBye` (`1000`), `TakenOver` (`4410`, `taken_over`) | the code | signaling close or WebTransport close code |
+| takeover | `VideoRefused` (`takeover_rate_limited` on video), `VideoAbandoned` (`takeover_abandoned` on video) | none | signaling `error` |
+| WebTransport | `WtRetryable` (`auth_failed`, stream lost), `WtFallback` (deadline passed, retry budget spent, connect failed, `unsupported_version`, `takeover_rate_limited`, decoder, unknown code) | the fallback reason | the engine, after it closed the connection |
+| other media | `Minor` (ICE blips and recoveries, every audio event, later offers, `session_not_ready` retries, trickle), `Stale` | none | the engine |
+| legacy | `LegacyHostLost` | none | an older server's `host_lost` detail appearing on a live record |
+| player and time | `Cancel` (Escape, loader Cancel, Leave, quit, window close, sign-out, backgrounding), `End` (End session, End-and-replace), `Resumed`, `Tick` | none | shell, clock |
 
 ## Global rules
 
@@ -32,14 +71,14 @@ epoch becomes `Stale` before any rule is tried.
 | X2 | `Minor` | every live state | same | none. Audio never gates a launch (Q8) |
 | X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it) |
 | X4 | `Unauthorized` | live except K | E gave up | sign in; no release |
-| X5 | `RecordEnded` | H, M, R, W, A, C | E server end | stop the engine; the server's `end_reason`, `failure_code`, message |
-| X6 | `Gone` | H, M, R, W, A, C | E server end | stop the engine; "no longer exists on the server" |
-| X7 | `TakenOver` | M, R, W, A, C | E taken over | stop the engine; no reconnect, no release (as today) |
-| X8 | `PollForbidden` | H, M, R, W, A, C | E gave up | stop the engine; access refused, final for this account, no Rejoin (CN-7) |
+| X5 | `RecordEnded` | H, M, R, W, A, C | E server end | the server's `end_reason`, `failure_code`, message |
+| X6 | `Gone` | H, M, R, W, A, C | E server end | "no longer exists on the server" |
+| X7 | `TakenOver` | H, M, R, W, A, C | E taken over | no reconnect, no release (as today) |
+| X8 | `PollForbidden` | H, M, R, W, A, C | E gave up | access refused, final for this account, no Rejoin (CN-7) |
 | X9 | `Stateless` | H, M, R, W, A | same | contact; kept as the last answer; `Retry-After` defers the next poll, 60 s at most |
-| X10 | `Cancel` | every live state | K, or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: owned launch, stop the engine and one release; rejoin, stop the engine and detach, no release (G1) |
-| X11 | `End` | every live state | K, or E | as X10, but with an id it always releases: End session is explicit |
-| X12 | `Resumed` | every live state | same; R to H | clear the silence run; every armed deadline is at least 5 s away (Q2). H and R need a fresh record before any attach; M mints now |
+| X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
+| X11 | `End` | every live state | K or E | as X10, but with an id it always releases: End session is explicit |
+| X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now |
 
 ## State rules
 
@@ -47,36 +86,39 @@ epoch becomes `Stale` before any rule is tried.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| P0.1 | `LaunchCreated` | H, R or E | waiting record: H. `running`: R on the launch token. Ended: E server end. Transport this build cannot play: E gave up with one release (ACC-41, G3) |
+| P0.1 | `LaunchCreated` | H, R or E server end | origin `Launch`. Waiting record: H. `running`: arm the media deadline, R on the launch token. Ended: E. A `transport` this build cannot play: want WebRTC (D7), no release |
 | P0.2 | `LaunchRetryable` | P1 | wait the server's `Retry-After` or the retry backoff |
 | P0.3 | `LaunchFinal` | E rejected | server's words; `403` is final on this route (C3) |
-| P0.4 | `LaunchUnknown` | P2 | discover; never resubmit blind (G2) |
+| P0.4 | `LaunchUnknown` | P2 or E gave up | the Press has a good list: P2, discover; never resubmit blind (G2). No good list: E, unconfirmed |
 | P0.5 | `LaunchNotSent` | P1 | retry; counts toward the silence guard |
+| P0.6 | `Tick` | P0 | none. The `POST` is one request and the driver limits it to 30 s, so a launch event always arrives |
 
 **P1.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| P1.1 | `Tick` | P0, or E | in order: trust, silence guard (C6), admission deadline (E rejected with the last refusal), wait over (P0, send the `POST`) |
+| P1.1 | `Tick` | P1, P0, E rejected or E gave up | in order: trust, silence guard (C6), admission deadline (E with the last refusal, or lost contact if there was none), wait over (P0, send the `POST`) |
 
 **P2.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| P2.1 | `Found` | H, M or E | the match is this Press's session (G2). Waiting: H. `running`: M, there is no token. Ended: E server end |
-| P2.2 | `NotFound` | P2, or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again |
+| P2.1 | `Found` | H, M or E server end | exact match by key: origin `Launch`. Match by app and time (G2): origin `Adopted`. Waiting: H. `running`: arm the media deadline, M, there is no token. Ended: E |
+| P2.2 | `NotFound` | P2 or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again |
 | P2.3 | `DiscoveryFailed` | P2 | an answer or a silence, counted as either (C1, C2) |
-| P2.4 | `Tick` | P2, or E | in order: trust, silence guard, admission deadline (E gave up, unconfirmed), list again every 2 s |
+| P2.4 | `Tick` | P2 or E gave up | in order: trust, silence guard, admission deadline (E, unconfirmed); else list every 2 s |
 
-**H.** Default: ignore, log (nothing is attached).
+**H.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| H.1 | `RecordWaiting` | H | a new state starts that state's ceiling (D4); a fresh record is now held |
-| H.2 | `RecordRunning` | R, or M | arm the media deadline once (D5). Token for the wanted transport unused and unexpired: R. Else M |
+| H.1 | `RecordWaiting` | H | the first record ends the no-record ceiling. A new state starts that state's ceiling (D4); a state this build does not know gets the `assigned` ceiling. A fresh record is now held |
+| H.2 | `RecordRunning` | R or M | arm the media deadline if it is not armed (D5). Token for the wanted transport unused and usable (D2): R. Else M |
 | H.3 | `Unanswered` | H | silence run (C6) |
-| H.4 | `LegacyHostLost` | H | copy only; nothing is attached and the record decides |
-| H.5 | `Tick` | H, or E | in order: trust, silence guard, state ceiling (D4), media deadline if armed; else poll |
+| H.4 | `LegacyHostLost` | H | copy only; no attach goes out and the record decides |
+| H.5 | `FirstFrame` | H or Playing | Playing if kept peers are alive (H was entered from R by X12); else ignored |
+| H.6 | `PeersLost` | H | kept peers are dead |
+| H.7 | `Tick` | H or E gave up | in order: trust, silence guard, no-record ceiling (30 s with no record at all), state ceiling (D4), media deadline if armed; else poll |
 
 **M.** Default: ignore, log (the socket is already gone).
 
@@ -87,53 +129,58 @@ epoch becomes `Stale` before any rule is tried.
 | M.3 | `Unanswered` | M | as M.2, and the silence run |
 | M.4 | `MintNotReconnectable` | C | read the record (C says which end) |
 | M.5 | `MintTransportUnavailable` | M | at `running` this means use WebRTC: mint signaling (CN-1). M is never entered earlier, where the same `409` can be temporary |
-| M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; deadline kept |
+| M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; the media deadline is kept |
 | M.7 | `RecordRunning` | M |  |
-| M.8 | `FirstFrame` | Playing, or M | Playing if the open epoch's peers are alive; else ignored |
-| M.9 | `PeersLost` | M | the open epoch's peers are dead |
+| M.8 | `FirstFrame` | M or Playing | Playing if kept peers are alive; else ignored |
+| M.9 | `PeersLost` | M | kept peers are dead |
 | M.10 | `HostAway` | M | peers dead; host-lost copy |
 | M.11 | `LegacyHostLost` | M | as M.10 |
 | M.12 | `SessionClosed` | C | read the record |
-| M.13 | `VideoRefused` | M, or E | as A.10; no attach before the hold is due |
+| M.13 | `VideoRefused` | M or E gave up | as A.10; no attach before the hold is due |
 | M.14 | `VideoAbandoned` | E gave up | as A.11 |
 | M.15 | `Unplayable` | E gave up | unplayable here |
-| M.16 | `Tick` | M, or E | in order: mint budget (E gave up with the last mint error), media deadline, due and no hold (mint); else poll on the other beat |
+| M.16 | `Tick` | M or E gave up | in order: trust, silence guard, attach count is 5 (ladder spent), mint wait of 150 s (E with the last mint error), media deadline; a transport mint 10 s old (want WebRTC, report `connect_timeout`, mint signaling); due (mint); else poll on the other beat |
 
 **R.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| R.1 | `Attached` | W, or A | new epoch, rung Signaling, attach count + 1. WebRTC: W, and ask for offers at once (D8). WebTransport has no offer: A |
-| R.2 | `AttachFailed` | M, or E | counts as an attach; the sixth is E gave up, ladder spent |
+| R.1 | `Attached` | W or A | attach count + 1. WebTransport, or a kept video peer that is connected and alive: A, same epoch, nothing asked (D8). Otherwise a new epoch, rung Signaling, ask for offers for each `pc` with no live peer, W |
+| R.2 | `AttachFailed` | M | attach count + 1; backoff before the next attach (D5) |
 | R.3 | `Unplayable` | E gave up | no engine, or it refused the attach for good |
 | R.4 | `RecordWaiting` | H | D1 |
 | R.5 | `RecordRunning` | R |  |
 | R.6 | `Unanswered` | R | silence run |
-| R.7 | `FirstFrame` | Playing, or R | as M.8: a frame the fence drain found (Q3) |
-| R.8 | `PeersLost` | R | peers dead |
+| R.7 | `FirstFrame` | R or Playing | as M.8: a frame the fence drain found (Q3) |
+| R.8 | `PeersLost` | R | kept peers are dead |
 | R.9 | `HostAway` | R | peers dead; host-lost copy |
 | R.10 | `LegacyHostLost` | R | as R.9 |
 | R.11 | `SessionClosed` | C | read the record |
-| R.12 | `VideoRefused` | R, or E | as A.10 |
+| R.12 | `VideoRefused` | R or E gave up | as A.10 |
 | R.13 | `VideoAbandoned` | E gave up | as A.11 |
-| R.14 | `Tick` | A-bound, M, or E | in order: media deadline, token expired (M), hold not due (wait); else fence-drain and attach (Q3) |
+| R.14 | `Tick` | R, M or E gave up | in order: media deadline, attach count is 5 (ladder spent), token no longer usable (M), backoff or hold not due (wait); else fence-drain and attach (Q3) |
 
-**W.** Default: ignore, log (no offer yet, so no peer event is possible).
+**W.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
 | W.1 | `OfferSeen` | A | the first host offer of this epoch |
-| W.2 | `SocketLost` | M, or E | as A.5 |
-| W.3 | `HostAway` | M, or E | as A.6 |
-| W.4 | `LegacyHostLost` | M, or E | as A.6 |
-| W.5 | `NotAssigned` | H, or E | as A.8 |
-| W.6 | `SessionClosed` | C | as A.9 |
-| W.7 | `HostBye` | C | as A.13 |
-| W.8 | `Unplayable` | E gave up | as A.12 |
-| W.9 | `RecordRunning` | W |  |
-| W.10 | `RecordWaiting` | W | as A.17 |
-| W.11 | `Unanswered` | W | silence run |
-| W.12 | `Tick` | W, or E | in order: media deadline; 10 s since the attach with no offer (E gave up, no offer, D8); else poll |
+| W.2 | `SocketOpen` | W | start the 10 s no-offer timer |
+| W.3 | `SocketLost` | M | a failed dial included; backoff before the next attach |
+| W.4 | `HostAway` | M | as A.6 |
+| W.5 | `LegacyHostLost` | M | as A.6 |
+| W.6 | `NotAssigned` | H or E gave up | as A.8 |
+| W.7 | `SessionClosed` | C | as A.9 |
+| W.8 | `HostBye` | C | as A.13 |
+| W.9 | `Unplayable` | E gave up | as A.12 |
+| W.10 | `FirstFrame` | Playing | a frame from a peer the engine still has |
+| W.11 | `VideoConnected` | W | first time only: the milestone is kept for A |
+| W.12 | `Decoded` | W | first time only: the milestone is kept for A |
+| W.13 | `PeersLost` | W | noted; the offers already asked for replace them |
+| W.14 | `RecordRunning` | W |  |
+| W.15 | `RecordWaiting` | W | as A.17 |
+| W.16 | `Unanswered` | W | silence run |
+| W.17 | `Tick` | W, M or E gave up | in order: media deadline, Signaling rung; 10 s since `SocketOpen` with no offer (M, reattach with backoff); else poll |
 
 **A.** Default: ignore, log.
 
@@ -142,53 +189,115 @@ epoch becomes `Stale` before any rule is tried.
 | A.1 | `VideoConnected` | A | first time only: rung Decode, clock from its queue time |
 | A.2 | `Decoded` | A | first time only: rung Presentation |
 | A.3 | `FirstFrame` | Playing | leaves the machine |
-| A.4 | `PeersLost` | M, or E | reattach, peers dead. Attach count already 5: E gave up, ladder spent |
-| A.5 | `SocketLost` | M, or E | reattach asking both offers, peers kept; same count rule |
-| A.6 | `HostAway` | M, or E | as A.4 with host-lost copy |
-| A.7 | `LegacyHostLost` | M, or E | as A.6 |
-| A.8 | `NotAssigned` | H, or E | stop the engine; H needs a fresh record. The third `4409` of a launch is E gave up |
-| A.9 | `SessionClosed` | C | stop the engine; read the record |
-| A.10 | `VideoRefused` | A, or E | video hold 60 s, rung clock paused. The sixth refusal of a launch is E gave up; the session keeps running |
+| A.4 | `PeersLost` | M | reattach; peers dead; backoff before the next attach |
+| A.5 | `SocketLost` | M | reattach; peers kept and the epoch stays open (Q7); backoff |
+| A.6 | `HostAway` | M | as A.4 with host-lost copy |
+| A.7 | `LegacyHostLost` | M | as A.6 |
+| A.8 | `NotAssigned` | H or E gave up | H needs a fresh record, and the next attach waits its backoff. The third `4409` of a launch is E |
+| A.9 | `SessionClosed` | C | read the record |
+| A.10 | `VideoRefused` | A or E gave up | video hold 60 s, rung clock paused. The sixth refusal of a launch is E; the session keeps running |
 | A.11 | `VideoAbandoned` | E gave up | this device's answer was not usable; not retried |
 | A.12 | `Unplayable` | E gave up | engine failed, codec not decodable, no engine |
-| A.13 | `HostBye` | C | stop the engine; wait up to 2 s for the record's end |
-| A.14 | `WtRetryable` | M, or as A.15 | `auth_failed` (also what an expired token gets) or a lost stream: one fresh transport token per launch, then fall back |
-| A.15 | `WtFallback` | R, or M | WebTransport is closed first. Report the fallback (`connect_timeout` for a passed deadline, CN-6), want WebRTC; signaling token usable: R, else M |
+| A.13 | `HostBye` | C | wait up to 2 s for the record's end |
+| A.14 | `WtRetryable` | M or R | `auth_failed` (also what an expired token gets) or a lost stream: mint a transport token once per launch. Already used: as A.15 |
+| A.15 | `WtFallback` | R or M | the engine closed WebTransport first. Report the fallback (`connect_timeout` for a passed deadline or a spent retry budget, CN-6), want WebRTC; signaling token usable: R, else M |
 | A.16 | `RecordRunning` | A |  |
 | A.17 | `RecordWaiting` | A | logged; the contract has no way back from `running` |
 | A.18 | `Unanswered` | A | silence run; the media deadlines bound this state |
-| A.19 | `Tick` | A, or E | in order: hold due (ask the video offer once, clock resumes), rung budget, media deadline; else poll |
+| A.19 | `Tick` | A or E gave up | in order: hold due (ask the video offer once, clock resumes), rung budget, media deadline; else poll |
 
 **C.** Default: ignore, log (the engine is stopped).
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| C.1 | `RecordRunning` | C, or E | after a host `bye`, keep reading until the 2 s are up; any other reason ends now: E gave up, session live |
-| C.2 | `RecordWaiting` | C, or E | as C.1 |
+| C.1 | `RecordRunning` | C or E gave up | after a host `bye`, keep reading until the 2 s are up; any other reason ends now: E, session live |
+| C.2 | `RecordWaiting` | C or E gave up | as C.1 |
 | C.3 | `Stateless` | C | a failed read |
 | C.4 | `Unanswered` | C | a failed read |
-| C.5 | `Tick` | C, or E | 2 s or 4 reads spent: E gave up, session state unknown; else poll |
+| C.5 | `Tick` | C or E gave up | 2 s or 4 reads spent: E, session state unknown; else poll |
 
 **K.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| K.1 | `LaunchCreated` | E user cancel | one release of the session the `POST` created |
+| K.1 | `LaunchCreated` | E user cancel | one release: the `POST`'s own answer names the session |
 | K.2 | `LaunchRetryable` | E user cancel | no session, no release |
 | K.3 | `LaunchFinal` | E user cancel | no session, no release |
 | K.4 | `LaunchNotSent` | E user cancel | no session, no release |
-| K.5 | `LaunchUnknown` | K | discover |
-| K.6 | `Found` | E user cancel | one release of the match |
-| K.7 | `NotFound` | K, or E | after 10 s and 3 lists with no match: E, no release |
-| K.8 | `DiscoveryFailed` | K |  |
+| K.5 | `LaunchUnknown` | K | start reconciling: discover |
+| K.6 | `Found` | E user cancel or E gave up | exact match by key: one release. Match by app and time: no release; E, unconfirmed, and the card offers End session for that id (G2) |
+| K.7 | `NotFound` | K | counted |
+| K.8 | `DiscoveryFailed` | K | not counted as a list |
 | K.9 | `Unauthorized` | E user cancel | cannot confirm or release; sign-in problem shown |
 | K.10 | `UpdateRequired` | E user cancel | cannot confirm or release; update required shown |
-| K.11 | `Tick` | K, or E | the 10 s are up: E, no release, a note that it could not be confirmed; else list every 2 s |
+| K.11 | `Tick` | K or E user cancel | while the `POST` is in flight: none, its 30 s limit ends that. Reconciling: 10 s and 3 lists with no match, or 30 s whatever the lists said: E, no release, a note that it could not be confirmed; else list every 2 s |
 
 **E.** Default: ignore. An ended launch absorbs everything.
 
-Where a row says "or E", the first condition in its Action that holds decides. `Tick` rows list
-their checks in order and the first that holds wins.
+In a row with more than one next state, the Action says which condition picks each. `Tick` rows
+list their checks in order and the first that holds wins.
+
+## What bounds each state
+
+| State | What ends it at the latest |
+|---|---|
+| P0 | the driver's 30 s limit on the `POST` |
+| P1 | admission deadline: 150 s plus the `Retry-After` grace, 10 min at most; silence guard |
+| P2 | admission deadline; silence guard |
+| H | with no record: 30 s. With a waiting record: that state's ceiling (D4). After `running`: the media deadline. Always: silence guard |
+| M | mint wait 150 s; media deadline; silence guard; attach count |
+| R | media deadline; a token ages out in 55 s and returns to M |
+| W | engine dial limit 10 s, then 10 s for an offer, both leaving to M; Signaling rung 30 s; media deadline |
+| A | rung budget; media deadline. A video hold pauses both for 60 s, six refusals at most |
+| C | 2 s or 4 reads |
+| K | the `POST`'s 30 s limit, then 30 s of reconciling |
+
+## Cycle edges
+
+Every edge that lies on a cycle of states costs a counted attempt, can happen once per launch, or
+takes a stated time. Cycles paced only by time run under a deadline that is never re-armed: the
+admission deadline for P0, P1 and P2, the media deadline for H, M and R.
+
+| Edge | Rules | What a lap costs |
+|---|---|---|
+| P0 to P1 | P0.2, P0.5 | time: `Retry-After` or 0.5 s at least |
+| P0 to P2 | P0.4 | time: a request ran to its limit or lost its answer |
+| P1 to P0 | P1.1 | time: the wait |
+| P2 to P0 | P2.2 | time: 10 s |
+| H to M | H.2 | time: a poll |
+| H to R | H.2 | time: a poll |
+| M to H | M.6 | time: a poll |
+| M to R | M.1 | time: a mint request |
+| R to H | X12, R.4 | time: a fresh record needs a poll; the floor is capped; time: a poll |
+| R to M | R.2, R.14 | count: attach; time: 55 s, the token aged out |
+| R to W | R.1 | count: attach |
+| R to A | R.1 | count: attach |
+| W to H | W.6 | count: `4409` |
+| W to M | W.3, W.4, W.5, W.17 | count: attach, spent at R.1 |
+| W to A | W.1 | count: attach, spent at R.1 |
+| A to H | A.8 | count: `4409` |
+| A to M | A.4, A.5, A.6, A.7, A.14, A.15 | count: attach, spent at R.1; once: WebTransport is left once per launch; once: one fresh transport token per launch |
+| A to R | A.14, A.15 | once: WebTransport is left once per launch |
+
+## Constants
+
+| Constant | Value | Basis | At half | At double |
+|---|---|---|---|---|
+| `assigned` ceiling, no served bound | 300 s | parts sum to 110 s (amendment 117); 85 s seen | still covers 110 s | a wedged assign shows a loader for 10 min |
+| margin over a served clock | 60 s | none; covers poll lag | fine unless polls lag 30 s | the stalled card comes 1 min later |
+| no-record ceiling | 30 s | none; three request limits | a slow first answer ends a rejoin | a proxy that answers `503` holds a rejoin 1 min |
+| silence guard | 3 requests, 45 s | inherited from #108 | a 25 s control-plane restart gives up | a dead link shows a loader for 90 s |
+| request limit before the first frame | 10 s | today's connect timeout | slow links read as silence | the guard needs 60 s; Q2's 3 s must grow |
+| token usable | 55 s after receipt | TTL 60 s; the agent allows 15 s of skew | tokens are re-minted that would have worked | the server refuses it, costing one attach |
+| media deadline | 180 s | above the 150 s mint wait | below the 90 s agent grace | a launch that never connects holds 6 min |
+| mint wait | 150 s | contract: outlast 90 s; the server's 120 s idle reap ends first | 75 s breaks the contract's advice | no effect, the media deadline is shorter |
+| transport mint before fallback | 10 s | none; one request limit | one slow answer costs WebTransport | a failing mint delays WebRTC by 20 s |
+| WebTransport connect | 15 s | adoption deadline 5 s; signaling rung 30 s | healthy slow handshakes fall back | equals the rung it must leave room for |
+| no offer after socket open (W) | 10 s | none; an asked offer takes one round trip | a loaded control plane costs an attach | a silent host takes 100 s to spend 5 attaches |
+| `4409` closes | 3 | none | one race ends a launch | more laps, each paced by the backoff |
+| reconcile window | 10 s and 3 lists; K caps at 30 s | none | a slow commit is missed and duplicated | an uncommitted launch waits 20 s |
+| replacement wait | 45 s | today's `CLOSING_WAIT` | slow teardowns answer `home_in_use` | a stuck teardown holds the Play 90 s |
+| discontinuity | 3 s gap, 2 s wall step, 5 s floor, 30 s cap | none | scheduler stalls read as sleeps, harmless | sleeps under 6 s spend budget on some clocks |
 
 ## Grid
 
@@ -203,13 +312,13 @@ Each cell names the one rule that matches the pair. A dot is the state's default
 | `LaunchNotSent` | P0.5 | · | · | · | · | · | · | · | · | K.4 | · |
 | `Unauthorized` | X4 | X4 | X4 | X4 | X4 | X4 | X4 | X4 | X4 | K.9 | · |
 | `UpdateRequired` | X3 | X3 | X3 | X3 | X3 | X3 | X3 | X3 | X3 | K.10 | · |
-| `RecordWaiting` | · | · | · | H.1 | M.6 | R.4 | W.10 | A.17 | C.2 | · | · |
-| `RecordRunning` | · | · | · | H.2 | M.7 | R.5 | W.9 | A.16 | C.1 | · | · |
+| `RecordWaiting` | · | · | · | H.1 | M.6 | R.4 | W.15 | A.17 | C.2 | · | · |
+| `RecordRunning` | · | · | · | H.2 | M.7 | R.5 | W.14 | A.16 | C.1 | · | · |
 | `RecordEnded` | · | · | · | X5 | X5 | X5 | X5 | X5 | X5 | · | · |
 | `Gone` | · | · | · | X6 | X6 | X6 | X6 | X6 | X6 | · | · |
 | `PollForbidden` | · | · | · | X8 | X8 | X8 | X8 | X8 | X8 | · | · |
 | `Stateless` | · | · | · | X9 | X9 | X9 | X9 | X9 | C.3 | · | · |
-| `Unanswered` | · | · | · | H.3 | M.3 | R.6 | W.11 | A.18 | C.4 | · | · |
+| `Unanswered` | · | · | · | H.3 | M.3 | R.6 | W.16 | A.18 | C.4 | · | · |
 | `MintToken` | · | · | · | · | M.1 | · | · | · | · | · | · |
 | `MintRetry` | · | · | · | · | M.2 | · | · | · | · | · | · |
 | `MintNotReconnectable` | · | · | · | · | M.4 | · | · | · | · | · | · |
@@ -219,29 +328,38 @@ Each cell names the one rule that matches the pair. A dot is the state's default
 | `DiscoveryFailed` | · | · | P2.3 | · | · | · | · | · | · | K.8 | · |
 | `Attached` | · | · | · | · | · | R.1 | · | · | · | · | · |
 | `AttachFailed` | · | · | · | · | · | R.2 | · | · | · | · | · |
+| `SocketOpen` | · | · | · | · | · | · | W.2 | · | · | · | · |
 | `OfferSeen` | · | · | · | · | · | · | W.1 | · | · | · | · |
-| `VideoConnected` | · | · | · | · | · | · | · | A.1 | · | · | · |
-| `Decoded` | · | · | · | · | · | · | · | A.2 | · | · | · |
-| `FirstFrame` | · | · | · | · | M.8 | R.7 | · | A.3 | · | · | · |
+| `VideoConnected` | · | · | · | · | · | · | W.11 | A.1 | · | · | · |
+| `Decoded` | · | · | · | · | · | · | W.12 | A.2 | · | · | · |
+| `FirstFrame` | · | · | · | H.5 | M.8 | R.7 | W.10 | A.3 | · | · | · |
 | `Minor` | X2 | X2 | X2 | X2 | X2 | X2 | X2 | X2 | X2 | X2 | · |
-| `PeersLost` | · | · | · | · | M.9 | R.8 | · | A.4 | · | · | · |
-| `SocketLost` | · | · | · | · | · | · | W.2 | A.5 | · | · | · |
-| `HostAway` | · | · | · | · | M.10 | R.9 | W.3 | A.6 | · | · | · |
-| `NotAssigned` | · | · | · | · | · | · | W.5 | A.8 | · | · | · |
-| `SessionClosed` | · | · | · | · | M.12 | R.11 | W.6 | A.9 | · | · | · |
-| `HostBye` | · | · | · | · | · | · | W.7 | A.13 | · | · | · |
-| `TakenOver` | · | · | · | · | X7 | X7 | X7 | X7 | X7 | · | · |
+| `PeersLost` | · | · | · | H.6 | M.9 | R.8 | W.13 | A.4 | · | · | · |
+| `SocketLost` | · | · | · | · | · | · | W.3 | A.5 | · | · | · |
+| `HostAway` | · | · | · | · | M.10 | R.9 | W.4 | A.6 | · | · | · |
+| `NotAssigned` | · | · | · | · | · | · | W.6 | A.8 | · | · | · |
+| `SessionClosed` | · | · | · | · | M.12 | R.11 | W.7 | A.9 | · | · | · |
+| `HostBye` | · | · | · | · | · | · | W.8 | A.13 | · | · | · |
+| `TakenOver` | · | · | · | X7 | X7 | X7 | X7 | X7 | X7 | · | · |
 | `VideoRefused` | · | · | · | · | M.13 | R.12 | · | A.10 | · | · | · |
 | `VideoAbandoned` | · | · | · | · | M.14 | R.13 | · | A.11 | · | · | · |
-| `Unplayable` | · | · | · | · | M.15 | R.3 | W.8 | A.12 | · | · | · |
+| `Unplayable` | · | · | · | · | M.15 | R.3 | W.9 | A.12 | · | · | · |
 | `WtRetryable` | · | · | · | · | · | · | · | A.14 | · | · | · |
 | `WtFallback` | · | · | · | · | · | · | · | A.15 | · | · | · |
-| `LegacyHostLost` | · | · | · | H.4 | M.11 | R.10 | W.4 | A.7 | · | · | · |
+| `LegacyHostLost` | · | · | · | H.4 | M.11 | R.10 | W.5 | A.7 | · | · | · |
 | `Stale` | X1 | X1 | X1 | X1 | X1 | X1 | X1 | X1 | X1 | X1 | · |
 | `Cancel` | X10 | X10 | X10 | X10 | X10 | X10 | X10 | X10 | X10 | X10 | · |
 | `End` | X11 | X11 | X11 | X11 | X11 | X11 | X11 | X11 | X11 | X11 | · |
 | `Resumed` | X12 | X12 | X12 | X12 | X12 | X12 | X12 | X12 | X12 | X12 | · |
-| `Tick` | · | P1.1 | P2.4 | H.5 | M.16 | R.14 | W.12 | A.19 | C.5 | K.11 | · |
+| `Tick` | P0.6 | P1.1 | P2.4 | H.7 | M.16 | R.14 | W.17 | A.19 | C.5 | K.11 | · |
 
-11 states by 46 events is 506 pairs. 188 match one explicit rule, 318 take their
-state's default, and none matches two. The script that produced this grid checked that.
+## Mechanical check
+
+Run on this revision by the script that generated the tables above, which is not in the repo.
+Slice 1's matrix test takes over these checks.
+
+- 11 states by 47 events is 517 pairs. 197 explicit, 320 default, 0 double.
+  12 global rules, 100 state rules. 18 cycle edges, 0 unpaced.
+- Every live state has a `Tick` rule, and every one except P0 can leave its state from it. P0 is
+  bounded by the driver's request limit (P0.6).
+- No edge on a cycle is free, and cycles paced only by time stay inside P0, P1, P2 or H, M, R.
