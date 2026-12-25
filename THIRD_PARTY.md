@@ -124,7 +124,9 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 The same holds for one file that every platform compiles,
 `third_party/gpui_ui_kit/src/mobile/momentum.rs`: from gpui-mobile, used under Apache-2.0, and
 modified, with the same licence files beside that crate. A notice is carried for a build when its code
-is in that build, or when that cannot be ruled out: `/play`'s notices carry this one.
+is in that build, or when that cannot be ruled out: `/play`'s notices carry this one. The macOS app and
+the Flatpak share one list, so when one of them needs a notice, both carry it
+(`docs/release-checklist.md`).
 
 ## GPUI web backend and wgpu renderer (browser build)
 

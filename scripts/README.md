@@ -67,6 +67,9 @@ licence-compliance record; `test-package-macos-layout.sh` checks a packaged app'
 `mobile_backend_licences.py` puts the licence texts of the vendored UI crates into the iOS, tvOS and
 Android builds and fails a build without them (`test_mobile_backend_licences.py` tests it).
 
+`check_desktop_notice.py` stops a desktop release when gpui-mobile code may be in the binary and the
+notices do not name it (`docs/release-checklist.md`; `test_check_desktop_notice.py` tests it).
+
 **`lib/`: sourced by other scripts, not run directly**
 
 `log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).

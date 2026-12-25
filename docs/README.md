@@ -8,6 +8,10 @@ existing client code and Phase 9 plan as prior experiments. Supporting primary-s
 in [`research/native-client-architecture-options.md`](research/native-client-architecture-options.md),
 and hard-to-reverse choices are recorded under [`adr/`](adr/).
 
+## Releases
+
+[`release-checklist.md`](release-checklist.md) says what has to be true before a release, and what to do when a check stops one.
+
 ## phase9/ — historical Phase 9 design-of-record (mirror)
 
 The `phase9/` files are a historical **mirror** of the design-of-record that lives in the
