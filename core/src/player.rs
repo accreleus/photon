@@ -6546,7 +6546,7 @@ impl Player {
     /// scheduled at this point (`schedule_next_attempt` returns here before it schedules), and
     /// nothing will be: the session stays as it is, live and out of `Playing` (the model reads
     /// it stalled), until the player rejoins or ends it, the server says something about it,
-    /// or it is started again once ([`Self::unpark_stall_reattach`]). No clock of policy's
+    /// or it is started again ([`Self::unpark_stall_reattach`]). No clock of policy's
     /// ends it and no `DELETE` is sent.
     fn park_stall_reattach(&mut self) {
         if !self.recovery.parked() {
@@ -6559,12 +6559,12 @@ impl Player {
                 ),
             );
         }
-        self.recovery.park();
+        self.recovery.park(self.now_monotonic_ms);
     }
 
-    /// Start a parked re-attach again, with a bound of its own: something says it may work now
-    /// (`why`). Once per stall recovery, so a control plane that stays down is not asked for
-    /// ever.
+    /// Start a parked re-attach again: something says it may work now (`why`). Once with a bound
+    /// of its own, and after that one attempt a minute for as long as something says so
+    /// ([`recovery_budget::RecoveryBudget::unpark`]).
     fn unpark_stall_reattach(&mut self, why: &str) {
         if !self.recovery.unpark(self.now_monotonic_ms) {
             return;
