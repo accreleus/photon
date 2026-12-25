@@ -29,23 +29,97 @@ use quasar_client_core::sync::Mutex;
 use zeroize::Zeroizing;
 
 /// The Android Keystore, as the host reaches it: AES-256-GCM under a key named `alias` that no
-/// process can export, this one included. An error is a reason for the log and the screen: it never
-/// repeats what it was given.
+/// process can export, this one included. An error is a Keystore that failed to answer: it leaves
+/// every key as it was, and its text, a reason for the log and the screen, never repeats what the
+/// call was given.
 pub trait Keystore: Send + Sync {
-    /// `secret` encrypted under `alias`'s key with `aad` bound to it: IV, ciphertext and tag. The key
-    /// is made on first use, and again when the one there is lost (gone, invalidated or corrupted).
-    /// An error leaves the key as it was.
-    fn seal(&self, alias: &str, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>, String>;
+    /// `secret` encrypted under `alias`'s key with `aad` bound to it: IV, ciphertext and tag. Never
+    /// makes a key.
+    fn seal(&self, alias: &str, aad: &[u8], secret: &[u8]) -> Result<Look<Vec<u8>>, String>;
 
-    /// What [`Keystore::seal`] was given. `None` when it can never be opened again: the key is lost,
-    /// or `sealed` was not made by this key for this `aad`. A Keystore that only failed to answer is
-    /// an error, never `None`: the caller replaces what is `None`.
+    /// What [`Keystore::seal`] was given; `None` when `sealed` was not made by this key for this
+    /// `aad`.
     fn open(
         &self,
         alias: &str,
         aad: &[u8],
         sealed: &[u8],
-    ) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
+    ) -> Result<Look<Option<Zeroizing<Vec<u8>>>>, String>;
+
+    /// Make `alias`'s key, in place of any there: what the old one sealed is then gone.
+    fn create(&self, alias: &str) -> Result<(), String>;
+
+    /// Whether [`Look::Absent`] is proof that there is no key. Not before Android 12, whose Keystore
+    /// says the same when it cannot be reached.
+    fn absence_is_proof(&self) -> bool;
+}
+
+/// What came of using a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look<T> {
+    /// It is there, and this is its answer.
+    Found(T),
+    /// No key has that name, or so the Keystore says ([`Keystore::absence_is_proof`]).
+    Absent,
+    /// There was one and it can never be used again. What was left of it has been removed.
+    Lost,
+}
+
+// --- when there is no key -------------------------------------------------------------------------
+
+/// Use the key through `look`; `None` when it is certain that there is none to use. The caller takes
+/// `None` for "not stored", and makes a new key in place of whatever has the name, so a Keystore that
+/// is out for a moment must never come out as `None`. Where absence is no proof, the Keystore first
+/// has to work for a key of its own ([`prove_working`]), and the real one is then looked for again.
+fn with_key<T>(
+    keystore: &dyn Keystore,
+    naming: &VaultNaming,
+    look: impl Fn() -> Result<Look<T>, String>,
+) -> Result<Option<T>, String> {
+    match look()? {
+        Look::Found(answer) => return Ok(Some(answer)),
+        Look::Lost => return Ok(None),
+        Look::Absent if keystore.absence_is_proof() => return Ok(None),
+        Look::Absent => {}
+    }
+    prove_working(keystore, &probe_alias(naming))?;
+    Ok(match look()? {
+        Look::Found(answer) => Some(answer),
+        Look::Absent | Look::Lost => None,
+    })
+}
+
+/// That the Keystore can find a key and use it now: `probe`'s, which seals nothing that is kept and
+/// is made if it is not there.
+fn prove_working(keystore: &dyn Keystore, probe: &str) -> Result<(), String> {
+    let seal = || keystore.seal(probe, b"photon-probe", b"probe");
+    if let Look::Found(_) = seal()? {
+        return Ok(());
+    }
+    keystore.create(probe)?;
+    match seal()? {
+        Look::Found(_) => Ok(()),
+        Look::Absent | Look::Lost => Err("the Keystore does not find a key it made".to_owned()),
+    }
+}
+
+/// Seal `secret`, making the key if it is certain that there is none.
+fn seal(
+    keystore: &dyn Keystore,
+    naming: &VaultNaming,
+    aad: &[u8],
+    secret: &[u8],
+) -> Result<Vec<u8>, String> {
+    let alias = key_alias(naming);
+    let look = || keystore.seal(&alias, aad, secret);
+    if let Some(sealed) = with_key(keystore, naming, look)? {
+        return Ok(sealed);
+    }
+    keystore.create(&alias)?;
+    match look()? {
+        Look::Found(sealed) => Ok(sealed),
+        Look::Absent | Look::Lost => Err("the Keystore does not find the key it made".to_owned()),
+    }
 }
 
 // --- the file format ------------------------------------------------------------------------------
@@ -87,6 +161,11 @@ fn associated_data(naming: &VaultNaming, item: &VaultItem) -> Vec<u8> {
 /// The Keystore key's name: one key for a build's whole vault.
 fn key_alias(naming: &VaultNaming) -> String {
     format!("{}.vault", naming.data_directory())
+}
+
+/// The name of a key that only ever proves the Keystore works ([`prove_working`]).
+fn probe_alias(naming: &VaultNaming) -> String {
+    format!("{}.probe", key_alias(naming))
 }
 
 fn file_name(item: &VaultItem) -> String {
@@ -162,13 +241,14 @@ impl KeystoreVault {
             return Ok(None);
         };
         let opened = match decode(&file) {
-            Some(sealed) => keystore
-                .open(
-                    &key_alias(&self.naming),
-                    &associated_data(&self.naming, item),
-                    sealed,
-                )
-                .map_err(|error| failure("open", item, error))?,
+            Some(sealed) => {
+                let (alias, aad) = (key_alias(&self.naming), associated_data(&self.naming, item));
+                with_key(keystore, &self.naming, || {
+                    keystore.open(&alias, &aad, sealed)
+                })
+                .map_err(|error| failure("open", item, error))?
+                .flatten()
+            }
             None => None,
         };
         if opened.is_none() {
@@ -186,12 +266,8 @@ impl KeystoreVault {
         if value.len() > MAX_SECRET_BYTES {
             return Err(failure("store", item, "it is too long"));
         }
-        let sealed = keystore
-            .seal(
-                &key_alias(&self.naming),
-                &associated_data(&self.naming, item),
-                value,
-            )
+        let aad = associated_data(&self.naming, item);
+        let sealed = seal(keystore, &self.naming, &aad, value)
             .map_err(|error| failure("seal", item, error))?;
         replace_file(self.directory()?, &path, &temporary, &encode(&sealed))
             .map_err(|error| failure("store", item, error))
@@ -315,8 +391,35 @@ mod tests {
         sealed: u64,
         /// The key is there and can never be used again (`ERROR_KEY_CORRUPTED`).
         corrupted: bool,
-        /// It cannot answer now (`KeyStoreException`, a dead `keystore2`).
+        /// It cannot answer now, and says so (`KeyStoreException`).
         down: bool,
+        /// Before Android 12: "no key" is also what it says when it cannot be reached.
+        old: bool,
+        /// It cannot be reached, for this many more looks.
+        unreachable: u32,
+        /// No key can be made.
+        makes_none: bool,
+    }
+
+    impl Keys {
+        fn look(&mut self, alias: &str) -> Result<Look<u64>, String> {
+            if self.down {
+                return Err("java.security.KeyStoreException".to_owned());
+            }
+            if self.unreachable > 0 {
+                self.unreachable -= 1;
+                return Ok(Look::Absent);
+            }
+            if std::mem::take(&mut self.corrupted) {
+                self.keys.remove(alias);
+                return Ok(Look::Lost);
+            }
+            Ok(self
+                .keys
+                .get(alias)
+                .copied()
+                .map_or(Look::Absent, Look::Found))
+        }
     }
 
     fn tag(key: u64, aad: &[u8], body: &[u8]) -> [u8; TAG_BYTES] {
@@ -330,26 +433,20 @@ mod tests {
     }
 
     impl Keystore for FakeKeystore {
-        fn seal(&self, alias: &str, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>, String> {
+        fn seal(&self, alias: &str, aad: &[u8], secret: &[u8]) -> Result<Look<Vec<u8>>, String> {
             let mut state = self.0.lock().unwrap();
-            if state.down {
-                return Err("java.security.KeyStoreException".to_owned());
-            }
-            if std::mem::take(&mut state.corrupted) {
-                state.keys.remove(alias);
-            }
-            if !state.keys.contains_key(alias) {
-                state.made += 1;
-                let key = state.made;
-                state.keys.insert(alias.to_owned(), key);
-            }
+            let key = match state.look(alias)? {
+                Look::Found(key) => key,
+                Look::Absent => return Ok(Look::Absent),
+                Look::Lost => return Ok(Look::Lost),
+            };
             state.sealed += 1;
             let mut body = vec![state.sealed as u8 | 0x80; IV_BYTES];
             let flip = body[0];
             body.extend(secret.iter().map(|byte| byte ^ flip));
-            let tag = tag(state.keys[alias], aad, &body);
+            let tag = tag(key, aad, &body);
             body.extend_from_slice(&tag);
-            Ok(body)
+            Ok(Look::Found(body))
         }
 
         fn open(
@@ -357,22 +454,32 @@ mod tests {
             alias: &str,
             aad: &[u8],
             sealed: &[u8],
-        ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-            let mut state = self.0.lock().unwrap();
-            if state.down {
-                return Err("java.security.KeyStoreException".to_owned());
-            }
-            if std::mem::take(&mut state.corrupted) {
-                state.keys.remove(alias);
-            }
-            let Some(key) = state.keys.get(alias) else {
-                return Ok(None);
+        ) -> Result<Look<Option<Zeroizing<Vec<u8>>>>, String> {
+            let key = match self.0.lock().unwrap().look(alias)? {
+                Look::Found(key) => key,
+                Look::Absent => return Ok(Look::Absent),
+                Look::Lost => return Ok(Look::Lost),
             };
             let (body, stored) = sealed.split_at(sealed.len() - TAG_BYTES);
-            Ok((tag(*key, aad, body) == stored).then(|| {
+            Ok(Look::Found((tag(key, aad, body) == stored).then(|| {
                 let (iv, text) = body.split_at(IV_BYTES);
                 Zeroizing::new(text.iter().map(|byte| byte ^ iv[0]).collect())
-            }))
+            })))
+        }
+
+        fn create(&self, alias: &str) -> Result<(), String> {
+            let mut state = self.0.lock().unwrap();
+            if state.down || state.makes_none {
+                return Err("java.security.ProviderException".to_owned());
+            }
+            state.made += 1;
+            let key = state.made;
+            state.keys.insert(alias.to_owned(), key);
+            Ok(())
+        }
+
+        fn absence_is_proof(&self) -> bool {
+            !self.0.lock().unwrap().old
         }
     }
 
@@ -706,6 +813,93 @@ mod tests {
             assert_eq!(held(&rig.vault(DEV), item), Some(SECRET.to_vec()));
         }
         assert_eq!(rig.keystore.0.lock().unwrap().made, 1);
+    }
+
+    // --- before Android 12, where "no key" may be a Keystore that is out ---
+
+    /// A vault on such a device with a token in it, its files and its key's number.
+    fn old_device() -> (Rig, VaultItem, u64) {
+        let rig = Rig::new();
+        let token = server(ServerSecret::SessionToken);
+        rig.keystore.0.lock().unwrap().old = true;
+        rig.vault(DEV).set(token, SECRET).unwrap();
+        let key = rig.keystore.0.lock().unwrap().keys[&key_alias(&DEV)];
+        (rig, token, key)
+    }
+
+    #[test]
+    fn a_keystore_that_cannot_prove_it_works_is_an_error_and_makes_and_loses_nothing() {
+        let (rig, token, key) = old_device();
+        let vault = rig.vault(DEV);
+        let before = contents(&rig);
+        // Out for good, as far as this call can tell; and with it, whether or not a key can be made.
+        for makes_none in [true, false] {
+            for attempt in [
+                (|vault, item| vault.get(item).is_err()) as fn(&KeystoreVault, VaultItem) -> bool,
+                |vault, item| vault.set(item, b"other").is_err(),
+                |vault, item| vault.add(item, b"other").is_err(),
+            ] {
+                {
+                    let mut state = rig.keystore.0.lock().unwrap();
+                    state.unreachable = 100;
+                    state.makes_none = makes_none;
+                }
+                assert!(attempt(&vault, token), "makes_none: {makes_none}");
+                let state = rig.keystore.0.lock().unwrap();
+                assert_eq!(state.keys[&key_alias(&DEV)], key, "the key was replaced");
+            }
+        }
+        assert_eq!(contents(&rig), before);
+        {
+            let mut state = rig.keystore.0.lock().unwrap();
+            state.unreachable = 0;
+            state.makes_none = false;
+        }
+        assert_eq!(held(&vault, token), Some(SECRET.to_vec()), "it is back");
+    }
+
+    #[test]
+    fn a_key_that_was_only_out_of_reach_is_used_when_it_is_seen_again() {
+        let (rig, token, key) = old_device();
+        let vault = rig.vault(DEV);
+        rig.keystore.0.lock().unwrap().unreachable = 1;
+        assert_eq!(held(&vault, token), Some(SECRET.to_vec()));
+        rig.keystore.0.lock().unwrap().unreachable = 1;
+        vault.set(VaultItem::DeviceKey, b"device").unwrap();
+        assert_eq!(rig.keystore.0.lock().unwrap().keys[&key_alias(&DEV)], key);
+        assert_eq!(held(&vault, token), Some(SECRET.to_vec()));
+        assert_eq!(held(&vault, VaultItem::DeviceKey), Some(b"device".to_vec()));
+    }
+
+    #[test]
+    fn a_key_still_absent_from_a_working_keystore_is_absent() {
+        let (rig, token, key) = old_device();
+        let vault = rig.vault(DEV);
+        let before = contents(&rig);
+        rig.keystore.0.lock().unwrap().keys.clear();
+        assert_eq!(held(&vault, token), None);
+        assert_eq!(contents(&rig), before, "a read deletes nothing");
+        {
+            let state = rig.keystore.0.lock().unwrap();
+            assert!(
+                !state.keys.contains_key(&key_alias(&DEV)),
+                "nor makes a key"
+            );
+            assert!(state.keys.contains_key(&probe_alias(&DEV)));
+        }
+        vault.set(token, b"new").unwrap();
+        assert_eq!(held(&rig.vault(DEV), token), Some(b"new".to_vec()));
+        let state = rig.keystore.0.lock().unwrap();
+        assert_ne!(state.keys[&key_alias(&DEV)], key);
+        assert_eq!(state.keys.len(), 2, "the key and the probe's");
+    }
+
+    #[test]
+    fn where_absence_is_proof_there_is_no_probe() {
+        let rig = Rig::new();
+        rig.vault(DEV).set(VaultItem::DeviceKey, SECRET).unwrap();
+        let state = rig.keystore.0.lock().unwrap();
+        assert_eq!(state.keys.keys().collect::<Vec<_>>(), [&key_alias(&DEV)]);
     }
 
     #[test]

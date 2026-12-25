@@ -23,8 +23,8 @@ import javax.crypto.spec.GCMParameterSpec;
 /**
  * AES-256-GCM under a key that never leaves the Android Keystore: all the cryptography of Photon's
  * secret storage. Files, names and what a failure means are the Rust side's
- * ({@code shells/photon/src/platform/android_vault.rs}), which calls these two methods, one at a
- * time, through {@code shells/photon/android/src/keystore.rs}.
+ * ({@code shells/photon/src/platform/android_vault.rs}), which calls it one method
+ * at a time through {@code shells/photon/android/src/keystore.rs}.
  *
  * <p>Secrets are byte arrays, never Strings. The caller overwrites the ones it passes and the ones
  * it is given. No exception made here says anything of what it was given, and the log gets the class
@@ -41,36 +41,45 @@ public final class KeystoreVault {
     private KeystoreVault() {}
 
     /**
+     * No key has the name. Before Android 12 a Keystore that cannot be reached says the same
+     * ({@link #absenceIsProof}).
+     */
+    static final class NoKeyException extends GeneralSecurityException {
+        private static final long serialVersionUID = 1;
+    }
+
+    /** There was a key and it can never be used again ({@link #isLost}); it has been removed. */
+    static final class LostKeyException extends GeneralSecurityException {
+        private static final long serialVersionUID = 1;
+    }
+
+    /**
      * Encrypts {@code secret}, bound to {@code aad}: the IV the Keystore chose, the ciphertext and
-     * the tag. Makes the key on first use, and again when the one there is lost ({@link #isLost}).
+     * the tag. Never makes a key ({@link #create}). Throws {@link NoKeyException} or
+     * {@link LostKeyException} when there is none to use; anything else it throws is a Keystore
+     * that could not answer this time, and has changed nothing.
      */
     public static byte[] seal(String alias, byte[] aad, byte[] secret)
             throws GeneralSecurityException, IOException {
         SecretKey key = find(alias);
-        if (key != null) {
-            try {
-                return encrypt(key, aad, secret);
-            } catch (GeneralSecurityException | ProviderException error) {
-                if (!isLost(error)) {
-                    throw error;
-                }
-                forget(alias, error);
+        try {
+            return encrypt(key, aad, secret);
+        } catch (GeneralSecurityException | ProviderException error) {
+            if (!isLost(error)) {
+                throw error;
             }
+            throw forget(alias, error);
         }
-        return encrypt(create(alias), aad, secret);
     }
 
     /**
-     * Decrypts what {@link #seal} answered for the same {@code alias} and {@code aad}. Null when
-     * it can never be opened again: the key is lost ({@link #isLost}) or the tag does not match.
-     * Throws, and changes nothing, when the Keystore could not answer this time.
+     * Decrypts what {@link #seal} answered for the same {@code alias} and {@code aad}. Null when the
+     * tag does not match: this key did not seal it, or not for this {@code aad}. Throws as
+     * {@link #seal} does.
      */
     public static byte[] open(String alias, byte[] aad, byte[] sealed)
             throws GeneralSecurityException, IOException {
         SecretKey key = find(alias);
-        if (key == null) {
-            return null;
-        }
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(
@@ -84,8 +93,7 @@ public final class KeystoreVault {
             if (!isLost(error)) {
                 throw error;
             }
-            forget(alias, error);
-            return null;
+            throw forget(alias, error);
         }
     }
 
@@ -104,17 +112,29 @@ public final class KeystoreVault {
         return sealed;
     }
 
-    /** The key, or null when there is none that can ever be used. */
+    /**
+     * Whether {@link NoKeyException} proves that there is no key. From Android 12 the Keystore says
+     * "not found" and nothing else that way. Before it, {@code getKey} also answers null when the
+     * Keystore service cannot be reached or fails.
+     */
+    public static boolean absenceIsProof() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    }
+
     private static SecretKey find(String alias) throws GeneralSecurityException, IOException {
+        SecretKey key;
         try {
-            return (SecretKey) store().getKey(alias, null);
+            key = (SecretKey) store().getKey(alias, null);
         } catch (UnrecoverableKeyException error) {
             if (!isLost(error)) {
                 throw error;
             }
-            forget(alias, error);
-            return null;
+            throw forget(alias, error);
         }
+        if (key == null) {
+            throw new NoKeyException();
+        }
+        return key;
     }
 
     /**
@@ -129,7 +149,9 @@ public final class KeystoreVault {
      *       not exist, and that trying again will not help.
      * </ul>
      *
-     * <p>Android 9 to 12 has no public error code, so a corrupted key there stays an error.
+     * <p>A key blob the secure hardware rejects is not among them on any version: Android 13 and
+     * later gives it {@code ERROR_KEYMINT_FAILURE}, which unrelated failures share, and earlier ones
+     * have no public code. It stays an error.
      */
     static boolean isLost(Throwable error) {
         if (error instanceof UnrecoverableKeyException && error.getCause() == null) {
@@ -155,13 +177,14 @@ public final class KeystoreVault {
     }
 
     /** Removes a lost key. One that will not go is replaced by the next {@link #create}. */
-    private static void forget(String alias, Exception why) {
+    private static LostKeyException forget(String alias, Exception why) {
         Log.w(TAG, "the Keystore key is lost: " + why.getClass().getName());
         try {
             store().deleteEntry(alias);
         } catch (GeneralSecurityException | IOException | ProviderException error) {
             Log.w(TAG, "the lost key was not removed: " + error.getClass().getName());
         }
+        return new LostKeyException();
     }
 
     private static KeyStore store() throws GeneralSecurityException, IOException {
@@ -170,17 +193,20 @@ public final class KeystoreVault {
         return store;
     }
 
-    /** A new key under {@code alias}, in place of any there: in a StrongBox if the device has one. */
-    private static SecretKey create(String alias) throws GeneralSecurityException {
+    /**
+     * Makes {@code alias}'s key, in place of any there, whose secrets are then gone: only for a name
+     * known to have none. In a StrongBox if the device has one.
+     */
+    public static void create(String alias) throws GeneralSecurityException {
         try {
-            return generate(alias, true);
+            generate(alias, true);
         } catch (StrongBoxUnavailableException none) {
             Log.i(TAG, "the key is not in a StrongBox: " + none.getClass().getName());
-            return generate(alias, false);
+            generate(alias, false);
         }
     }
 
-    private static SecretKey generate(String alias, boolean strongBox)
+    private static void generate(String alias, boolean strongBox)
             throws GeneralSecurityException {
         KeyGenerator generator =
                 KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER);
@@ -196,6 +222,6 @@ public final class KeystoreVault {
                         .setRandomizedEncryptionRequired(true)
                         .setIsStrongBoxBacked(strongBox)
                         .build());
-        return generator.generateKey();
+        generator.generateKey();
     }
 }

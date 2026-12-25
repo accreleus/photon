@@ -29,6 +29,7 @@ import javax.crypto.SecretKeyFactory;
  */
 public final class KeystoreChecks extends Instrumentation {
     private static final String ALIAS = "dev.accreleus.photon.checks";
+    private static final String OTHER = "dev.accreleus.photon.checks.other";
     private static final byte[] AAD = bytes("photon-vault/token/server-1");
     private static final byte[] SECRET = bytes("correct horse battery staple");
 
@@ -66,10 +67,13 @@ public final class KeystoreChecks extends Instrumentation {
     private void keystoreChecks() {
         check("starts with no key", () -> {
             store().deleteEntry(ALIAS);
-            return KeystoreVault.open(ALIAS, AAD, new byte[40]) == null
-                    && !store().containsAlias(ALIAS);
+            store().deleteEntry(OTHER);
+            return findsNoKey() && !store().containsAlias(ALIAS);
         });
+        check("no key is proof from Android 12 on, and only there", () ->
+                KeystoreVault.absenceIsProof() == Build.VERSION.SDK_INT >= 31);
         check("opens what it sealed", () -> {
+            KeystoreVault.create(ALIAS);
             byte[] sealed = KeystoreVault.seal(ALIAS, AAD, SECRET);
             return sealed.length == 12 + SECRET.length + 16
                     && Arrays.equals(SECRET, KeystoreVault.open(ALIAS, AAD, sealed));
@@ -113,18 +117,24 @@ public final class KeystoreChecks extends Instrumentation {
                             info.getBlockModes(), new String[] {KeyProperties.BLOCK_MODE_GCM})
                     && !info.isUserAuthenticationRequired();
         });
-        check("a deleted key opens nothing, and the next secret makes a new one", () -> {
+        check("making another key leaves this one alone", () -> {
+            byte[] sealed = KeystoreVault.seal(ALIAS, AAD, SECRET);
+            KeystoreVault.create(OTHER);
+            return KeystoreVault.open(OTHER, AAD, sealed) == null
+                    && Arrays.equals(SECRET, KeystoreVault.open(ALIAS, AAD, sealed));
+        });
+        check("a deleted key is no key, and a new one opens nothing of the old one's", () -> {
             byte[] before = KeystoreVault.seal(ALIAS, AAD, SECRET);
             store().deleteEntry(ALIAS);
-            if (KeystoreVault.open(ALIAS, AAD, before) != null) {
+            if (!findsNoKey()) {
                 return false;
             }
+            KeystoreVault.create(ALIAS);
             byte[] after = KeystoreVault.seal(ALIAS, AAD, SECRET);
             return KeystoreVault.open(ALIAS, AAD, before) == null
                     && Arrays.equals(SECRET, KeystoreVault.open(ALIAS, AAD, after));
         });
         check("a key deleted while it is held is lost, by the Keystore's own error", () -> {
-            KeystoreVault.seal(ALIAS, AAD, SECRET);
             SecretKey held = (SecretKey) store().getKey(ALIAS, null);
             store().deleteEntry(ALIAS);
             try {
@@ -139,12 +149,14 @@ public final class KeystoreChecks extends Instrumentation {
         });
         check("only a corrupted or missing key is lost, not a Keystore that fails", () -> {
             // keystore2's ResponseCode and KeyMint's ErrorCode. Android 9 to 12 has no public code
-            // to tell them apart, so there none of them is.
+            // to tell them apart, so there none of them is. A rejected key blob shares its public
+            // code with unrelated KeyMint failures, so it is not one either.
             boolean told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
-            int[] lost = {7 /* KEY_NOT_FOUND */, 8 /* VALUE_CORRUPTED */, -33 /* INVALID_KEY_BLOB */};
+            int[] lost = {7 /* KEY_NOT_FOUND */, 8 /* VALUE_CORRUPTED */};
             int[] failing = {
                 2 /* LOCKED */, 4 /* SYSTEM_ERROR */, 6 /* PERMISSION_DENIED */,
-                -31 /* TOO_MANY_OPERATIONS */, -49 /* SECURE_HW_COMMUNICATION_FAILED */
+                -31 /* TOO_MANY_OPERATIONS */, -33 /* INVALID_KEY_BLOB */,
+                -49 /* SECURE_HW_COMMUNICATION_FAILED */
             };
             boolean right = true;
             for (int code : lost) {
@@ -160,8 +172,26 @@ public final class KeystoreChecks extends Instrumentation {
         });
         check("leaves no key behind", () -> {
             store().deleteEntry(ALIAS);
-            return !store().containsAlias(ALIAS);
+            store().deleteEntry(OTHER);
+            return !store().containsAlias(ALIAS) && !store().containsAlias(OTHER);
         });
+    }
+
+    /** Sealing and opening both say that {@link #ALIAS} has no key, and neither makes one. */
+    private static boolean findsNoKey() throws Exception {
+        boolean seal = false;
+        boolean open = false;
+        try {
+            KeystoreVault.seal(ALIAS, AAD, SECRET);
+        } catch (KeystoreVault.NoKeyException none) {
+            seal = true;
+        }
+        try {
+            KeystoreVault.open(ALIAS, AAD, new byte[40]);
+        } catch (KeystoreVault.NoKeyException none) {
+            open = true;
+        }
+        return seal && open;
     }
 
     /** Whether the vault takes the Keystore's error {@code code} for a lost key, in both places. */
