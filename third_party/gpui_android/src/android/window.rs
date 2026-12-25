@@ -237,6 +237,9 @@ pub type RequestFrameCallback = Box<dyn FnMut() + Send + 'static>;
 pub type TouchCallback = Box<dyn FnMut(TouchPoint) + Send + 'static>;
 pub type MouseCallback = Box<dyn FnMut(super::AndroidMouseEvent) + Send + 'static>;
 
+/// Hands on what the input method typed.
+pub type TextCallback = Box<dyn FnMut() + Send + 'static>;
+
 const ANDROID_MAX_TOUCHES: usize = 8;
 const ANDROID_PINCH_MIN_DISTANCE: f32 = 1.0;
 const ANDROID_SCROLL_SLOP: f32 = 8.0;
@@ -467,6 +470,7 @@ struct WindowState {
     request_frame_callback: Option<RequestFrameCallback>,
     touch_callback: Option<TouchCallback>,
     mouse_callback: Option<MouseCallback>,
+    text_callback: Option<TextCallback>,
     key_callback: Option<KeyCallback>,
     resize_callback: Option<ResizeCallback>,
     close_callback: Option<CloseCallback>,
@@ -600,6 +604,7 @@ impl AndroidWindow {
             request_frame_callback: None,
             touch_callback: None,
             mouse_callback: None,
+            text_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -640,6 +645,7 @@ impl AndroidWindow {
             request_frame_callback: None,
             touch_callback: None,
             mouse_callback: None,
+            text_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -1104,6 +1110,21 @@ impl AndroidWindow {
         }
     }
 
+    /// Hand on what the input method typed, before a key or a motion event goes
+    /// to a raw-input consumer or to GPUI: either may act on the field, or take
+    /// its focus. The callback is taken out of the lock while it runs, as
+    /// `handle_touch` does.
+    pub fn deliver_text(&self) {
+        let cb = self.state.lock().text_callback.take();
+        if let Some(mut cb) = cb {
+            cb();
+            let mut state = self.state.lock();
+            if state.text_callback.is_none() {
+                state.text_callback = Some(cb);
+            }
+        }
+    }
+
     /// Deliver one step of a mouse to the registered mouse callback, taken out
     /// of the lock while it runs, as `handle_touch` does.
     pub fn handle_mouse(&self, event: super::AndroidMouseEvent) {
@@ -1332,6 +1353,14 @@ impl AndroidWindow {
         F: FnMut(TouchPoint) + Send + 'static,
     {
         self.state.lock().touch_callback = Some(Box::new(cb));
+    }
+
+    /// Register the callback that hands on what the input method typed.
+    pub fn on_deliver_text<F>(&self, cb: F)
+    where
+        F: FnMut() + Send + 'static,
+    {
+        self.state.lock().text_callback = Some(Box::new(cb));
     }
 
     /// Register a callback invoked for each step of a mouse.
@@ -2414,6 +2443,22 @@ impl PlatformWindow for AndroidPlatformWindow {
             });
         }
 
+        // ── What the input method typed, before every event ──────────────
+        {
+            let cb = Arc::clone(&input_cb);
+            let input_handler = Arc::clone(&self.input_handler);
+            self.window.on_deliver_text(move || {
+                let mut dispatch = |input| {
+                    let _ = (*cb.lock())(input);
+                };
+                let mut text = TextTarget {
+                    slot: &input_handler,
+                    dispatch: &mut dispatch,
+                };
+                text_input::deliver(&mut text);
+            });
+        }
+
         // ── Mouse → PlatformInput ────────────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
@@ -3106,6 +3151,20 @@ mod tests {
         let events = received.lock();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].key_code, 29);
+    }
+
+    #[test]
+    fn text_callback_fires_each_time() {
+        let w = AndroidWindow::headless(1080, 1920, 2.0);
+        w.deliver_text(); // Nobody to do it: nothing happens.
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = count.clone();
+        w.on_deliver_text(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        w.deliver_text();
+        w.deliver_text();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 
     #[test]

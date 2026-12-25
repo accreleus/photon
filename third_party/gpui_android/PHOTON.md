@@ -80,7 +80,9 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      with its ranges, and a new connection with its own field's `EditorInfo`. An ended connection is
      answered null.
    - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
-     before each key, each touch and each frame, so Enter and a tap find the text typed before them.
+     before each frame and before each event of the native queue (`AndroidWindow::deliver_text`: a key,
+     a touch, a mouse, a controller), ahead of a host's raw-input consumer (item 23) too, so Enter, a
+     tap and a click find the text typed before them.
      What follows a key waits for the frame that shows what the key did.
    - *Fields.* Edits are queued with the number of their connection and delivered to the field, by
      GPUI's `focus_id`, that the connection was opened for, or not at all. An ended connection is
