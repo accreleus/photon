@@ -120,6 +120,7 @@ fn app_active() -> bool {
 /// processes them AFTER `poll_events` returns.
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
+static SYSTEM_SETTINGS_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The software keyboard, as the activity last reported it from its UI thread.
 static KEYBOARD: parking_lot::Mutex<SoftwareKeyboard> =
@@ -134,6 +135,9 @@ pub fn keyboard_gone() -> Option<Instant> {
 /// What covers the window's edges, as the activity last reported.
 static WINDOW_INSETS: parking_lot::Mutex<Option<crate::insets::WindowInsets>> =
     parking_lot::Mutex::new(None);
+
+/// The person's settings, as the activity last reported.
+static SYSTEM_SETTINGS: parking_lot::Mutex<Option<SystemSettings>> = parking_lot::Mutex::new(None);
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
@@ -1356,6 +1360,11 @@ pub fn run_event_loop(app: &AndroidApp) {
             apply_config_changed(app);
         }
 
+        // 4. The person's settings
+        if SYSTEM_SETTINGS_PENDING.swap(false, Ordering::Relaxed) {
+            tell_system_settings();
+        }
+
         // Process input events.
         process_input_events(app);
         if should_quit() {
@@ -1846,7 +1855,7 @@ pub fn set_pointer_capture(on: bool) {
     }
 }
 
-// ── the window's edges and the first frame ────────────────────────────────────
+// ── the window's edges, the first frame and the person's settings ─────────────
 
 /// Calls a method of the activity's own that takes and returns nothing much, on
 /// whichever thread; the activity goes on to its UI thread itself.
@@ -1879,6 +1888,46 @@ pub fn set_system_bars(dark_icons: bool, hidden: bool) {
 /// The window's new surface has something on it: the launch screen can go.
 fn tell_first_frame() {
     tell_activity(jni::jni_str!("gpuiFirstFrame"), jni::jni_sig!("()V"), &[]);
+}
+
+/// What the person set for every app, as Android gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemSettings {
+    /// `Configuration.fontScale`.
+    pub font_scale: f32,
+    /// `Settings.Global.ANIMATOR_DURATION_SCALE`; 0 with "Remove animations".
+    pub animator_scale: f32,
+    /// "High contrast text".
+    pub high_contrast_text: bool,
+}
+
+type SettingsObserver = Box<dyn FnMut(SystemSettings)>;
+
+thread_local! {
+    static SETTINGS_OBSERVER: RefCell<Option<SettingsObserver>> = const { RefCell::new(None) };
+}
+
+/// The person's settings now; `None` with an activity that does not report them.
+pub fn system_settings() -> Option<SystemSettings> {
+    *SYSTEM_SETTINGS.lock()
+}
+
+/// Tells `observer` the settings each time one changes, on GPUI's thread, outside any
+/// update of GPUI's and before the next frame. One observer; set it before the event
+/// loop runs.
+pub fn observe_system_settings(observer: impl FnMut(SystemSettings) + 'static) {
+    SETTINGS_OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+}
+
+fn tell_system_settings() {
+    let Some(settings) = system_settings() else {
+        return;
+    };
+    SETTINGS_OBSERVER.with(|slot| {
+        if let Some(observer) = slot.borrow_mut().as_mut() {
+            observer(settings);
+        }
+    });
 }
 
 /// Has the event loop look at what the UI thread left for it.
@@ -1919,6 +1968,26 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeWindowInsets(
         }
         Ok(())
     });
+}
+
+/// One of the person's settings changed, or the activity starts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSystemSettings(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    font_scale: f32,
+    animator_scale: f32,
+    high_contrast_text: u8,
+) {
+    let settings = SystemSettings {
+        font_scale,
+        animator_scale,
+        high_contrast_text: high_contrast_text != 0,
+    };
+    if SYSTEM_SETTINGS.lock().replace(settings) != Some(settings) {
+        SYSTEM_SETTINGS_PENDING.store(true, Ordering::Relaxed);
+        wake_event_loop();
+    }
 }
 
 pub fn notify_accessibility_changed() {

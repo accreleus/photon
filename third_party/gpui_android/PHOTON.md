@@ -258,6 +258,11 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    `tell_first_frame`). `NativeActivity` says that the window is drawn as soon as it is asked, and the
    system then took the launch screen away from an empty surface. For a new surface the answer now waits
    for GPUI's first frame, 2 s at most.
+42. **The person's settings**
+   (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `reportSystemSettings`;
+   `src/android/jni.rs`: `system_settings`, `observe_system_settings`): the font scale, the animators'
+   duration scale and "High contrast text", at start-up and with every change. The last has no public name
+   before API 36; its key in `Settings.Secure` is read, and off is assumed if the system refuses.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the system's emoji font
@@ -283,7 +288,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 41 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 42 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
