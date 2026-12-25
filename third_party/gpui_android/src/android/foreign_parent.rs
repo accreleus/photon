@@ -376,6 +376,8 @@ pub fn android_foreign_key(
         repeat: false,
         meta_state,
         unicode_char,
+        accent: 0,
+        plain_char: 0,
     });
 }
 

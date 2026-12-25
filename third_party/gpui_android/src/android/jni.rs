@@ -147,11 +147,14 @@ static SYSTEM_SETTINGS: parking_lot::Mutex<Option<SystemSettings>> = parking_lot
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
+use crate::key_layout::KeyLayouts;
 use crate::lifecycle::{
     Activity, ActivityEvent, ActivityQueue, AppChange, SoftwareKeyboard, Startup, drain,
 };
 use crate::raw_input::KeyRoute;
-use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
+use crate::text_input::{
+    Key, Outcome, Query, Request, dead_accent, plain_character, typed_character,
+};
 
 use jni::JavaVM;
 use jni::objects::{Global, JIntArray, JObject, JString, JValue};
@@ -412,47 +415,59 @@ static ANDROID_APP: OnceLock<AndroidApp> = OnceLock::new();
 /// Initialised once during `android_main`; read-only thereafter.
 static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
 
-/// Immutable virtual-keyboard character map shared by hardware key events.
-static KEY_CHARACTER_MAP: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+/// What each key of each keyboard types, for the keys of the native queue.
+static KEY_LAYOUTS: KeyLayouts = KeyLayouts::new();
 
-/// Get the unicode character produced by an Android key event via JNI.
-///
-/// Uses a retained `KeyCharacterMap`, avoiding a Java `KeyEvent` allocation on
-/// every transition. Returns 0 on failure.
-pub fn unicode_char_for_key_event(key_code: i32, _action: i32, meta_state: i32) -> u32 {
-    with_env(|env| {
-        if KEY_CHARACTER_MAP.get().is_none() {
-            let local = match env.call_static_method(
-                jni::jni_str!("android/view/KeyCharacterMap"),
-                jni::jni_str!("load"),
-                jni::jni_sig!("(I)Landroid/view/KeyCharacterMap;"),
-                &[JValue::Int(-1)],
-            ) {
-                Ok(value) => value.l().map_err(|error| error.to_string())?,
-                Err(error) => return Err(error.to_string()),
-            };
-            let global = env
-                .new_global_ref(local)
-                .map_err(|error| error.to_string())?;
-            let _ = KEY_CHARACTER_MAP.set(global);
-        }
-        let Some(key_character_map) = KEY_CHARACTER_MAP.get() else {
-            return Ok(0);
-        };
-        match env.call_method(
-            key_character_map.as_obj(),
-            jni::jni_str!("get"),
+/// What `KeyCharacterMap.get` says a key types on the layout of `device`: 0 for
+/// nothing, and below 0 for a dead key. 0 when Android cannot be asked.
+fn layout_character(device: i32, key_code: i32, meta_state: i32) -> i32 {
+    KEY_LAYOUTS
+        .character(device, key_code, meta_state, || {
+            ask_android(|env| {
+                let layout = env
+                    .call_static_method(
+                        jni::jni_str!("android/view/KeyCharacterMap"),
+                        jni::jni_str!("load"),
+                        jni::jni_sig!("(I)Landroid/view/KeyCharacterMap;"),
+                        &[JValue::Int(device)],
+                    )?
+                    .l()?;
+                env.call_method(
+                    &layout,
+                    jni::jni_str!("get"),
+                    jni::jni_sig!("(II)I"),
+                    &[JValue::Int(key_code), JValue::Int(meta_state)],
+                )?
+                .i()
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// The character an accent and a character make, by `KeyCharacterMap`; 0 for
+/// none.
+pub(crate) fn join_accent(accent: u32, character: u32) -> u32 {
+    ask_android(|env| {
+        env.call_static_method(
+            jni::jni_str!("android/view/KeyCharacterMap"),
+            jni::jni_str!("getDeadChar"),
             jni::jni_sig!("(II)I"),
-            &[JValue::Int(key_code), JValue::Int(meta_state)],
-        ) {
-            Ok(v) => Ok(typed_character(v.i().unwrap_or(0))),
-            Err(_) => {
-                env.exception_clear();
-                Ok(0)
-            }
-        }
+            &[JValue::Int(accent as i32), JValue::Int(character as i32)],
+        )?
+        .i()
     })
-    .unwrap_or(0)
+    .map_or(0, typed_character)
+}
+
+/// `ask`, in whatever thread. None when it fails, with nothing left thrown.
+fn ask_android<T>(ask: impl FnOnce(&mut jni::Env) -> Result<T, jni::errors::Error>) -> Option<T> {
+    with_env(|env| {
+        ask(env).map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    })
+    .ok()
 }
 
 // ── public accessors ──────────────────────────────────────────────────────────
@@ -860,11 +875,12 @@ fn process_input_events(app: &AndroidApp) {
                                 return android_activity::InputStatus::Handled;
                             }
 
-                            let unicode_char = unicode_char_for_key_event(
-                                key_code as i32,
-                                action,
-                                meta_state as i32,
-                            );
+                            let device = key_event.device_id();
+                            let types =
+                                |meta| layout_character(device, key_code as i32, meta);
+                            let typed = types(meta_state as i32);
+                            let unicode_char = typed_character(typed);
+                            let accent = dead_accent(typed);
 
                             let repeat = key_event.repeat_count() > 0;
                             let key_event = crate::android::AndroidKeyEvent {
@@ -873,13 +889,15 @@ fn process_input_events(app: &AndroidApp) {
                                 repeat,
                                 meta_state: meta_state as i32,
                                 unicode_char,
+                                accent,
+                                plain_char: plain_character(types(0)),
                             };
 
                             win.handle_key_event(key_event);
                             input_status(crate::raw_input::gpui_takes_key(
                                 key_code as i32,
                                 super::keyboard::android_keycode_to_key(key_code as i32).is_some(),
-                                unicode_char,
+                                unicode_char | accent,
                             ))
                         }
                         _ => android_activity::InputStatus::Unhandled,
@@ -2115,10 +2133,16 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
 /// the connection is not the open one.
 fn request_text(connection: i64, request: Request) -> u8 {
     let outcome = crate::TEXT_INPUT.lock().request(connection, request);
+    u8::from(passed_on(outcome))
+}
+
+/// Wake the event loop if an edit is waiting. Returns whether the connection was
+/// the open one.
+fn passed_on(outcome: Outcome) -> bool {
     if outcome == Outcome::Queued {
         wake_for_text();
     }
-    u8::from(outcome != Outcome::Refused)
+    outcome != Outcome::Refused
 }
 
 /// Ask for a frame, which delivers what is queued.
@@ -2366,8 +2390,9 @@ const KEY_REFUSED: i32 = 0;
 const KEY_TAKEN: i32 = 1;
 const KEY_FOR_ANDROID: i32 = 2;
 
-/// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is the
-/// character the key types, if any. Whose key it is, is decided as for one of the
+/// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is what
+/// `KeyEvent.getUnicodeChar` says the key types, and `plain` what it says of it
+/// with no modifiers. Whose key it is, is decided as for one of the
 /// native queue ([`crate::raw_input::key_route`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
@@ -2379,6 +2404,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     repeat: u8,
     meta: i32,
     unicode: i32,
+    plain: i32,
 ) -> i32 {
     let taken = |open: bool| if open { KEY_TAKEN } else { KEY_REFUSED };
     let is_open = || crate::TEXT_INPUT.lock().is_open(connection);
@@ -2394,11 +2420,27 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         repeat: repeat != 0,
         meta,
         unicode: typed_character(unicode),
+        accent: dead_accent(unicode),
+        plain: plain_character(plain),
     };
-    match key_request(key) {
-        Some(request) => taken(request_text(connection, request) != 0),
-        None => taken(is_open()),
-    }
+    let accent = {
+        let input = crate::TEXT_INPUT.lock();
+        if input.is_open(connection) {
+            input.accent()
+        } else {
+            return KEY_REFUSED;
+        }
+    };
+    // Asked for outside the lock, and only for the letter after a dead key.
+    let joined = if accent != 0 && key.down && key.character().is_some() {
+        join_accent(accent, key.unicode)
+    } else {
+        0
+    };
+    let outcome = crate::TEXT_INPUT
+        .lock()
+        .request_key(connection, key, joined);
+    taken(passed_on(outcome))
 }
 
 /// `InputConnection.getTextBeforeCursor`; null from a connection that is not
@@ -2507,6 +2549,8 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDevice(
     axes: *mut std::ffi::c_void,
     ranges: *mut std::ffi::c_void,
 ) {
+    // Whatever it is, its layout may be another now.
+    KEY_LAYOUTS.changed(id);
     if env.is_null() || descriptor.is_null() || axes.is_null() || ranges.is_null() {
         return;
     }
@@ -2551,6 +2595,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDeviceGone
     _class: *mut std::ffi::c_void,
     id: i32,
 ) {
+    KEY_LAYOUTS.changed(id);
     report_raw_input(crate::raw_input::RawInput::DeviceGone(id));
 }
 

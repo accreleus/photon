@@ -166,28 +166,46 @@ pub struct Key {
     /// `KeyEvent.getMetaState()`.
     pub meta: i32,
     /// The character it types, as whoever sent it says; 0 for none, or for the
-    /// accent of a dead key.
+    /// accent of a dead key ([`typed_character`]).
     pub unicode: u32,
+    /// The accent a dead key puts on the next character ([`dead_accent`]); 0 on
+    /// any other key.
+    pub accent: u32,
+    /// The character or the accent it types with nothing held
+    /// ([`plain_character`]), which is what the key is on this keyboard's
+    /// layout; 0 where that is not known.
+    pub plain: u32,
 }
 
 // `android.view.KeyEvent`.
+const KEYCODE_UNKNOWN: i32 = 0;
 const KEYCODE_BACK: i32 = 4;
+const KEYCODE_STAR: i32 = 17;
+const KEYCODE_POUND: i32 = 18;
 const KEYCODE_DPAD_UP: i32 = 19;
+const KEYCODE_DPAD_DOWN: i32 = 20;
+const KEYCODE_DPAD_LEFT: i32 = 21;
 const KEYCODE_DPAD_RIGHT: i32 = 22;
+const KEYCODE_A: i32 = 29;
+const KEYCODE_PERIOD: i32 = 56;
 const KEYCODE_TAB: i32 = 61;
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_DEL: i32 = 67;
+const KEYCODE_GRAVE: i32 = 68;
+const KEYCODE_AT: i32 = 77;
 const KEYCODE_PAGE_UP: i32 = 92;
 const KEYCODE_PAGE_DOWN: i32 = 93;
 const KEYCODE_ESCAPE: i32 = 111;
 const KEYCODE_FORWARD_DEL: i32 = 112;
 const KEYCODE_MOVE_HOME: i32 = 122;
 const KEYCODE_MOVE_END: i32 = 123;
+const KEYCODE_INSERT: i32 = 124;
 const META_ALT_ON: i32 = 0x02;
 const META_ALT_LEFT_ON: i32 = 0x10;
 const META_ALT_RIGHT_ON: i32 = 0x20;
 const META_CTRL_ON: i32 = 0x1000;
 const META_META_ON: i32 = 0x1_0000;
+const META_NUM_LOCK_ON: i32 = 0x20_0000;
 
 impl Key {
     /// The character it types into a text field. None for Enter, Tab and the
@@ -210,8 +228,66 @@ impl Key {
     /// as on a German layout with E for the euro sign. That Alt is spent: the
     /// keystroke is the character's, without it, as on Linux.
     pub fn has_alt_gr(self) -> bool {
+        self.holds_alt_gr() && self.printable().is_some()
+    }
+
+    fn holds_alt_gr(self) -> bool {
         const OTHERS: i32 = META_ALT_LEFT_ON | META_CTRL_ON | META_META_ON;
-        self.meta & (META_ALT_RIGHT_ON | OTHERS) == META_ALT_RIGHT_ON && self.printable().is_some()
+        self.meta & (META_ALT_RIGHT_ON | OTHERS) == META_ALT_RIGHT_ON
+    }
+
+    /// Whether it is a dead key: its accent waits for the next character. With
+    /// Ctrl, Alt or Meta held it is a shortcut instead.
+    fn is_dead(self) -> bool {
+        let held = self.meta & (META_ALT_ON | META_CTRL_ON | META_META_ON) != 0;
+        self.accent != 0 && (!held || self.holds_alt_gr())
+    }
+
+    /// Shift and the like, and the locks: they change what other keys do.
+    fn is_modifier(self) -> bool {
+        matches!(self.code, 57..=60 | 113..=119 | 143)
+    }
+
+    /// What the key bindings call it, where the layout says: a letter or a sign
+    /// goes by what it types on this keyboard, so that Ctrl-A is on the key that
+    /// types an A. Where that is no ASCII character, as on a Cyrillic layout, it
+    /// goes by its key code, and so do the digits, which a French layout has
+    /// behind Shift.
+    pub fn layout_name(self) -> Option<String> {
+        let by_layout = matches!(
+            self.code,
+            KEYCODE_STAR
+                | KEYCODE_POUND
+                | KEYCODE_A..=KEYCODE_PERIOD
+                | KEYCODE_GRAVE..=KEYCODE_AT
+        );
+        char::from_u32(self.plain)
+            .filter(|character| by_layout && character.is_ascii_graphic())
+            .map(|character| character.to_ascii_lowercase().to_string())
+    }
+
+    /// A key of the numeric keypad does without Num Lock what is written below
+    /// its digit. The one in the middle does nothing.
+    pub fn on_the_keypad(self) -> Key {
+        let typed = self.unicode | self.accent | self.plain;
+        if typed != 0 || self.meta & META_NUM_LOCK_ON != 0 {
+            return self;
+        }
+        let code = match self.code {
+            144 => KEYCODE_INSERT,
+            145 => KEYCODE_MOVE_END,
+            146 => KEYCODE_DPAD_DOWN,
+            147 => KEYCODE_PAGE_DOWN,
+            148 => KEYCODE_DPAD_LEFT,
+            149 => KEYCODE_UNKNOWN,
+            150 => KEYCODE_DPAD_RIGHT,
+            151 => KEYCODE_MOVE_HOME,
+            152 => KEYCODE_DPAD_UP,
+            153 => KEYCODE_PAGE_UP,
+            158 => KEYCODE_FORWARD_DEL,
+            code => code,
+        };
+        Key { code, ..self }
     }
 
     /// Whether the window gets this press. A held key types on in a text field,
@@ -238,11 +314,11 @@ impl Key {
             )
     }
 
-    /// `Keystroke::key_char` for a key named `name`. A key that came without its
-    /// character types its name, if that is one.
+    /// `Keystroke::key_char` for a key named `name`. A key of which nothing is
+    /// known but its code types its name, if that is a character.
     pub fn key_char(self, name: &str) -> Option<String> {
         const HELD: i32 = META_ALT_ON | META_CTRL_ON | META_META_ON;
-        if self.unicode != 0 || self.meta & HELD != 0 {
+        if self.unicode | self.accent | self.plain != 0 || self.meta & HELD != 0 {
             return self.character().map(String::from);
         }
         let shift = self.meta & 0x01 != 0;
@@ -264,6 +340,41 @@ pub fn typed_character(unicode: i32) -> u32 {
         Ok(0xe000..=0xf8ff | 0xf_0000..) | Err(_) => 0,
         Ok(character) => character,
     }
+}
+
+/// The accent of a dead key, as [`Key::accent`] has it, from what Android says
+/// the key types: `KeyCharacterMap.COMBINING_ACCENT` and the accent. 0 for any
+/// other key.
+pub fn dead_accent(unicode: i32) -> u32 {
+    if unicode < 0 {
+        typed_character(unicode & i32::MAX)
+    } else {
+        0
+    }
+}
+
+/// What Android says a key types with nothing held, as [`Key::plain`] has it.
+pub fn plain_character(unicode: i32) -> u32 {
+    typed_character(unicode) | dead_accent(unicode)
+}
+
+/// The accent of a dead key typed by itself, with Space or the same key again.
+/// Android has letters that look like three of them in the place of the ASCII
+/// signs; a password's `^` is the sign, and so it is on macOS and Linux.
+fn accent_alone(accent: u32) -> Option<char> {
+    match char::from_u32(accent)? {
+        '\u{2cb}' => Some('`'),
+        '\u{2c6}' => Some('^'),
+        '\u{2dc}' => Some('~'),
+        accent => Some(accent),
+    }
+}
+
+/// What a press comes to once the accent of a dead key before it is counted in.
+struct Pressed {
+    /// Typed before the key.
+    first: Option<char>,
+    key: Option<Key>,
 }
 
 /// What a key event sent through an `InputConnection` is to a text field.
@@ -540,6 +651,8 @@ pub struct TextInput<F> {
     changing: Option<Changing>,
     /// A key was pressed: what follows waits for what the key does to be drawn.
     held: bool,
+    /// The accent of a dead key, which waits for the next character; or 0.
+    accent: u32,
     restart: bool,
 }
 
@@ -574,6 +687,7 @@ impl<F> TextInput<F> {
             state: None,
             changing: None,
             held: false,
+            accent: 0,
             restart: false,
         }
     }
@@ -585,6 +699,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// ([`TextInput::drawn`]); no edit is delivered before that.
     pub fn focus(&mut self, keyboard: Option<KeyboardType>) {
         self.keyboard = keyboard;
+        self.accent = 0;
         self.go_blind();
         if keyboard.is_none() {
             self.live = false;
@@ -609,6 +724,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// field keeps focus and what was typed in it, and gets a new connection
     /// when the activity is back.
     pub fn suspend(&mut self) {
+        self.accent = 0;
         self.go_blind();
         self.live = false;
     }
@@ -814,6 +930,13 @@ impl<F: Copy + PartialEq> TextInput<F> {
         if !self.is_open(connection) {
             return Outcome::Refused;
         }
+        if !matches!(
+            request,
+            Request::FinishComposing | Request::ComposeRegion { .. } | Request::Select { .. }
+        ) {
+            // An accent is for what the same keyboard types next.
+            self.accent = 0;
+        }
         let queued = self.queue.len();
         // Told of no action and no lines, some input methods commit this for
         // their Enter key.
@@ -831,6 +954,77 @@ impl<F: Copy + PartialEq> TextInput<F> {
         }
     }
 
+    /// The accent that waits for the next character; or 0.
+    pub fn accent(&self) -> u32 {
+        self.accent
+    }
+
+    /// Take a key event sent through connection `connection`. `joined` is the
+    /// character that the waiting accent and the key's own make, or 0.
+    pub fn request_key(&mut self, connection: i64, key: Key, joined: u32) -> Outcome {
+        if !self.is_open(connection) {
+            return Outcome::Refused;
+        }
+        let key = key.on_the_keypad();
+        if !key.passes(true) {
+            return Outcome::Unchanged;
+        }
+        let Pressed { first, key } = self.press(key, joined);
+        // One that waits now is not over with the text before it.
+        let accent = self.accent;
+        let first = first.map(|character| Request::Commit {
+            text: character.to_string(),
+            cursor: 1,
+        });
+        let mut outcome = Outcome::Unchanged;
+        for request in first.into_iter().chain(key.and_then(key_request)) {
+            if self.request(connection, request) == Outcome::Queued {
+                outcome = Outcome::Queued;
+            }
+        }
+        self.accent = accent;
+        outcome
+    }
+
+    /// Count the accent of a dead key in. As on macOS and Linux: it joins the
+    /// next character; Space or the same key again types it alone; and before a
+    /// character it does not join, or a key that types none, it is typed first.
+    fn press(&mut self, key: Key, joined: u32) -> Pressed {
+        let nothing = Pressed {
+            first: None,
+            key: None,
+        };
+        let only = |key| Pressed {
+            first: None,
+            key: Some(key),
+        };
+        if !key.down || key.is_modifier() {
+            return only(key);
+        }
+        let waiting = std::mem::take(&mut self.accent);
+        if key.is_dead() && key.accent != waiting {
+            self.accent = key.accent;
+        }
+        if waiting == 0 {
+            return if key.is_dead() { nothing } else { only(key) };
+        }
+        let joined = char::from_u32(joined).filter(|joined| !joined.is_control());
+        match (key.character(), joined) {
+            (Some(' '), _) => Pressed {
+                first: accent_alone(waiting),
+                key: None,
+            },
+            (Some(_), Some(joined)) => only(Key {
+                unicode: u32::from(joined),
+                ..key
+            }),
+            _ => Pressed {
+                first: accent_alone(waiting),
+                key: (!key.is_dead()).then_some(key),
+            },
+        }
+    }
+
     /// Enter pressed and let go. What was being composed stays.
     fn enter(&mut self) {
         if self.composing.take().is_some() || std::mem::take(&mut self.unfinished) {
@@ -843,6 +1037,8 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 repeat: false,
                 meta: 0,
                 unicode: u32::from('\n'),
+                accent: 0,
+                plain: 0,
             }));
         }
     }
@@ -1289,6 +1485,10 @@ pub trait Target {
         let _dispatched = Dispatched::begin(key);
         self.dispatch(key);
     }
+
+    /// The character that `accent` and `character` make, or 0
+    /// (`KeyCharacterMap.getDeadChar`).
+    fn join(&mut self, accent: u32, character: u32) -> u32;
 }
 
 /// A press of the key that GPUI calls Escape: a keyboard's, or the system's Back.
@@ -1373,7 +1573,41 @@ fn record(target: &mut impl Target, edited: bool) {
 /// A key from a keyboard of the device's own, after what was typed before it.
 pub fn deliver_key(target: &mut impl Target, key: Key) {
     deliver(target);
-    if key.passes(true) && (key.passes(false) || target.field().is_some()) {
+    let key = key.on_the_keypad();
+    let waiting = target.input(|input| input.accent());
+    let depends = key.down && (key.repeat || key.accent != 0 || waiting != 0);
+    let in_field = depends && target.field().is_some();
+    if !key.passes(in_field) {
+        return;
+    }
+    if !in_field {
+        if depends {
+            // Nothing for an accent to go on.
+            target.input(|input| input.accent = 0);
+        }
+        target.key(key);
+        return;
+    }
+    let joined = if waiting != 0 && key.character().is_some() {
+        target.join(waiting, key.unicode)
+    } else {
+        0
+    };
+    let Pressed { first, key } = target.input(|input| input.press(key, joined));
+    if let Some(character) = first {
+        for down in [true, false] {
+            target.key(Key {
+                code: KEYCODE_UNKNOWN,
+                down,
+                repeat: false,
+                meta: 0,
+                unicode: u32::from(character),
+                accent: 0,
+                plain: 0,
+            });
+        }
+    }
+    if let Some(key) = key {
         target.key(key);
     }
 }
@@ -1585,6 +1819,10 @@ mod tests {
                 }
             }
         }
+
+        fn join(&mut self, accent: u32, character: u32) -> u32 {
+            join(accent, character)
+        }
     }
 
     const ENTER: Key = Key {
@@ -1593,6 +1831,8 @@ mod tests {
         repeat: false,
         meta: 0,
         unicode: '\n' as u32,
+        accent: 0,
+        plain: 0,
     };
 
     impl Session {
@@ -2168,6 +2408,8 @@ mod tests {
             repeat: false,
             meta,
             unicode: u32::from(unicode),
+            accent: 0,
+            plain: 0,
         }
     }
 
@@ -2299,6 +2541,441 @@ mod tests {
             },
         );
         assert_eq!(session.field.text(), "aaa   x");
+    }
+
+    // --- what a keyboard's layout says -------------------------------------
+
+    const ACUTE: char = '\u{b4}';
+    const GRAVE: char = '\u{2cb}';
+    const CIRCUMFLEX: char = '\u{2c6}';
+    const TILDE: char = '\u{2dc}';
+    const UMLAUT: char = '\u{a8}';
+
+    /// As Android's `getDeadChar`, for what is typed here.
+    fn join(accent: u32, character: u32) -> u32 {
+        let pair = (char::from_u32(accent), char::from_u32(character));
+        u32::from(match (pair.0.unwrap(), pair.1.unwrap()) {
+            (ACUTE, 'e') => '\u{e9}',
+            (ACUTE, 'E') => '\u{c9}',
+            (GRAVE, 'a') => '\u{e0}',
+            (CIRCUMFLEX, 'e') => '\u{ea}',
+            (TILDE, 'n') => '\u{f1}',
+            (UMLAUT, 'u') => '\u{fc}',
+            _ => return 0,
+        })
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Layout {
+        Us,
+        German,
+        French,
+        Russian,
+    }
+
+    const SHIFT: i32 = 0x41;
+    const ALT_GR: i32 = 0x22;
+    const CTRL: i32 = 0x3000;
+    const CAPS_LOCK: i32 = 0x10_0000;
+    const NUM_LOCK: i32 = 0x20_0000;
+
+    /// Some keys of a layout, in the form `KeyCharacterMap.get` answers: key
+    /// code, alone, with Shift, with AltGr. A layout says which key has which
+    /// code too: the one right of the T is a Z in German.
+    fn keys_of(layout: Layout) -> Vec<(i32, i32, i32, i32)> {
+        fn dead(accent: char) -> i32 {
+            i32::MIN | accent as i32
+        }
+        fn c(character: char) -> i32 {
+            character as i32
+        }
+        match layout {
+            Layout::Us => vec![
+                (29, c('a'), c('A'), 0),
+                (9, c('2'), c('@'), 0),
+                (74, c(';'), c(':'), 0),
+                (71, c('['), c('{'), 0),
+            ],
+            Layout::German => vec![
+                (29, c('a'), c('A'), 0),
+                (33, c('e'), c('E'), c('\u{20ac}')),
+                (45, c('q'), c('Q'), c('@')),
+                (49, c('u'), c('U'), 0),
+                (54, c('z'), c('Z'), 0),
+                (9, c('2'), c('"'), c('\u{b2}')),
+                (74, c('\u{f6}'), c('\u{d6}'), 0),
+                (76, c('-'), c('_'), 0),
+                (68, dead(CIRCUMFLEX), c('\u{b0}'), 0),
+                (70, dead(ACUTE), dead(GRAVE), 0),
+                (73, dead(CIRCUMFLEX), 0, 0),
+            ],
+            Layout::French => vec![
+                (29, c('a'), c('A'), 0),
+                (33, c('e'), c('E'), c('\u{20ac}')),
+                (42, c('n'), c('N'), 0),
+                (9, c('\u{e9}'), c('2'), dead(TILDE)),
+                (71, dead(CIRCUMFLEX), dead(UMLAUT), 0),
+                (68, c('*'), c('\u{b5}'), 0),
+            ],
+            Layout::Russian => vec![(31, c('\u{441}'), c('\u{421}'), 0)],
+        }
+    }
+
+    fn on(layout: Layout, code: i32, meta: i32) -> Key {
+        let keys = keys_of(layout);
+        let &(_, plain, shifted, alt_gr) = keys
+            .iter()
+            .find(|key| key.0 == code)
+            .unwrap_or(&(code, 0, 0, 0));
+        // Caps Lock is for letters only.
+        let letter =
+            |raw: i32| char::from_u32(raw.cast_unsigned()).is_some_and(char::is_alphabetic);
+        let capital = (meta & SHIFT != 0) != (meta & CAPS_LOCK != 0 && letter(plain));
+        let raw = match meta & (0x32 | CTRL) {
+            0 if capital => shifted,
+            0 => plain,
+            ALT_GR => alt_gr,
+            // Nothing is typed with Ctrl, says Android.
+            _ => 0,
+        };
+        Key {
+            code,
+            down: true,
+            repeat: false,
+            meta,
+            unicode: typed_character(raw),
+            accent: dead_accent(raw),
+            plain: plain_character(plain),
+        }
+    }
+
+    const SPACE: Key = Key {
+        code: 62,
+        down: true,
+        repeat: false,
+        meta: 0,
+        unicode: ' ' as u32,
+        accent: 0,
+        plain: ' ' as u32,
+    };
+
+    /// Press and let go, on the native queue or through the connection.
+    fn type_key(session: &mut Session, native: bool, key: Key) {
+        for key in [key, Key { down: false, ..key }] {
+            if native {
+                deliver_key(session, key);
+            } else {
+                let waiting = session.input.accent();
+                let joined = match key.character() {
+                    Some(character) if waiting != 0 => join(waiting, u32::from(character)),
+                    _ => 0,
+                };
+                let taken = session.input.request_key(session.connection, key, joined);
+                assert_ne!(taken, Outcome::Refused);
+                deliver(session);
+            }
+            session.draw();
+            if !session.input.is_open(session.connection) || session.input.blind {
+                session.reopen();
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_types_what_its_layout_says() {
+        use Layout::*;
+        for (layout, code, meta, character) in [
+            (Us, 9, SHIFT, Some('@')),
+            (German, 9, SHIFT, Some('"')),
+            (French, 9, 0, Some('\u{e9}')),
+            (French, 9, SHIFT, Some('2')),
+            (German, 54, 0, Some('z')),
+            (German, 74, SHIFT, Some('\u{d6}')),
+            (German, 74, CAPS_LOCK, Some('\u{d6}')),
+            (German, 74, CAPS_LOCK | SHIFT, Some('\u{f6}')),
+            (German, 45, ALT_GR, Some('@')),
+            (German, 33, ALT_GR, Some('\u{20ac}')),
+            (Russian, 31, 0, Some('\u{441}')),
+            // No character on that level, and Ctrl.
+            (German, 29, ALT_GR, None),
+            (German, 45, CTRL, None),
+            // A dead key by itself, and with Shift, which makes it nothing here.
+            (German, 68, 0, None),
+            (German, 73, SHIFT, None),
+            (French, 9, ALT_GR, None),
+        ] {
+            let key = on(layout, code, meta);
+            assert_eq!(key.character(), character, "{layout:?} {code} {meta:#x}");
+            let text = character.map(String::from);
+            assert_eq!(key.key_char("x"), text, "{layout:?}: never by its name");
+        }
+    }
+
+    #[test]
+    fn key_bindings_go_by_the_letter_of_the_layout() {
+        use Layout::*;
+        for (layout, code, name) in [
+            (Us, 29, Some("a")),
+            (Us, 74, Some(";")),
+            (German, 54, Some("z")),
+            (German, 76, Some("-")),
+            (French, 29, Some("a")),
+            (French, 68, Some("*")),
+            // By the key code: no ASCII, a dead key, a digit, nothing known.
+            (Russian, 31, None),
+            (German, 74, None),
+            (French, 71, None),
+            (French, 9, None),
+            (Us, 9, None),
+            (Us, 30, None),
+        ] {
+            for meta in [0, SHIFT, CTRL, CAPS_LOCK, CTRL | SHIFT] {
+                let named = on(layout, code, meta).layout_name();
+                assert_eq!(named.as_deref(), name, "{layout:?} {code} {meta:#x}");
+            }
+        }
+        // A layout that types a capital without Shift still has the key's name;
+        // and Space, Enter and the keypad have names of their own.
+        let named = |code, plain: char| {
+            Key {
+                plain: u32::from(plain),
+                ..press(code, 0, '\0')
+            }
+            .layout_name()
+        };
+        assert_eq!(named(29, 'Q').as_deref(), Some("q"));
+        for (code, plain) in [(62, ' '), (66, '\n'), (155, '*'), (0, 'a')] {
+            assert_eq!(named(code, plain), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_dead_key_goes_on_the_next_character() {
+        use Layout::*;
+        let dead = |layout, code, meta| on(layout, code, meta);
+        let shift_down = press(59, SHIFT, '\0');
+        for (keys, text) in [
+            (vec![dead(German, 70, 0), on(German, 33, 0)], "\u{e9}"),
+            // Shift for the capital comes between.
+            (
+                vec![dead(German, 70, 0), shift_down, on(German, 33, SHIFT)],
+                "\u{c9}",
+            ),
+            (vec![dead(German, 70, SHIFT), on(German, 29, 0)], "\u{e0}"),
+            (vec![dead(French, 71, 0), on(French, 33, 0)], "\u{ea}"),
+            (vec![dead(French, 9, ALT_GR), on(French, 42, 0)], "\u{f1}"),
+            (vec![dead(French, 71, SHIFT), on(German, 49, 0)], "\u{fc}"),
+            // Space, or the same key again: the accent, as ASCII has it.
+            (vec![dead(German, 68, 0), SPACE], "^"),
+            (vec![dead(German, 68, 0), dead(German, 68, 0)], "^"),
+            (vec![dead(German, 70, SHIFT), SPACE], "`"),
+            (vec![dead(French, 9, ALT_GR), SPACE], "~"),
+            (vec![dead(German, 70, 0), SPACE], "\u{b4}"),
+            (vec![dead(German, 68, 0), SPACE, SPACE], "^ "),
+            (
+                vec![dead(German, 68, 0), dead(German, 68, 0), on(German, 33, 0)],
+                "^e",
+            ),
+            // One it does not join, and another accent.
+            (vec![dead(German, 68, 0), on(German, 45, 0)], "^q"),
+            (
+                vec![dead(German, 68, 0), dead(German, 70, 0), on(German, 33, 0)],
+                "^\u{e9}",
+            ),
+            // Joined once.
+            (
+                vec![dead(German, 70, 0), on(German, 33, 0), on(German, 33, 0)],
+                "\u{e9}e",
+            ),
+        ] {
+            for keyboard in [KeyboardType::Default, KeyboardType::Password] {
+                for native in [true, false] {
+                    let mut session = Session::on(keyboard, Field::default());
+                    for key in &keys {
+                        type_key(&mut session, native, *key);
+                    }
+                    assert_eq!(session.field.text(), text, "{native} {keys:?}");
+                    assert_eq!(session.input.accent(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_accent_is_typed_before_a_key_that_acts() {
+        for native in [true, false] {
+            let mut session = Session::new();
+            session.commit("a");
+            type_key(&mut session, native, on(Layout::German, 68, 0));
+            assert_eq!(session.field.text(), "a", "it waits");
+            assert_eq!(session.keys, []);
+            type_key(&mut session, native, ENTER);
+            session.draw();
+            deliver(&mut session);
+            assert_eq!(session.keys.last(), Some(&(66, "a^".to_owned())));
+            // Backspace takes it back.
+            type_key(&mut session, false, on(Layout::German, 68, 0));
+            type_key(&mut session, false, press(67, 0, '\0'));
+            assert_eq!(session.field.text(), "a^");
+        }
+    }
+
+    #[test]
+    fn a_dead_key_held_is_one() {
+        for native in [true, false] {
+            let mut session = Session::new();
+            let circumflex = on(Layout::German, 68, 0);
+            let held = Key {
+                repeat: true,
+                ..circumflex
+            };
+            for key in [circumflex, held, held] {
+                if native {
+                    deliver_key(&mut session, key);
+                } else {
+                    let _ = session.input.request_key(session.connection, key, 0);
+                }
+            }
+            type_key(&mut session, native, on(Layout::German, 33, 0));
+            // And the letter, held, is itself again.
+            let e = Key {
+                repeat: true,
+                ..on(Layout::German, 33, 0)
+            };
+            type_key(&mut session, native, e);
+            assert_eq!(session.field.text(), "\u{ea}e");
+        }
+    }
+
+    #[test]
+    fn an_accent_waits_in_its_own_field_and_for_its_own_keyboard() {
+        let acute = on(Layout::German, 70, 0);
+        let e = on(Layout::German, 33, 0);
+        // Another field, and the same one with the cursor elsewhere.
+        for id in [1, 2] {
+            let mut session = Session::new();
+            deliver_key(&mut session, acute);
+            session.go_to(id, KeyboardType::Password);
+            deliver_key(&mut session, e);
+            assert_eq!(session.field.text(), "e");
+        }
+        // The activity was left.
+        let mut session = Session::new();
+        deliver_key(&mut session, acute);
+        session.input.suspend();
+        deliver_key(&mut session, e);
+        assert_eq!(session.field.text(), "e");
+        // The on-screen keyboard typed or deleted.
+        for (request, text) in [
+            (typed("x"), "abxe"),
+            (Request::DeleteKey { forward: false }, "ae"),
+            (
+                Request::Compose {
+                    text: "x".to_owned(),
+                    cursor: 1,
+                },
+                "abxe",
+            ),
+        ] {
+            let mut session = Session::new();
+            session.commit("ab");
+            deliver_key(&mut session, acute);
+            session.ask(request);
+            session.ask(Request::FinishComposing);
+            deliver_key(&mut session, e);
+            assert_eq!(session.field.text(), text);
+        }
+        // It only looked, or put its composing text down.
+        let mut session = Session::new();
+        session.compose("ab");
+        deliver_key(&mut session, acute);
+        session.ask(Request::FinishComposing);
+        deliver_key(&mut session, e);
+        assert_eq!(session.field.text(), "ab\u{e9}");
+        // No connection but the open one has a say.
+        deliver_key(&mut session, acute);
+        let old = session.connection - 1;
+        assert_eq!(session.input.request(old, typed("x")), Outcome::Refused);
+        assert_eq!(session.input.request_key(old, e, 0), Outcome::Refused);
+        assert_eq!(session.input.accent(), u32::from(ACUTE));
+    }
+
+    #[test]
+    fn a_dead_key_without_a_text_field_is_any_key() {
+        let mut session = Session::new();
+        session.fieldless = true;
+        let circumflex = on(Layout::German, 68, 0);
+        deliver_key(&mut session, circumflex);
+        deliver_key(&mut session, on(Layout::German, 33, 0));
+        let codes: Vec<i32> = session.keys.iter().map(|key| key.0).collect();
+        assert_eq!(codes, [68, 33]);
+        assert_eq!(session.input.accent(), 0);
+        // Nor does one wait until there is a field again.
+        session.fieldless = false;
+        deliver_key(&mut session, circumflex);
+        session.fieldless = true;
+        deliver_key(&mut session, ENTER);
+        session.fieldless = false;
+        deliver_key(&mut session, on(Layout::German, 33, 0));
+        assert_eq!(session.field.text(), "e");
+        // With Ctrl it is a shortcut in a field too.
+        let shortcut = Key {
+            meta: CTRL,
+            ..circumflex
+        };
+        deliver_key(&mut session, shortcut);
+        assert_eq!(session.keys.last().unwrap().0, 68);
+        assert_eq!(session.input.accent(), 0);
+    }
+
+    #[test]
+    fn only_a_dead_key_has_an_accent() {
+        assert_eq!(dead_accent(i32::MIN | 0xb4), 0xb4);
+        for none in [0, 0xb4, -1, i32::MIN, i32::MIN | 0xef01, i32::MIN | 0xd800] {
+            assert_eq!(char::from_u32(dead_accent(none)).unwrap_or('\0'), '\0');
+        }
+    }
+
+    #[test]
+    fn the_keypad_follows_num_lock() {
+        let digit = |code: i32| char::from_digit(u32::try_from(code - 144).unwrap(), 10).unwrap();
+        // Insert, End, Down, Page Down, Left, none, Right, Home, Up, Page Up.
+        let moves = [124, 123, 20, 93, 21, 0, 22, 122, 19, 92];
+        for (code, moved) in (144..=153).zip(moves) {
+            let off = press(code, 0, '\0');
+            assert_eq!(off.on_the_keypad().code, moved);
+            assert_eq!(off.on_the_keypad().character(), None);
+            let selecting = press(code, SHIFT, '\0').on_the_keypad();
+            assert_eq!((selecting.code, selecting.meta), (moved, SHIFT));
+            let release = Key { down: false, ..off };
+            assert_eq!(release.on_the_keypad().code, moved, "and is let go");
+            let on = press(code, NUM_LOCK, digit(code));
+            assert_eq!(on.on_the_keypad(), on);
+            // Ctrl with a digit is a shortcut on that digit.
+            let shortcut = press(code, NUM_LOCK | CTRL, '\0');
+            assert_eq!(shortcut.on_the_keypad(), shortcut);
+        }
+        assert_eq!(press(158, 0, '\0').on_the_keypad().code, 112);
+        for key in [
+            // The decimal comma of a German layout, plus, Enter, a letter.
+            press(158, NUM_LOCK, ','),
+            press(157, 0, '+'),
+            press(160, 0, '\n'),
+            press(29, 0, '\0'),
+        ] {
+            assert_eq!(key.on_the_keypad(), key);
+        }
+        for native in [true, false] {
+            let mut session = Session::new();
+            type_key(&mut session, native, press(145, NUM_LOCK, '1'));
+            type_key(&mut session, native, press(158, NUM_LOCK, ','));
+            type_key(&mut session, native, press(149, NUM_LOCK, '5'));
+            type_key(&mut session, native, press(145, 0, '\0'));
+            session.draw();
+            deliver(&mut session);
+            assert_eq!(session.field.text(), "1,5");
+            assert_eq!(session.keys.last().unwrap().0, 123);
+        }
     }
 
     #[test]

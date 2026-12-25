@@ -318,28 +318,15 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<&'static str> {
 /// Build a GPUI [`Keystroke`] from an Android key event.
 ///
 /// Returns `None` if the key code should be ignored (modifier-only keys, etc.).
-///
-/// `unicode_char` — the Unicode character produced by the key event
-/// (from `AKeyEvent_getUnicodeChar()` or similar JNI call). Pass `0` if none.
-/// What is made of it is `text_input::Key`'s to say.
-pub fn android_key_to_keystroke(
-    key_code: i32,
-    meta_state: i32,
-    unicode_char: u32,
-) -> Option<Keystroke> {
-    let typed = Key {
-        code: key_code,
-        down: true,
-        repeat: false,
-        meta: meta_state,
-        unicode: unicode_char,
-    };
-    let key = match android_keycode_to_key(key_code) {
-        Some(key) => key.to_owned(),
+/// What is made of the characters it came with is `text_input::Key`'s to say.
+pub fn android_key_to_keystroke(typed: Key) -> Option<Keystroke> {
+    let named = android_keycode_to_key(typed.code).map(str::to_owned);
+    let key = match typed.layout_name().or(named) {
+        Some(key) => key,
         // A key without a name here is called after what it types.
         None => typed.character()?.to_lowercase().to_string(),
     };
-    let mut modifiers = android_meta_to_modifiers(meta_state);
+    let mut modifiers = android_meta_to_modifiers(typed.meta);
     if typed.has_alt_gr() {
         modifiers.alt = false;
     }
@@ -403,6 +390,18 @@ impl gpui::PlatformKeyboardLayout for AndroidKeyboardLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keystroke(code: i32, meta: i32, unicode: u32) -> Option<Keystroke> {
+        android_key_to_keystroke(Key {
+            code,
+            down: true,
+            repeat: false,
+            meta,
+            unicode,
+            accent: 0,
+            plain: 0,
+        })
+    }
 
     #[test]
     fn meta_to_modifiers_none() {
@@ -506,7 +505,7 @@ mod tests {
 
     #[test]
     fn keystroke_from_key_event() {
-        let ks = android_key_to_keystroke(AKEYCODE_A, AMETA_NONE, 0).unwrap();
+        let ks = keystroke(AKEYCODE_A, AMETA_NONE, 0).unwrap();
         assert_eq!(ks.key, "a");
         assert_eq!(ks.key_char, Some("a".to_string()));
         assert!(!ks.modifiers.shift);
@@ -514,7 +513,7 @@ mod tests {
 
     #[test]
     fn keystroke_with_shift() {
-        let ks = android_key_to_keystroke(AKEYCODE_A, AMETA_SHIFT_ON, 'A' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_A, AMETA_SHIFT_ON, 'A' as u32).unwrap();
         assert_eq!(ks.key, "a");
         assert_eq!(ks.key_char, Some("A".to_string()));
         assert!(ks.modifiers.shift);
@@ -522,16 +521,33 @@ mod tests {
 
     #[test]
     fn keystroke_ctrl_c() {
-        let ks = android_key_to_keystroke(AKEYCODE_C, AMETA_CTRL_ON, 0).unwrap();
+        let ks = keystroke(AKEYCODE_C, AMETA_CTRL_ON, 0).unwrap();
         assert_eq!(ks.key, "c");
         assert_eq!(ks.key_char, None);
         assert!(ks.modifiers.control);
     }
 
     #[test]
+    fn keystroke_goes_by_the_layout() {
+        // Ctrl-Z on the key a German layout has it on, whatever its code.
+        let ks = android_key_to_keystroke(Key {
+            code: AKEYCODE_Y,
+            down: true,
+            repeat: false,
+            meta: AMETA_CTRL_ON,
+            unicode: 0,
+            accent: 0,
+            plain: 'z' as u32,
+        })
+        .unwrap();
+        assert_eq!(ks.key, "z");
+        assert_eq!(ks.key_char, None);
+    }
+
+    #[test]
     fn keystroke_enter() {
         for unicode in [0, '\n' as u32] {
-            let ks = android_key_to_keystroke(AKEYCODE_ENTER, AMETA_NONE, unicode).unwrap();
+            let ks = keystroke(AKEYCODE_ENTER, AMETA_NONE, unicode).unwrap();
             assert_eq!(ks.key, "enter");
             assert_eq!(ks.key_char, None);
         }
@@ -539,7 +555,7 @@ mod tests {
 
     #[test]
     fn keystroke_alt_gr() {
-        let ks = android_key_to_keystroke(AKEYCODE_E, 0x22, '€' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_E, 0x22, '€' as u32).unwrap();
         assert_eq!(ks.key, "e");
         assert_eq!(ks.key_char, Some("€".to_string()));
         assert!(!ks.modifiers.alt);
@@ -547,24 +563,24 @@ mod tests {
 
     #[test]
     fn keystroke_of_a_key_without_a_name() {
-        let ks = android_key_to_keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, '🔑' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, '🔑' as u32).unwrap();
         assert_eq!(ks.key, "🔑");
         assert_eq!(ks.key_char, Some("🔑".to_string()));
-        assert!(android_key_to_keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, 0).is_none());
+        assert!(keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, 0).is_none());
     }
 
     #[test]
     fn keystroke_with_unicode_char() {
         // Simulate pressing a key that produces 'é'
-        let ks = android_key_to_keystroke(AKEYCODE_E, AMETA_NONE, 'é' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_E, AMETA_NONE, 'é' as u32).unwrap();
         assert_eq!(ks.key, "e");
         assert_eq!(ks.key_char, Some("é".to_string()));
     }
 
     #[test]
     fn keystroke_modifier_only_returns_none() {
-        assert!(android_key_to_keystroke(AKEYCODE_SHIFT_LEFT, AMETA_SHIFT_ON, 0).is_none());
-        assert!(android_key_to_keystroke(AKEYCODE_CTRL_LEFT, AMETA_CTRL_ON, 0).is_none());
+        assert!(keystroke(AKEYCODE_SHIFT_LEFT, AMETA_SHIFT_ON, 0).is_none());
+        assert!(keystroke(AKEYCODE_CTRL_LEFT, AMETA_CTRL_ON, 0).is_none());
     }
 
     #[test]
