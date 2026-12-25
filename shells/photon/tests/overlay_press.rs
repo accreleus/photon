@@ -21,7 +21,8 @@ use std::sync::Arc;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Context, HeadlessAppContext,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Platform as _, PlatformInput, Point, Render, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
+    Platform as _, PlatformInput, Point, PointerDevice, PointerEvent, PointerPhase, Render,
+    ScrollDelta, ScrollWheelEvent, SharedString, TouchPhase, Window,
 };
 use gpui_ui_kit::Button;
 use photon::elements;
@@ -389,6 +390,42 @@ fn a_press_on_a_card_still_ends_typing_and_hides_the_ring() {
     }
 }
 
+/// With the ring showing, a finger that comes down on a tile moves no focus there: the tile would
+/// draw its Play under the finger, and the tap's click, sent as it lifts, would start the game
+/// (#363). The click moves the focus and opens the tile.
+fn a_finger_moves_no_focus_before_its_click() {
+    let ring = Ring::on(elements::FRAME_ACCOUNT);
+    let mut rig = rig_on(library(), None, screens::Chrome::macos(), ring);
+    let tile = tiles_of(library()).remove(0);
+    let bounds = placed(&tile);
+    // Beside the Play disc, which a desktop's tile always has.
+    let position = point(bounds.center().x, bounds.bottom() - px(24.0));
+    let focused = |rig: &mut Rig| {
+        let id = SharedString::from(tile.clone());
+        rig.cx
+            .update_window(rig.window, |_, window, app| {
+                Button::focus_handle_for(id, app).is_focused(window)
+            })
+            .unwrap()
+    };
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rig.send(PlatformInput::Pointer(PointerEvent {
+            phase,
+            device: PointerDevice::Touch,
+            pointer_id: 0,
+            timestamp_ns: 0,
+            position,
+            pressure: None,
+            buttons: Vec::new(),
+            modifiers: Modifiers::default(),
+        }));
+        assert!(!focused(&mut rig), "{phase:?}: the focus stays");
+    }
+    let seen = rig.click(position);
+    assert_eq!(seen, [POINTER, &tile], "the click opens it");
+    assert!(focused(&mut rig), "and focuses it");
+}
+
 /// The wheel over a card still scrolls the page under it.
 fn the_page_scrolls_under_a_card() {
     for (name, control) in [
@@ -513,6 +550,10 @@ fn the_on_screen_keyboard_presses_nothing_behind_it() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_finger_moves_no_focus_before_its_click",
+        a_finger_moves_no_focus_before_its_click,
+    ),
     (
         "dismiss_summary_presses_nothing_behind_it",
         dismiss_summary_presses_nothing_behind_it,
