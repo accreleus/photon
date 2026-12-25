@@ -4554,18 +4554,22 @@ fn the_account_menu_holds_change_server_and_sign_out() {
     rig.model.account_menu_focus_moved(Some(elements::NAV_BACK));
     assert!(!rig.model.account_menu_open(), "Tab out closes it");
 
-    // A real click or Enter on an item calls the action directly, not through `activate`: the
-    // menu still closes.
+    // A click, Enter or a screen reader's press on an item goes through `activate`: Change server
+    // leaves for the saved servers, and the menu closes.
     rig.model.activate(FRAME_ACCOUNT).unwrap();
-    rig.model.change_server();
+    rig.model.activate(FRAME_CHANGE_SERVER).unwrap();
     assert!(!rig.model.account_menu_open(), "Change server closes it");
+    assert!(
+        matches!(rig.screen(), Screen::Servers(_)),
+        "Change server shows the saved servers"
+    );
 }
 
-/// Sign out from the account menu, as a click or Enter does (the action, not `activate`): the
-/// menu is closed afterwards.
+/// Sign out from the account menu, through `activate` as a click, Enter or a screen reader's press
+/// does: it signs out, and the menu is closed afterwards.
 #[test]
 fn sign_out_from_the_account_menu_closes_it() {
-    use crate::elements::FRAME_ACCOUNT;
+    use crate::elements::{FRAME_ACCOUNT, FRAME_SIGN_OUT};
     let store = Store::new();
     let mut rig = Rig::playing_with(
         &store,
@@ -4578,8 +4582,13 @@ fn sign_out_from_the_account_menu_closes_it() {
     rig.model.tick();
     rig.model.activate(FRAME_ACCOUNT).unwrap();
     assert!(rig.model.account_menu_open());
-    rig.model.sign_out();
+    rig.model.activate(FRAME_SIGN_OUT).unwrap();
     assert!(!rig.model.account_menu_open());
+    let sign_outs = entries(&rig.log)
+        .iter()
+        .filter(|line| line.ends_with(".sign_out"))
+        .count();
+    assert_eq!(sign_outs, 1, "Sign out signs out, once");
 }
 
 /// The hero's Play launches the featured app (the server's first highlight) through the
