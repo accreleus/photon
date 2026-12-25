@@ -482,7 +482,7 @@ enum Event {
     /// asked in, and what came of it.
     LaunchersExported {
         ask: u64,
-        outcome: Result<crate::launcher_files::Report, String>,
+        report: crate::launcher_files::Report,
     },
     /// The output devices, read off the UI thread (`model::audio_ui`).
     AudioDevices(Vec<audio::OutputDevice>),
@@ -1745,7 +1745,7 @@ impl AppModel {
             }
             Event::HudDisplayAnswered { seq, ok } => self.hud_display_answered(seq, ok),
             Event::Account { epoch, answer } => self.account_answered(epoch, answer),
-            Event::LaunchersExported { ask, outcome } => self.launchers_exported(ask, outcome),
+            Event::LaunchersExported { ask, report } => self.launchers_exported(ask, report),
             Event::AudioDevices(devices) => return self.audio_devices_read(devices),
             Event::MicAnswered(granted) => return self.mic_answered(granted),
             Event::HudSwapAnswered {

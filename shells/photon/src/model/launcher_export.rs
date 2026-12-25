@@ -10,6 +10,7 @@ use super::account::{LauncherExport, Section, STORAGE_EXPORT};
 use super::nav::Route;
 use super::{AppModel, Current, Event, FocusTarget};
 use crate::launcher_files::{self, Report};
+use crate::platform::fs::Folder;
 
 impl AppModel {
     /// The button was pressed: the view asks for the folder on its next frame.
@@ -56,10 +57,20 @@ impl AppModel {
             return self.end_export(LauncherExport::Failed("Your library is not loaded.".into()));
         };
         let server = *server;
+        // Opened now, while it is the folder the person chose, and kept open for the writes.
+        let folder = match Folder::open(&folder) {
+            Ok(folder) => folder,
+            Err(error) => {
+                crate::log_line!("photon: the chosen folder was not opened: {error}");
+                return self.end_export(LauncherExport::Failed(
+                    "That folder could not be opened. If it is a link, choose the folder itself."
+                        .into(),
+                ));
+            }
+        };
         self.in_background(self.epoch.current(), move || Event::LaunchersExported {
             ask,
-            outcome: launcher_files::export(&folder, server, &apps)
-                .map_err(|error| error.to_string()),
+            report: launcher_files::export(&folder, server, &apps),
         });
     }
 
@@ -76,17 +87,14 @@ impl AppModel {
         }
     }
 
-    pub(super) fn launchers_exported(&mut self, ask: u64, outcome: Result<Report, String>) {
+    pub(super) fn launchers_exported(&mut self, ask: u64, report: Report) {
         if ask != self.account.epoch {
             return;
         }
-        self.end_export(match outcome {
-            Ok(report) if report.complete() => LauncherExport::Done(report.message()),
-            Ok(report) => LauncherExport::Failed(report.message()),
-            Err(error) => {
-                crate::log_line!("photon: launcher files not exported: {error}");
-                LauncherExport::Failed("The files could not be written to that folder.".into())
-            }
+        self.end_export(if report.complete() {
+            LauncherExport::Done(report.message())
+        } else {
+            LauncherExport::Failed(report.message())
         });
     }
 

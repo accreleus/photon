@@ -970,6 +970,29 @@ fn an_answer_from_before_a_sign_out_is_not_the_next_ones() {
     assert_eq!(std::fs::read_dir(&new.0).unwrap().count(), 3);
 }
 
+/// The files go into the folder that was there when the person chose it.
+#[test]
+fn the_export_goes_to_the_folder_that_was_chosen() {
+    if crate::platform::NAME == "stub" {
+        return; // Not promised there (`platform::portable_fs`).
+    }
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, _runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let ask = rig.model.take_export_ask().unwrap();
+    let folder = TempFolder::new();
+    let (games, moved) = (folder.0.join("games"), folder.0.join("moved"));
+    std::fs::create_dir(&games).unwrap();
+    rig.model.export_folder_chosen(ask, Ok(Some(games.clone())));
+    std::fs::rename(&games, &moved).unwrap();
+    std::fs::create_dir(&games).unwrap();
+    rig.background();
+    assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(&games).unwrap().count(), 0);
+}
+
 #[test]
 fn a_folder_that_cannot_be_written_is_said() {
     let store = Store::new();
