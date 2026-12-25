@@ -102,10 +102,10 @@ impl Exchange {
         })
     }
 
-    /// What [`HttpTransport::execute`](super::HttpTransport::execute) alone can say, for a
-    /// transport that has no more to tell (a test double). Its errors name no status, so each is
-    /// silence, and none says that the request was not sent.
-    pub(super) fn from_executed(outcome: Result<HttpResponse, ApiError>) -> Exchange {
+    /// What [`HttpTransport::execute`](super::HttpTransport::execute) alone can say, for a test
+    /// double. Its errors name no status, so each is silence, and none says that the request was
+    /// not sent. A transport that talks to a network knows more and must say it.
+    pub fn from_executed(outcome: Result<HttpResponse, ApiError>) -> Exchange {
         match outcome {
             Ok(response) => Exchange::read(response),
             Err(error) => {
@@ -278,6 +278,26 @@ mod tests {
         }
         assert_eq!(through(&Pinned, request()), expected);
         assert_eq!(through(std::sync::Arc::new(Pinned), request()), expected);
+    }
+
+    /// An error of `execute` does not say whether the request left, so a launch behind it is
+    /// looked for and never simply sent again.
+    #[test]
+    fn what_execute_alone_can_tell_never_claims_the_request_was_not_sent() {
+        for error in [
+            ApiError::Transport("m".into()),
+            ApiError::Decode("m".into()),
+        ] {
+            match Exchange::from_executed(Err(error)) {
+                Exchange::Unanswered(silent) => assert_eq!(silent.sent, Sent::Maybe),
+                other => panic!("{other:?}"),
+            }
+        }
+        let answer = HttpResponse::new(404, b"x".to_vec());
+        assert_eq!(
+            Exchange::from_executed(Ok(answer.clone())),
+            Exchange::read(answer)
+        );
     }
 
     #[test]

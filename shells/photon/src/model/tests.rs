@@ -2378,6 +2378,12 @@ impl HttpTransport for ServerControl {
         }
         self.inner.execute(request)
     }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 impl TransportBaseUrl for ServerControl {
@@ -3183,6 +3189,12 @@ impl quasar_client_core::control::HttpTransport for ArtServer {
             )
             .expect("encode");
         Ok(quasar_client_core::control::HttpResponse::new(200, bytes))
+    }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
     }
 }
 

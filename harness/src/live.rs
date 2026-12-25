@@ -19,15 +19,17 @@
 //! credential-adjacent value that reaches evidence, and it carries no secret.
 
 use std::env;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use quasar_client_core::api::generated::LaunchRequest;
+use quasar_client_core::control::exchange::{Exchange, Sent};
 use quasar_client_core::control::{
     ApiError, Client, ClientConfig, CredentialTransport, HttpMethod, HttpRequest, HttpResponse,
     HttpTransport,
 };
+use quasar_client_core::launch_wait::SilenceCause;
 use quasar_client_core::player::{
     IceServerConfig, MediaSession, PlayerCodec, SignalingCoordinates, StreamDescription,
 };
@@ -255,6 +257,9 @@ fn required(key: &str) -> Result<String, HarnessFailure> {
 pub struct PinnedTransport {
     base: String,
     client: reqwest::blocking::Client,
+    /// The redirects this client has followed: a request during which it moved was read by a
+    /// server, whatever its last connection did.
+    followed: Arc<AtomicU64>,
 }
 
 impl PinnedTransport {
@@ -277,11 +282,13 @@ impl PinnedTransport {
         // The same decision the engine's signaling socket makes, from the same module: a rig
         // whose certificate the control-plane client accepts must be one the media path accepts
         // too, and one verifier is how that stays true (#102).
-        let client = pinned_blocking_client(tls_pin)
+        let followed = Arc::default();
+        let client = pinned_blocking_client(tls_pin, &followed)
             .map_err(|error| HarnessFailure::Control(format!("TLS setup failed: {error}")))?;
         Ok(Self {
             base: api_base.trim_end_matches('/').to_owned(),
             client,
+            followed,
         })
     }
 
@@ -292,11 +299,13 @@ impl PinnedTransport {
     /// caller that already confirmed public-root trust ([`verifies_against_public_roots`]) wants
     /// to build, deliberately.
     pub fn with_trust(api_base: &str, trust: TrustPolicy) -> Result<Self, HarnessFailure> {
-        let client = blocking_client_for_trust(&trust)
+        let followed = Arc::default();
+        let client = blocking_client_for_trust(&trust, &followed)
             .map_err(|error| HarnessFailure::Control(format!("TLS setup failed: {error}")))?;
         Ok(Self {
             base: api_base.trim_end_matches('/').to_owned(),
             client,
+            followed,
         })
     }
 }
@@ -304,12 +313,15 @@ impl PinnedTransport {
 /// A blocking client under exactly the [`TrustPolicy`] given — the one seam
 /// [`pinned_blocking_client`] and [`PinnedTransport::with_trust`] both build on, so "trusted"
 /// means the same thing everywhere in this module (#102).
-fn blocking_client_for_trust(trust: &TrustPolicy) -> Result<reqwest::blocking::Client, String> {
+fn blocking_client_for_trust(
+    trust: &TrustPolicy,
+    followed: &Arc<AtomicU64>,
+) -> Result<reqwest::blocking::Client, String> {
     let config = quasar_client_core::tls_pin::client_config(trust)?;
     reqwest::blocking::Client::builder()
         .use_preconfigured_tls(config)
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(same_origin_https_redirects())
+        .redirect(same_origin_https_redirects(Arc::clone(followed)))
         .build()
         .map_err(|error| error.to_string())
 }
@@ -317,9 +329,10 @@ fn blocking_client_for_trust(trust: &TrustPolicy) -> Result<reqwest::blocking::C
 /// reqwest follows up to ten redirects by default, and a `307`/`308` replays the request body,
 /// so `POST /v1/auth/login` could resend the password to `http://` or to another host. Follow a
 /// redirect only when [`quasar_client_core::server_url::is_allowed_redirect`] allows it (same
-/// origin, `https` only); otherwise stop and hand the `3xx` back as the response.
-pub(crate) fn same_origin_https_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+/// origin, `https` only); otherwise stop and hand the `3xx` back as the response. `followed` counts
+/// the ones it follows.
+pub(crate) fn same_origin_https_redirects(followed: Arc<AtomicU64>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         let allowed = attempt.previous().len() <= quasar_client_core::server_url::MAX_REDIRECTS
             && attempt.previous().first().is_some_and(|original| {
                 quasar_client_core::server_url::is_allowed_redirect(
@@ -328,6 +341,7 @@ pub(crate) fn same_origin_https_redirects() -> reqwest::redirect::Policy {
                 )
             });
         if allowed {
+            followed.fetch_add(1, Ordering::SeqCst);
             attempt.follow()
         } else {
             attempt.stop()
@@ -335,8 +349,13 @@ pub(crate) fn same_origin_https_redirects() -> reqwest::redirect::Policy {
     })
 }
 
-impl HttpTransport for PinnedTransport {
-    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+impl PinnedTransport {
+    /// The status and the headers, or the error of a request that got none, and with it whether
+    /// a redirect was followed on the way.
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> Result<reqwest::blocking::Response, (reqwest::Error, bool)> {
         let url = format!("{}{}", self.base, request.path);
         let method = match request.method {
             HttpMethod::Get => reqwest::Method::GET,
@@ -352,20 +371,33 @@ impl HttpTransport for PinnedTransport {
         if let Some(body) = request.body {
             builder = builder.json(&body);
         }
-        let response = builder
+        let before = self.followed.load(Ordering::SeqCst);
+        builder
             .send()
-            .map_err(|error| ApiError::Transport(error.to_string()))?;
+            .map_err(|error| (error, self.followed.load(Ordering::SeqCst) != before))
+    }
+}
+
+fn headers_of(response: &reqwest::blocking::Response) -> Vec<(String, String)> {
+    response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+impl HttpTransport for PinnedTransport {
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        let response = self
+            .send(request)
+            .map_err(|(error, _)| ApiError::Transport(error.to_string()))?;
         let status = response.status().as_u16();
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
-            })
-            .collect();
+        let headers = headers_of(&response);
         let body = response
             .bytes()
             .map_err(|error| ApiError::Transport(error.to_string()))?
@@ -373,6 +405,36 @@ impl HttpTransport for PinnedTransport {
         let mut http = HttpResponse::new(status, body);
         http.headers = headers;
         Ok(http)
+    }
+
+    /// As core's own transport tells them apart (`control_http`).
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        let response = match self.send(request) {
+            Ok(response) => response,
+            Err((error, redirected)) => {
+                let (message, certificate) = quasar_client_core::tls_pin::read_failure(&error);
+                let cause = if certificate {
+                    SilenceCause::Certificate
+                } else if error.is_timeout() {
+                    SilenceCause::Timeout
+                } else {
+                    SilenceCause::Unreachable
+                };
+                let never_left = (error.is_connect() || error.is_builder()) && !redirected;
+                let sent = if never_left { Sent::No } else { Sent::Maybe };
+                return Exchange::silent(sent, cause, message);
+            }
+        };
+        let status = response.status().as_u16();
+        let headers = headers_of(&response);
+        match response.bytes() {
+            Ok(body) => Exchange::read(HttpResponse {
+                status,
+                headers,
+                body: body.to_vec(),
+            }),
+            Err(error) => Exchange::body_lost(status, headers, error.to_string()),
+        }
     }
 }
 
@@ -383,6 +445,7 @@ impl HttpTransport for PinnedTransport {
 /// misconfiguration to report, not a run to attempt against the public roots.
 pub(crate) fn pinned_blocking_client(
     pin: Option<[u8; 32]>,
+    followed: &Arc<AtomicU64>,
 ) -> Result<reqwest::blocking::Client, String> {
     let Some(pinned_leaf_sha256) = pin else {
         return Err(
@@ -391,13 +454,16 @@ pub(crate) fn pinned_blocking_client(
                 .into(),
         );
     };
-    blocking_client_for_trust(&TrustPolicy {
-        pin: ServerPin::Leaf {
-            sha256: pinned_leaf_sha256,
+    blocking_client_for_trust(
+        &TrustPolicy {
+            pin: ServerPin::Leaf {
+                sha256: pinned_leaf_sha256,
+            },
+            // The control plane is HTTPS; this client never speaks plaintext.
+            allow_insecure_http: false,
         },
-        // The control plane is HTTPS; this client never speaks plaintext.
-        allow_insecure_http: false,
-    })
+        followed,
+    )
 }
 
 /// Fetch `GET /v1/tls/certificate.pem` and derive the pin the rest of the run should trust
@@ -470,10 +536,13 @@ pub fn bootstrap_tls_pin(api_base: &str) -> Result<[u8; 32], HarnessFailure> {
 /// back to derivation; this function deliberately has no `Err` case of its own; the derivation
 /// path is what reports a real failure if the server is unreachable altogether.
 pub fn verifies_against_public_roots(api_base: &str) -> bool {
-    let Ok(client) = blocking_client_for_trust(&TrustPolicy {
-        pin: ServerPin::None,
-        allow_insecure_http: false,
-    }) else {
+    let Ok(client) = blocking_client_for_trust(
+        &TrustPolicy {
+            pin: ServerPin::None,
+            allow_insecure_http: false,
+        },
+        &Arc::default(),
+    ) else {
         return false;
     };
     let url = format!("{}/v1/tls/certificate.pem", api_base.trim_end_matches('/'));
@@ -1070,7 +1139,7 @@ mod tests {
 
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
-            .redirect(same_origin_https_redirects())
+            .redirect(same_origin_https_redirects(Arc::default()))
             .build()
             .expect("client");
         let response = client
@@ -1084,6 +1153,76 @@ mod tests {
         let lines = server.join().expect("server");
         assert_eq!(lines.len(), 1, "the login must not be replayed: {lines:?}");
         assert!(lines[0].starts_with("POST /v1/auth/login "), "{lines:?}");
+    }
+
+    /// A server that reads one request and sends `answer`, or closes at once when there is none.
+    fn one_answer(answer: Option<&'static [u8]>) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a client");
+            let _ = stream.read(&mut [0u8; 8192]);
+            if let Some(answer) = answer {
+                let _ = stream.write_all(answer);
+            }
+        });
+        port
+    }
+
+    /// This transport says what core's own says: a lost body is an answer, a request that was
+    /// written may have arrived, and only a connection that never came up was not sent.
+    #[test]
+    fn the_harness_transport_tells_an_answer_from_a_silence() {
+        let ask = |port: u16| {
+            PinnedTransport::with_trust(
+                &format!("http://127.0.0.1:{port}"),
+                TrustPolicy {
+                    pin: ServerPin::None,
+                    allow_insecure_http: true,
+                },
+            )
+            .expect("a transport")
+            .exchange(HttpRequest {
+                method: HttpMethod::Post,
+                path: "/v1/sessions".into(),
+                headers: Vec::new(),
+                body: Some(serde_json::json!({ "app_id": "x" })),
+            })
+        };
+        let cut = b"HTTP/1.1 201 Created\r\nRetry-After: 7\r\nContent-Length: 99\r\n\r\n{";
+        match ask(one_answer(Some(cut))) {
+            Exchange::Answered(answered) => {
+                assert_eq!(answered.response.status, 201);
+                assert_eq!(answered.response.retry_after_secs(), Some(7));
+                assert!(answered.body_lost.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+        let whole = b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            ask(one_answer(Some(whole))),
+            Exchange::read(HttpResponse {
+                status: 404,
+                headers: vec![("content-length".into(), "2".into())],
+                body: b"{}".to_vec(),
+            })
+        );
+        let nobody = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            listener.local_addr().expect("addr").port()
+        };
+        for (port, expected) in [(one_answer(None), Sent::Maybe), (nobody, Sent::No)] {
+            match ask(port) {
+                Exchange::Unanswered(silent) => {
+                    assert_eq!(
+                        (silent.sent, silent.cause),
+                        (expected, SilenceCause::Unreachable)
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// A stable id per name, so a test can name the app it expects without carrying uuids.

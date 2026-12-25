@@ -260,30 +260,15 @@ impl HttpTransport for ControlTransport {
     }
 
     fn exchange(&self, request: HttpRequest) -> Exchange {
-        match self.send(request) {
-            Ok(response) => {
-                self.clear_failure();
-                Exchange::read(response)
+        let outcome = self.send(request);
+        match &outcome {
+            Err(SendError::NoAnswer { failure, .. }) => {
+                self.record(failure.clone());
             }
-            Err(SendError::BodyLost {
-                status,
-                headers,
-                why,
-            }) => {
-                // A status line is contact, whatever became of the body.
-                self.clear_failure();
-                Exchange::body_lost(status, headers, why.into_message())
-            }
-            Err(SendError::NoAnswer {
-                failure,
-                sent,
-                cause,
-            }) => {
-                let message = failure.message().to_owned();
-                self.record(failure);
-                Exchange::silent(sent, cause, message)
-            }
+            // A status line is contact, whatever became of the body.
+            Ok(_) | Err(SendError::BodyLost { .. }) => self.clear_failure(),
         }
+        exchanged(outcome)
     }
 
     fn set_request_limit(&self, limit: Option<Duration>) {
@@ -353,6 +338,24 @@ impl BodyLoss {
             BodyLoss::Transport(failure) => failure.message().to_owned(),
             BodyLoss::TooLarge(message) => message,
         }
+    }
+}
+
+/// What [`send`] came back with, as an [`Exchange`].
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+fn exchanged(outcome: Result<HttpResponse, SendError>) -> Exchange {
+    match outcome {
+        Ok(response) => Exchange::read(response),
+        Err(SendError::BodyLost {
+            status,
+            headers,
+            why,
+        }) => Exchange::body_lost(status, headers, why.into_message()),
+        Err(SendError::NoAnswer {
+            failure,
+            sent,
+            cause,
+        }) => Exchange::silent(sent, cause, failure.message()),
     }
 }
 
@@ -494,45 +497,12 @@ fn redirect_policy(followed: Arc<AtomicU64>) -> reqwest::redirect::Policy {
     })
 }
 
-/// Tell a refused certificate from everything else. The rustls error is looked for in the cause
-/// chain first; the rendered text is the fallback, because hyper sometimes flattens it.
+/// Tell a refused certificate from everything else ([`tls_pin::read_failure`]).
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn classify(error: &reqwest::Error) -> TransportFailure {
-    let mut rendered = error.to_string();
-    let mut certificate = false;
-    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
-    while let Some(cause) = source {
-        rendered.push_str(": ");
-        rendered.push_str(&cause.to_string());
-        let tls = cause.downcast_ref::<TlsError>().or_else(|| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .and_then(|io| io.get_ref())
-                .and_then(|inner| inner.downcast_ref::<TlsError>())
-        });
-        if let Some(tls) = tls {
-            certificate |= is_certificate_error(tls);
-        }
-        source = cause.source();
-    }
-    let lowered = rendered.to_lowercase();
-    if certificate
-        || lowered.contains("server certificate rejected")
-        || lowered.contains("invalid peer certificate")
-        || lowered.contains("unknownissuer")
-    {
-        TransportFailure::Certificate(rendered)
-    } else {
-        TransportFailure::Unreachable(rendered)
-    }
-}
-
-fn is_certificate_error(error: &TlsError) -> bool {
-    match error {
-        TlsError::InvalidCertificate(_) => true,
-        // `tls_pin`'s verifier reports a refused pin as `General("server certificate rejected…")`.
-        TlsError::General(message) => message.starts_with("server certificate rejected"),
-        _ => false,
+    match tls_pin::read_failure(error) {
+        (rendered, true) => TransportFailure::Certificate(rendered),
+        (rendered, false) => TransportFailure::Unreachable(rendered),
     }
 }
 
@@ -766,8 +736,8 @@ struct OfferTransport {
 }
 
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
-impl HttpTransport for OfferTransport {
-    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+impl OfferTransport {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, SendError> {
         send(
             &self.client,
             &self.base,
@@ -776,7 +746,17 @@ impl HttpTransport for OfferTransport {
             None,
             &AtomicU64::new(0), // this client follows none
         )
-        .map_err(|error| {
+    }
+}
+
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+impl HttpTransport for OfferTransport {
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        exchanged(self.send(request))
+    }
+
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        self.send(request).map_err(|error| {
             match error {
                 SendError::NoAnswer { failure, .. }
                 | SendError::BodyLost {

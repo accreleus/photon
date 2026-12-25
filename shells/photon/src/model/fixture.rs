@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
 
+use quasar_client_core::control::exchange::Exchange;
 use quasar_client_core::control::{
     ApiError, CertificateOffer, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
     TransportBaseUrl,
@@ -346,8 +347,9 @@ fn session_json(app_id: &str, state: &str) -> String {
     )
 }
 
-impl HttpTransport for FixtureControl {
-    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+impl FixtureControl {
+    /// Note the request and answer it: a fixture always does.
+    fn serve(&self, request: &HttpRequest) -> HttpResponse {
         let method = match request.method {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
@@ -359,7 +361,17 @@ impl HttpTransport for FixtureControl {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{method} {}", request.path));
-        Ok(self.answer(&request))
+        self.answer(request)
+    }
+}
+
+impl HttpTransport for FixtureControl {
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        Ok(self.serve(&request))
+    }
+
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        Exchange::read(self.serve(&request))
     }
 }
 

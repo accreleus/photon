@@ -129,6 +129,12 @@ impl HttpTransport for Server {
             _ => HttpResponse::new(202, b"{}".to_vec()),
         })
     }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 impl TransportBaseUrl for Server {

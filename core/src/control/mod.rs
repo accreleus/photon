@@ -236,11 +236,10 @@ pub trait HttpTransport {
     /// it can have reached the server (ADR-0007 C1 to C4). The request on the wire is
     /// [`Self::execute`]'s.
     ///
-    /// Defaulted to what `execute` alone can tell, which is little: a real transport overrides
-    /// it.
-    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
-        exchange::Exchange::from_executed(self.execute(request))
-    }
+    /// Required, so that no transport can forget it: one built on `execute` alone would report a
+    /// lost body as silence and a refused certificate as an unreachable server. A test double
+    /// that has no more to tell says so with [`exchange::Exchange::from_executed`].
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange;
 
     /// Bound the requests this transport makes from now on to `limit`, or lift the bound with
     /// `None` (the transport's own timeout applies again). For a caller on a deadline (an app
@@ -1370,6 +1369,12 @@ mod tests {
                 ));
             }
             Ok(r.remove(0))
+        }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
         }
     }
 

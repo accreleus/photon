@@ -178,6 +178,12 @@ mod tests {
             self.seen.borrow_mut().push(request);
             Ok(self.response.borrow_mut().take().expect("one request only"))
         }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
+        }
     }
 
     fn real_cert() -> (Vec<u8>, String) {
