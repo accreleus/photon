@@ -29,7 +29,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
-| `install-locked-gstreamer.sh` | Installs exactly the Homebrew media runtime of the release lock. Lists what it would replace; `--yes` does it. |
+| `install-locked-gstreamer.sh` | Installs exactly the Homebrew media runtime of the release lock. Lists what it would replace; `--yes` does it, and leaves a clone of `homebrew/core` at the lock's commit (its header says how to go back). |
 | `stage-gstreamer-macos.sh` | Copies the GStreamer runtime into a `Photon.app`. Used by `photon-macos-app.sh`. |
 
 **`dev/`: local development**
@@ -48,6 +48,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. Fails when any package of the installed media runtime is not the release lock's (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, loudly). |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
 | `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
+| `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |
