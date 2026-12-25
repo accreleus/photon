@@ -25,6 +25,16 @@ pub fn open_list(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Open a file the person named, to read: links are followed, as in a folder of games made of
+/// them, and nothing waits (`O_NONBLOCK`). What was opened may be anything: the reader asks the
+/// open file what it is.
+pub fn open_named(path: &Path) -> io::Result<File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
 /// Create `directory` and its parents, and make `directory` private to the user (0700) even when
 /// it was already there with a looser mode. A `directory` owned by another user is refused
 /// (`PermissionDenied`), never chmodded or written into. Parents that already exist keep their
@@ -94,7 +104,8 @@ pub fn open_lock(path: &Path) -> io::Result<File> {
 pub struct Folder(File);
 
 impl Folder {
-    /// Open the directory at `path`; anything else there, a symlink included, is an error.
+    /// Open the directory at `path`; anything else there, a symlink included, is an error. Links
+    /// among its parents are followed: they are part of the path the person chose.
     pub fn open(path: &Path) -> io::Result<Folder> {
         // Without a trailing slash, which would have the system resolve the last name first.
         let path: PathBuf = path.components().collect();
@@ -385,7 +396,8 @@ mod tests {
     }
 
     /// `launch_link::read_launcher_file`: a named pipe, a device and a directory are refused at
-    /// once (opening the pipe would wait for a writer), and the refusal repeats nothing.
+    /// once (opening the pipe would wait for a writer), by their own names or through a link, and
+    /// so is a link to nothing. All with the one error.
     #[test]
     fn a_launcher_file_that_is_no_file_is_refused_without_waiting() {
         use crate::launch_link::{read_launcher_file, LinkError};
@@ -395,24 +407,32 @@ mod tests {
         let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: a valid NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        for path in [fifo, PathBuf::from("/dev/zero"), root.clone()] {
-            let (sent, answer) = std::sync::mpsc::channel();
-            let asked = path.clone();
-            std::thread::spawn(move || sent.send(read_launcher_file(&asked)));
-            let error = answer
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap_or_else(|_| panic!("{} was waited on", path.display()))
-                .unwrap_err();
-            assert_eq!(error, LinkError::NotALaunchLink);
+        let targets = [
+            fifo,
+            PathBuf::from("/dev/zero"),
+            root.clone(),
+            root.join("missing.photon"),
+        ];
+        for (at, target) in targets.into_iter().enumerate() {
+            let link = root.join(format!("link-{at}.photon"));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            for path in [target, link] {
+                let (sent, answer) = std::sync::mpsc::channel();
+                let asked = path.clone();
+                std::thread::spawn(move || sent.send(read_launcher_file(&asked)));
+                let read = answer
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap_or_else(|_| panic!("{} was waited on", path.display()));
+                assert_eq!(read, Err(LinkError::NotALaunchLink), "{}", path.display());
+            }
         }
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A launch-link file is opened without following links, to a real one included, and says no
-    /// more than any other file that is not one.
+    /// Folders of games may hold links to the files.
     #[test]
-    fn a_launcher_file_is_opened_without_following_links() {
-        use crate::launch_link::{read_launcher_file, LaunchRequest, LinkError};
+    fn a_link_to_a_launcher_file_is_read() {
+        use crate::launch_link::{read_launcher_file, LaunchRequest};
 
         let root = scratch();
         let real = root.join("Doom.photon");
@@ -421,11 +441,10 @@ mod tests {
             server: None,
         };
         fs::write(&real, request.link()).unwrap();
-        assert_eq!(read_launcher_file(&real), Ok(request));
         let link = root.join("link.photon");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        for path in [link, root.join("missing.photon")] {
-            assert_eq!(read_launcher_file(&path), Err(LinkError::NotALaunchLink));
+        for path in [real, link] {
+            assert_eq!(read_launcher_file(&path), Ok(request));
         }
         fs::remove_dir_all(&root).unwrap();
     }

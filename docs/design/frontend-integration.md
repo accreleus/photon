@@ -35,8 +35,9 @@ Any web page or program can open a link, so a link may do only what a click on a
    (another host, extra path segments, other or repeated query keys, a fragment, percent-encoding)
    refuses the whole request.
 2. Ids are checked for length and characters before use. Links over 128 bytes and launcher files
-   over 256 bytes are refused. A launcher file is opened without following a link, only a regular
-   file is read, and whatever is wrong with one the message is the same: it is not a launch link.
+   over 256 bytes are refused. A launcher file may be a link to one, as folders of games
+   often are; only an open regular file is read, and whatever is wrong with one the message is the
+   same: it is not a launch link.
 3. It acts only on a server that is already saved and signed in. It never adds a server, accepts a
    certificate, or signs in with anything but the stored sign-in.
 4. It launches as a tile's Play does (`AppModel::tile_launch`): the launch guard, then core's
@@ -125,7 +126,7 @@ Pegasus  extension: photon
   that reorder text go. So do edge dots and spaces; device names get a leading `_`; length is
   capped. Titles that end up equal, ignoring case, all carry their app id, whatever the order.
 - **Writes:** only directly inside the folder the player chose, which is opened when it is chosen
-  (the folder itself, not a link to one) and kept open: every file is created in it, never by its
+  (the folder itself, not a link to one; links among its parents are fine) and kept open: every file is created in it, never by its
   path again. And only where nothing is: no file is ever
   overwritten or deleted. If another server's or game's launcher file has the name, the new one
   carries its app id and the count is reported. Any other file, a symbolic link included, is left

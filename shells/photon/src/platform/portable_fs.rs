@@ -30,6 +30,15 @@ pub fn open_list(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// Open a file the person named, to read, following links. Only a regular file, checked before the
+/// open.
+pub fn open_named(path: &Path) -> io::Result<File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    File::open(path)
+}
+
 /// Create `directory` and its parents.
 pub fn create_private_dir(directory: &Path) -> io::Result<()> {
     fs::create_dir_all(directory)
@@ -62,7 +71,8 @@ pub fn open_lock(path: &Path) -> io::Result<File> {
 pub struct Folder(PathBuf);
 
 impl Folder {
-    /// The directory at `path`; anything else there, a symlink included, is an error.
+    /// The directory at `path`; anything else there, a symlink included, is an error. Links among
+    /// its parents are followed: they are part of the path the person chose.
     pub fn open(path: &Path) -> io::Result<Folder> {
         let path: PathBuf = path.components().collect();
         directory(&path)?;
