@@ -295,6 +295,9 @@ pub fn launch(
             // knows that the session it names is over.
             holder.is_some() || (details.retry_after_secs.is_some() && details.reason.is_none())
         }
+        // Amendment 124: the home's last session is over and its host has not finished closing
+        // it. No session is named, and it clears by itself. Any other `home_conflict` does not.
+        (409, Some("home_conflict")) => details.reason.as_deref() == Some("teardown_pending"),
         (429, _) => true,
         // No code: a proxy's answer, not the control plane's. It may have passed the request on,
         // so it is no refusal (C3).
