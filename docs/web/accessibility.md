@@ -100,9 +100,17 @@ measured yet.
 ## 4. Slice 1: a press acts on the control it names
 
 `kit::pressable` handles `Action::Click` with the control's own press, on every platform. Core does
-not fake the mouse click once an element has answered, so one press fires once. As a click does, it
-first moves focus to a control that is a tab stop. A disabled control offers no press, and the
-adapters pass none on.
+not fake the mouse click once an element has answered, so one press fires once. It moves focus to a
+control that is a tab stop and leaves it alone otherwise (a mouse press on a tile's Play focuses the
+tile). A disabled control offers no press, and the macOS and iOS adapters pass none on for it.
+Android's forwards every click unchecked (`gpui_android/src/accessibility.rs:122-147`), and so does
+AccessKit's on Linux when a client asks for an action the control does not list
+(`accesskit_atspi_common` 0.21.1, `node.rs:1120`): there one still becomes core's faked mouse click.
+
+A modal covers the page for the pointer, not for a screen reader, which can still press what is
+behind it. The model's `activate` refuses such a press. Every page, dialog and strip control goes
+through it; the strip and the account menu did not before. Three controls still do not: the HUD's
+End session and the touch pad's two pills, which are never drawn under anything modal.
 
 `shells/photon/tests/a11y_press/` proves it on macOS without a screen: a stand-in gpui platform takes
 the callbacks a real window is given, and asks for the press where every adapter does.
@@ -140,8 +148,9 @@ Tests that fail without it, all headless:
    it. This catches the gates coming back. It relies on gpui's `test-support` building for wasm32,
    which is unverified; if it does not, slice 1's stand-in platform serves.
 
-Locally: tests 1 and 2; the rest in hosted CI (`play-web.yml` covers these paths). The last
-recorded bundle left about 280 KB of the brotli budget.
+Locally: tests 1 and 2; the rest in hosted CI (`play-web.yml` covers these paths). The
+bundle recorded in `docs/web/README.md` ("Bundle", develop `e8560d30`) is 2,341,142 bytes brotli of a
+2,621,440 budget, so about 280 KB were left then.
 
 **Order of merging.** After #285, which moves the text input's listeners to a shared parent: the
 mirror can sit inside it, and `events.rs` then needs no change for keys. #252 also edits `live.rs`;
@@ -155,8 +164,12 @@ the hook there is a few lines.
 4. Live regions for toasts and the launch wait.
 5. Text entry: the text input element takes the focused field's name, description and error.
 6. The choice is remembered and can be undone; measure, then decide on always on outside a session.
-7. Disabled and modal carried through gpui and the kit; a dialog hides the page behind it.
+7. Disabled and modal carried through gpui and the kit; a dialog hides the page behind it. Until
+   then a refused press behind a modal still takes the keyboard focus out of it.
 8. Lists and grids: set size and position, scrolling to tiles that are not drawn yet.
+
+Follow-up for the Android lane: its adapter should drop a click its node does not offer, as the
+others do.
 
 **Needs a person with a real screen reader.** Slice 1: VoiceOver on macOS, on a game tile: VO-Space
 opens its page, and its Play launches. The mirror: VoiceOver with Safari and with Chrome, NVDA with
