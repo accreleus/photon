@@ -1095,8 +1095,6 @@ impl AndroidWindow {
     /// as `request_frame`) to avoid potential deadlocks if the callback
     /// re-enters any window method that needs the lock.
     pub fn handle_touch(&self, point: TouchPoint) {
-        // A tap may move the cursor, or take the field's focus.
-        self.deliver_text();
         let cb = {
             let mut state = self.state.lock();
             state.touch_callback.take()
@@ -1142,7 +1140,6 @@ impl AndroidWindow {
 
     /// Deliver a key event to the registered key callback.
     pub fn handle_key_event(&self, event: AndroidKeyEvent) {
-        self.deliver_text();
         let cb = {
             let mut state = self.state.lock();
             state.key_callback.take()

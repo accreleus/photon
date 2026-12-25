@@ -633,6 +633,10 @@ fn process_input_events(app: &AndroidApp) {
                 let read_input = iter.next(|event| {
                     use android_activity::input::{InputEvent, MotionAction};
 
+                    // First of all what was typed before it: the consumer or
+                    // GPUI may act on the field with this event.
+                    win.deliver_text();
+
                     match event {
                         InputEvent::MotionEvent(motion_event) => {
                             // Only a finger or a stylus is a touch.
