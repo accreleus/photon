@@ -34,7 +34,7 @@ SECTION_SEP = "\n" + ("=" * 80) + "\n"
 USED_BY_RE = re.compile(r"^  - (?P<crate>\S+)\s+(?P<version>\S+)(?:\s+<(?P<url>[^>]+)>)?\s*$")
 # "  * ", not "  - ": these lines are not crate entries, and other tools count and parse those.
 CONTAINED_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>[^\s:]+): ")
-HOLDER_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>\S+) \([^)]*\): \S+: (?P<line>.+)$")
+HOLDER_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>\S+) \([^)]*\): [^:]+: (?P<line>.+)$")
 EMBEDDED_TITLE = "code of another project inside a crate"
 HOLDER_GROUP = ("", "", "", "")
 HOLDER_TITLE = "Holders named only in the source files of a crate"
@@ -76,19 +76,31 @@ OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
 # Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
 # version of a crate has such code: a new version needs a look at its source, not only a new row.
+# "crate version" is for a crate that the lock file also has in a version without such a line.
 EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
-    "accesskit": (CHROMIUM_LINE,),
+    "accesskit": (CHROMIUM_LINE, "Copyright 2018 The kurbo Authors."),
     "accesskit_atspi_common": (CHROMIUM_LINE,),
     "accesskit_consumer": (CHROMIUM_LINE,),
     "accesskit_macos": (CHROMIUM_LINE,),
+    "accesskit_unix": ("Copyright 2024 Zeeshan Ali Khan.",),
+    "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
     "chrono": ("Portions copyright (c) 2015, John Nagle.",),
-    "color_quant": ("Copyright (c) 1994 Anthony Dekker",),
+    "color_quant": (
+        "Copyright (c) 1994 Anthony Dekker",
+        "Copyright (c) 2014 The Piston Developers",
+    ),
+    "cpubits": ("Copyright (c) 2014 Alex Crichton.",),
+    "document-features": ("Copyright © SixtyFPS GmbH <info@sixtyfps.io>",),
     "fontdue": (
         SUN_LINE,
         "Copyright (c) 2018 Jorge Aparicio",
         "Copyright line, from src/unicode/mod.rs: Copyright 2016 The xi-editor Authors",
     ),
     "futures-channel": ("Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.",),
+    "gethostname": ("Copyright Sebastian Wiesner <sebastian@swsnr.de>",),
+    "gilrs": ("Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>",),
+    "gimli": ("Copyright 2016 The rust-dwarf Developers",),
+    "glib": ("Copyright (c) 2020 Igor Aleksanov",),
     "gpui-d3rs": (
         "Copyright 2010-2023 Mike Bostock",
         "Copyright 2008-2012 Charles Karney",
@@ -98,18 +110,45 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright Mike Bostock, 2012-2016",
         "Copyright 2015, Mike Bostock",
         "Copyright 2002 Cynthia Brewer",
+        "Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.",
+        "Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved.",
     ),
     "gpui-pretext": (
         "Copyright (c) 2026 Pretext contributors",
         "Copyright 2012 Mozilla Foundation",
     ),
     "gpui-ui-kit": (ORBS_LINE,),
+    "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
     "image": ("This software is based in part on the work of the Independent JPEG Group.",),
     "image-webp": ("Copyright (c) 2010, Google Inc. All rights reserved.",),
+    "is-wsl": ("Copyright (c) 2015 Siyu Wang",),
+    "kurbo": ("Copyright 2018 the Kurbo Authors",),
     "lazy_static": ("Copyright 2016 lazy-static.rs Developers",),
+    "libm": (
+        "Copyright (c) 2005 David Schultz",
+        "Copyright (C) 2004 by Sun Microsystems, Inc.",
+        "Developed at SunPro, a Sun Microsystems, Inc. business.",
+        "Developed at SunSoft, a Sun Microsystems, Inc. business.",
+        "Copyright (c) 2021-2022 Alexei Sibidanov.",
+    ),
+    "lock_api 0.4.14": ("Copyright 2018 Amanieu d'Antras",),
     "lyon_geom": ("Copyright (c) 2011 - 2016, Juerg Lehni & Jonathan Puckey",),
     "math-delaunay": (OBSERVABLE_LINE,),
+    "metal": ("Copyright 2016 GFX developers",),
+    "num-bigint-dig": (
+        "Copyright (c) 2009 The Go Authors. All rights reserved.",
+        "Copyright 2018 Stichting Organism",
+        "Copyright 2018 Friedel Ziegelmayer",
+    ),
+    "parking_lot 0.12.5": ("Copyright 2016 Amanieu d'Antras",),
+    "parking_lot_core 0.9.12": ("Copyright 2016 Amanieu d'Antras",),
+    "pathfinder_geometry": ("Copyright © 2019 The Pathfinder Project Developers.",),
+    "pathfinder_simd": ("Copyright © 2019 The Pathfinder Project Developers.",),
+    "polycool": ("Copyright 2025 the Kurbo Authors",),
+    "pulldown-cmark": ("Copyright 2018 Google LLC",),
     "quasar-client-core": ("Copyright (c) 2025 Hans-Kristian Arntzen",),
+    "rand_chacha": ("Copyright 2019 The CryptoCorrosion Contributors",),
+    "rand_pcg": ("Copyright 2017 Paul Dicker.",),
     "regex-lite": ("Copyright (c) 2008-2009 Bjoern Hoehrmann",),
     "regex-syntax": ("Copyright © 1991-2018 Unicode, Inc. All rights reserved.",),
     "resvg": ("Copyright (c) 2011-2013, Pascal Getreuer",),
@@ -118,24 +157,59 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright 2016 Simon Sapin.",
         "Copyright 2018 Trent Clarke.",
         "Copyright 2016 David Judd.",
+        "Portions Copyright (c) 2016, Google Inc.",
+        "Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.",
+        "Copyright 2020 The BoringSSL Authors",
+        "Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.",
+        "Copyright (c) 2015, Intel Inc.",
+        "Copyright (c) 2020, CloudFlare Ltd.",
+        "Copyright (c) 2015, CloudFlare Ltd.",
+        "Copyright (c) 2015 CloudFlare, Inc.",
+        "Copyright (c) 2022, ARM Inc.",
     ),
     "rust-std": (RUST_LINE, "Copyright © 1991-2024 Unicode, Inc."),
     "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
+    "rustc-hash 1.1.0": ("Copyright 2015 The Rust Project Developers.",),
     "rustls-webpki": (
         "Copyright 2023 Daniel McCarney.",
         "Copyright 2022 Rafael Fernández López.",
     ),
     "ryu": ("Copyright 2018 Ulf Adams",),
+    "security-framework": ("Copyright (c) 2015 Data Theorem, Inc.",),
+    "serde_json": ("copyright Alexander Huszagh.",),
+    "sha2": ("Copyright The Mbed TLS Contributors",),
+    "simdutf8": ("Copyright 2018-2019 The simdjson authors",),
+    "simplecss": ("Copyright 2016 the SimpleCSS Authors",),
     "skrifa": ("This software is based in part of the work of the FreeType Team.",),
     "sotf-gpui-toolkit-gpui": (MICROSOFT_LINE, "Copyright 2026 Longbridge."),
+    "sotf-gpui-toolkit-gpui-apple": (
+        CHROMIUM_LINE,
+        "Copyright (c) 2012 The Chromium Authors. All rights reserved.",
+    ),
     "sotf-gpui-toolkit-gpui-linux": ("Copyright (c) 2022 The Arboard contributors",),
     # display-link's licence file has no copyright line.
     "sotf-gpui-toolkit-gpui-macos": ("Notice from: https://github.com/BrainiumLLC/display-link@",),
     "sotf-gpui-toolkit-gpui-wgpu": (MICROSOFT_LINE,),
     "sotf-gpui-toolkit-gpui-windows": (MICROSOFT_LINE,),
     "sotf-gpui-toolkit-http-client": ("Copyright (c) 2019 Stephen M. Coakley",),
+    "sotf-oo7": ("Copyright (c) 2015 Paul Lietar",),
     "sotf-wgpu-types": (RUST_LINE,),
+    "sotf-zed-font-kit": (
+        "Copyright © 2018 The Pathfinder Project Developers.",
+        "Copyright © 2020 The Pathfinder Project Developers.",
+    ),
+    "subtle": ("Copyright (c) 2016-2018 isis lovecruft, Henry de Valence",),
+    "svgtypes": ("Copyright 2018 the SVG Types Authors",),
+    "sync_wrapper": ("Copyright 2020 Actyx AG",),
+    "tiny-skia": ("Copyright 2006 The Android Open Source Project",),
+    "tiny-skia-path": ("Copyright 2008 The Android Open Source Project",),
+    "toml": ("Copyright 2017 Serde Developers",),
+    "tower": ("Copyright 2017, Twitter Inc.",),
+    "unicode-bidi": ("Copyright 2023 The Mozilla Foundation.",),
+    "uuid": ("Copyright 2018 The Uuid Project Developers.",),
     "wasm_thread": (RUST_LINE,),
+    "x11rb": ("Copyright © 2013 Michael Stapelberg", "Copyright © 2002 Keith Packard"),
+    "xkbcommon": ("Copyright 1987, 1994, 1998  The Open Group",),
     "zmij": ("Copyright (c) 2025 Victor Zverovich",),
 }
 
@@ -383,7 +457,7 @@ def find_missing(text: str, also: frozenset[tuple[str, str]] = frozenset()) -> l
                     )
 
     for crate, version in dict.fromkeys(listed):
-        for line in EMBEDDED_LINES.get(crate, ()):
+        for line in EMBEDDED_LINES.get(crate, ()) + EMBEDDED_LINES.get(f"{crate} {version}", ()):
             if not any(have.startswith(line) for have in contained.get((crate, version), ())):
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "
