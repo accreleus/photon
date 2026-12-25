@@ -152,11 +152,13 @@ pub(crate) struct Seen {
     pub(crate) host_producing_video: Option<bool>,
 }
 
-/// Whether fresh frames have kept arriving ([`FLOWING_FRAMES_PROOF_MS`]).
+/// Whether fresh frames have kept arriving ([`FLOWING_FRAMES_PROOF_MS`]), judged by when the
+/// frames were observed (the samples' own times), not by when policy's heartbeat drained them: a
+/// heartbeat held up for seconds delivers an unbroken run of frames all the same.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FrameFlow {
-    since_ms: Option<u64>,
-    last_ms: Option<u64>,
+    since_ns: Option<u64>,
+    last_ns: Option<u64>,
 }
 
 impl FrameFlow {
@@ -165,18 +167,26 @@ impl FrameFlow {
         *self = Self::default();
     }
 
-    /// A fresh frame at `now_ms`. Whether frames have now flowed, without a pause over
-    /// [`FLOWING_FRAMES_MAX_GAP_MS`], for [`FLOWING_FRAMES_PROOF_MS`].
-    pub(crate) fn frame(&mut self, now_ms: u64) -> bool {
-        let continues = self
-            .last_ms
-            .is_some_and(|last| now_ms >= last && now_ms - last <= FLOWING_FRAMES_MAX_GAP_MS);
-        if !continues {
-            self.since_ms = Some(now_ms);
+    /// Fresh frames observed at `observed_at_ns`, in ascending order. Whether frames have now
+    /// flowed, with no pause over [`FLOWING_FRAMES_MAX_GAP_MS`] between two of them, for
+    /// [`FLOWING_FRAMES_PROOF_MS`].
+    pub(crate) fn frames(&mut self, observed_at_ns: &[u64]) -> bool {
+        const NS_PER_MS: u64 = 1_000_000;
+        for &at in observed_at_ns {
+            let continues = self.last_ns.is_some_and(|last| {
+                at >= last && at - last <= FLOWING_FRAMES_MAX_GAP_MS * NS_PER_MS
+            });
+            if !continues {
+                self.since_ns = Some(at);
+            }
+            self.last_ns = Some(at);
         }
-        self.last_ms = Some(now_ms);
-        self.since_ms
-            .is_some_and(|since| now_ms.saturating_sub(since) >= FLOWING_FRAMES_PROOF_MS)
+        match (self.since_ns, self.last_ns) {
+            (Some(since), Some(last)) => {
+                last.saturating_sub(since) >= FLOWING_FRAMES_PROOF_MS * NS_PER_MS
+            }
+            _ => false,
+        }
     }
 }
 
@@ -763,24 +773,51 @@ mod tests {
 
     #[test]
     fn frames_flow_only_after_two_unbroken_seconds_of_them() {
+        let ms = |at: u64| at * 1_000_000;
         let mut flow = FrameFlow::default();
-        assert!(!flow.frame(1_000), "one frame is not a flow");
-        assert!(!flow.frame(1_500));
-        assert!(!flow.frame(2_500));
-        assert!(flow.frame(3_000), "two seconds without a pause");
-        assert!(flow.frame(3_500));
+        assert!(!flow.frames(&[ms(1_000)]), "one frame is not a flow");
+        assert!(!flow.frames(&[ms(1_500)]));
+        assert!(!flow.frames(&[ms(2_500)]));
+        assert!(flow.frames(&[ms(3_000)]), "two seconds without a pause");
+        assert!(flow.frames(&[ms(3_500)]));
 
         // A pause longer than the gap starts over.
-        assert!(!flow.frame(3_500 + FLOWING_FRAMES_MAX_GAP_MS + 1));
+        assert!(!flow.frames(&[ms(3_500 + FLOWING_FRAMES_MAX_GAP_MS + 1)]));
         // So does a stop.
         let mut flow = FrameFlow::default();
-        flow.frame(1_000);
-        flow.frame(2_000);
+        flow.frames(&[ms(1_000), ms(2_000)]);
         flow.reset();
-        assert!(!flow.frame(3_000));
-        assert!(!flow.frame(4_000));
-        assert!(flow.frame(5_000));
+        assert!(!flow.frames(&[ms(3_000)]));
+        assert!(!flow.frames(&[ms(4_000)]));
+        assert!(flow.frames(&[ms(5_000)]));
         // And a clock that steps back.
-        assert!(!flow.frame(100));
+        assert!(!flow.frames(&[ms(100)]));
+        // Nothing new observed: the answer stands on what was.
+        assert!(!flow.frames(&[]));
+    }
+
+    /// #213 review, L2: the proof is in the frames' own times. One drain that delivers three
+    /// seconds of frames (a heartbeat held up behind a slow poll) proves the flow at once; a
+    /// drain every three seconds with one frame each never does; and a gap inside one drain
+    /// starts the proof over.
+    #[test]
+    fn the_flow_is_timed_by_the_frames_not_by_the_heartbeats_that_deliver_them() {
+        let ms = |at: u64| at * 1_000_000;
+        let every_100_ms =
+            |from: u64, to: u64| (from..=to).step_by(100).map(ms).collect::<Vec<u64>>();
+
+        let mut flow = FrameFlow::default();
+        assert!(flow.frames(&every_100_ms(10_000, 13_000)));
+
+        let mut flow = FrameFlow::default();
+        for beat in 0..20u64 {
+            assert!(!flow.frames(&[ms(10_000 + beat * 3_000)]), "beat {beat}");
+        }
+
+        let mut flow = FrameFlow::default();
+        let mut frames = every_100_ms(10_000, 11_900);
+        frames.extend(every_100_ms(14_000, 15_000));
+        assert!(!flow.frames(&frames), "a 2.1 s gap inside the drain");
+        assert!(flow.frames(&every_100_ms(15_100, 16_000)));
     }
 }

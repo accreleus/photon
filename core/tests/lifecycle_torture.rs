@@ -140,6 +140,8 @@ enum Step {
     PeerHeard,
     /// A replacement socket came up on the kept peer connections.
     Reattached,
+    /// The engine says whether it serves the attach on new peer connections.
+    AttachServed(bool),
     /// A run of 500 ms heartbeats from `from`, with nothing else in between: the only way the
     /// stall clocks (20 s each) can run out, since they restart across any larger clock jump.
     Heartbeats {
@@ -163,7 +165,7 @@ const HEARTBEAT_MS: u64 = 500;
 fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
     let mut clock: i64 = 0;
     (0..steps)
-        .map(|_| match rng.below(36) {
+        .map(|_| match rng.below(37) {
             0 => Step::Launch,
             1 => Step::Cancel,
             2 => Step::Stop,
@@ -210,6 +212,7 @@ fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
             32 => Step::VideoFrames,
             33 => Step::PeerHeard,
             34 => Step::Reattached,
+            36 => Step::AttachServed(rng.below(2) == 0),
             35 => {
                 let count = *rng.one_of(&HEARTBEAT_RUNS);
                 let from = clock as u64;
@@ -742,6 +745,11 @@ impl Harness {
             }
             Step::PeerHeard => self.engine.emit_metric(MetricName::VideoPeerHeard),
             Step::Reattached => self.engine.emit(CandidateEvent::Reattached),
+            Step::AttachServed(new_peer_connections) => {
+                self.engine.emit(CandidateEvent::AttachServed {
+                    new_peer_connections,
+                })
+            }
             Step::Heartbeats { from, count } => {
                 let before = self.phase();
                 let quiet = self.engine.is_quiet();
@@ -1216,12 +1224,12 @@ fn the_generator_reaches_every_kind_of_step() {
         }
     }
     // Exact, not a floor: `>=` would keep passing if a new arm were added and never generated,
-    // which is the drift this test exists to catch. Thirty-seven kinds from thirty-six generator
-    // arms — one arm produces either `Stopped` or `SwapContinuous`.
+    // which is the drift this test exists to catch. Thirty-eight kinds from thirty-seven
+    // generator arms — one arm produces either `Stopped` or `SwapContinuous`.
     assert_eq!(
         seen.len(),
-        37,
-        "the generator reached {} step kinds, not the 37 it declares",
+        38,
+        "the generator reached {} step kinds, not the 38 it declares",
         seen.len()
     );
 }

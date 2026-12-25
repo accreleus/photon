@@ -83,6 +83,7 @@ fn event_name(event: &CandidateEvent) -> &'static str {
         CandidateEvent::Recovered { .. } => "Recovered",
         CandidateEvent::Reattached => "Reattached",
         CandidateEvent::SwapContinuous => "SwapContinuous",
+        CandidateEvent::AttachServed { .. } => "AttachServed",
         _ => "event",
     }
 }
