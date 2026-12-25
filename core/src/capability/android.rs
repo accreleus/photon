@@ -14,21 +14,28 @@
 //! codec's height and at no rate or level, so the height reported is the tallest of [`HEIGHTS`] the
 //! device says it decodes at 60. It says so for each size as a whole (`areSizeAndRateSupported`).
 //! The limits of width and height taken one by one say less: many decoders swap the two, and most
-//! also bound the blocks of a picture.
+//! also bound the blocks of a picture. A device that holds 60 at neither size gets no claim, for
+//! H.264 either: the server has no step of 720p at 30 to offer it, and would offer 720p at 60.
 //!
 //! **The order departs from the approved design of #248**, which takes hardware decoders in the
 //! system's order. Vendors list a low-latency decoder as one of its own, after the plain one (the
-//! Pixel 5 does), so that order would never use it. Here it is: hardware with the low-latency
-//! feature, other hardware, and software if it is allowed; the system's order within each. A
-//! low-latency decoder therefore comes first even where another holds a taller picture.
+//! Pixel 5 does), so that order would never use it. Here the height reported comes first and low
+//! latency second: hardware at 1080 with the `low-latency` key, at 1080 without it, at 720 with it,
+//! at 720 without it, and then software in the same order, if it is allowed. Within each it is the
+//! system's order.
 //!
-//! **A proof is the engine's own way of opening the decoder**, by the same name and with the
-//! `low-latency` key where [`AndroidAttempt::low_latency`] says so, for a key that a decoder does
-//! not take can fail it. A failed configure, a failed start and a decode without a picture are all
-//! a failed proof ([`AndroidProofResult`]), and the next decoder in the order is asked. So a codec
-//! counts as unsupported only after the plain decoders behind a low-latency one were asked too.
-//! What a proof cannot show is the surface: it has none. A decoder that is proved and then fails on
-//! the surface is the engine's to remember, and to answer for with a failed proof the next time.
+//! **The key is proved, not only listed.** On many phones the one hardware decoder has the feature
+//! itself, and a decoder may list it and still fail with the key. So a decoder that lists it is
+//! asked with the key first, and without it after the plain decoders of the same height. What is
+//! claimed is what gave the picture. Of the [`MAX_PROOFS`] for each codec, one is kept for a proof
+//! without the key.
+//!
+//! **A proof is the engine's own way of opening the decoder**, by the same name and with or without
+//! the key as [`AndroidAttempt::low_latency`] says. A failed configure, a failed start and a decode
+//! without a picture are all a failed proof ([`AndroidProofResult`]), and the next attempt in the
+//! order is made. What a proof cannot show is the surface: it has none. A decoder that is proved and
+//! then fails on the surface is the engine's to remember, and to answer for with a failed proof the
+//! next time.
 //!
 //! A list is what a vendor wrote. A name `AMediaCodec_createCodecByName` cannot take and a profile
 //! nobody knows are left out, a decoder and its aliases are one, and a list that never ends costs
@@ -38,6 +45,7 @@
 //! ([`AndroidProof::H264At720`]). Until it is there that proof has to fail, and a decoder that ends
 //! at 720 lines is not claimed.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use super::{
@@ -158,7 +166,7 @@ pub struct AndroidCodecClaim {
     pub hardware: bool,
     /// What was decoded. The height and level reported are this proof's.
     pub proof: AndroidProof,
-    /// The engine sets the `low-latency` format key for this decoder.
+    /// It was proved with the `low-latency` format key, and the engine sets it.
     pub low_latency: bool,
     /// As reported.
     pub profiles: Vec<String>,
@@ -187,6 +195,9 @@ impl Codec {
         }
     }
 }
+
+/// Software or not, the height, and the way of opening it: the least is tried first.
+type Place = (bool, Reverse<u32>, u8);
 
 impl AndroidDecoderInfo {
     /// The name of the decoder itself, which its aliases share.
@@ -229,16 +240,27 @@ impl AndroidDecoderInfo {
             .find(|proof| self.holds_60_at(proof.height()))
     }
 
-    /// Its place among the groups of candidates; `None`: not used.
-    fn group(&self, software_allowed: bool) -> Option<usize> {
-        match (self.hardware, self.low_latency) {
-            (true, true) => Some(0),
-            (true, false) => Some(1),
-            (false, _) => software_allowed.then_some(2),
-        }
+    /// How to open it for `codec`, each way with its place in the order (the module docs). None: it
+    /// is no candidate.
+    fn attempts(&self, codec: Codec) -> impl Iterator<Item = (Place, AndroidAttempt<'_>)> {
+        let ways: &[(u8, bool)] = if self.low_latency {
+            &[(0, true), (2, false)]
+        } else {
+            &[(1, false)]
+        };
+        self.proof(codec).into_iter().flat_map(move |proof| {
+            ways.iter().map(move |(way, low_latency)| {
+                let attempt = AndroidAttempt {
+                    decoder: self.decoder(),
+                    proof,
+                    low_latency: *low_latency,
+                };
+                ((!self.hardware, Reverse(proof.height()), *way), attempt)
+            })
+        })
     }
 
-    fn claim(&self, codec: Codec, proof: AndroidProof) -> AndroidCodecClaim {
+    fn claim(&self, codec: Codec, proved: AndroidAttempt<'_>) -> AndroidCodecClaim {
         let profiles = match codec {
             Codec::H264 => H264_PROFILES
                 .into_iter()
@@ -249,10 +271,10 @@ impl AndroidDecoderInfo {
             Codec::Hevc => vec!["main".to_string()],
         };
         AndroidCodecClaim {
-            decoder: self.decoder().to_string(),
+            decoder: proved.decoder.to_string(),
             hardware: self.hardware,
-            proof,
-            low_latency: self.low_latency,
+            proof: proved.proof,
+            low_latency: proved.low_latency,
             profiles,
             ten_bit: self.ten_bit,
         }
@@ -272,33 +294,27 @@ impl AndroidDecode {
         mut prove: impl FnMut(AndroidAttempt<'_>) -> AndroidProofResult,
     ) -> Self {
         let mut pick = |codec: Codec| {
-            let mut asked: Vec<&str> = Vec::new();
-            for group in 0..3 {
-                // One proof is left for a plain decoder, whatever is listed before it.
-                let limit = MAX_PROOFS - usize::from(group == 0);
-                let of_group = listed
-                    .iter()
-                    .filter(|decoder| decoder.group(software_allowed) == Some(group));
-                for listed in of_group {
-                    let decoder = listed.decoder();
-                    let Some(proof) = listed.proof(codec) else {
-                        continue;
-                    };
-                    if asked.contains(&decoder) {
-                        continue;
-                    }
-                    if asked.len() == limit {
-                        break;
-                    }
-                    asked.push(decoder);
-                    let attempt = AndroidAttempt {
-                        decoder,
-                        proof,
-                        low_latency: listed.low_latency,
-                    };
-                    if prove(attempt) == AndroidProofResult::Picture {
-                        return Some(listed.claim(codec, proof));
-                    }
+            let mut attempts: Vec<_> = listed
+                .iter()
+                .filter(|decoder| decoder.hardware || software_allowed)
+                .flat_map(|decoder| {
+                    decoder
+                        .attempts(codec)
+                        .map(move |(place, attempt)| (place, attempt, decoder))
+                })
+                .collect();
+            // Stable: the system's order where the place is the same.
+            attempts.sort_by_key(|(place, ..)| *place);
+            let mut asked = Vec::new();
+            for (_, attempt, decoder) in attempts {
+                let way = (attempt.decoder, attempt.low_latency);
+                let limit = MAX_PROOFS - usize::from(attempt.low_latency);
+                if asked.contains(&way) || asked.len() >= limit {
+                    continue;
+                }
+                asked.push(way);
+                if prove(attempt) == AndroidProofResult::Picture {
+                    return Some(decoder.claim(codec, attempt));
                 }
             }
             None

@@ -216,67 +216,155 @@ fn a_pixel_5_uses_its_low_latency_decoders_though_listed_later() {
     assert_eq!(asked, first, "H.264 first, and nobody else is opened");
 }
 
-#[test]
-fn the_order_is_low_latency_then_hardware_then_software_as_listed() {
-    let listed = [
-        software("soft.quick", AVC),
-        decoder("plain.1", AVC),
-        // The feature counts, not the name.
-        decoder("plain.low_latency", AVC),
-        low_latency("quick.1", AVC),
-        low_latency("quick.2", AVC),
-    ];
-    let mut quick_software = listed[0].clone();
-    quick_software.low_latency = true;
-    let asked = |listed: &[AndroidDecoderInfo], allowed| chosen(listed, allowed, |_| false).1;
-    let hardware = ["quick.1", "quick.2", "plain.1", "plain.low_latency"];
-    assert_eq!(asked(&listed, true), hardware);
-    // Software comes last even with the feature, and only if it is allowed.
-    let few = [quick_software, listed[1].clone(), listed[3].clone()];
-    assert_eq!(asked(&few, true), ["quick.1", "plain.1", "soft.quick"]);
-    assert_eq!(asked(&few, false), ["quick.1", "plain.1"]);
+/// Every attempt for H.264, as name and key, when each fails.
+fn attempts(listed: &[AndroidDecoderInfo], software_allowed: bool) -> Vec<(String, bool)> {
+    let mut attempts = Vec::new();
+    let decode = AndroidDecode::choose(listed, software_allowed, |attempt| {
+        attempts.push((attempt.decoder.to_string(), attempt.low_latency));
+        NoPicture
+    });
+    assert!(decode.is_empty());
+    attempts
+}
+
+fn ways<const N: usize>(ways: [(&str, bool); N]) -> Vec<(String, bool)> {
+    ways.map(|(name, key)| (name.to_string(), key)).to_vec()
+}
+
+/// A decoder that ends at 720 lines.
+fn small(one: AndroidDecoderInfo) -> AndroidDecoderInfo {
+    AndroidDecoderInfo {
+        sizes: [NEITHER, AT_60],
+        ..one
+    }
 }
 
 #[test]
-fn a_low_latency_decoder_that_does_not_configure_or_start_gives_way_to_the_plain_one() {
+fn the_order_is_the_height_then_low_latency_then_as_listed_and_software_last() {
+    let listed = [
+        // The feature counts, not the name.
+        decoder("plain.low_latency", AVC),
+        decoder("plain", AVC),
+        low_latency("quick", AVC),
+    ];
+    assert_eq!(
+        attempts(&listed, true),
+        ways([
+            ("quick", true),
+            ("plain.low_latency", false),
+            ("plain", false),
+            ("quick", false)
+        ])
+    );
+    let small_plain = small(decoder("small.plain", AVC));
+    let small_quick = small(low_latency("small.quick", AVC));
+    let listed = [small_plain, small_quick, decoder("tall.plain", AVC)];
+    assert_eq!(
+        attempts(&listed, true),
+        ways([
+            ("tall.plain", false),
+            ("small.quick", true),
+            ("small.plain", false),
+            ("small.quick", false)
+        ])
+    );
+    // Software after any hardware, whatever it lists, and only if it is allowed.
+    let mut soft = low_latency("soft", AVC);
+    soft.hardware = false;
+    let listed = [soft, small(decoder("small.plain", AVC))];
+    let hardware = ("small.plain", false);
+    assert_eq!(
+        attempts(&listed, true),
+        ways([hardware, ("soft", true), ("soft", false)])
+    );
+    assert_eq!(attempts(&listed, false), ways([hardware]));
+}
+
+#[test]
+fn a_tall_plain_decoder_goes_before_a_low_latency_one_that_ends_at_720() {
+    let listed = [
+        small(low_latency("small.quick", AVC)),
+        decoder("tall.plain", AVC),
+    ];
+    let claim = all_proved(&listed).h264.unwrap();
+    assert_eq!(claim.decoder, "tall.plain");
+    assert_eq!(claim.proof, AndroidProof::H264At1080);
+    // At the same height low latency wins, listed later or not.
+    let listed = [
+        small(decoder("small.plain", AVC)),
+        small(low_latency("small.quick", AVC)),
+    ];
+    let claim = all_proved(&listed).h264.unwrap();
+    assert_eq!(
+        (claim.decoder.as_str(), claim.low_latency),
+        ("small.quick", true)
+    );
+    // And the tall one without the key goes before the small one with it.
+    let listed = [
+        small(low_latency("small.quick", AVC)),
+        low_latency("tall.quick", AVC),
+    ];
+    assert_eq!(
+        attempts(&listed, false),
+        ways([
+            ("tall.quick", true),
+            ("tall.quick", false),
+            ("small.quick", true),
+            ("small.quick", false)
+        ])
+    );
+}
+
+#[test]
+fn a_decoder_that_fails_with_the_key_is_asked_without_it() {
+    // The one hardware decoder of the phone, and it lists the feature.
+    let only = [low_latency("only", AVC), low_latency("only", HEVC)];
     for failure in [NotConfigured, NotStarted, NoPicture] {
-        let mut attempts = Vec::new();
-        let decode = AndroidDecode::choose(&pixel_5(), false, |attempt| {
-            attempts.push((attempt.decoder.to_string(), attempt.low_latency));
+        let fails_with_key = |attempt: AndroidAttempt<'_>| {
             if attempt.low_latency {
                 failure
             } else {
                 Picture
             }
+        };
+        let decode = AndroidDecode::choose(&only, false, fails_with_key);
+        for claim in [decode.h264, decode.hevc] {
+            let claim = claim.expect("the codec is not lost");
+            assert_eq!(claim.decoder, "only");
+            assert!(!claim.low_latency, "as proved, not as listed: {failure:?}");
+        }
+        // Both ways fail: asked once each, and the codec is not claimed.
+        let mut asked = Vec::new();
+        let decode = AndroidDecode::choose(&only, false, |attempt| {
+            asked.push(attempt.low_latency);
+            failure
         });
-        let own = ["avc", "hevc"].map(|codec| format!("c2.qti.{codec}.decoder"));
-        let [h264, hevc] = [decode.h264, decode.hevc].map(|claim| claim.expect("the plain one"));
-        assert_eq!([&h264.decoder, &hevc.decoder], [&own[0], &own[1]]);
-        assert!(!h264.low_latency && !hevc.low_latency);
-        // Each was opened as the engine would, with the key where it is listed.
-        let expected = own.iter().flat_map(|plain| {
-            [
-                (format!("{plain}.low_latency"), true),
-                (plain.clone(), false),
-            ]
-        });
-        assert_eq!(attempts, expected.collect::<Vec<_>>(), "{failure:?}");
+        assert!(decode.is_empty());
+        assert_eq!(asked, [true, false, true, false]);
+        // Where there is a plain decoder it comes before the other way.
+        let decode = AndroidDecode::choose(&pixel_5(), false, fails_with_key);
+        assert_eq!(decode.h264.unwrap().decoder, "c2.qti.avc.decoder");
+        assert_eq!(decode.hevc.unwrap().decoder, "c2.qti.hevc.decoder");
     }
-    for failure in [NotConfigured, NotStarted, NoPicture] {
-        let decode = AndroidDecode::choose(&pixel_5(), true, |_| failure);
-        assert!(decode.is_empty(), "{failure:?} proves nothing");
-    }
+    let claim = all_proved(&only).h264.unwrap();
+    assert!(claim.low_latency, "with the key where that works");
 }
 
 #[test]
 fn a_plain_decoder_is_asked_whatever_is_listed_before_it() {
-    let mut listed: Vec<_> = (0..9)
-        .map(|number| low_latency(&format!("quick.{number}"), AVC))
-        .collect();
-    listed.push(decoder("plain", AVC));
-    let (picked, asked) = chosen(&listed, false, |name| name == "plain");
-    assert_eq!(picked, names(Some("plain"), None));
-    assert_eq!(asked, ["quick.0", "quick.1", "quick.2", "plain"]);
+    for before in [3, 4, 9] {
+        let mut listed: Vec<_> = (0..before)
+            .map(|number| low_latency(&format!("quick.{number}"), AVC))
+            .collect();
+        listed.push(decoder("plain", AVC));
+        let (picked, asked) = chosen(&listed, false, |name| name == "plain");
+        assert_eq!(picked, names(Some("plain"), None));
+        assert_eq!(asked, ["quick.0", "quick.1", "quick.2", "plain"]);
+    }
+    // With no plain one, the last proof is the first decoder's without the key.
+    let listed = ["a", "b", "c", "d"].map(|name| low_latency(name, AVC));
+    let expected = ways([("a", true), ("b", true), ("c", true), ("a", false)]);
+    assert_eq!(attempts(&listed, false), expected);
 }
 
 #[test]
@@ -291,7 +379,7 @@ fn one_codec_s_failure_says_nothing_of_the_other() {
 fn a_secure_decoder_is_not_even_asked() {
     let (picked, asked) = chosen(&pixel_5(), true, |name| name.contains("secure"));
     assert_eq!(picked, names(None, None));
-    assert_eq!(asked.len(), 4);
+    assert_eq!(asked.len(), 6);
     assert!(!asked.iter().any(|name| name.contains("secure")));
     for name in [
         "a.decoder.secure",
@@ -351,7 +439,7 @@ fn software_decoders_count_only_when_allowed_and_after_hardware() {
             Some("c2.android.hevc.decoder")
         )
     );
-    assert_eq!(asked[2], "c2.android.avc.decoder", "the last of three");
+    assert_eq!(asked[3], "c2.android.avc.decoder", "the last of four");
 }
 
 // --- the size ------------------------------------------------------------------------------------
@@ -602,7 +690,7 @@ fn whatever_is_listed_the_claims_hold_and_the_report_fits() {
             let source = listed.iter().find(|listed| {
                 listed.decoder() == decoder
                     && listed.mime.eq_ignore_ascii_case(mime)
-                    && listed.low_latency == low_latency
+                    && (listed.low_latency || !low_latency)
                     && listed.hardware == claim.hardware
                     && listed.sizes[index] == AT_60
             });
