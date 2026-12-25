@@ -112,6 +112,16 @@ pub struct PasswordChangeOutcome {
     pub needs_relogin: bool,
 }
 
+/// Why [`Client::revoke_token`] has no word from the server that the token is revoked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RevokeError {
+    /// No answer. It says whether the request can have reached the server.
+    Unanswered(exchange::Unanswered),
+    /// The server answered with an error, or there was no token to revoke
+    /// ([`ApiError::NotAuthenticated`]).
+    Refused(ApiError),
+}
+
 /// The HTTP method for an [`HttpTransport`] request. A small closed enum (not a string) so a
 /// mock can match exhaustively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,10 +643,25 @@ impl<T: HttpTransport> Client<T> {
     /// `POST /v1/auth/logout` — revoke the presented bearer token (`204`, idempotent). The local
     /// token is dropped on success so a revoked token can't be reused for a subsequent call.
     pub fn logout(&mut self) -> Result<(), ApiError> {
-        let resp = self.send(HttpMethod::Post, "/v1/auth/logout", true, None)?;
-        self.ok_status(&resp, &[200, 204])?;
+        self.revoke_token().map_err(|error| match error {
+            RevokeError::Unanswered(silent) => ApiError::Transport(silent.message),
+            RevokeError::Refused(error) => error,
+        })?;
         self.hold_token(None, None);
         Ok(())
+    }
+
+    /// The request of [`Self::logout`], keeping the token and everything the transport knows about
+    /// how it ended: a sign-out tells the person whether the server can have heard of it. A
+    /// success status is the server's word, whether or not its body arrived.
+    pub fn revoke_token(&self) -> Result<(), RevokeError> {
+        match self.exchange(HttpMethod::Post, "/v1/auth/logout", None) {
+            Ok(exchange::Exchange::Answered(answered)) => self
+                .ok_status(&answered.response, &[200, 204])
+                .map_err(RevokeError::Refused),
+            Ok(exchange::Exchange::Unanswered(silent)) => Err(RevokeError::Unanswered(silent)),
+            Err(error) => Err(RevokeError::Refused(error)),
+        }
     }
 
     /// `GET /v1/me` — the current user. The body wraps the user in a `user` envelope

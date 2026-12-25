@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
+use quasar_client_core::control::exchange::{Exchange, Sent};
 use quasar_client_core::control::{
     ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
 };
@@ -2348,6 +2349,8 @@ struct Server {
     release_failures: AtomicUsize,
     /// Every release received, failed or not.
     releases: AtomicUsize,
+    /// How the revoke of a sign-out ends, in place of the fixture's answer.
+    revoke: Mutex<Option<Exchange>>,
 }
 
 impl Server {
@@ -2391,6 +2394,12 @@ impl HttpTransport for ServerControl {
                     let _ = hold.recv();
                 }
             }
+            (HttpMethod::Post, "/v1/auth/logout") => {
+                let revoke = self.server.revoke.lock().unwrap().clone();
+                if let Some(Exchange::Unanswered(silent)) = revoke {
+                    return Err(ApiError::Transport(silent.message));
+                }
+            }
             (HttpMethod::Delete, path) if path.starts_with("/v1/sessions/") => {
                 self.server.releases.fetch_add(1, Ordering::SeqCst);
                 let failures = self.server.release_failures.load(Ordering::SeqCst);
@@ -2408,11 +2417,13 @@ impl HttpTransport for ServerControl {
         }
         self.inner.execute(request)
     }
-    fn exchange(
-        &self,
-        request: quasar_client_core::control::HttpRequest,
-    ) -> quasar_client_core::control::exchange::Exchange {
-        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        if request.path == "/v1/auth/logout" {
+            if let Some(revoke) = self.server.revoke.lock().unwrap().clone() {
+                return revoke;
+            }
+        }
+        Exchange::from_executed(self.execute(request))
     }
 }
 
@@ -2626,6 +2637,132 @@ fn a_heartbeat_queued_behind_a_sign_out_says_nothing_on_the_form() {
     runtime.dispatch(PlayerAction::DiscoverSessions);
     settle(&mut rig, runtime.as_ref());
     assert_eq!(said_on_the_form(&rig), Vec::<String>::new());
+}
+
+/// What the form says after a sign-out whose request never left the device.
+const NOT_REACHED: &str = "You are signed out here. The server could not be reached, so it keeps \
+     this sign-in until it expires. To end it at once, change your password.";
+
+/// The revoke of the next sign-outs never leaves the device.
+fn out_of_reach(server: &Server) {
+    *server.revoke.lock().unwrap() = Some(Exchange::silent(
+        Sent::No,
+        quasar_client_core::launch_wait::SilenceCause::Unreachable,
+        "error sending request for url (https://a.example:8443/v1/auth/logout)",
+    ));
+}
+
+/// A sign-out the server never got: the stored sign-in is emptied all the same, and the form says
+/// where things stand, without the raw error. The next sign-in ends the notice.
+#[test]
+fn a_sign_out_the_server_never_got_is_said_until_the_next_sign_in() {
+    let store = Store::new();
+    let server = Arc::new(Server::default());
+    let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
+    let id = store.open().servers()[0].id;
+    assert!(store.open().has_sign_in(id).unwrap());
+    out_of_reach(&server);
+    rig.model.sign_out();
+    assert!(rig.model.local.flush(Duration::from_secs(5)));
+    assert!(
+        !store.open().has_sign_in(id).unwrap(),
+        "the stored sign-in goes whatever the server does"
+    );
+    settle(&mut rig, runtime.as_ref());
+    assert_eq!(said_on_the_form(&rig), [NOT_REACHED]);
+
+    rig.sign_in();
+    settle(&mut rig, runtime.as_ref());
+    match rig.screen() {
+        Screen::Frame(frame) => assert_eq!(frame.problem, None),
+        other => panic!("not signed in: {}", other.kind()),
+    }
+    // The next sign-out reaches the server, and there is nothing to say.
+    *server.revoke.lock().unwrap() = None;
+    rig.model.sign_out();
+    settle(&mut rig, runtime.as_ref());
+    assert_eq!(said_on_the_form(&rig), Vec::<String>::new());
+}
+
+/// Change server takes the notice with it: it is about that server's sign-in, and is not on the
+/// form of a server opened afterwards, the same one included.
+#[test]
+fn change_server_ends_the_notice_of_a_sign_out() {
+    let store = Store::new();
+    let server = Arc::new(Server::default());
+    let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
+    let id = store.open().servers()[0].id;
+    out_of_reach(&server);
+    rig.model.sign_out();
+    settle(&mut rig, runtime.as_ref());
+    assert_eq!(said_on_the_form(&rig), [NOT_REACHED]);
+
+    rig.model.change_server();
+    assert!(!matches!(rig.screen(), Screen::SignIn(_)));
+    rig.model.open_server(id);
+    rig.background(); // the Keychain reads; the runtime is built
+    let runtime = rig.model.runtime().expect("a runtime");
+    settle(&mut rig, runtime.as_ref());
+    let said = said_on_the_form(&rig);
+    assert!(!said.iter().any(|line| line == NOT_REACHED), "{said:?}");
+}
+
+/// The way #340 was seen: a launch is cancelled and the person signs out at once, while the
+/// server still ends the session; here it answers neither the release nor the revoke. A heartbeat
+/// is queued behind it all. The form says the one thing the person needs, and the next sign-in
+/// starts with no notice and no card of the old session.
+#[test]
+fn a_launch_cancelled_at_a_sign_out_leaves_one_notice_and_no_card() {
+    use quasar_client_core::player::AccountAction;
+    let store = Store::new();
+    let server = Arc::new(Server::default());
+    let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
+    server.release_failures.store(usize::MAX, Ordering::SeqCst);
+    out_of_reach(&server);
+    let launched = launch_and_hold(runtime.as_ref(), &server);
+    runtime.cancel_launch();
+    runtime.dispatch(PlayerAction::Cancel);
+    rig.model.sign_out();
+    runtime.dispatch(PlayerAction::Account(AccountAction::KeepSteamWarm {
+        now_unix_ms: FixedClock.unix_ms(),
+    }));
+    launched.send(()).unwrap();
+    settle(&mut rig, runtime.as_ref());
+    assert_eq!(said_on_the_form(&rig), [NOT_REACHED]);
+
+    rig.sign_in();
+    settle(&mut rig, runtime.as_ref());
+    assert!(!rig.model.failure_held(), "a card of the old session");
+    match rig.screen() {
+        Screen::Frame(frame) => assert_eq!(frame.problem, None),
+        other => panic!("not signed in: {}", other.kind()),
+    }
+}
+
+/// The same steps, and the server refuses only the session's release: the sign-in is over there,
+/// revoked now or no longer valid. That a session's end was not confirmed is for the log, and
+/// the form says nothing.
+#[test]
+fn a_release_refused_at_a_sign_out_says_nothing_on_the_form() {
+    let not_valid = Exchange::read(HttpResponse::new(
+        401,
+        br#"{"error":{"code":"unauthorized","message":"no"}}"#.to_vec(),
+    ));
+    for revoke in [None, Some(not_valid)] {
+        let store = Store::new();
+        let server = Arc::new(Server::default());
+        let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
+        server.release_failures.store(usize::MAX, Ordering::SeqCst);
+        *server.revoke.lock().unwrap() = revoke.clone();
+        let launched = launch_and_hold(runtime.as_ref(), &server);
+        runtime.cancel_launch();
+        runtime.dispatch(PlayerAction::Cancel);
+        rig.model.sign_out();
+        launched.send(()).unwrap();
+        settle(&mut rig, runtime.as_ref());
+        assert!(server.releases.load(Ordering::SeqCst) > 0, "{revoke:?}");
+        assert_eq!(said_on_the_form(&rig), Vec::<String>::new(), "{revoke:?}");
+    }
 }
 
 /// Quitting waits within the platform's budget and in its order: on iOS and tvOS the session

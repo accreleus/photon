@@ -14,7 +14,7 @@ use crate::media_candidate::{
 use crate::player::{
     Account, ActiveSession, AuthenticationState, CancellationToken, ControlPlane, HealthSample,
     LaunchIntent, LaunchResult, PlaybackPhase, PlayerAction, PlayerState, ProblemKind,
-    SessionToken, SignInResult, SignalingCoordinates, StreamDescription,
+    SessionToken, SignInResult, SignOutFailure, SignalingCoordinates, StreamDescription,
 };
 use crate::sync::Mutex;
 use std::sync::Arc;
@@ -167,7 +167,7 @@ impl ControlPlane for Scripted {
     fn session_token(&self) -> Option<SessionToken> {
         None
     }
-    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+    fn sign_out(&mut self) -> Result<(), SignOutFailure> {
         self.server().signed_out = true;
         Ok(())
     }
