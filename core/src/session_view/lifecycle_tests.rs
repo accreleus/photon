@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::player::{
-    LaunchProgress, PlayerCodec, RecordLaunch, ServerSessionState, SessionRecord, StreamDescription,
+    LaunchProgress, PlayerCodec, RecordLaunch, RecoveryStand, ServerSessionState, SessionRecord,
+    StreamDescription,
 };
 
 /// A session past its first frame, playing (the shell's `model::fixture::active_session`).
@@ -32,6 +33,7 @@ fn active_session(app_id: Uuid) -> ActiveSession {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,
@@ -1150,10 +1152,11 @@ fn look(life: &mut Life, session: &ActiveSession, phase: PlaybackPhase, now: u64
     })
 }
 
-/// #213 gates, L5. Past the grace the words follow what core is doing. While a re-attach is
-/// still scheduled (core is minting), they say it is still trying, not that the stream "isn't
-/// coming back on its own"; once nothing is scheduled (the re-attach is parked, or the attach
-/// made waits for a frame) they say that, and the picture alone does not change them.
+/// #213 gates, L5, and gate 3, L3. Past the grace the words follow what core says it is doing
+/// ([`RecoveryStand`]), not whether an attempt happens to be scheduled on this beat. While core
+/// is bringing the stream back they say it is still trying; once it waits on the host with no
+/// step of its own left, or has parked the re-attach, they say the stream "isn't coming back
+/// on its own". The picture alone does not change them.
 #[test]
 fn the_stalled_words_say_whether_core_is_still_trying() {
     let mut session = active_session(Uuid::from_u128(1));
@@ -1161,31 +1164,64 @@ fn the_stalled_words_say_whether_core_is_still_trying() {
     look(&mut life, &session, PlaybackPhase::Playing, 1_000);
     look(&mut life, &session, PlaybackPhase::Reconnecting, 10_000);
     let past = 10_000 + REJOIN_GRACE_MS;
+    let trying = "Photon is still trying to bring it back. You can end the session and start it \
+                  again.";
+    let stopped = "It isn't coming back on its own. End the session and start it again.";
 
-    // A re-attach scheduled: still asking for the stream.
+    // Retrying: still asking for the stream.
+    session.recovery = RecoveryStand::Retrying;
     session.next_attempt_at_ms = Some(past + 4_000);
     let view = look(&mut life, &session, PlaybackPhase::Reattaching, past);
     assert_eq!(view.state, State::RejoinStalled);
     let (title, message, figure) = life.rejoin_alert(past).expect("the alert");
     assert_eq!(title, "The stream hasn't come back");
-    assert_eq!(
-        message,
-        "Photon is still trying to bring it back. You can end the session and start it again."
-    );
+    assert_eq!(message, trying);
     assert_eq!(figure, "still trying");
 
-    // Parked: nothing scheduled, and nothing will be.
+    // The attempt is being made, or was made a moment ago: nothing is scheduled on this beat
+    // and core is retrying all the same. The schedule is not what the words read.
     session.next_attempt_at_ms = None;
-    look(&mut life, &session, PlaybackPhase::Reattaching, past + 500);
-    let (_, message, figure) = life.rejoin_alert(past + 500).expect("the alert");
-    assert_eq!(
-        message,
-        "It isn't coming back on its own. End the session and start it again."
+    look(
+        &mut life,
+        &session,
+        PlaybackPhase::WaitingForFirstFrame,
+        past + 250,
     );
-    assert_eq!(figure, "stalled");
+    let (_, message, figure) = life.rejoin_alert(past + 250).expect("the alert");
+    assert_eq!(
+        (message.as_str(), figure.as_str()),
+        (trying, "still trying")
+    );
+
+    // Parked, and waiting on the host with no step left: core has stopped.
+    for (at, stand, phase) in [
+        (500, RecoveryStand::Parked, PlaybackPhase::Reattaching),
+        (
+            750,
+            RecoveryStand::Waiting,
+            PlaybackPhase::WaitingForFirstFrame,
+        ),
+        (900, RecoveryStand::Idle, PlaybackPhase::Reconnecting),
+    ] {
+        session.recovery = stand;
+        look(&mut life, &session, phase, past + at);
+        let (_, message, figure) = life.rejoin_alert(past + at).expect("the alert");
+        assert_eq!(
+            (message.as_str(), figure.as_str()),
+            (stopped, "stalled"),
+            "{stand:?}"
+        );
+    }
+    // An attempt scheduled says nothing by itself.
+    session.next_attempt_at_ms = Some(past + 5_000);
+    look(&mut life, &session, PlaybackPhase::Reattaching, past + 950);
+    assert_eq!(
+        life.rejoin_alert(past + 950).expect("the alert").2,
+        "stalled"
+    );
 
     // Started again (a picture that came back): it says so again.
-    session.next_attempt_at_ms = Some(past + 2_000);
+    session.recovery = RecoveryStand::Retrying;
     look(
         &mut life,
         &session,

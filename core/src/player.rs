@@ -1041,6 +1041,29 @@ impl UiScale {
     }
 }
 
+/// What core is doing about a stream that is not playing: what a shell may honestly say of it.
+///
+/// A state, not an event: it does not flicker with the back-off between two attempts. Past
+/// the model's rejoin grace the words over the picture follow it ("still trying" only while
+/// [`Self::Retrying`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecoveryStand {
+    /// Nothing of core's own is under way: the session plays, is being launched, has ended,
+    /// or the engine is recovering by itself.
+    #[default]
+    Idle,
+    /// core is bringing the stream back: a re-attach is scheduled or being made, or the one it
+    /// made has not held a stable minute (a failure now is retried inside the same outage).
+    Retrying,
+    /// The stream is attached and shows no picture, and core has no further step of its own:
+    /// it waits for the host's frames. A failure of the path is still retried.
+    Waiting,
+    /// core stopped asking: the re-attach could not be made within its bound. The session is
+    /// left live and detached until the player ends or rejoins it, or the server says
+    /// something about it.
+    Parked,
+}
+
 /// No `Eq`: the stream summary carries measured floats.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveSession {
@@ -1065,6 +1088,8 @@ pub struct ActiveSession {
     /// this). Mirrors `Player::next_attempt_at_ms`, which stays the source of truth `advance_recovery`
     /// itself reads; this field exists only so the shell can see it too.
     pub next_attempt_at_ms: Option<u64>,
+    /// What core is doing about the stream while it is not playing ([`RecoveryStand`]).
+    pub recovery: RecoveryStand,
     /// `true` while the microphone is negotiated and unmuted.
     pub microphone: bool,
     /// How the stream is behaving over the last [`crate::stream_health::WINDOW_MS`], reduced from
@@ -3910,6 +3935,10 @@ impl Player {
                         | PlaybackPhase::WaitingForFirstFrame
                 );
         }
+        let stand = self.recovery_stand();
+        if let Some(session) = self.state.session.as_mut() {
+            session.recovery = stand;
+        }
         if was_background && !self.background_media_active() && !self.is_playing() {
             // Close the flag (and capture) first, as `apply_playback_event` does, so a sample
             // racing this release is dropped instead of landing behind it and staying held.
@@ -4688,6 +4717,7 @@ impl Player {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             // Negotiated is not unmuted: the send branch attaches muted with its device closed,
             // and only a `SetMicrophone` opens it (U12; the web client starts every session off).
             microphone: false,
@@ -4965,6 +4995,7 @@ impl Player {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             // Negotiated is not unmuted: the send branch attaches muted with its device closed,
             // and only a `SetMicrophone` opens it (U12; the web client starts every session off).
             microphone: false,
@@ -6449,6 +6480,43 @@ impl Player {
         }
         self.peer_connections_lost = true;
         self.begin_full_drop();
+    }
+
+    /// What core is doing about a stream that is not playing ([`RecoveryStand`]).
+    fn recovery_stand(&self) -> RecoveryStand {
+        let Some(session) = self.state.session.as_ref() else {
+            return RecoveryStand::Idle;
+        };
+        if !self.session_phase_is_live()
+            || session.phase == PlaybackPhase::Playing
+            || !self.watchdog.ever_played
+        {
+            return RecoveryStand::Idle;
+        }
+        if self.recovery.parked() {
+            return RecoveryStand::Parked;
+        }
+        if !self.media_attached {
+            let reattaching = matches!(
+                session.phase,
+                PlaybackPhase::Reattaching | PlaybackPhase::HostLost
+            );
+            return if reattaching {
+                RecoveryStand::Retrying
+            } else {
+                RecoveryStand::Idle
+            };
+        }
+        // Attached. Until the attach has held a stable minute a failure is retried inside the
+        // outage it was made in: core is still at it. After that, a stall recovery has no step
+        // of its own left and waits on the host.
+        if self.recovery.outage_open(self.now_monotonic_ms) {
+            RecoveryStand::Retrying
+        } else if self.recovery.in_stall_recovery() {
+            RecoveryStand::Waiting
+        } else {
+            RecoveryStand::Idle
+        }
     }
 
     /// A rung's re-attach reached its bound: stop asking ([`Budget::Rung`]). Nothing is
@@ -11982,6 +12050,7 @@ mod wire_projection_tests {
                 state_detail: None,
                 reconnect_attempt: 0,
                 next_attempt_at_ms: None,
+                recovery: Default::default(),
                 microphone: false,
                 stream_health: StreamHealth::default(),
                 background_media_active: false,
@@ -12155,6 +12224,7 @@ mod wire_projection_tests {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             microphone: false,
             stream_health: StreamHealth::default(),
             background_media_active: false,

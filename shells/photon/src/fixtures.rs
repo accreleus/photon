@@ -2788,6 +2788,7 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,

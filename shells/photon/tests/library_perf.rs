@@ -348,6 +348,7 @@ fn catalogue_2000_state(with_held_session: bool) -> PlayerState {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             microphone: false,
             stream_health: Default::default(),
             background_media_active: false,

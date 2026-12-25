@@ -433,6 +433,7 @@ pub fn active_session(app_id: uuid::Uuid) -> quasar_client_core::player::ActiveS
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,

@@ -39,8 +39,8 @@ use super::launch::{app_name, HeldCard};
 use super::loader::Failure;
 use super::CardKind;
 use crate::player::{
-    ActiveSession, LibraryState, PlaybackPhase, PlayerAction, PlayerState, SessionEndReason,
-    SessionRecord,
+    ActiveSession, LibraryState, PlaybackPhase, PlayerAction, PlayerState, RecoveryStand,
+    SessionEndReason, SessionRecord,
 };
 
 /// How long a dropped stream is given to come back before the session is ended: the web client's
@@ -306,11 +306,11 @@ pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String)
     rejoin_alert_while(left_ms, media_alive, false)
 }
 
-/// [`rejoin_alert`], told whether core is still making attempts (`still_trying`: a re-attach
-/// is scheduled). Past the grace the words follow what core is doing: while it still asks for
-/// the stream they say so, and only when it has stopped (a re-attach it could not make is
-/// parked, or one it made waits for a frame no further step of core's will fetch) do they say
-/// the stream is not coming back on its own.
+/// [`rejoin_alert`], told whether core is still bringing the stream back (`still_trying`:
+/// [`RecoveryStand::Retrying`]). Past the grace the words follow what core is doing: while it
+/// still asks for the stream they say so, and only when it has stopped (a re-attach it could
+/// not make is parked, or one it made has held and waits for a frame no further step of
+/// core's will fetch) do they say the stream is not coming back on its own.
 pub fn rejoin_alert_while(
     left_ms: u64,
     media_alive: bool,
@@ -611,7 +611,11 @@ impl Tracker {
             let alive = session.background_media_active;
             let since = self.rejoin.map_or(now, |(since, _)| since);
             self.rejoin = Some((since, alive));
-            self.rejoin_trying = session.next_attempt_at_ms.is_some();
+            // What core says it is doing, not whether an attempt happens to be scheduled on
+            // this beat: read from the schedule, the words said "it isn't coming back on its
+            // own" on every beat between two re-attaches of a path that core re-attached 61
+            // times in the hour (#213 gate 3).
+            self.rejoin_trying = session.recovery == RecoveryStand::Retrying;
             self.was_rejoining = true;
         } else if !session.phase.is_terminal() {
             self.rejoin = None;
@@ -637,7 +641,7 @@ impl Tracker {
         self.rejoin
     }
 
-    /// core still has a re-attach scheduled for the rejoin in progress.
+    /// core is still bringing the stream back in the rejoin in progress.
     pub fn rejoin_trying(&self) -> bool {
         self.rejoin.is_some() && self.rejoin_trying
     }
