@@ -862,11 +862,13 @@ until a server sends the field, and the served field replaces them when present.
   is for display only and never a reason to stop or reap a session. With it, the
   End-and-replace prompt names the other device. Without it, the prompt asks all the same.
 
-Two more amendments were signed after this section and are not yet pinned. Neither changes a
+Three more amendments were signed after this section and are not yet pinned. None changes a
 rule of the machine. Amendment 123: where the host and the control plane both have
 `idle_reap_stopping_v1`, the session of CN-12 reads `stopping` with `idle_timeout` during its
 teardown and `failed` with the code after it, so CN-12's known edge is closed there; and a
-`409 home_in_use` whose holder is `stopping` carries `Retry-After`. Amendment 125:
+`409 home_in_use` whose holder is `stopping` carries `Retry-After`. Amendment 124: a session
+reads `stopping` for at most 125 s, then `stopped`; a home its host has not let go of after that
+answers `409 home_conflict` with `reason: teardown_pending`, which clears by itself. Amendment 125:
 `426 media_engine_too_old` refuses one launch and is not `client_too_old`.
 
 ### 11. Lab checklist
