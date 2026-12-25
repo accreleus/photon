@@ -51,6 +51,44 @@ test("the bootstrap follows the address instead of the one it loaded at", () => 
   assert.ok(page.includes('emit("photon:moved", "")'));
 });
 
+// The calls between the page and the model, which only a browser runs: what each does is tested
+// where it lives (`model/address_tests.rs`, `held_keys.rs`, `tests/library_launch.rs`,
+// `model/couch_tests.rs`); this holds that the page still makes them (#252 review).
+test("the page hands the model its address, presses, keys and pads", () => {
+  const source = (name) => readFileSync(new URL(`../src/${name}.rs`, import.meta.url), "utf8")
+    .replace(/\/\/.*$/gm, "");
+  const body = (text, start) => {
+    const from = text.indexOf(start);
+    assert.notEqual(from, -1, start);
+    const end = text.indexOf("\n    }\n", from);
+    return text.slice(from, end === -1 ? undefined : end);
+  };
+  const live = source("live");
+  const opened = body(live, "pub fn new(storage");
+  assert.match(opened, /AddressBar::new\(&here\.address, here\.state\.as_deref\(\)\)/);
+  assert.match(opened, /model\.start_at\(address\.place\(\)\.clone\(\)\)/);
+  assert.match(opened, /page::on_moved\(/);
+  assert.match(body(live, "fn render("), /self\.follow_address\(\);/);
+  assert.match(body(live, "fn follow_address("), /page::write_entry\(write, &self\.address\)/);
+  assert.match(body(live, "fn follow_browser("), /self\.model\.go_to_place\(&place\)/);
+  assert.match(live.slice(live.indexOf("fn follow(wake")), /view\.follow_browser\(\)/);
+
+  const start = source("lib");
+  assert.match(start, /page::tell_presses\(\);/);
+  assert.match(start, /page::drop_held_keys\(\);/);
+  const page = source("page");
+  assert.match(page, /press_by_finger\(event\.pointer_type\(\) != "mouse"\)/);
+  assert.match(page, /keys\.down\(&event\.code\(\), event\.repeat\(\)\)/);
+  assert.match(page, /event\.stop_immediate_propagation\(\)/);
+
+  const input = source("input");
+  assert.match(body(input, "fn reads_ui_pads("), /\btrue\b/);
+  assert.match(body(input, "fn read_ui_pads("), /if !self\.window_key\.get\(\)/);
+  assert.match(body(input, "fn home_enters_couch("), /\bfalse\b/);
+  assert.match(input, /window_key: Cell::new\(false\)/);
+  assert.match(input, /set_window_key\(crate::page::focused\(\)\)/);
+});
+
 test("sign-in returns to the same /play address", () => {
   assert.equal(loginPath("/play/game/abc?x=1"), "/login?next=%2Fplay%2Fgame%2Fabc%3Fx%3D1");
 });
