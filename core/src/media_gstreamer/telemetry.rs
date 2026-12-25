@@ -699,6 +699,7 @@ pub(super) struct IceCandidateInfo {
     pub(super) port: Option<u64>,
     pub(super) candidate_type: Option<String>,
     pub(super) protocol: Option<String>,
+    pub(super) priority: Option<u64>,
 }
 
 /// The active/nominated ICE candidate pair parsed from one `webrtcbin` `get-stats` snapshot.
@@ -817,6 +818,7 @@ fn parse_candidate_info(entry: &gst::Structure) -> IceCandidateInfo {
         port: uint_field(entry, "port"),
         candidate_type: string_or_nick(entry, "candidate-type"),
         protocol: string_or_nick(entry, "protocol"),
+        priority: uint_field(entry, "priority"),
     }
 }
 
@@ -1007,9 +1009,23 @@ fn is_relay(candidate: &IceCandidateInfo) -> bool {
         .is_some_and(|kind| kind.eq_ignore_ascii_case("relay"))
 }
 
-/// The kind of path the selected pair is, or `None` until both ends of one are known. Only the
-/// candidates' types are read here: how a relay is reached is not the statistics' to say
-/// ([`crate::relay`]).
+/// The transport a local relay candidate reaches its relay over, by the type preference in its
+/// priority (RFC 8445, 5.1.2.1). libnice gives a relay over UDP 30 and any other 20
+/// (`agent/candidate.c:333` and `:335`, the same in 0.1.23 and 0.1.24). `None` for any other
+/// value.
+///
+/// The statistics' `relay-protocol` cannot say. GStreamer fills it from the `turn-server` property
+/// alone (`gst-libs/gst/webrtc/nice/nice.c:1222` in 1.28.6, `:1223` in 1.28.10), and this client
+/// adds its relays with `add-turn-server` (`configure_ice_servers`).
+fn relay_transport(candidate: &IceCandidateInfo) -> Option<crate::relay::RelayTransport> {
+    match candidate.priority? >> 24 {
+        30 => Some(crate::relay::RelayTransport::Udp),
+        20 => Some(crate::relay::RelayTransport::Tcp),
+        _ => None,
+    }
+}
+
+/// The kind of path the selected pair is, or `None` until both ends of one are known.
 pub(super) fn selected_ice_path(lookup: &IcePairLookup) -> Option<crate::relay::IcePath> {
     use crate::relay::IcePath;
     let IcePairLookup::Selected(pair) = lookup else {
@@ -1021,12 +1037,22 @@ pub(super) fn selected_ice_path(lookup: &IcePairLookup) -> Option<crate::relay::
         .as_ref()
         .and(remote.candidate_type.as_ref())?;
     Some(if is_relay(local) {
-        IcePath::Relay
+        IcePath::Relay(relay_transport(local))
     } else if is_relay(remote) {
         IcePath::HostRelay
     } else {
         IcePath::Direct
     })
+}
+
+/// Take in the path a statistics poll read. `true` when it is not the last one, and so news: the
+/// polls come every second.
+pub(super) fn is_new_path(
+    last: &Mutex<Option<crate::relay::IcePath>>,
+    path: crate::relay::IcePath,
+) -> bool {
+    last.lock()
+        .is_ok_and(|mut last| last.replace(path) != Some(path))
 }
 
 fn format_endpoint(candidate: &IceCandidateInfo) -> String {
@@ -1071,7 +1097,11 @@ pub(super) fn format_selected_ice_pair(
 ) -> String {
     let local = match (&pair.local, &pair.local_id) {
         (Some(info), _) if is_relay(info) => {
-            format!("{} {}", format_endpoint(info), relays.label())
+            format!(
+                "{} {}",
+                format_endpoint(info),
+                relays.label(relay_transport(info))
+            )
         }
         (Some(info), _) => format!(
             "{} {}/{}",
@@ -1152,7 +1182,7 @@ pub(super) enum IcePairLogTrigger {
 /// per distinct summary rather than staying silent or spamming every tick.
 #[derive(Debug)]
 pub(super) struct IcePairLogState {
-    /// What this client configured: it, not the statistics, says how a relay is reached.
+    /// What this client configured, for a relay whose transport the statistics do not tell.
     pub(super) relays: crate::relay::RelaySummary,
     ice_state: gst_webrtc::WebRTCICEConnectionState,
     awaiting_connected_pair: bool,
@@ -2011,13 +2041,30 @@ mod tests {
 
     // --- ICE candidate-pair debug logging (`QUASAR_MEDIA_DEBUG`) ---------------------------
 
-    /// The kind of path comes from the candidates' types and a relay's name from what this client
-    /// configured. What the statistics say of the relay's own protocol changes neither.
+    /// A path is told once, and again only when it changes: to another kind, or to a relay reached
+    /// another way.
     #[test]
-    fn a_relay_is_named_by_configuration_and_not_by_the_statistics() {
-        use crate::relay::{IcePath, RelaySummary};
+    fn a_path_is_told_when_it_changes() {
+        use crate::relay::{IcePath, RelayTransport};
+        let udp = IcePath::Relay(Some(RelayTransport::Udp));
+        let tcp = IcePath::Relay(Some(RelayTransport::Tcp));
+        let last = Mutex::new(None);
+        let told: Vec<bool> = [udp, udp, tcp, tcp, IcePath::Direct, udp]
+            .into_iter()
+            .map(|path| is_new_path(&last, path))
+            .collect();
+        assert_eq!(told, [true, false, true, false, true, true]);
+    }
+
+    /// The kind of path comes from the candidates' types, and a relay's transport from its
+    /// candidate's priority. `relay-protocol` and the URL change neither.
+    #[test]
+    fn a_relay_is_named_by_its_candidates_priority() {
+        use crate::relay::{IcePath, RelaySummary, RelayTransport};
         initialize_gstreamer().unwrap();
-        let stats = |local: &str, remote: &str| {
+        // As libnice composes them: type preference, local preference, component.
+        let priority = |preference: u32| (preference << 24) | (0x0101 << 8) | 255;
+        let stats_with = |local: &str, remote: &str, preference: u32| {
             let candidate = |id: &str, kind: gst_webrtc::WebRTCStatsType, of: &str| {
                 gst::Structure::builder(id)
                     .field("type", kind)
@@ -2026,6 +2073,7 @@ mod tests {
                     .field("port", 5_u32)
                     .field("candidate-type", of)
                     .field("protocol", "udp")
+                    .field("priority", priority(preference))
                     .field("relay-protocol", "tls")
                     .field("url", "turns:relay-user:s3cret@h.example")
                     .build()
@@ -2050,17 +2098,35 @@ mod tests {
                 )
                 .build()
         };
+        // A preference that names no transport.
+        let stats = |local: &str, remote: &str| stats_with(local, remote, 25);
         for (local, remote, path) in [
             ("host", "host", IcePath::Direct),
             ("srflx", "prflx", IcePath::Direct),
-            ("relay", "host", IcePath::Relay),
-            ("relay", "relay", IcePath::Relay),
+            ("relay", "host", IcePath::Relay(None)),
+            ("relay", "relay", IcePath::Relay(None)),
             ("host", "relay", IcePath::HostRelay),
         ] {
             assert_eq!(
                 selected_ice_path(&parse_selected_ice_pair(&stats(local, remote))),
                 Some(path),
                 "{local} to {remote}"
+            );
+        }
+        for (preference, over) in [
+            (30, Some(RelayTransport::Udp)),
+            (20, Some(RelayTransport::Tcp)),
+            // Half of either: a candidate that is itself TCP.
+            (15, None),
+            (10, None),
+            (0, None),
+        ] {
+            assert_eq!(
+                selected_ice_path(&parse_selected_ice_pair(&stats_with(
+                    "relay", "host", preference
+                ))),
+                Some(IcePath::Relay(over)),
+                "{preference}"
             );
         }
         let shape = stats_shape(&stats("relay", "host"));
@@ -2072,25 +2138,25 @@ mod tests {
         let none = gst::Structure::new_empty("application/x-webrtc-stats");
         assert_eq!(selected_ice_path(&parse_selected_ice_pair(&none)), None);
 
-        let mut tracker = IcePairLogState::for_relays(RelaySummary {
-            udp: 1,
-            tcp: 1,
-            skipped: None,
-        });
-        let line = tracker
-            .decide(
-                PeerConnectionId::Video,
-                IcePairLogTrigger::IceStateChange,
-                Some(gst_webrtc::WebRTCICEConnectionState::Connected),
-                parse_selected_ice_pair(&stats("relay", "host")),
-            )
-            .unwrap();
-        assert!(
-            line.contains("relay (TCP, not TLS-protected; media remains encrypted)"),
-            "{line}"
-        );
-        for absent in ["tls ", "relay-user", "s3cret"] {
-            assert!(!line.contains(absent), "{absent}: {line}");
+        const TCP: &str = "relay (TCP, not TLS-protected; media remains encrypted)";
+        for (preference, name) in [(30, "relay (UDP)"), (20, TCP), (25, TCP)] {
+            let mut tracker = IcePairLogState::for_relays(RelaySummary {
+                udp: 1,
+                tcp: 1,
+                ..Default::default()
+            });
+            let line = tracker
+                .decide(
+                    PeerConnectionId::Video,
+                    IcePairLogTrigger::IceStateChange,
+                    Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+                    parse_selected_ice_pair(&stats_with("relay", "host", preference)),
+                )
+                .unwrap();
+            assert!(line.contains(name), "{preference}: {line}");
+            for absent in ["tls ", "relay-user", "s3cret"] {
+                assert!(!line.contains(absent), "{absent}: {line}");
+            }
         }
     }
 
@@ -2243,7 +2309,7 @@ mod tests {
         );
         assert_eq!(
             selected_ice_path(&IcePairLookup::Selected(selected)),
-            Some(crate::relay::IcePath::Relay)
+            Some(crate::relay::IcePath::Relay(None))
         );
     }
 
@@ -2369,12 +2435,14 @@ mod tests {
                 port: Some(local_port),
                 candidate_type: Some("host".to_owned()),
                 protocol: Some("udp".to_owned()),
+                priority: None,
             }),
             remote: Some(IceCandidateInfo {
                 address: Some("198.51.100.7".to_owned()),
                 port: Some(remote_port),
                 candidate_type: Some("host".to_owned()),
                 protocol: Some("udp".to_owned()),
+                priority: None,
             }),
             state: None,
         }

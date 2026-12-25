@@ -961,10 +961,112 @@ fn a_save_at_finish_is_not_overwritten_by_an_older_queued_one() {
     assert_eq!(kept.theme, ThemeChoice::Light);
 }
 
+/// "Use relays over TCP" is on every form that connects itself, on until turned off, kept on the
+/// device and told to core at once. Where nothing plays there is nothing to set.
+#[test]
+fn the_relay_setting_is_on_every_form_that_connects_itself() {
+    use crate::device::Form;
+    let shown = |rig: &Rig| {
+        account_of(rig)
+            .card
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Switch { switch, .. } if switch.id == account::STREAMING_TCP_RELAYS => {
+                    Some(switch.on)
+                }
+                _ => None,
+            })
+    };
+    for form in Form::ALL {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig_on(&store, account_state(), form);
+        assert!(rig.model.navigate(Route::Account));
+        let prefs = crate::model::fixture::MemoryList::default();
+        rig.model.set_preferences_store(Box::new(prefs.clone()));
+        rig.model.activate(&Section::Streaming.id()).unwrap();
+        let told = || {
+            runtime
+                .dispatched
+                .borrow()
+                .iter()
+                .filter(|action| action.starts_with("SetTcpRelays"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&rig), Some(true), "{form:?}");
+        assert!(told().is_empty(), "core starts from the default");
+        rig.model.activate(account::STREAMING_TCP_RELAYS).unwrap();
+        assert_eq!(shown(&rig), Some(false), "{form:?}");
+        assert_eq!(told(), ["SetTcpRelays(false)"]);
+        rig.model.flush_local_prefs();
+        let kept = quasar_client_core::storage::ListStore::read(&prefs)
+            .unwrap()
+            .expect("kept");
+        assert!(!LocalPrefs::decode(&kept).tcp_relays, "{form:?}");
+        rig.device.decoders.set(Decoders::Nothing);
+        assert_eq!(shown(&rig), None, "{form:?}");
+    }
+}
+
+/// A kept "off" is told to the player of every server this run connects to, from the first one on:
+/// core starts from the default.
+#[test]
+fn a_kept_relay_setting_is_told_to_every_player() {
+    for kept in [true, false] {
+        let store = Store::new();
+        let mut rig = Rig::assembled(
+            &store,
+            TableReviewer::default().offering(A, 1),
+            Form::Mac,
+            TEST_LIFECYCLE,
+            (true, Decoders::VideoToolbox),
+        );
+        let prefs = crate::model::fixture::MemoryList::default();
+        let bytes = LocalPrefs {
+            tcp_relays: kept,
+            ..LocalPrefs::default()
+        }
+        .encode();
+        quasar_client_core::storage::ListStore::write(&prefs, &bytes).unwrap();
+        rig.model.set_preferences_store(Box::new(prefs));
+        rig.add(A);
+        rig.model.tick();
+        let told = dispatched_with(&rig.runtime(0), "SetTcpRelays");
+        let expected: &[&str] = if kept { &[] } else { &["SetTcpRelays(false)"] };
+        assert_eq!(told, expected, "{kept}");
+    }
+}
+
+/// Detailed stats carry how the session is connected, in core's words.
+#[test]
+fn the_hud_says_how_the_session_is_connected() {
+    use quasar_client_core::relay::{IcePath, RelaySummary, RelayTransport, TcpRelaysOff};
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    assert!(hud_of(&rig).connection.is_empty());
+    let mut state = (*runtime.snapshot().state).clone();
+    state.connection.path = Some(IcePath::Relay(Some(RelayTransport::Udp)));
+    state.connection.relays = RelaySummary {
+        udp: 1,
+        skipped: Some(TcpRelaysOff::Setting),
+        ..Default::default()
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(
+        hud_of(&rig).connection,
+        [
+            "Connection: relay (UDP)",
+            "TCP relays are disabled by your setting"
+        ]
+    );
+}
+
 #[test]
 fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
     let store = Store::new();
-    let (mut rig, runtime) = account_rig(&store);
+    let (mut rig, _runtime) = account_rig(&store);
     let prefs = crate::model::fixture::MemoryList::default();
     rig.model.set_preferences_store(Box::new(prefs.clone()));
     assert_eq!(rig.model.theme_choice(), ThemeChoice::Dark);
@@ -994,34 +1096,6 @@ fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
     assert!(rig.model.activate(account::STREAMING_FULLSCREEN).is_err());
     rig.model.toggle_launch_fullscreen();
     assert!(!rig.model.launch_fullscreen());
-    // "Use relays over TCP" (#292) is on every form that connects itself: on until turned off,
-    // kept on the device, and told to core at once.
-    let told = || {
-        runtime
-            .dispatched
-            .borrow()
-            .iter()
-            .filter(|action| action.starts_with("SetTcpRelays"))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let shown = |rig: &Rig| {
-        account_of(rig)
-            .card
-            .blocks
-            .iter()
-            .find_map(|block| match block {
-                Block::Switch { switch, .. } if switch.id == account::STREAMING_TCP_RELAYS => {
-                    Some(switch.on)
-                }
-                _ => None,
-            })
-    };
-    assert_eq!(shown(&rig), Some(true));
-    assert!(told().is_empty(), "core starts from the default");
-    rig.model.activate(account::STREAMING_TCP_RELAYS).unwrap();
-    assert_eq!(shown(&rig), Some(false));
-    assert_eq!(told(), ["SetTcpRelays(false)"]);
     rig.model.flush_local_prefs();
     let kept = LocalPrefs::decode(
         &quasar_client_core::storage::ListStore::read(&prefs)
@@ -1035,7 +1109,7 @@ fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
             text_size: account::TextSize::Largest,
             swap_ab: true,
             launch_fullscreen: false,
-            tcp_relays: false,
+            tcp_relays: true,
             window: None,
             audio_output: None,
             touch: Default::default(),

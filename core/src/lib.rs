@@ -45,6 +45,8 @@ pub mod art_accent;
 /// Bench mode: the `quasar-benchapp` marker read from decoded frames, for glass-to-glass and
 /// input-to-photon.
 pub mod bench;
+/// What a browser's page is told when a session attaches (`/play`).
+pub mod browser_page;
 pub mod capability;
 /// ACC-45 — the ping/pong clock-offset window and the `trace/clock` post policy.
 pub mod clock_offset;

@@ -8,13 +8,14 @@
 //! exchange, and also the addresses and the connection set-up: the ICE checks and the DTLS
 //! handshake.
 //!
-//! So a relay's transport is named here from its URL and from what this client configured, never
-//! from the media stack's statistics, which call every `turns:` relay `tls`. Where the relay in
-//! use is not known, it is named by the least protected one it may be ([`RelaySummary::label`];
-//! erratum on relay URLs, merged at 2936ae5c0, not yet pinned).
+//! So a relay is named here `UDP` or `TCP, not TLS-protected`, never by its scheme. The media stack
+//! says which of the two carries the session ([`IcePath::Relay`]); where it does not, the relay is
+//! named by the least protected one it may be ([`RelaySummary::label`]; erratum on relay URLs,
+//! merged at 2936ae5c0, not yet pinned).
 //!
 //! [`classify`] reads one URL. [`IcePlan::new`] applies the policy ([`TcpRelays`]) to the served
-//! list and yields exactly what the peer connections are given. Pure: it builds on every target.
+//! list and yields exactly what the peer connections are given; [`BrowserIce::new`] is the same
+//! for a browser, which connects by its own rules. Pure: it builds on every target.
 
 use crate::player::IceServerConfig;
 
@@ -67,7 +68,7 @@ impl IceScheme {
 }
 
 /// One ICE server URL, read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct IceUrl {
     pub scheme: IceScheme,
     /// The host as a URI writes it: an IPv6 address keeps its brackets.
@@ -76,6 +77,17 @@ pub struct IceUrl {
     pub port: Option<u16>,
     /// The `transport` parameter, when the URL names one this client knows.
     pub parameter: Option<RelayTransport>,
+}
+
+/// Its class, not its host.
+impl std::fmt::Debug for IceUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IceUrl")
+            .field("scheme", &self.scheme)
+            .field("port", &self.port)
+            .field("parameter", &self.parameter)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a URL is not used at all. Never carries the URL: a served one may hold a credential.
@@ -182,6 +194,24 @@ impl IceUrl {
         }
     }
 
+    /// The server named a relay over TCP itself: `transport=tcp`, or the `turns:` scheme. A bare
+    /// `turn:` URL names none; a browser would use it over UDP alone.
+    fn names_tcp(&self) -> bool {
+        self.scheme == IceScheme::Turns
+            || (self.scheme == IceScheme::Turn && self.parameter == Some(RelayTransport::Tcp))
+    }
+
+    /// The URL as RFC 7064 and RFC 7065 write it, with what was read here and nothing else. A
+    /// `stun:` URL has no parameters.
+    fn standard(&self) -> String {
+        let query = self
+            .parameter
+            .filter(|_| self.scheme.is_relay())
+            .map(|transport| format!("?transport={}", transport.parameter()))
+            .unwrap_or_default();
+        format!("{}:{}{query}", self.scheme.name(), self.authority())
+    }
+
     fn authority(&self) -> String {
         match self.port {
             Some(port) => format!("{}:{port}", self.host),
@@ -200,10 +230,11 @@ impl IceUrl {
         ))
         .ok()?;
         // Percent-encoded by the setters, so a credential containing `@`, `:` or `/` cannot
-        // change how the URI is read back.
-        uri.set_username(server.username.as_deref().unwrap_or(""))
-            .ok()?;
-        uri.set_password(server.credential.as_deref()).ok()?;
+        // change how the URI is read back. They leave a `%` alone, and the media stack decodes
+        // what follows one, so that is encoded first.
+        let whole = |field: &Option<String>| field.as_deref().unwrap_or("").replace('%', "%25");
+        uri.set_username(&whole(&server.username)).ok()?;
+        uri.set_password(Some(&whole(&server.credential))).ok()?;
         Some(uri.into())
     }
 }
@@ -272,17 +303,24 @@ pub struct RelaySummary {
     pub udp: usize,
     /// Relays configured over TCP.
     pub tcp: usize,
-    /// Served relays over TCP were left out, and why.
+    /// Relays the server named as TCP were left out, and why.
     pub skipped: Option<TcpRelaysOff>,
+    /// The server gave addresses and not one of them is of use: malformed, a relay without a
+    /// login, or refused by the media stack.
+    pub unusable: bool,
 }
 
 impl RelaySummary {
-    /// The relay in use, for a person: by the least protected transport it may be reached over,
-    /// since which of several configured relays carries the session is not known (erratum on relay
-    /// URLs, merged at 2936ae5c0, not yet pinned). It claims nothing about what else the network
-    /// can see.
-    pub fn label(self) -> &'static str {
-        if self.udp > 0 && self.tcp == 0 {
+    /// The relay in use, for a person. `over` is the transport the media stack says it is reached
+    /// over; without it, the least protected one configured is named (erratum on relay URLs, merged
+    /// at 2936ae5c0, not yet pinned). UDP is named only where a relay over UDP was configured. It
+    /// claims nothing about what else the network can see.
+    pub fn label(self, over: Option<RelayTransport>) -> &'static str {
+        let udp = match over {
+            Some(transport) => transport == RelayTransport::Udp,
+            None => self.tcp == 0,
+        };
+        if udp && self.udp > 0 {
             "relay (UDP)"
         } else {
             "relay (TCP, not TLS-protected; media remains encrypted)"
@@ -295,6 +333,7 @@ impl RelaySummary {
             udp: self.udp.max(added.udp),
             tcp: self.tcp.max(added.tcp),
             skipped: added.skipped.or(self.skipped),
+            unusable: self.unusable && added.unusable,
         }
     }
 }
@@ -305,8 +344,9 @@ impl RelaySummary {
 pub enum IcePath {
     /// Between this device and the host, through no relay.
     Direct,
-    /// Through one of the relays this client was given.
-    Relay,
+    /// Through one of the relays this client was given, over this transport when the media stack
+    /// tells.
+    Relay(Option<RelayTransport>),
     /// Through a relay the host allocated; how the host reaches it is not known here.
     HostRelay,
 }
@@ -338,7 +378,7 @@ impl std::fmt::Debug for PlannedRelay {
 }
 
 /// What the peer connections are given for a served ICE server list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct IcePlan {
     /// The first usable STUN server, `stun://host[:port]`: the media stack takes one.
     pub stun: Option<String>,
@@ -348,6 +388,35 @@ pub struct IcePlan {
     /// its host, username or credential.
     pub log: Vec<String>,
 }
+
+/// What the session was given by kind and count: no address of any server.
+impl std::fmt::Debug for IcePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IcePlan")
+            .field("stun", &self.stun.is_some())
+            .field("relays", &self.relays)
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A relay takes both, and neither a browser nor the media stack takes a relay without them.
+fn has_login(server: &IceServerConfig) -> bool {
+    [&server.username, &server.credential]
+        .into_iter()
+        .all(|field| field.as_deref().is_some_and(|text| !text.is_empty()))
+}
+
+const NO_LOGIN: &str = "a relay without a login";
+
+/// Whether `servers` holds an address at all.
+fn any_address(servers: &[IceServerConfig]) -> bool {
+    servers.iter().any(|server| !server.urls.is_empty())
+}
+
+/// libnice takes this many relays for a component and refuses the rest (`agent/agent.c:3317` in
+/// 0.1.24), without a word to `webrtcbin`'s caller.
+const MAX_RELAYS: usize = 8;
 
 impl IcePlan {
     pub fn new(servers: &[IceServerConfig], tcp: TcpRelays) -> Self {
@@ -363,7 +432,34 @@ impl IcePlan {
                 plan.log.push(line);
             }
         }
+        plan.note_unusable(any_address(servers));
         plan
+    }
+
+    /// Keep the relays `accepted` takes: what the media stack refuses is not there to be used, and
+    /// does not count in the summary.
+    pub fn keep_relays(&mut self, accepted: impl FnMut(&PlannedRelay) -> bool) {
+        let planned = self.relays.len();
+        self.relays.retain(accepted);
+        if self.relays.len() < planned {
+            self.note_unusable(true);
+        }
+        let over = |transport| {
+            self.relays
+                .iter()
+                .filter(|relay| relay.transport == transport)
+                .count()
+        };
+        (self.summary.udp, self.summary.tcp) =
+            (over(RelayTransport::Udp), over(RelayTransport::Tcp));
+    }
+
+    /// Relays left out by the policy have their own word ([`RelaySummary::skipped`]).
+    fn note_unusable(&mut self, given: bool) {
+        self.summary.unusable = given
+            && self.stun.is_none()
+            && self.relays.is_empty()
+            && self.summary.skipped.is_none();
     }
 
     fn add_stun(&mut self, url: &IceUrl, place: &str) -> String {
@@ -390,13 +486,20 @@ impl IcePlan {
         tcp: TcpRelays,
         place: &str,
     ) -> String {
+        if !has_login(server) {
+            return format!("{place}: skipped: {NO_LOGIN}");
+        }
         let decisions: Vec<&str> = url
             .relays()
             .iter()
             .map(|&transport| {
                 let off = tcp.off().filter(|_| transport == RelayTransport::Tcp);
                 if let Some(off) = off {
-                    self.summary.skipped = Some(off);
+                    // The other half of a bare `turn:` URL is this client's own reading of it:
+                    // its relay is in use over UDP, and nothing the server named was left out.
+                    if url.names_tcp() {
+                        self.summary.skipped = Some(off);
+                    }
                     return match off {
                         TcpRelaysOff::Runtime => "TCP relay skipped (media runtime)",
                         TcpRelaysOff::Setting => "TCP relay skipped (setting)",
@@ -408,15 +511,18 @@ impl IcePlan {
                 if self.relays.iter().any(|known| known.uri == uri) {
                     return "already configured";
                 }
+                if self.relays.len() == MAX_RELAYS {
+                    return "not used (the media stack takes 8 relays)";
+                }
                 self.relays.push(PlannedRelay { uri, transport });
                 match transport {
                     RelayTransport::Udp => {
                         self.summary.udp += 1;
-                        "UDP relay used"
+                        "UDP relay"
                     }
                     RelayTransport::Tcp => {
                         self.summary.tcp += 1;
-                        "TCP relay used (not TLS-protected)"
+                        "TCP relay (not TLS-protected)"
                     }
                 }
             })
@@ -427,6 +533,54 @@ impl IcePlan {
             url.parameter.map_or("unset", RelayTransport::parameter),
             decisions.join(", ")
         )
+    }
+}
+
+/// What a browser's peer connections are given for a served ICE server list.
+///
+/// A browser refuses the whole list, and with it the connection, over one address it cannot read
+/// or one relay without a login. So those are left out here, and the rest is written as the RFCs
+/// have it. How a browser reaches a relay (`turn:` without a transport, `turns:`) is its own
+/// business, and [`TcpRelays`] does not apply to it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BrowserIce {
+    pub servers: Vec<IceServerConfig>,
+    /// Counts nothing, since the browser does not say what it uses.
+    pub summary: RelaySummary,
+    /// One line per address left out: why, without the address.
+    pub log: Vec<String>,
+}
+
+impl BrowserIce {
+    pub fn new(served: &[IceServerConfig]) -> Self {
+        let mut ice = BrowserIce::default();
+        for (server_index, server) in served.iter().enumerate() {
+            let mut urls = Vec::new();
+            for (url_index, raw) in server.urls.iter().enumerate() {
+                let left_out = match classify(raw) {
+                    Ok(url) if url.scheme.is_relay() && !has_login(server) => NO_LOGIN.to_owned(),
+                    Ok(url) => {
+                        urls.push(url.standard());
+                        continue;
+                    }
+                    Err(error) => error.to_string(),
+                };
+                ice.log.push(format!(
+                    "ICE server {}.{}: skipped: {left_out}",
+                    server_index + 1,
+                    url_index + 1
+                ));
+            }
+            // An entry without an address is refused like a malformed one.
+            if !urls.is_empty() {
+                ice.servers.push(IceServerConfig {
+                    urls,
+                    ..server.clone()
+                });
+            }
+        }
+        ice.summary.unusable = any_address(served) && ice.servers.is_empty();
+        ice
     }
 }
 
@@ -684,7 +838,7 @@ mod tests {
             RelaySummary {
                 udp: 2,
                 tcp: 3,
-                skipped: None
+                ..Default::default()
             }
         );
 
@@ -700,8 +854,8 @@ mod tests {
                 plan.summary,
                 RelaySummary {
                     udp: 2,
-                    tcp: 0,
-                    skipped: Some(off)
+                    skipped: Some(off),
+                    ..Default::default()
                 },
                 "{tcp:?}"
             );
@@ -720,17 +874,222 @@ mod tests {
         assert_eq!(IcePlan::new(&twice, policy(NEW, true)).relays.len(), 2);
     }
 
+    /// Only a relay the server itself named as TCP is said to be left out. A bare `turn:` URL is in
+    /// use over UDP, whatever the runtime or the setting.
     #[test]
-    fn a_relay_without_credentials_and_an_ipv6_one_are_written_as_uris() {
-        let bare = IceServerConfig {
-            urls: vec!["turn:[2001:db8::7]:3478?transport=udp".into()],
-            username: None,
-            credential: None,
+    fn a_bare_turn_url_leaves_nothing_out() {
+        for (url, named) in [
+            ("turn:h.example", false),
+            ("turn:h.example:3478?ttl=60", false),
+            ("turn:h.example?transport=udp", false),
+            ("turn:h.example?transport=tcp", true),
+            ("turns:h.example", true),
+            ("turns:h.example?transport=udp", true),
+            ("stun:h.example?transport=tcp", false),
+        ] {
+            for (tcp, off) in [
+                (policy(OLD, true), TcpRelaysOff::Runtime),
+                (policy(NEW, false), TcpRelaysOff::Setting),
+            ] {
+                let summary = IcePlan::new(&[server(&[url])], tcp).summary;
+                assert_eq!(summary.skipped, named.then_some(off), "{url} {tcp:?}");
+                assert_eq!(summary.tcp, 0, "{url}");
+            }
+        }
+    }
+
+    /// The transport the media stack reports names the relay; without one, or where it does not
+    /// fit what was configured, the least protected name does.
+    #[test]
+    fn a_relay_is_named_by_the_transport_in_use() {
+        const TCP: &str = "relay (TCP, not TLS-protected; media remains encrypted)";
+        const UDP: &str = "relay (UDP)";
+        for (udp, tcp, over, label) in [
+            (1, 1, Some(Udp), UDP),
+            (1, 1, Some(Tcp), TCP),
+            (1, 1, None, TCP),
+            (2, 0, None, UDP),
+            (2, 0, Some(Udp), UDP),
+            (2, 0, Some(Tcp), TCP),
+            (0, 1, None, TCP),
+            (0, 1, Some(Udp), TCP),
+            (0, 0, None, TCP),
+        ] {
+            let summary = RelaySummary {
+                udp,
+                tcp,
+                ..Default::default()
+            };
+            assert_eq!(summary.label(over), label, "{udp} {tcp} {over:?}");
+        }
+    }
+
+    /// A list with nothing of use is said to be one, whether its addresses are malformed or its
+    /// relays have no login; a list with a single usable address, an empty one, and one whose
+    /// relays the policy left out are not.
+    #[test]
+    fn a_list_with_nothing_of_use_is_unusable() {
+        let malformed = "turn:h.example:nonsense";
+        for (urls, login, unusable) in [
+            (vec![malformed, "http://h.example", ""], true, true),
+            (vec!["stun:h.example:nonsense"], true, true),
+            (vec!["turn:h.example", "turns:h.example"], false, true),
+            (vec![malformed, "turn:h.example"], false, true),
+            (vec!["turn:h.example", "stun:h.example"], false, false),
+            (vec![malformed, "stun:h.example"], true, false),
+            (vec![malformed, "turn:h.example"], true, false),
+            (vec![malformed, "turns:h.example"], true, false),
+            (vec![], true, false),
+        ] {
+            // One server each, so that a useless one beside a usable one is covered too.
+            let servers: Vec<_> = urls
+                .iter()
+                .map(|&url| IceServerConfig {
+                    username: login.then(|| "alice".into()),
+                    ..server(&[url])
+                })
+                .collect();
+            let plan = IcePlan::new(&servers, policy(OLD, true));
+            assert_eq!(plan.summary.unusable, unusable, "{urls:?} {login}");
+            assert_eq!(plan.log.len(), urls.len());
+            let browser = BrowserIce::new(&servers);
+            assert_eq!(browser.summary.unusable, unusable, "{urls:?} {login}");
+            if unusable {
+                assert!(plan.relays.is_empty() && plan.stun.is_none(), "{plan:?}");
+                assert!(browser.servers.is_empty(), "{urls:?}");
+            }
+        }
+        // Servers are only ever added to a session: one usable list is enough.
+        let bad = RelaySummary {
+            unusable: true,
+            ..Default::default()
         };
-        assert_eq!(
-            IcePlan::new(&[bare], policy(NEW, true)).relays[0].uri,
-            "turn://[2001:db8::7]:3478?transport=udp"
+        assert!(bad.with(bad).unusable);
+        assert!(!bad.with(RelaySummary::default()).unusable);
+        assert!(!RelaySummary::default().with(bad).unusable);
+    }
+
+    /// libnice takes eight relays, so no more are planned or counted.
+    #[test]
+    fn no_more_relays_are_planned_than_the_media_stack_takes() {
+        let urls: Vec<String> = (0..6).map(|n| format!("turn:h{n}.example")).collect();
+        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let plan = IcePlan::new(&[server(&urls)], policy(NEW, true));
+        assert_eq!((plan.summary.udp, plan.summary.tcp), (4, 4));
+        assert_eq!(plan.relays.len(), 8);
+        assert!(
+            plan.log[4].ends_with("not used (the media stack takes 8 relays)"),
+            "{:?}",
+            plan.log
         );
+        let udp = IcePlan::new(&[server(&urls)], policy(OLD, true));
+        assert_eq!((udp.summary.udp, udp.summary.tcp), (6, 0));
+    }
+
+    /// What the media stack refuses is not counted.
+    #[test]
+    fn a_refused_relay_does_not_count() {
+        let servers = [server(&["turn:h.example", "turns:h.example"])];
+        let mut plan = IcePlan::new(&servers, policy(NEW, true));
+        assert_eq!((plan.summary.udp, plan.summary.tcp), (1, 2));
+        plan.keep_relays(|relay| !relay.uri.starts_with("turns:"));
+        assert_eq!((plan.summary.udp, plan.summary.tcp), (1, 1));
+        plan.keep_relays(|relay| relay.transport == Tcp);
+        assert_eq!((plan.summary.udp, plan.summary.tcp), (0, 1));
+        assert_eq!(plan.relays.len(), 1);
+        assert!(!plan.summary.unusable);
+        plan.keep_relays(|_| false);
+        assert!(plan.summary.unusable, "refused as a whole");
+        // Nothing planned, nothing refused: an empty list stays one.
+        let mut none = IcePlan::default();
+        none.keep_relays(|_| false);
+        assert!(!none.summary.unusable);
+    }
+
+    /// A browser is given the addresses that can be read, in the RFCs' own spelling, and every
+    /// relay as the server named it.
+    #[test]
+    fn a_browser_is_given_only_what_it_can_read() {
+        let served = [
+            server(&[
+                "stun:h.example:3478?transport=udp",
+                "turn:h.example:nonsense",
+                "turn:h.example",
+                "TURN://h.example:80?Transport=TCP&ttl=60",
+                "turns:[2001:db8::7]:443",
+                "turns:h.example?transport=udp",
+            ]),
+            server(&["http://h.example"]),
+            IceServerConfig {
+                urls: vec!["turn:h.example".into(), "stun:other.example".into()],
+                username: Some("relay-user".into()),
+                credential: Some(String::new()),
+            },
+            IceServerConfig {
+                urls: Vec::new(),
+                username: None,
+                credential: None,
+            },
+        ];
+        let ice = BrowserIce::new(&served);
+        let urls: Vec<_> = ice.servers.iter().map(|server| &server.urls[..]).collect();
+        assert_eq!(
+            urls,
+            [
+                &[
+                    "stun:h.example:3478",
+                    "turn:h.example",
+                    "turn:h.example:80?transport=tcp",
+                    "turns:[2001:db8::7]:443",
+                    "turns:h.example?transport=udp",
+                ][..],
+                &["stun:other.example"][..],
+            ]
+        );
+        assert_eq!(ice.servers[0].username, served[0].username);
+        assert_eq!(ice.servers[0].credential, served[0].credential);
+        assert_eq!(
+            ice.log,
+            [
+                "ICE server 1.2: skipped: no usable port",
+                "ICE server 2.1: skipped: not a stun: or turn: URL",
+                "ICE server 3.1: skipped: a relay without a login",
+            ]
+        );
+        assert_eq!(ice.summary, RelaySummary::default());
+    }
+
+    /// A credential reaches the media stack whole: what it decodes from the URI is what was served.
+    #[test]
+    fn a_relay_uri_carries_an_ipv6_host_and_any_credential() {
+        let relay = IceServerConfig {
+            urls: vec!["turn:[2001:db8::7]:3478?transport=udp".into()],
+            username: Some("50%41".into()),
+            credential: Some("a%41%zz%/@:é".into()),
+        };
+        let uri = &IcePlan::new(std::slice::from_ref(&relay), policy(NEW, true)).relays[0].uri;
+        let (login, rest) = uri
+            .strip_prefix("turn://")
+            .and_then(|uri| uri.split_once('@'))
+            .unwrap();
+        assert_eq!(rest, "[2001:db8::7]:3478?transport=udp");
+        let (username, credential) = login.split_once(':').unwrap();
+        let decoded = |text: &str| {
+            let field = format!("x={text}");
+            let (_, value) = url::form_urlencoded::parse(field.as_bytes())
+                .next()
+                .unwrap();
+            value.into_owned()
+        };
+        assert_eq!(Some(decoded(username)), relay.username);
+        assert_eq!(Some(decoded(credential)), relay.credential);
+    }
+
+    #[test]
+    fn a_read_url_prints_without_its_host() {
+        let printed = format!("{:?}", classify("turn:h.example:3478"));
+        assert!(!printed.contains("h.example"), "{printed}");
+        assert!(printed.contains("3478"), "{printed}");
     }
 
     #[test]
@@ -747,14 +1106,14 @@ mod tests {
             plan.log,
             [
                 "ICE server 1.1: stun -> used",
-                "ICE server 1.2: turn transport=unset -> UDP relay used, TCP relay skipped (media runtime)",
+                "ICE server 1.2: turn transport=unset -> UDP relay, TCP relay skipped (media runtime)",
                 "ICE server 1.3: turns transport=unset -> TCP relay skipped (media runtime)",
                 "ICE server 2.1: skipped: no usable port",
                 "ICE server 2.2: turn transport=udp -> already configured",
             ]
         );
         let rendered = format!("{plan:?} {:?} {servers:?}", plan.log);
-        for secret in ["relay-user", "s3cret"] {
+        for secret in ["relay-user", "s3cret", "h.example"] {
             assert!(!rendered.contains(secret), "{secret} in {rendered}");
         }
     }

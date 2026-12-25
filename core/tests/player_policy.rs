@@ -10834,8 +10834,13 @@ fn the_connection_details_follow_the_engine() {
     use quasar_client_core::relay::{ConnectionDetails, IcePath, RelaySummary, TcpRelaysOff};
     let relays = RelaySummary {
         udp: 1,
-        tcp: 0,
         skipped: Some(TcpRelaysOff::Runtime),
+        ..Default::default()
+    };
+    let answered = || CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::ClientAnswer,
+        signature: video_signature("H264"),
     };
     let mut rig = Rig::signed_in(running_control());
     rig.launch();
@@ -10844,13 +10849,13 @@ fn the_connection_details_follow_the_engine() {
         CandidateEvent::RelaysConfigured { relays },
         CandidateEvent::IcePathObserved {
             peer: PeerConnection::Audio,
-            path: IcePath::Relay,
+            path: IcePath::Relay(None),
         },
     ]);
     rig.tick(1_000);
     assert_eq!(rig.player.state().connection.relays, relays);
     assert_eq!(rig.player.state().connection.path, None, "audio's path");
-    for path in [IcePath::Relay, IcePath::Direct] {
+    for path in [IcePath::Relay(None), IcePath::Direct] {
         rig.media.emit([CandidateEvent::IcePathObserved {
             peer: PeerConnection::Video,
             path,
@@ -10858,11 +10863,14 @@ fn the_connection_details_follow_the_engine() {
         rig.tick(1_100);
         assert_eq!(rig.player.state().connection.path, Some(path));
     }
-    // Ended before the video peer connected.
-    rig.media.emit([CandidateEvent::Failed {
-        message: "ICE failed".into(),
-        kind: FailureKind::Transport,
-    }]);
+    // Ended with the offer answered and the video peer not connected.
+    rig.media.emit([
+        answered(),
+        CandidateEvent::Failed {
+            message: "ICE failed".into(),
+            kind: FailureKind::Transport,
+        },
+    ]);
     rig.tick(1_200);
     assert!(rig.phase().is_terminal());
     assert!(rig.player.state().connection.failed);
@@ -10870,8 +10878,26 @@ fn the_connection_details_follow_the_engine() {
     rig.launch();
     assert_eq!(rig.player.state().connection, ConnectionDetails::default());
 
-    // A refused offer is not a failed connection, nor is a fault once the video is connected.
+    // Anything else is not a failed connection: an end before the offer was answered, a refused
+    // offer, the pipeline's own fault, or any fault once the video is connected.
     for (events, what) in [
+        (
+            vec![CandidateEvent::Failed {
+                message: "the socket closed".into(),
+                kind: FailureKind::Transport,
+            }],
+            "a socket that closed before the answer",
+        ),
+        (
+            vec![
+                answered(),
+                CandidateEvent::Failed {
+                    message: "an element failed".into(),
+                    kind: FailureKind::Pipeline,
+                },
+            ],
+            "a pipeline fault while connecting",
+        ),
         (
             vec![CandidateEvent::Failed {
                 message: "refused".into(),
@@ -10881,6 +10907,7 @@ fn the_connection_details_follow_the_engine() {
         ),
         (
             vec![
+                answered(),
                 CandidateEvent::PeerConnected {
                     peer: PeerConnection::Video,
                 },
@@ -10899,6 +10926,109 @@ fn the_connection_details_follow_the_engine() {
         assert!(rig.phase().is_terminal(), "{what}");
         assert!(!rig.player.state().connection.failed, "{what}");
     }
+}
+
+/// The relay note is about this attach's own connection: a session that played and dropped says it
+/// only when a later attach was answered and did not connect.
+#[test]
+fn a_dropped_session_is_unconnected_only_after_an_answer() {
+    for (answered, kind, failed) in [
+        (false, FailureKind::Transport, false),
+        (true, FailureKind::Transport, true),
+        (true, FailureKind::Pipeline, false),
+    ] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        rig.media.emit([CandidateEvent::Disconnected]);
+        rig.tick(1_000);
+        rig.tick(5_000);
+        assert_eq!(
+            rig.media.log.lock().unwrap().reattach_modes().len(),
+            1,
+            "attached again"
+        );
+        if answered {
+            rig.media.emit([CandidateEvent::SdpObserved {
+                peer: PeerConnection::Video,
+                role: SdpRole::ClientAnswer,
+                signature: video_signature("H264"),
+            }]);
+        }
+        rig.media.emit([CandidateEvent::Failed {
+            message: "gone".into(),
+            kind: kind.clone(),
+        }]);
+        rig.tick(5_100);
+        assert!(rig.phase().is_terminal(), "{answered} {kind:?}");
+        assert_eq!(
+            rig.player.state().connection.failed,
+            failed,
+            "{answered} {kind:?}"
+        );
+    }
+}
+
+/// A rejoin that was answered and never connected is unconnected too, and its card carries the
+/// note.
+#[test]
+fn a_rejoin_that_never_connected_says_that_relays_were_left_out() {
+    use quasar_client_core::relay::{RelaySummary, TcpRelaysOff};
+    let mut control = running_control();
+    control.listed = vec![record(ServerSessionState::Running)];
+    let mut rig = Rig::signed_in(control);
+    rig.player.dispatch(PlayerAction::DiscoverSessions);
+    rig.player.dispatch(PlayerAction::RejoinTo(session_id()));
+    rig.tick(100);
+    rig.media.emit([
+        CandidateEvent::RelaysConfigured {
+            relays: RelaySummary {
+                skipped: Some(TcpRelaysOff::Runtime),
+                ..Default::default()
+            },
+        },
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::ClientAnswer,
+            signature: video_signature("H264"),
+        },
+    ]);
+    rig.tick(1_000);
+    // The launch watchdog's signaling budget runs out.
+    for second in 2..200 {
+        rig.tick(second * 1_000);
+        if rig.player.state().problem.is_some() {
+            break;
+        }
+    }
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(
+        problem.launch_failure.as_ref().map(|failure| failure.stage),
+        Some(LaunchStage::Signaling),
+        "{problem:?}"
+    );
+    assert!(rig.player.state().connection.failed);
+    let card = failure_card_of(&rig, true);
+    assert!(
+        card.message.ends_with(
+            "TCP relays are disabled on this build's media runtime, and some networks need one."
+        ),
+        "{}",
+        card.message
+    );
+}
+
+/// The kept sign-in prints without its token.
+#[test]
+fn a_kept_sign_in_prints_no_token() {
+    let printed = format!(
+        "{:?}",
+        SessionToken {
+            access_token: "in-the-field".into(),
+            expires_at_unix_ms: Some(7),
+        }
+    );
+    assert!(!printed.contains("in-the-field"), "{printed}");
+    assert!(printed.contains("Some(7)"), "{printed}");
 }
 
 /// What the person reads on the card a failed launch or rejoin leaves.
@@ -11044,6 +11174,68 @@ fn an_undecodable_codec_keeps_its_launch_failure() {
         card.message,
         "The host sent video as AV1, which this device cannot decode."
     );
+}
+
+/// What the engine says after an attach has ended changes nothing, while either half of that is
+/// still outstanding: the engine's stop, once the session is over, and the session's, once the
+/// engine is stopped.
+#[test]
+fn a_late_failure_changes_nothing_while_the_other_half_is_outstanding() {
+    // The session has failed; the engine refused its first stop and is still up.
+    let mut rig = Rig::signed_in(running_control());
+    rig.launch();
+    *rig.media.stop_failures.lock().unwrap() = 1;
+    rig.media.emit(refused_offer_events());
+    rig.tick(1_000);
+    let failure = rig
+        .player
+        .state()
+        .problem
+        .as_ref()
+        .and_then(|problem| problem.launch_failure.clone())
+        .expect("a launch failure");
+    assert_eq!(failure.failure_kind, Some(FailureKind::OfferRefused));
+
+    // The engine is stopped; the session waits for its release.
+    let mut control = running_control();
+    control.stop_failures = 1;
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.player.dispatch(PlayerAction::Stop);
+    assert!(!rig.phase().is_terminal(), "{:?}", rig.phase());
+    let before = (rig.phase(), rig.player.state().problem.clone());
+    rig.media.emit([CandidateEvent::Failed {
+        message: "a late end of the pipeline".into(),
+        kind: FailureKind::Pipeline,
+    }]);
+    rig.tick(2_001);
+    let problem = rig.player.state().problem.clone();
+    assert!(
+        !problem
+            .as_ref()
+            .is_some_and(|problem| problem.message.contains("a late end")),
+        "{before:?} became {problem:?}"
+    );
+    assert_ne!(rig.phase(), PlaybackPhase::Failed);
+}
+
+/// An offer that could not be read names no codec, so its card promises no other codec.
+#[test]
+fn an_unreadable_offer_promises_no_other_codec() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.launch();
+    rig.media.emit([CandidateEvent::Failed {
+        message: "the host offered video in a form this device could not read".into(),
+        kind: FailureKind::OfferRefused,
+    }]);
+    rig.tick(1_000);
+    let card = failure_card_of(&rig, false);
+    assert_eq!(card.title, "This device cannot play the stream");
+    assert_eq!(
+        card.message,
+        "The host offered video in a form this device could not read. Try again."
+    );
+    assert!(card.retryable);
 }
 
 /// A refused offer in a session that has played ends it, names the codec, and is no launch
