@@ -153,6 +153,7 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: Default::default(),
         background_media_active: false,
