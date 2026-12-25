@@ -2585,6 +2585,49 @@ fn a_release_that_never_lands_is_reported_as_not_released() {
     );
 }
 
+// --- after a sign-out, over core's real player ---------------------------------------------------
+
+/// Let the worker do everything queued so far, then the model take it in.
+fn settle(rig: &mut Rig, runtime: &dyn Runtime) {
+    let (done, waited) = mpsc::channel();
+    runtime.with_player(Box::new(move |_| {
+        let _ = done.send(());
+    }));
+    waited
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the worker is stuck");
+    rig.model.tick();
+}
+
+/// What the sign-in form says below its fields.
+fn said_on_the_form(rig: &Rig) -> Vec<String> {
+    match rig.screen() {
+        Screen::SignIn(sign_in) => sign_in.problems,
+        other => panic!("not the sign-in screen: {}", other.kind()),
+    }
+}
+
+/// #340: the Steam heartbeat and a page's reads, queued behind a sign-out the worker has not got
+/// to, find nobody signed in. The person asked for none of them, and the form says nothing.
+#[test]
+fn a_heartbeat_queued_behind_a_sign_out_says_nothing_on_the_form() {
+    use quasar_client_core::player::AccountAction;
+    let store = Store::new();
+    let server = Arc::new(Server::default());
+    let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
+    rig.model.tick();
+    rig.model.sign_out();
+    let now_unix_ms = FixedClock.unix_ms();
+    runtime.dispatch(PlayerAction::Account(AccountAction::KeepSteamWarm {
+        now_unix_ms,
+    }));
+    runtime.dispatch(PlayerAction::LoadHomeLayout);
+    runtime.dispatch(PlayerAction::LoadHighlights { now_unix_ms });
+    runtime.dispatch(PlayerAction::DiscoverSessions);
+    settle(&mut rig, runtime.as_ref());
+    assert_eq!(said_on_the_form(&rig), Vec::<String>::new());
+}
+
 /// Quitting waits within the platform's budget and in its order: on iOS and tvOS the session
 /// first, for at most 2 s, then the storage queue; on macOS the storage queue first (here a
 /// 300 ms Keychain write), then the session for up to 12 s, as always.

@@ -1897,6 +1897,54 @@ impl PlayerAction {
             | PlayerAction::Account(_) => false,
         }
     }
+
+    /// The app sends this action by itself: a page's or a heartbeat's request, a report, a rejoin.
+    /// `false`: the person asked for it. It decides what a request that needs a sign-in, and is
+    /// handled when nobody is signed in, leaves behind ([`Player::signed_in_to`]).
+    ///
+    /// A read is the app's, also when a page's Retry sent it: the next sign-in reads it again. A
+    /// change, a launch and a resume are the person's. Every action is named, so that a new one
+    /// is decided here.
+    fn sent_by_the_app(&self) -> bool {
+        match self {
+            PlayerAction::ReportCapabilities(_)
+            | PlayerAction::UseCachedCapabilities(_)
+            | PlayerAction::LoadLibrary { .. }
+            | PlayerAction::LoadHighlights { .. }
+            | PlayerAction::LoadHomeLayout
+            | PlayerAction::LoadProfiles
+            | PlayerAction::LoadAppProfiles { .. }
+            | PlayerAction::DiscoverSessions
+            | PlayerAction::RejoinTo(_) => true,
+            PlayerAction::Account(action) => action.sent_by_the_app(),
+            PlayerAction::SetFavourite { .. }
+            | PlayerAction::ReattachTo(_)
+            | PlayerAction::Launch { .. }
+            | PlayerAction::LaunchPyroWave { .. }
+            | PlayerAction::LaunchWithCodec { .. }
+            | PlayerAction::LaunchManual { .. } => false,
+            // Never refused for want of a sign-in.
+            PlayerAction::SignIn { .. }
+            | PlayerAction::RestoreSession { .. }
+            | PlayerAction::SignOut
+            | PlayerAction::SwapApp { .. }
+            | PlayerAction::SetMicrophone { .. }
+            | PlayerAction::SetAudioOutput { .. }
+            | PlayerAction::HoldStreamAudio { .. }
+            | PlayerAction::Synchronize { .. }
+            | PlayerAction::ReportHealth { .. }
+            | PlayerAction::ObserveRoundTrip { .. }
+            | PlayerAction::SetPresentationContext(_)
+            | PlayerAction::SetTcpRelays(_)
+            | PlayerAction::SetBenchTap(_)
+            | PlayerAction::FocusLost
+            | PlayerAction::DismissProblem
+            | PlayerAction::BuildDiagnostics
+            | PlayerAction::Cancel
+            | PlayerAction::Stop
+            | PlayerAction::Detach => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3369,6 +3417,8 @@ pub struct Player {
     /// to re-attach (#136). Withdrawn when recovery brings the session back to `Playing`, and
     /// forgotten if any other problem replaces it or a fresh session starts.
     host_lost_problem: Option<PlayerProblem>,
+    /// The app sent the action being performed ([`PlayerAction::sent_by_the_app`]).
+    sent_by_the_app: bool,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3624,6 +3674,7 @@ impl Player {
             swap_fence: None,
             transient_problem: None,
             host_lost_problem: None,
+            sent_by_the_app: false,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -3977,6 +4028,7 @@ impl Player {
         if starts {
             self.start = self.starts_finished + 1;
         }
+        self.sent_by_the_app = action.sent_by_the_app();
         match action {
             PlayerAction::SignIn {
                 email,
@@ -4000,7 +4052,7 @@ impl Player {
                 self.set_favourite(app_id, favourite)
             }
             PlayerAction::UseCachedCapabilities(capabilities) => {
-                if self.state.authentication.is_signed_in() {
+                if self.signed_in_to("register cached capabilities") {
                     self.set_decoders(&capabilities);
                     self.last_report = Some((capabilities.as_ref().clone(), None));
                     // An earlier run stored it, perhaps without this build's claims, and the
@@ -4015,8 +4067,6 @@ impl Player {
                     if self.certifications_dirty {
                         self.report_capabilities(&capabilities);
                     }
-                } else {
-                    self.invalid("sign in before registering cached capabilities");
                 }
             }
             PlayerAction::LoadProfiles => self.load_profiles(),
@@ -4573,8 +4623,8 @@ impl Player {
     }
 
     fn report_capabilities(&mut self, capabilities: &Capabilities) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before reporting device capabilities");
+        if !self.signed_in_to("report device capabilities") {
+            return;
         }
         // Kept so a later offer can be checked against what this device actually said it decodes.
         // This is not a negotiation preference — nothing here ranks or requests a codec — it is
@@ -4681,8 +4731,8 @@ impl Player {
     }
 
     fn load_library(&mut self, now_unix_ms: i64) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before loading the library");
+        if !self.signed_in_to("load the library") {
+            return;
         }
         self.state.library = LibraryState::Loading;
         match self.control.load_library() {
@@ -4700,8 +4750,8 @@ impl Player {
     }
 
     fn load_profiles(&mut self) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before loading profiles");
+        if !self.signed_in_to("load the profiles") {
+            return;
         }
         self.ensure_report_stored();
         self.state.profiles = ProfilesState::Loading;
@@ -4718,8 +4768,8 @@ impl Player {
     }
 
     fn load_app_profiles(&mut self, app_id: Uuid, now_unix_ms: i64) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before loading an app's profiles");
+        if !self.signed_in_to("load an app's profiles") {
+            return;
         }
         self.ensure_report_stored();
         let entry = self
@@ -4770,8 +4820,8 @@ impl Player {
     }
 
     fn load_highlights(&mut self, now_unix_ms: i64) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before loading highlights");
+        if !self.signed_in_to("load the highlights") {
+            return;
         }
         self.state.highlights = HighlightsState::Loading;
         match self.control.load_highlights() {
@@ -4798,8 +4848,8 @@ impl Player {
     }
 
     fn load_home_layout(&mut self) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before loading the home layout");
+        if !self.signed_in_to("load the home layout") {
+            return;
         }
         self.state.home_layout = HomeLayoutState::Loading;
         match self.control.load_home_layout() {
@@ -4827,8 +4877,8 @@ impl Player {
     /// confirm must not be left standing, or the shell's state silently disagrees with the
     /// server's from then on.
     fn set_favourite(&mut self, app_id: Uuid, favourite: bool) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before favouriting an app");
+        if !self.signed_in_to("change your favourites") {
+            return;
         }
         let LibraryState::Ready { items, .. } = &mut self.state.library else {
             return self.invalid("load the library before favouriting an app");
@@ -4855,8 +4905,8 @@ impl Player {
     // --- discovery and reattach --------------------------------------------------
 
     fn discover_sessions(&mut self) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before looking for running sessions");
+        if !self.signed_in_to("look for running sessions") {
+            return;
         }
         match self.control.list_sessions() {
             Ok(sessions) => {
@@ -4880,8 +4930,8 @@ impl Player {
     /// the same app ([`PlayerAction::ReattachTo`]); without it, any launch failure before the
     /// first frame detaches and leaves the session running ([`PlayerAction::RejoinTo`]).
     fn reattach_to(&mut self, session_id: Uuid, relaunch: bool) {
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before resuming a session");
+        if !self.signed_in_to("resume a session") {
+            return;
         }
         if !self
             .state
@@ -5083,6 +5133,9 @@ impl Player {
         microphone: bool,
         codec: Option<PlayerCodec>,
     ) {
+        if !self.signed_in_to("start a game") {
+            return;
+        }
         // Refresh membership and dimensions; never trust sizes supplied by a shell or invent a rung.
         // The server remains authoritative for app allow-list, entitlement, encoder and admission.
         self.load_profiles();
@@ -5148,8 +5201,8 @@ impl Player {
         if self.cancel.is_shutting_down() {
             return;
         }
-        if !self.state.authentication.is_signed_in() {
-            return self.invalid("sign in before launching");
+        if !self.signed_in_to("start a game") {
+            return;
         }
         // Before anything below touches the engine: a launch that comes late never stops the
         // stream that is up. A session already being ended is finished off further down.
@@ -10047,6 +10100,22 @@ impl Player {
             .session
             .as_ref()
             .is_some_and(|session| session.phase.is_terminal())
+    }
+
+    /// Whether somebody is signed in, for a request that needs it; `what` says what it does. With
+    /// nobody signed in the request is refused, and who sent it decides what that leaves: a
+    /// request the app sent by itself (a heartbeat queued behind a sign-out) a log line, one the
+    /// person asked for the notice "Sign in to `what`."
+    fn signed_in_to(&mut self, what: &str) -> bool {
+        if self.state.authentication.is_signed_in() {
+            return true;
+        }
+        if self.sent_by_the_app {
+            crate::log_line!("player: not sent, nobody is signed in: {what}");
+        } else {
+            self.invalid(&format!("Sign in to {what}."));
+        }
+        false
     }
 
     fn invalid(&mut self, message: &str) {

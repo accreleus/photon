@@ -12,9 +12,9 @@ use crate::media_candidate::{
     CandidateConfig, CandidateRuntime, NativeSurface, NoMediaEngine, SystemMeasurementClock,
 };
 use crate::player::{
-    Account, ActiveSession, CancellationToken, ControlPlane, HealthSample, LaunchIntent,
-    LaunchResult, PlaybackPhase, PlayerAction, PlayerState, ProblemKind, SessionToken,
-    SignInResult, SignalingCoordinates, StreamDescription,
+    Account, ActiveSession, AuthenticationState, CancellationToken, ControlPlane, HealthSample,
+    LaunchIntent, LaunchResult, PlaybackPhase, PlayerAction, PlayerState, ProblemKind,
+    SessionToken, SignInResult, SignalingCoordinates, StreamDescription,
 };
 use crate::sync::Mutex;
 use std::sync::Arc;
@@ -496,6 +496,9 @@ fn account_actions_need_a_sign_in() {
     let server = Scripted::default();
     let mut player = Player::new(Box::new(server.clone()), Box::new(NoMediaEngine), runtime());
     let state = act(&mut player, AccountAction::LoadDevices);
+    assert_eq!(state.account.devices.status, AccountStatus::Unloaded);
+    assert_eq!(state.problem, None, "a page's read is the app's");
+    let state = act(&mut player, change());
     assert_eq!(problem_kind(&state), Some(ProblemKind::InvalidAction));
     assert!(server.server().calls.is_empty());
 }
@@ -1295,13 +1298,12 @@ fn home_layout_5xx_and_unreadable_envelope_publish_failed_quietly() {
 
 #[test]
 fn home_layout_requires_sign_in() {
+    use crate::player::HomeLayoutState;
     let server = Scripted::default();
     let mut player = Player::new(Box::new(server), Box::new(NoMediaEngine), runtime());
     let state = player.dispatch(PlayerAction::LoadHomeLayout);
-    assert_eq!(
-        state.problem.as_ref().map(|p| &p.kind),
-        Some(&ProblemKind::InvalidAction)
-    );
+    assert_eq!(state.home_layout, HomeLayoutState::Unloaded, "not asked");
+    assert_eq!(state.problem, None, "the app asked, not the person");
 }
 
 #[test]

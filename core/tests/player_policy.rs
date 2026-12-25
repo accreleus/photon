@@ -1815,7 +1815,8 @@ fn capabilities_before_sign_in_are_refused_rather_than_posted() {
     rig.player
         .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
     assert_eq!(rig.control.lock().unwrap().capability_reports, 0);
-    assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
+    // The app sends the report by itself: nothing for the person to read.
+    assert_eq!(rig.player.state().problem, None);
 }
 
 /// Every action that starts or picks up a session is counted once when it is done, whatever came of
@@ -2140,6 +2141,209 @@ fn sign_out_is_refused_while_a_stream_is_live() {
         AuthenticationState::SignedIn { .. }
     ));
     assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
+}
+
+/// Everything the app sends by itself and that needs a sign-in.
+fn requests_the_app_sends_by_itself() -> Vec<PlayerAction> {
+    use quasar_client_core::player::AccountAction;
+    let mut actions = vec![
+        PlayerAction::ReportCapabilities(Box::new(capabilities())),
+        PlayerAction::UseCachedCapabilities(Box::new(capabilities())),
+        PlayerAction::LoadLibrary { now_unix_ms: 1 },
+        PlayerAction::LoadHighlights { now_unix_ms: 1 },
+        PlayerAction::LoadHomeLayout,
+        PlayerAction::LoadProfiles,
+        PlayerAction::LoadAppProfiles {
+            app_id: app_id(),
+            now_unix_ms: 1,
+        },
+        PlayerAction::DiscoverSessions,
+        PlayerAction::RejoinTo(session_id()),
+    ];
+    actions.extend(
+        [
+            AccountAction::LoadProfile,
+            AccountAction::LoadDevices,
+            AccountAction::LoadUiPreferences,
+            AccountAction::LoadRegionInput,
+            AccountAction::LoadSettingsDescriptor,
+            AccountAction::LoadProfilePreferences,
+            AccountAction::LoadPlayHistory,
+            AccountAction::LoadStorage,
+            AccountAction::LoadSessionHistory,
+            AccountAction::KeepSteamWarm { now_unix_ms: 1 },
+            AccountAction::LoadSessionVerdict,
+        ]
+        .map(PlayerAction::Account),
+    );
+    actions
+}
+
+/// Everything a person asks for that needs a sign-in, with the words that say so.
+fn requests_a_person_makes() -> Vec<(PlayerAction, &'static str)> {
+    use quasar_client_core::player::{
+        AccountAction, DisplayUpdate, FieldUpdate, PasswordChange, ProfilePreferencesPatch,
+        RegionInputPatch, SteamDialogs, StripPosition, UiPreferencesEdit,
+    };
+    let device_id = Uuid::from_u128(0xD1);
+    let start = "Sign in to start a game.";
+    let mut actions = vec![
+        (
+            PlayerAction::SetFavourite {
+                app_id: app_id(),
+                favourite: true,
+            },
+            "Sign in to change your favourites.",
+        ),
+        (
+            PlayerAction::ReattachTo(session_id()),
+            "Sign in to resume a session.",
+        ),
+        (
+            PlayerAction::Launch {
+                app_id: app_id(),
+                profile_id: None,
+                microphone: false,
+            },
+            start,
+        ),
+        (
+            PlayerAction::LaunchPyroWave {
+                app_id: app_id(),
+                profile_id: None,
+                microphone: false,
+            },
+            start,
+        ),
+        (
+            PlayerAction::LaunchWithCodec {
+                app_id: app_id(),
+                profile_id: "1080p60".into(),
+                microphone: false,
+                codec: PlayerCodec::H264,
+            },
+            start,
+        ),
+        (
+            PlayerAction::LaunchManual {
+                app_id: app_id(),
+                profile_id: "1080p60".into(),
+                microphone: false,
+                codec: None,
+            },
+            start,
+        ),
+    ];
+    actions.extend(
+        [
+            (
+                AccountAction::ChangePassword(PasswordChange::new("old".into(), "new".into())),
+                "Sign in to change your password.",
+            ),
+            (
+                AccountAction::RenameDevice {
+                    device_id,
+                    name: "Sofa".into(),
+                },
+                "Sign in to rename a device.",
+            ),
+            (
+                AccountAction::SetDeviceTrusted {
+                    device_id,
+                    trusted: true,
+                },
+                "Sign in to change which devices are trusted.",
+            ),
+            (
+                AccountAction::RevokeDevice { device_id },
+                "Sign in to revoke a device.",
+            ),
+            (
+                AccountAction::UpdateUiPreferences(UiPreferencesEdit {
+                    strip_position: Some(StripPosition::Top),
+                    ..UiPreferencesEdit::default()
+                }),
+                "Sign in to change the overlay settings.",
+            ),
+            (
+                AccountAction::UpdateRegionInput(RegionInputPatch {
+                    raw_mouse: Some(FieldUpdate::Set(true)),
+                    ..RegionInputPatch::default()
+                }),
+                "Sign in to change the region and input settings.",
+            ),
+            (
+                AccountAction::UpdateProfilePreferences(ProfilePreferencesPatch {
+                    steam_dialogs: Some(SteamDialogs::Show),
+                    ..ProfilePreferencesPatch::default()
+                }),
+                "Sign in to change the streaming settings.",
+            ),
+            (
+                AccountAction::LoadMoreSessionHistory,
+                "Sign in to load the session history.",
+            ),
+            (
+                AccountAction::EndSession {
+                    session_id: session_id(),
+                },
+                "Sign in to end a session.",
+            ),
+            (
+                AccountAction::UpdateSessionDisplay(DisplayUpdate {
+                    ui_scale: Some(1.5),
+                    ..DisplayUpdate::default()
+                }),
+                "Sign in to change the display settings.",
+            ),
+        ]
+        .map(|(action, words)| (PlayerAction::Account(action), words)),
+    );
+    actions
+}
+
+/// A request the app had queued behind a sign-out (#340: the Steam heartbeat) is refused with
+/// nobody signed in. Nobody asked for it, so nothing of it shows: the state is the one the
+/// sign-out left, and nothing is sent.
+#[test]
+fn a_request_the_app_sent_behind_a_sign_out_changes_nothing_on_the_form() {
+    for action in requests_the_app_sends_by_itself() {
+        let sent = format!("{action:?}");
+        let mut rig = Rig::signed_in(FakeControl::new());
+        let signed_out = rig.player.dispatch(PlayerAction::SignOut);
+        assert_eq!(signed_out.problem, None, "{sent}");
+        let after = rig.player.dispatch(action);
+        assert_eq!(after, signed_out, "{sent}");
+        let log = rig.control.lock().unwrap();
+        assert_eq!(
+            (
+                log.list_sessions_calls,
+                log.profile_loads,
+                log.capability_reports
+            ),
+            (0, 0, 0),
+            "{sent}"
+        );
+    }
+}
+
+/// What the person asked for is answered, in words for them. A request of the app's that comes
+/// after it neither replaces the answer nor takes it away.
+#[test]
+fn what_a_person_asks_for_with_nobody_signed_in_is_answered() {
+    for (action, words) in requests_a_person_makes() {
+        let sent = format!("{action:?}");
+        let mut rig = Rig::signed_in(FakeControl::new());
+        rig.player.dispatch(PlayerAction::SignOut);
+        let state = rig.player.dispatch(action);
+        let problem = state.problem.expect(&sent);
+        assert_eq!(problem.kind, ProblemKind::InvalidAction, "{sent}");
+        assert_eq!(problem.message, words, "{sent}");
+        for quiet in requests_the_app_sends_by_itself() {
+            let state = rig.player.dispatch(quiet);
+            assert_eq!(state.problem.as_ref(), Some(&problem), "{sent}");
+        }
+    }
 }
 
 // --- lifecycle -------------------------------------------------------------------------
@@ -12150,7 +12354,7 @@ fn fresh_cached_capabilities_register_the_codec_guard_without_reposting() {
         .dispatch(PlayerAction::UseCachedCapabilities(
             Box::new(capabilities()),
         ));
-    assert_eq!(signed_out.problem_kind(), Some(ProblemKind::InvalidAction));
+    assert_eq!(signed_out.player.state().problem, None, "the app sent it");
 }
 
 #[test]

@@ -37,8 +37,8 @@
 
 use super::settings::{DescribedSettings, SettingsDescriptor};
 use super::{
-    control_problem, map_api_error, project_session, AuthenticationState, ControlFailure, Player,
-    PlayerProblem, ProblemKind, ServerSessionState, SessionRecord,
+    control_problem, map_api_error, project_session, ControlFailure, Player, PlayerProblem,
+    ProblemKind, ServerSessionState, SessionRecord,
 };
 use crate::api::generated as wire;
 use crate::control::{ApiError, Client as ControlClient, HttpTransport};
@@ -853,6 +853,36 @@ pub enum AccountAction {
     LoadSessionVerdict,
 }
 
+impl AccountAction {
+    /// [`PlayerAction::sent_by_the_app`] for the account actions: what a page reads and the
+    /// heartbeat are the app's, a change is the person's.
+    pub(super) fn sent_by_the_app(&self) -> bool {
+        match self {
+            AccountAction::LoadProfile
+            | AccountAction::LoadDevices
+            | AccountAction::LoadUiPreferences
+            | AccountAction::LoadRegionInput
+            | AccountAction::LoadSettingsDescriptor
+            | AccountAction::LoadProfilePreferences
+            | AccountAction::LoadPlayHistory
+            | AccountAction::LoadStorage
+            | AccountAction::LoadSessionHistory
+            | AccountAction::KeepSteamWarm { .. }
+            | AccountAction::LoadSessionVerdict => true,
+            AccountAction::ChangePassword(_)
+            | AccountAction::RenameDevice { .. }
+            | AccountAction::SetDeviceTrusted { .. }
+            | AccountAction::RevokeDevice { .. }
+            | AccountAction::UpdateUiPreferences(_)
+            | AccountAction::UpdateRegionInput(_)
+            | AccountAction::UpdateProfilePreferences(_)
+            | AccountAction::LoadMoreSessionHistory
+            | AccountAction::EndSession { .. }
+            | AccountAction::UpdateSessionDisplay(_) => false,
+        }
+    }
+}
+
 // --- policy --------------------------------------------------------------------------------
 
 impl Player {
@@ -882,18 +912,6 @@ impl Player {
             AccountAction::UpdateSessionDisplay(update) => self.update_session_display(update),
             AccountAction::LoadSessionVerdict => self.load_session_verdict(),
         }
-    }
-
-    /// `false`, with an invalid-action problem, when nobody is signed in.
-    fn account_signed_in(&mut self, doing: &str) -> bool {
-        if matches!(
-            self.state.authentication,
-            AuthenticationState::SignedIn { .. }
-        ) {
-            return true;
-        }
-        self.invalid(&format!("sign in before {doing}"));
-        false
     }
 
     /// A stream is up, or media is still flowing through a signaling-only recovery. The problem
@@ -943,7 +961,7 @@ impl Player {
     }
 
     fn load_account_profile(&mut self) {
-        if !self.account_signed_in("loading the profile") {
+        if !self.signed_in_to("load the account's profile") {
             return;
         }
         self.state.account.profile.start(AccountStatus::Loading);
@@ -957,7 +975,7 @@ impl Player {
     }
 
     fn change_password(&mut self, change: PasswordChange) {
-        if !self.account_signed_in("changing the password") {
+        if !self.signed_in_to("change your password") {
             return;
         }
         if self.has_live_session() {
@@ -1006,7 +1024,7 @@ impl Player {
     }
 
     fn load_devices(&mut self) {
-        if !self.account_signed_in("listing devices") {
+        if !self.signed_in_to("list the devices") {
             return;
         }
         self.state.account.devices.start(AccountStatus::Loading);
@@ -1035,7 +1053,7 @@ impl Player {
     }
 
     fn rename_device(&mut self, device_id: Uuid, name: String) {
-        if !self.account_signed_in("renaming a device") {
+        if !self.signed_in_to("rename a device") {
             return;
         }
         let name = name.trim().to_string();
@@ -1062,7 +1080,7 @@ impl Player {
     }
 
     fn set_device_trusted(&mut self, device_id: Uuid, trusted: bool) {
-        if !self.account_signed_in("changing a device's trust") {
+        if !self.signed_in_to("change which devices are trusted") {
             return;
         }
         if self.loaded_device(device_id).is_none() {
@@ -1085,7 +1103,7 @@ impl Player {
     }
 
     fn revoke_device(&mut self, device_id: Uuid) {
-        if !self.account_signed_in("revoking a device") {
+        if !self.signed_in_to("revoke a device") {
             return;
         }
         let Some(device) = self.loaded_device(device_id) else {
@@ -1112,7 +1130,7 @@ impl Player {
     }
 
     fn load_ui_preferences(&mut self) {
-        if !self.account_signed_in("loading UI preferences") {
+        if !self.signed_in_to("load the overlay settings") {
             return;
         }
         self.state
@@ -1132,7 +1150,7 @@ impl Player {
         if edit == UiPreferencesEdit::default() {
             return;
         }
-        if !self.account_signed_in("changing UI preferences") {
+        if !self.signed_in_to("change the overlay settings") {
             return;
         }
         let Some(current) = self.state.account.ui_preferences.value.clone() else {
@@ -1155,7 +1173,7 @@ impl Player {
     }
 
     fn load_region_input(&mut self) {
-        if !self.account_signed_in("loading region and input settings") {
+        if !self.signed_in_to("load the region and input settings") {
             return;
         }
         self.state
@@ -1175,7 +1193,7 @@ impl Player {
         if edit == RegionInputPatch::default() {
             return;
         }
-        if !self.account_signed_in("changing region and input settings") {
+        if !self.signed_in_to("change the region and input settings") {
             return;
         }
         if let Some(FieldUpdate::Set(sensitivity)) = edit.mouse_sensitivity {
@@ -1209,7 +1227,7 @@ impl Player {
     }
 
     fn load_settings_descriptor(&mut self) {
-        if !self.account_signed_in("loading the settings descriptor") {
+        if !self.signed_in_to("load the settings descriptor") {
             return;
         }
         let resource = &mut self.state.account.settings_descriptor;
@@ -1253,7 +1271,7 @@ impl Player {
     }
 
     fn load_profile_preferences(&mut self) {
-        if !self.account_signed_in("loading profile preferences") {
+        if !self.signed_in_to("load the streaming settings") {
             return;
         }
         self.state
@@ -1273,7 +1291,7 @@ impl Player {
         if edit == ProfilePreferencesPatch::default() {
             return;
         }
-        if !self.account_signed_in("changing profile preferences") {
+        if !self.signed_in_to("change the streaming settings") {
             return;
         }
         let Some(current) = self.state.account.profile_preferences.value.clone() else {
@@ -1296,7 +1314,7 @@ impl Player {
     }
 
     fn load_play_history(&mut self) {
-        if !self.account_signed_in("loading play history") {
+        if !self.signed_in_to("load the play history") {
             return;
         }
         self.state
@@ -1313,7 +1331,7 @@ impl Player {
     }
 
     fn load_storage(&mut self) {
-        if !self.account_signed_in("loading storage") {
+        if !self.signed_in_to("load the storage use") {
             return;
         }
         self.state.account.storage.start(AccountStatus::Loading);
@@ -1327,7 +1345,7 @@ impl Player {
     }
 
     fn load_session_history(&mut self, cursor: Option<String>) {
-        if !self.account_signed_in("loading session history") {
+        if !self.signed_in_to("load the session history") {
             return;
         }
         self.state
@@ -1370,6 +1388,9 @@ impl Player {
     }
 
     fn load_more_session_history(&mut self) {
+        if !self.signed_in_to("load the session history") {
+            return;
+        }
         let cursor = self
             .state
             .account
@@ -1384,7 +1405,7 @@ impl Player {
     }
 
     fn end_session(&mut self, session_id: Uuid) {
-        if !self.account_signed_in("ending a session") {
+        if !self.signed_in_to("end a session") {
             return;
         }
         let is_current = self
@@ -1451,7 +1472,7 @@ impl Player {
     }
 
     fn keep_steam_warm(&mut self, now_unix_ms: i64) {
-        if !self.account_signed_in("keeping Steam warm") {
+        if !self.signed_in_to("keep Steam warm") {
             return;
         }
         self.state.account.steam_warm.start(AccountStatus::Saving);
@@ -1465,6 +1486,9 @@ impl Player {
     }
 
     fn update_session_display(&mut self, update: DisplayUpdate) {
+        if !self.signed_in_to("change the display settings") {
+            return;
+        }
         let Some(session_id) = self.live_session_id() else {
             return self.invalid("a display change needs a running session");
         };
@@ -1504,6 +1528,9 @@ impl Player {
 
 impl Player {
     fn load_session_verdict(&mut self) {
+        if !self.signed_in_to("load the session verdict") {
+            return;
+        }
         let Some(session_id) = self.live_session_id() else {
             return self.invalid("a verdict needs a running session");
         };
