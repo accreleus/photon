@@ -37,6 +37,7 @@ platform. `doctor` installs nothing; it checks and prints the fix for anything m
 | Linux | Linux (any distro with Flatpak) | `scripts/build/photon-build.sh linux --install` | Flatpak `com.accreleus.Photon` |
 | tvOS | Apple Silicon Mac + Apple TV | `scripts/build/photon-build.sh tvos` | installed and launched on the paired Apple TV |
 | iOS / iPadOS | Apple Silicon Mac + iPhone/iPad | `scripts/build/photon-build.sh ios` | installed and launched on the connected device |
+| Android (early: no video yet) | macOS or Linux + an arm64 Android emulator | `scripts/build/photon-build.sh android` | debug APK, installed and launched on the running emulator |
 
 The `protocol/` submodule (the Quasar API contract) is not public yet. You don't need it to
 build or run the apps: the generated API code is committed. Only some of the test suites read it.
@@ -144,6 +145,19 @@ scripts/build/photon-build.sh ios
 
 `PHOTON_IOS_BUNDLE_ID` overrides the bundle id. With a free account, trust your developer profile
 on the device after the first install: **Settings → General → VPN & Device Management**.
+
+### Android (early)
+
+Android has the app and its screens, but no video, audio, controllers or saved sign-ins yet
+([ADR-0008](docs/adr/0008-android-client-route.md)). Only the emulator is supported.
+
+```sh
+scripts/build/photon-build.sh doctor android  # the JDK, SDK, NDK, Rust target and emulator it needs
+scripts/build/photon-build.sh android         # --no-install to stop at the APK
+```
+
+[`shells/photon/android/README.md`](shells/photon/android/README.md) says how to make the emulator
+and what works.
 
 ## How it is built
 

@@ -7,7 +7,7 @@ Everything is run from anywhere; each script finds the repo root itself.
 | I want to… | Run |
 | --- | --- |
 | Build and run the macOS app | `scripts/build/photon-macos-app.sh --run` |
-| Build Photon on macOS, Linux, tvOS or iOS | `scripts/build/photon-build.sh doctor`, then `photon-build.sh <platform>` |
+| Build Photon on macOS, Linux, tvOS, iOS or Android | `scripts/build/photon-build.sh doctor`, then `photon-build.sh <platform>` |
 | Check the macOS app (fmt, clippy, tests, snapshots, bundle) | `scripts/check/check-photon-macos.sh` |
 | Check the design tokens | `scripts/check/check-design-tokens.sh` |
 
@@ -25,7 +25,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | Script | What it does |
 | --- | --- |
 | `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
-| `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS or iOS; `doctor` checks what a build needs first. |
+| `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for GStreamer 1.28.6. |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
