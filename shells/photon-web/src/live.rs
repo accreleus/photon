@@ -165,6 +165,18 @@ impl LiveView {
                 wake.raise();
             });
         }
+        // The page goes away (unloaded, or kept by the browser to be shown again): both forms
+        // with a secure field end while the page can still act, so a kept page holds nothing
+        // of them.
+        {
+            let (view, mut app) = (cx.weak_entity(), cx.to_async());
+            page::on_leaving(move || {
+                let _ = view.update(&mut app, |view, cx| {
+                    view.model.end_forms();
+                    cx.notify();
+                });
+            });
+        }
         // A reload in a session: rejoin it at once, inside the server's short grace.
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");

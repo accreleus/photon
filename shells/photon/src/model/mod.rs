@@ -2597,6 +2597,15 @@ impl AppModel {
         self.epoch.advance()
     }
 
+    /// What shows the forms goes away while the app lives on (a browser's page that is left,
+    /// and that the browser may keep): both forms with a secure field end, as when they are
+    /// left.
+    pub fn end_forms(&mut self) {
+        self.end_sign_in_form();
+        self.account.password.clear();
+        self.end_password_form();
+    }
+
     /// The sign-in form ends: it is left, or a sign-in it sent has ended, in whatever way.
     /// Nothing typed into it before this moment is kept: the password is wiped, and so is the
     /// on-screen keyboard's copy if it is open on one of the form's fields. The one place that

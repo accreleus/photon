@@ -141,6 +141,20 @@ fn the_form_of_another_saved_server_starts_empty() {
     assert_eq!(form(&rig, "another saved server").email, "");
 }
 
+/// What shows the form goes away while the app lives on (a browser's page that is left): the
+/// form ends where it stands, and holds nothing when it is shown again.
+#[test]
+fn a_form_ends_when_what_shows_it_goes_away() {
+    let store = Store::new();
+    let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
+    rig.add(A);
+    type_into_form(&mut rig, "typed");
+    let ends = rig.model.form_ends();
+    rig.model.end_forms();
+    assert!(rig.model.form_ends() > ends, "the field's own edit ends");
+    assert_form_is_empty(&mut rig, "a.example", "shown again");
+}
+
 #[test]
 fn a_form_that_stays_keeps_what_is_typed() {
     // The same form of the same server: a state the server publishes meanwhile changes nothing

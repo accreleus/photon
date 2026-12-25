@@ -33,6 +33,11 @@ rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
     "$REPO_ROOT/third_party/gpui_web/src/composition.rs" -o "$CRATE/target/check/composition_tests"
 "$CRATE/target/check/composition_tests"
 
+echo "==> [photon-web 2c] the rejoin record's rule, on the host"
+rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
+    "$CRATE/src/rejoin.rs" -o "$CRATE/target/check/rejoin_tests"
+"$CRATE/target/check/rejoin_tests"
+
 echo "==> [photon-web 3] bootstrap tests"
 node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/playout.test.mjs" "$CRATE/web/present-dedup.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs"
 

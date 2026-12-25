@@ -16,6 +16,7 @@ import {
   checkIsolation, watchWorkers, startWatchdog,
   checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
   probeRenderer, buildDeviceFacts, fallbackStickyForError, dropHeldKeys,
+  startAnewWhenRestored,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -92,6 +93,20 @@ if (link) {
   document.addEventListener("photon:moved", follow);
   link.addEventListener("click", () => setClassic("chosen", "choice"));
 }
+
+// --- a page that is left, and one restored by Back or Forward ---------------------------------------
+// Before anything of the module listens: the forms end, the page is taken off the screen, and
+// only then does the module write its record for a reload. From here on the page is leaving for
+// good: nothing it still hears (a refused request, a lost graphics device) may go somewhere else
+// or change what is stored, over the load of a return.
+startAnewWhenRestored(globalThis, {
+  leaving: () => document.dispatchEvent(new Event("photon:leaving")),
+  hide: () => {
+    leaving = true;
+    document.documentElement.style.visibility = "hidden";
+  },
+  reload: () => location.reload(),
+});
 
 // --- sign-in ---------------------------------------------------------------------------------------
 if (!leaving && !fixture && !webToken([localStorage, sessionStorage], Date.now())) {
