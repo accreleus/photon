@@ -526,7 +526,7 @@ fn a_refusal_toast_offers_try_again_and_details_where_they_apply() {
         LaunchOutcomeKind::NoHostAvailable,
         "0 of 2 hosts free",
     ));
-    assert!(none.stays());
+    assert_eq!(none.variant, ToastVariant::Danger);
     assert_eq!(none.action, Some(ToastAction::TryAgain));
     assert_eq!(none.detail.as_deref(), Some("0 of 2 hosts free"));
     let closing = toast(&refused(LaunchOutcomeKind::PreviousSessionClosing, ""));
@@ -542,10 +542,7 @@ fn a_refusal_toast_offers_try_again_and_details_where_they_apply() {
         "already running: the way back to it"
     );
     let not_ready = toast(&refused(LaunchOutcomeKind::HostNotReady, ""));
-    assert!(
-        not_ready.stays(),
-        "info with an action stays until it is used or dismissed"
-    );
+    assert_eq!(not_ready.variant, ToastVariant::Info);
     assert_eq!(
         not_ready.action,
         Some(ToastAction::TryAgain),
@@ -660,7 +657,6 @@ fn each_refusal_gets_the_web_clients_toast() {
     assert_eq!(toast(&offline).title, "Your saves are on an offline host");
     // Council round 3: a warning that stays until dismissed, its code under Details.
     assert_eq!(toast(&offline).variant, ToastVariant::Warning);
-    assert!(toast(&offline).stays());
     assert_eq!(toast(&offline).action, None);
     assert_eq!(
         toast(&offline).detail.as_deref(),

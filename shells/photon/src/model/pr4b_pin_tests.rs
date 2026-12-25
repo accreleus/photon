@@ -4,12 +4,6 @@
 //!
 //! Drives `AppModel` only through its model API (no private `loading`/`life`/`live` field
 //! access), uses the stepped clock, and keeps every loop bounded.
-//!
-//! Note on item 6 (timed info toast `until_ms`, `loading.rs` ~289/367): unreachable through
-//! `AppModel` today because `loader::launch_toast`'s only `ToastVariant::Info` refusal
-//! (`HostNotReady`) always attaches `ToastAction::TryAgain`, so `Toast::stays()` is `true` for
-//! every reachable refusal toast, and `play_refused_toast` uses `ToastVariant::Danger`. Left in
-//! place for PR 4 and tested directly on `core`'s `Launches` state machine.
 
 use super::*;
 use crate::elements;
