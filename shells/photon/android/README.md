@@ -1,0 +1,58 @@
+# Photon on Android
+
+The same app model and screens as every other platform, in a GPUI window on a `NativeActivity`
+([ADR-0008](../../../docs/adr/0008-android-client-route.md)). Early: emulator only, debug builds only.
+
+| Piece | Where |
+|---|---|
+| The window host: `android_main`, the view, the software keyboard, the safe area | `src/lib.rs` |
+| The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
+| GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
+| The APK | `gradle/` |
+
+It is a member of the `shells/photon` workspace, so it shares that `Cargo.lock` (one `gpui`), but not
+a default member: `cargo build` in `shells/photon` stays the macOS shell.
+
+## Build and run
+
+```sh
+scripts/build/photon-build.sh doctor android      # what is missing, with the command for each
+scripts/build/photon-build.sh android             # build, install and launch on the running emulator
+scripts/build/photon-build.sh android --no-install   # stop at the APK
+```
+
+An emulator, once (`sdkmanager` and `avdmanager` are in `$ANDROID_HOME/cmdline-tools/latest/bin`):
+
+```sh
+sdkmanager emulator "system-images;android-35;google_apis;arm64-v8a"
+avdmanager create avd -n photon -k "system-images;android-35;google_apis;arm64-v8a" -d pixel_7
+"$ANDROID_HOME/emulator/emulator" -avd photon -gpu host        # -no-window to run it headless
+```
+
+The package is `dev.accreleus.photon.debug`, `arm64-v8a`, Android 9 (API 28) and later, linked for
+16 KB pages. Photon's log lines are under the logcat tag `RustStdoutStderr`, GPUI's under
+`gpui-android`.
+
+## Seeds
+
+The build has the fixture seeds and core's fake engine (features `seed` and `fake-engine`, refused
+without debug assertions), so every screen can be reached with no server and no network:
+
+```sh
+PHOTON_ANDROID_SEED=library scripts/build/photon-build.sh android
+```
+
+`photon.seed` is a string extra on the launch intent. The names are the iOS host's
+(`../apple-mobile/src/seed.rs`, the same file): `sign-in`, `library`, `home`, `game`, `search`,
+`account`, and `launch`, which plays the first game with the fake engine: the loader, then a session
+with its HUD and no picture. Without a seed the app starts as a new install would.
+
+## Life cycle
+
+- **Leaving and coming back** keeps the window, the model and the renderer; only the surface goes.
+  What a session should do in the background is not decided here yet (A6).
+- **When the activity is destroyed** the session is ended, storage is drained, and the process exits:
+  gpui-android's handles are set once per process. The manifest lists every configuration change the
+  activity takes in place, so a rotation or a font-size change does not get there.
+- **Back** is Escape: it closes what is open or goes back a screen. At the first screen it does
+  nothing yet (A3).

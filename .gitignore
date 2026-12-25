@@ -17,6 +17,10 @@ shells/**/DerivedData/
 shells/**/*.xcuserstate
 shells/**/xcuserdata/
 
+# Gradle's per-project cache and the SDK path Android Studio writes
+shells/**/.gradle/
+shells/**/local.properties
+
 # Local env / secrets (never commit signing certs, tokens)
 .env
 *.p12

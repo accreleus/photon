@@ -1,0 +1,522 @@
+//! Photon on Android (ADR-0008): the same app model (`photon::model`) and screens
+//! (`photon::screens`) every other platform draws, in a GPUI window on a `NativeActivity`.
+//!
+//! The Java host is the toolkit's `GpuiActivity` (`third_party/gpui_android/android`), packaged by
+//! `gradle/`. android-activity's glue loads this library and calls [`android_main`] on a thread of
+//! its own, which is GPUI's main thread: `gpui-android` runs the event loop there, draws through
+//! `gpui_wgpu` (Vulkan, or GLES without it) into the activity's surface, and turns touches, keys
+//! and the input method's edits into GPUI events.
+//!
+//! What Android supplies to the model is the platform layer's Android backend
+//! (`photon::platform::android`), whose documentation lists what is not there yet. This file is
+//! the window host around it:
+//!
+//! - the app's private directories, named to the backend before anything opens storage;
+//! - the bundled faces, compiled in ([`FACES`]): a package's files are not on a file system;
+//! - device facts: Android's version and the display;
+//! - the safe area: what the system's bars and the display's cutout cover, from the activity's
+//!   content rectangle;
+//! - the software keyboard: raised for the focused text field, of the kind it asks for, and
+//!   dismissed when none has focus;
+//! - controllers and touch reach the game only once the backend has game input.
+//!
+//! Not here yet (ADR-0008's A3 and A6): deep links, the system Back at the app's root, the
+//! accessibility settings, and what leaving the foreground does to a session (the model is told
+//! that the window stopped being active, but not that the app is in the background).
+//!
+//! Debug builds with the `seed` feature read the launch intent's `photon.seed` extra
+//! (`am start … --es photon.seed library`): the model is then built over fixture capabilities and
+//! driven to the named state, as iOS's `--seed` does. Nothing is stored and nothing leaves the
+//! process in that mode.
+
+#![cfg(target_os = "android")]
+
+// The fixture capabilities (any password signs in, a made-up review, an in-memory vault) must not
+// reach a release build, not even unreachable.
+#[cfg(all(feature = "seed", not(debug_assertions)))]
+compile_error!("the `seed` feature (fixture capabilities) is for debug builds only");
+
+/// iOS's and tvOS's seeds: they name nothing of a platform, so both hosts run the one file.
+#[cfg(feature = "seed")]
+#[path = "../../apple-mobile/src/seed.rs"]
+mod seed;
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ffi::CStr;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use android_activity::AndroidApp;
+use gpui::{
+    prelude::*, px, App, Application, Context, Edges, Pixels, Subscription, Task, Window,
+    WindowOptions,
+};
+use gpui_android::android::jni as host;
+use gpui_android::KeyboardType;
+use photon::awake::KeepAwake;
+use photon::device::{DeviceFacts, Form};
+use photon::elements::Keyboard;
+use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
+use photon::model::spatial::FocusMap;
+use photon::model::{AppModel, Lifecycle, Platform};
+use photon::platform::android as platform;
+use photon::screens::{self, Chrome, Focus, Screen, Ui};
+use photon::theme::len;
+use photon::view::{self, GpuiHost, ModelView};
+use quasar_client_core::capability::{DisplayInfo, OsInfo};
+
+/// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
+/// elsewhere.
+const FACES: [&[u8]; 6] = [
+    include_bytes!("../../resources/fonts/Sora-Regular.ttf"),
+    include_bytes!("../../resources/fonts/Sora-SemiBold.ttf"),
+    include_bytes!("../../resources/fonts/GeistMono-Regular.ttf"),
+    include_bytes!("../../resources/fonts/GeistMono-Medium.ttf"),
+    include_bytes!("../../resources/fonts/GeistMono-SemiBold.ttf"),
+    include_bytes!("../../resources/fonts/Michroma-Regular.ttf"),
+];
+const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
+
+/// The launch intent's string extra that names a seed (debug builds with the `seed` feature).
+const SEED_EXTRA: &str = "photon.seed";
+
+/// The activity's native entry point, called by android-activity on the thread that becomes GPUI's
+/// main thread. Returns only when the activity is destroyed.
+#[no_mangle]
+fn android_main(app: AndroidApp) {
+    host::install_panic_hook();
+    name_directories(&app);
+    host::init_platform(&app);
+    let Some(shared) = host::shared_platform() else {
+        photon::log_line!("photon-android: GPUI has no platform; nothing to run");
+        return;
+    };
+    Application::with_platform(shared.into_rc()).run(|cx: &mut App| {
+        load_faces(cx);
+        photon::theme::install(cx);
+        screens::bind_keys(cx);
+        let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+            cx.new(|cx| AndroidView::new(window, cx))
+        });
+        match opened {
+            Ok(_) => cx.activate(true),
+            Err(error) => photon::log_line!("photon-android: no window: {error:#}"),
+        }
+    });
+    // The activity is gone, but Android keeps the process, and gpui-android's handles to this
+    // activity are set once per process: a later launch needs a fresh one. The session and the
+    // storage queue were waited for on the way out (`QuitHandle::quit`).
+    photon::log_line!("photon-android: the activity is gone; ending the process");
+    std::process::exit(0);
+}
+
+/// Name the app's private directories to the backend. The cache directory is the files
+/// directory's sibling (`Context.getCacheDir()`), which the glue does not hand over.
+fn name_directories(app: &AndroidApp) {
+    match app.internal_data_path() {
+        Some(files) => {
+            let cache = files.parent().unwrap_or(Path::new("/")).join("cache");
+            platform::set_directories(&files, &cache);
+        }
+        None => photon::log_line!("photon-android: the activity named no files directory"),
+    }
+}
+
+fn load_faces(cx: &App) {
+    let faces = FACES.iter().map(|face| Cow::Borrowed(*face)).collect();
+    if let Err(error) = cx.text_system().add_fonts(faces) {
+        photon::log_line!("photon-android: bundled fonts not added: {error}");
+    }
+}
+
+// --- the device ----------------------------------------------------------------------------------
+
+/// Android's version ("15"), from the system property the SDK's `Build.VERSION.RELEASE` is.
+fn os_version() -> String {
+    const NAME: &CStr = c"ro.build.version.release";
+    let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: a NUL-terminated name, and a buffer of the size the call is documented to need; it
+    // always leaves a NUL-terminated string there.
+    let length = unsafe { libc::__system_property_get(NAME.as_ptr(), value.as_mut_ptr().cast()) };
+    usize::try_from(length)
+        .ok()
+        .and_then(|length| value.get(..length))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default()
+}
+
+/// What this device is, for the capability report and the screens' words. The window is the whole
+/// display (the activity is not resizable by the person on a phone or an emulator).
+fn device(window: &Window) -> platform::DeviceInfo {
+    let scale = window.scale_factor();
+    let size = window.viewport_size();
+    let (width, height) = (f32::from(size.width), f32::from(size.height));
+    let physical = |points: f32| (points * scale).round().max(0.0) as u32;
+    let facts = DeviceFacts {
+        client_name: "photon-gpui-android".to_owned(),
+        os: OsInfo {
+            name: "Android".to_owned(),
+            version: os_version(),
+            arch: if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                std::env::consts::ARCH
+            }
+            .to_owned(),
+        },
+        display: (width > 0.0 && height > 0.0).then(|| DisplayInfo {
+            width: physical(width),
+            height: physical(height),
+            device_pixel_ratio: f64::from(scale),
+            refresh_hz: None,
+            hdr: None,
+            vrr: None,
+        }),
+    };
+    platform::DeviceInfo::new(facts, platform::form_for(width, height))
+}
+
+/// What the system's bars and the display's cutout cover, in GPUI points.
+fn safe_area() -> Edges<Pixels> {
+    let Some(window) = host::platform().and_then(|platform| platform.primary_window()) else {
+        return Edges::default();
+    };
+    let insets = window.safe_area_insets_logical();
+    Edges {
+        top: px(insets.top),
+        right: px(insets.right),
+        bottom: px(insets.bottom),
+        left: px(insets.left),
+    }
+}
+
+/// The software keyboard a text field asks for.
+fn keyboard_type(keyboard: Keyboard) -> KeyboardType {
+    match keyboard {
+        Keyboard::Url => KeyboardType::URL,
+        Keyboard::Email => KeyboardType::EmailAddress,
+        Keyboard::Secure => KeyboardType::Password,
+        Keyboard::Text => KeyboardType::Default,
+    }
+}
+
+// --- the view ------------------------------------------------------------------------------------
+
+struct AndroidView {
+    model: AppModel,
+    focus: Focus,
+    safe_area: Edges<Pixels>,
+    /// The software keyboard as last asked for: the focused field's, or none.
+    keyboard: Option<Keyboard>,
+    /// The focus map of the screen last drawn (`ModelView::drawn_map`).
+    drawn_map: Arc<FocusMap>,
+    /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
+    awake: Rc<RefCell<KeepAwake<platform::WakeAssertion>>>,
+    #[cfg(feature = "seed")]
+    seed: Option<seed::Seed>,
+    #[cfg(feature = "seed")]
+    _seed_pump: Option<Task<()>>,
+    _refresh: Task<()>,
+    /// Follows each runtime publish as it happens (`photon::wake::Wake`).
+    _woken: Task<()>,
+    _activation: Subscription,
+    _appearance: Subscription,
+    /// Escape (the system's Back) with nothing focused closes a visible palette.
+    _palette_escape: Subscription,
+}
+
+impl ModelView for AndroidView {
+    fn model(&mut self) -> &mut AppModel {
+        &mut self.model
+    }
+
+    fn focus(&self) -> Option<&Focus> {
+        Some(&self.focus)
+    }
+
+    fn drawn_map(&self) -> Option<&FocusMap> {
+        Some(&self.drawn_map)
+    }
+}
+
+impl AndroidView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_reduce_motion(platform::reduce_motion());
+        cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
+        let focus = Focus::new(cx);
+        let palette_escape = view::install_palette_escape(window, cx);
+        let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            let active = window.is_window_active();
+            view.model.window_key_changed(active);
+            if active {
+                view.model.entering_foreground();
+                view.model.tick();
+            }
+            cx.notify();
+        });
+
+        let device = device(window);
+        photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
+        let platform = Platform {
+            host: Rc::new(GpuiHost::in_window(window, cx)),
+            clock: Arc::new(SystemClock),
+            runtimes: Rc::new(PlayerRuntimes),
+            reviewer: Arc::new(CoreReviewer),
+            video: Rc::new(platform::Video::new(cx)),
+            input: Rc::new(platform::Input),
+            device: Rc::new(device),
+            lifecycle: Lifecycle::MOBILE,
+            dev_login: false,
+            artwork: None,
+            audio: platform::audio(),
+            present: Default::default(),
+        };
+
+        let asked = if cfg!(debug_assertions) {
+            host::launch_intent_string_extra(SEED_EXTRA)
+        } else {
+            None
+        };
+        #[cfg(feature = "seed")]
+        let seed = asked.as_deref().and_then(seed::Seed::named);
+        #[cfg(not(feature = "seed"))]
+        if let Some(name) = asked {
+            photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
+        }
+        #[cfg(feature = "seed")]
+        let mut model = match &seed {
+            Some(seed) => {
+                photon::log_line!("photon-android: seeding {}", seed.name);
+                let Platform {
+                    host,
+                    video,
+                    input,
+                    device,
+                    ..
+                } = platform;
+                AppModel::new(
+                    seed.platform(host, video, input, device),
+                    Ok(seed.storage()),
+                )
+            }
+            None => kept_model(platform),
+        };
+        #[cfg(not(feature = "seed"))]
+        let mut model = kept_model(platform);
+
+        // A seed advances on a timer of its own, as iOS's does.
+        #[cfg(feature = "seed")]
+        let seed_pump = seed.is_some().then(|| {
+            cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                let advanced = this.update(cx, |view, cx| {
+                    if let Some(seed) = view.seed.as_mut() {
+                        if seed.advance(&mut view.model) {
+                            cx.notify();
+                        }
+                    }
+                });
+                if advanced.is_err() {
+                    return;
+                }
+            })
+        });
+
+        let wake = photon::wake::Wake::default();
+        model.set_wake(wake.clone());
+        let woken = cx.spawn(async move |this, cx| loop {
+            wake.raised().await;
+            let alive = this.update(cx, |view: &mut AndroidView, cx| {
+                if view.model.tick() {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                return;
+            }
+        });
+
+        // The activity is being destroyed: end the session and drain the storage queue first.
+        let quit = model.quit_handle();
+        let awake = Rc::new(RefCell::new(KeepAwake::new(platform::WakeAssertion)));
+        let quit_awake = Rc::clone(&awake);
+        cx.on_app_quit(move |_, _| {
+            quit.quit();
+            quit_awake.borrow_mut().release();
+            async {}
+        })
+        .detach();
+
+        AndroidView {
+            model,
+            focus,
+            safe_area: safe_area(),
+            keyboard: None,
+            drawn_map: Arc::default(),
+            awake,
+            #[cfg(feature = "seed")]
+            seed,
+            #[cfg(feature = "seed")]
+            _seed_pump: seed_pump,
+            _refresh: refresh(cx),
+            _woken: woken,
+            _activation: activation,
+            _appearance: appearance,
+            _palette_escape: palette_escape,
+        }
+    }
+
+    /// Raise the software keyboard the focused text field asks for, or dismiss it when none has
+    /// focus. Asked of the activity only when that changed.
+    fn follow_keyboard(&mut self, wanted: Option<Keyboard>) {
+        if self.keyboard == wanted {
+            return;
+        }
+        self.keyboard = wanted;
+        match wanted {
+            Some(keyboard) => gpui_android::show_keyboard_with_type(keyboard_type(keyboard)),
+            None => gpui_android::hide_keyboard(),
+        }
+    }
+}
+
+/// The model over the app's own storage, with this device's preferences.
+fn kept_model(mut platform: Platform) -> AppModel {
+    platform.artwork = Some(view::artwork(photon::storage::artwork_cache_dir()));
+    let mut model = AppModel::new(platform, photon::storage::open());
+    match photon::storage::preferences_store() {
+        Ok(store) => model.set_preferences_store(Box::new(store)),
+        Err(error) => photon::log_line!("photon-android: preferences not kept: {error}"),
+    }
+    model
+}
+
+/// The view's refresh, as `view::refresh`, which also follows the safe area: gpui-android updates
+/// it (the system's bars showing or hiding) without telling the window.
+fn refresh(cx: &mut Context<AndroidView>) -> Task<()> {
+    let every = std::time::Duration::from_millis(photon::design::tokens::VIEW_REFRESH);
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(every).await;
+        let alive = this.update(cx, |view, cx| {
+            let safe_area = safe_area();
+            let moved = view.safe_area != safe_area;
+            view.safe_area = safe_area;
+            if view.model.tick() || moved {
+                cx.notify();
+            }
+        });
+        if alive.is_err() {
+            return;
+        }
+    })
+}
+
+impl Render for AndroidView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // How this frame is laid out, as on iOS: a tablet at the pad form's scale, a phone with
+        // every token at its own size, and the person's text size on top. Before anything reads a
+        // length.
+        let viewport = window.viewport_size();
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let form = self.model.layout_form();
+        let layout = if form == Form::Pad {
+            photon::theme::Layout::of(form, width, height)
+        } else {
+            photon::theme::Layout::DESKTOP
+        };
+        photon::theme::sync_layout(
+            layout.with_text(self.model.text_scale(photon::theme::system_text_scale())),
+            window,
+            cx,
+        );
+        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        self.model
+            .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
+        self.model.take_hud_request();
+        self.model.set_reduce_motion(cx.reduce_motion());
+        self.model
+            .set_backing_scale(f64::from(window.scale_factor()));
+        self.model.set_viewport(f64::from(width), f64::from(height));
+        // The box the session's overlays (the HUD) keep to, at this frame's layout.
+        let safe = screens::overlay_safe(self.model.form(), self.safe_area);
+        let points = |edge: Pixels| f64::from(f32::from(edge));
+        self.model.set_overlay_safe(photon::model::room::Insets {
+            top: points(safe.top),
+            right: points(safe.right),
+            bottom: points(safe.bottom),
+            left: points(safe.left),
+        });
+        let screen = Rc::new(self.model.screen());
+        if let Screen::Session(session) = screen.as_ref() {
+            if session.room.frame.moving {
+                window.request_animation_frame();
+            }
+        }
+        self.awake.borrow_mut().follow(self.model.stream_playing());
+        // What this frame draws in: the person's theme against the system's appearance on browse
+        // surfaces, dark on session surfaces. Before anything reads a colour.
+        photon::theme::set_preference(cx, self.model.theme_choice());
+        photon::theme::sync(
+            cx,
+            photon::theme::system_appearance(window),
+            screen.is_session(),
+        );
+        view::apply_scroll(&mut self.model, &screen, &self.focus);
+        view::reveal_hud(&self.focus, window);
+        if let Some(text) = self.model.take_clipboard() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        self.drawn_map = self.model.focus_map(&screen);
+        if self.model.has_ui_commands() {
+            cx.defer_in(window, |view, window, cx| {
+                view::apply_ui_commands(view, window, cx)
+            });
+        }
+        let ring = view::ring(&self.model, &screen, window, cx);
+        let art = view::library_art(
+            &mut self.model,
+            &screen,
+            width,
+            window.scale_factor(),
+            &self.focus,
+            ring.focused.as_deref(),
+        );
+        view::report_art_paints(self, window, cx);
+        let ui = Ui {
+            actions: view::actions(&self.model, &screen, cx),
+            focus: self.focus.clone(),
+            chrome: Chrome {
+                // The strip's leading edge lines up with the page's (the form's page padding).
+                title_inset: len(photon::theme::page_pad(self.model.form())),
+                safe_area: self.safe_area,
+                // Focus follows touch, and a tap outside a text field dismisses the keyboard.
+                arrow_focus: false,
+                tap_blurs: true,
+                fold: self.model.posture(),
+            },
+            form: self.model.form(),
+            ring,
+            art,
+            keyboard: self.model.keyboard_view(),
+        };
+        // Only a dialog's focus request: focusing a field would raise the software keyboard
+        // unasked (focus follows touch), as on iOS.
+        if let Some(target) = self
+            .model
+            .take_focus()
+            .filter(|target| *target == photon::model::FocusTarget::Dialog)
+        {
+            let handle = view::focus_handle(&self.focus, target, cx);
+            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+        }
+        let field = view::focused_text_field(&screen, &self.focus, window, cx)
+            .and_then(|id| photon::elements::keyboard_for(&screen, &id));
+        self.follow_keyboard(field);
+        screens::render(&screen, &ui, cx)
+    }
+}

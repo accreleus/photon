@@ -1,12 +1,13 @@
 # Its own workspace root, like `shells/linux`: the GPUI fork's dependency graph has nothing to do
 # with the repo workspace's `cargo test`, and keeping it out keeps the root build lean.
 #
-# `apple-mobile` is the iOS/tvOS staticlib: a member so it shares this `Cargo.lock`, which is what keeps
-# a single `gpui` on every target. A plain `cargo build` / `clippy` / `test` here stays the macOS shell
-# (`default-members`); the mobile staticlib is built with `-p photon-apple-mobile --target …`
-# (apple-mobile/README.md).
+# `apple-mobile` is the iOS/tvOS staticlib and `android` the Android cdylib: members so they share this
+# `Cargo.lock`, which is what keeps a single `gpui` on every target. A plain `cargo build` / `clippy` /
+# `test` here stays the macOS shell (`default-members`); the mobile libraries are built with
+# `-p photon-apple-mobile --target …` (apple-mobile/README.md) and `-p photon-android --target …`
+# (android/README.md).
 [workspace]
-members = ["apple-mobile", "fake-quasar", "e2e"]
+members = ["android", "apple-mobile", "fake-quasar", "e2e"]
 default-members = ["."]
 # Explicit, though edition 2021 implies it: features are resolved per build, so a dev-dependency
 # (`fake-quasar`, whose own tests enable core's `fake-engine`) never adds a feature to a plain
@@ -393,6 +394,10 @@ gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }
 # `third_party/gpui_ios/PHOTON.md` has the delta and when to drop it. Moving the `rev` means
 # re-vendoring at the new commit.
 gpui-ios = { path = "../../third_party/gpui_ios" }
+# The Android backend (`android`'s `gpui-android`), vendored at the same `rev` (eb292cf).
+# `third_party/gpui_android/PHOTON.md` has the delta and when to drop it. Moving the `rev` means
+# re-vendoring at the new commit.
+gpui-android = { path = "../../third_party/gpui_android" }
 
 # `scripts/build/photon-macos-app.sh` (the default, dev bundle): release optimisation, because a
 # Photon.app is for watching real streams and an unoptimised media path measures the wrong thing,
