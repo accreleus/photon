@@ -77,6 +77,20 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    `gpui/test-support`: `cargo test -p photon -p gpui-ui-kit --features photon/snapshots
    --lib input::close` from `shells/photon`.
 
+7. **`Input`: a composition is refined in place (2026-12-25, issue #283).** GPUI's input
+   handler protocol is AppKit's `NSTextInputClient`: a replacement with no range is for the
+   text being composed when there is some, and only otherwise for the selection. The field
+   used the selection always, so each update of a composition was inserted beside the last
+   one (`k`, `か`, `かな` gave `kかかな`; a dead key left its accent beside the letter). Now
+   `replace_text_in_range` (`src/input.rs`) replaces the marked text when it is given no
+   range, and an edit that does not come from the composition ends the marking
+   (`EditState::begin_text_edit`), so no later replacement goes to where marked text used
+   to be. `replace_and_mark_text_in_range` marks exactly the text it was given (it rounded
+   to whole characters, so a marked accent took its letter with it), leaves no mark when
+   that text is empty (a cancelled dead key), and counts the selection that comes with it
+   from the start of that text. Tests: `src/input/composing_tests.rs`, the calls as a Mac
+   and a browser make them.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
