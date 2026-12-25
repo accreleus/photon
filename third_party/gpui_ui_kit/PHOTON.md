@@ -4,6 +4,27 @@
 pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in that manifest.
 `src/` and `LICENSE` (ISC) are copied as they were; this file is Photon's delta.
 
+## Origin and licences
+
+`src/mobile/momentum.rs` derives from `src/momentum.rs` of `itsbalamurali/gpui-mobile`, changed since
+in the toolkit. Nothing else in this crate has a recognisable part of it.
+
+- **Commit:** `1d3ec2a1d14a63b74d1f4269340441d4eeada27a` (2026-04-15), the best match by file content.
+- **Licence taken:** Apache-2.0. gpui-mobile's manifest offers
+  `GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0`; Photon uses these files under Apache-2.0.
+- **Notices:** gpui-mobile has no NOTICE file and no copyright line at that commit. Its manifest
+  names the author, Balamurali Pandranki.
+
+The licence files here:
+
+| File | What it is | SHA-256 |
+|---|---|---|
+| `LICENSE` | ISC, the toolkit's file | `acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9` |
+| `LICENSE-APACHE` | The Apache License 2.0, from `https://www.apache.org/licenses/LICENSE-2.0.txt` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| `LICENSE-APACHE-gpui-mobile` | `LICENSE-APACHE` of gpui-mobile, verbatim, from `https://raw.githubusercontent.com/itsbalamurali/gpui-mobile/1d3ec2a1d14a63b74d1f4269340441d4eeada27a/LICENSE-APACHE` | `ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d` |
+
+`scripts/release/mobile_backend_licences.py` puts these texts into the iOS, tvOS and Android builds.
+
 ## Delta
 
 1. **Manifest.** The workspace-inherited package fields and dependencies are written out. The

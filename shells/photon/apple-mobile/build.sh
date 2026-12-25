@@ -173,6 +173,10 @@ done
 version_args=(MARKETING_VERSION="$marketing_version" CURRENT_PROJECT_VERSION="$bundle_build"
   PHOTON_BUILD_VERSION="$build_version")
 echo "==> Version: $build_version (CFBundleShortVersionString $marketing_version, CFBundleVersion $bundle_build)"
+# The vendored UI crates' licence texts: project.yml makes the file a resource of both apps, and each
+# built app is checked for it below.
+licences="$root/scripts/release/mobile_backend_licences.py"
+python3 "$licences" write "$platform" "$here/xcode/lib"
 cd "$here/xcode"
 xcodegen generate --quiet
 if [ "$device" = 0 ]; then
@@ -180,6 +184,7 @@ if [ "$device" = 0 ]; then
     -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
     PHOTON_MEDIA_LDFLAGS="$media_ldflags" "${version_args[@]}" build -quiet
   app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
+  python3 "$licences" check "$platform" "$app"
   echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
   exit 0
 fi
@@ -258,6 +263,7 @@ xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$co
   PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" \
   "${version_args[@]}" build -quiet
 app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
+python3 "$licences" check "$platform" "$app"
 echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
 [ "$install" = 1 ] || exit 0
 if [ -z "$phone" ]; then

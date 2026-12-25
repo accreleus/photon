@@ -10,6 +10,31 @@ eb292cf does not compile against the `gpui` Photon pins (the fork at 233ef4e). T
 anyway, because `gpui-ios` and `gpui-ui-kit` are vendored at the same `rev`; item 2 is the repair,
 written against the pinned `gpui`, not taken from a later toolkit commit.
 
+## Origin and licences
+
+Part of this crate derives from `itsbalamurali/gpui-mobile`.
+
+- **Commit:** `1d3ec2a1d14a63b74d1f4269340441d4eeada27a` (2026-04-15), the best match by file content.
+- **Licence taken:** Apache-2.0. gpui-mobile's manifest offers
+  `GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0`; Photon uses these files under Apache-2.0.
+- **Notices:** gpui-mobile has no NOTICE file and no copyright line at that commit. Its manifest
+  names the author, Balamurali Pandranki.
+- **Files that derive from it**, all changed since (in the toolkit, then as "Delta" lists):
+  `src/{lib,momentum,platform_view}.rs` and
+  `src/android/{dispatcher,display,jni,keyboard,mod,platform,platform_view,window}.rs`.
+- **Files that do not:** the Java host under `android/`,
+  `src/{accessibility,event_stages,lifecycle,packages}.rs` and `src/android/foreign_parent.rs`.
+
+The licence files here:
+
+| File | What it is | SHA-256 |
+|---|---|---|
+| `LICENSE` | ISC, the toolkit's file | `acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9` |
+| `LICENSE-APACHE` | The Apache License 2.0, from `https://www.apache.org/licenses/LICENSE-2.0.txt` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| `LICENSE-APACHE-gpui-mobile` | `LICENSE-APACHE` of gpui-mobile, verbatim, from `https://raw.githubusercontent.com/itsbalamurali/gpui-mobile/1d3ec2a1d14a63b74d1f4269340441d4eeada27a/LICENSE-APACHE` | `ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d` |
+
+`scripts/release/mobile_backend_licences.py` puts these texts into the APK and checks that they are there.
+
 ## Delta
 
 1. **Manifest.** The workspace-inherited package fields and dependencies are written out with the

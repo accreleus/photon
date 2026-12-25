@@ -307,8 +307,12 @@ build_android() {
     local gradle="$REPO_ROOT/shells/photon/android/gradle"
     (cd "$REPO_ROOT/shells/photon" && cargo "+$TOOLCHAIN" ndk -t arm64-v8a -P "$ANDROID_API" \
         -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features seed,fake-engine)
+    # The vendored UI crates' licence texts, an asset of the APK (app/build.gradle.kts).
+    local licences="$REPO_ROOT/scripts/release/mobile_backend_licences.py"
+    python3 "$licences" write android "$gradle/app/build/licences"
     (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
     local apk="$REPO_ROOT/$ANDROID_APK"
+    python3 "$licences" check android "$apk"
     echo "==> built: $apk ($(du -h "$apk" | cut -f1 | tr -d ' '))"
     [[ "$install" == 1 ]] || return 0
     local adb=("$ANDROID_HOME/platform-tools/adb" -s "$serial") extras=()
