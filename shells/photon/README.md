@@ -1550,7 +1550,8 @@ section, field, validation, confirmation and error, in Photon's look. The rules 
   is told again.
 - **Stream quality** also holds **Launch in full screen** (U11; the web client's "Launch in full
   screen and capture input", kept on the device): on until turned off, kept on this Mac. View >
-  Launch Games in Full Screen is the same switch (checked while on).
+  Launch Games in Full Screen is the same switch (checked while on). Play, Continue playing and
+  Take back enter it; a session rejoined with no press (the browser build's reload) does not (#189).
 - **Appearance**: **Text size** (council round 1, design language §6), Match system / 100 % /
   115 % / 135 %, kept on this Mac (`text_size` in `preferences.json`): a multiplier on every text
   size the views (`theme::text_len`) and the kit's controls draw, never on lengths, so labels

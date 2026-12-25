@@ -14,7 +14,7 @@ use quasar_client_core::player::{
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
 const SESSION: u128 = 0x5e55;
 
-fn live_record(app: u128) -> SessionRecord {
+pub(super) fn live_record(app: u128) -> SessionRecord {
     SessionRecord {
         stream_profile_id: None,
         id: uuid::Uuid::from_u128(SESSION),

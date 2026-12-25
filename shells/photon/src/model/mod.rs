@@ -633,6 +633,10 @@ pub struct AppModel {
     launch_fullscreen: bool,
     /// What the launch did to the window's full screen (`model::window`).
     fullscreen_follow: window::FullscreenFollow,
+    /// The press count (`Live::presses`) when a session left running was last rejoined with no
+    /// press of the person's (a reload, a return): while no press has come since, the session on
+    /// screen is that one, not a launch ([`AppModel::follow_fullscreen`], #189).
+    rejoined_at_press: Option<u64>,
     /// The window's frame as last kept (this Mac's preferences), and what the next save writes.
     saved_window: Option<window::SavedWindow>,
     /// When input was last captured (model clock), and whether the release hint's time is up (it
@@ -1041,6 +1045,7 @@ impl AppModel {
             window_fullscreen: false,
             launch_fullscreen: true,
             fullscreen_follow: window::FullscreenFollow::default(),
+            rejoined_at_press: None,
             saved_window: None,
             capture_since: None,
             clipboard: None,

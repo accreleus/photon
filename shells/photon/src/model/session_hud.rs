@@ -281,12 +281,18 @@ impl AppModel {
     /// "Launch in full screen" is on, and its end leaves a full screen the launch entered; the
     /// person's own toggles (⌃⌘F, the HUD's button) go through here too, so the launch never
     /// undoes them (`model::window::FullscreenFollow`).
+    ///
+    /// A session rejoined with no press (a reload, a return from the background) is not a launch:
+    /// it asks for nothing (#189), and a browser would refuse it anyway, with no user activation.
+    /// Continue playing and Take back are presses that put a session on screen, as Play is, so
+    /// they follow the setting.
     pub fn follow_fullscreen(&mut self, in_session: bool) -> bool {
         let manual = self.take_fullscreen();
         let now = self.now_ms();
+        let rejoined = self.rejoined_at_press == Some(self.live.presses.get());
         self.fullscreen_follow.follow(
             self.launch_fullscreen,
-            in_session,
+            in_session && !rejoined,
             self.window_fullscreen,
             manual,
             now,

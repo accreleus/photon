@@ -122,7 +122,10 @@ impl AppModel {
         match action {
             Suspension::Rejoin { session_id, app_id } => {
                 match self.resume_with(session_id, app_id, Resume::Rejoin) {
-                    Ok(()) => return true,
+                    Ok(()) => {
+                        self.rejoined_at_press = Some(self.live.presses.get());
+                        return true;
+                    }
                     Err(refused) => {
                         crate::log_line!(
                             "photon: the session left running was not resumed: {refused}"
