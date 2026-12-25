@@ -1,0 +1,6 @@
+# Guarded by `guardrails_tests::clippy_config_bans_raw_toolkit_constructors`:
+# keep byte-identical across every crate that depends on `gpui-ui-kit`.
+disallowed-methods = [
+  { path = "gpui_ui_kit::Button::new", reason = "draw buttons through kit::button / kit::action_button / kit::dismiss_button" },
+  { path = "gpui_ui_kit::Input::new", reason = "draw single-line fields through kit::field" },
+]
