@@ -98,6 +98,9 @@ pub(crate) struct RecoveryBudget {
     /// engine that asked for signaling). Once per stall recovery; after that it is started
     /// again for one attempt at a time ([`Self::unpark`]).
     unparked: bool,
+    /// The pending rung re-attach was started again for one attempt: `Some(true)` while that
+    /// attempt is owed, `Some(false)` once it is scheduled. `None`: bounded by time.
+    single_attempt: Option<bool>,
     /// The engine's exhaustions answered in this outage: the back-off of the re-attach each
     /// one asks for grows with them.
     exhaustions: u8,
@@ -176,6 +179,7 @@ impl RecoveryBudget {
         *self.slot(Clock::Rung) = Some(now_ms);
         *self.slot(Clock::AfterRung) = None;
         *self.slot(Clock::Parked) = None;
+        self.single_attempt = None;
     }
 
     /// The engine's own recovery ran out at `now_ms`, and policy answers with new peer
@@ -191,6 +195,7 @@ impl RecoveryBudget {
         let ladder = *self.slot(Clock::Ladder).get_or_insert(now_ms);
         *self.slot(Clock::Rung) = Some(ladder);
         *self.slot(Clock::AfterRung) = None;
+        self.single_attempt = None;
         self.exhaustions = self.exhaustions.saturating_add(1);
         self.exhaustions
     }
@@ -198,6 +203,20 @@ impl RecoveryBudget {
     /// The pending rung re-attach reached its bound at `now_ms`.
     pub(crate) fn park(&mut self, now_ms: u64) {
         self.slot(Clock::Parked).get_or_insert(now_ms);
+        self.single_attempt = None;
+    }
+
+    /// Whether the pending rung re-attach may schedule an attempt at `now_ms`; if not it is to
+    /// be parked, and one that is parked stays so whatever its clock says. By time, or by count when it was started again for one attempt: a bound in
+    /// time cannot say "one", because the heartbeat's own requests take some of it.
+    pub(crate) fn take_rung_attempt(&mut self, now_ms: u64, ends_at_ms: u64) -> bool {
+        if self.parked() {
+            return false;
+        }
+        match self.single_attempt.as_mut() {
+            Some(owed) => std::mem::take(owed),
+            None => now_ms < ends_at_ms,
+        }
     }
 
     /// Start a parked session's re-attach again at `now_ms`; `false` if that is not due.
@@ -215,15 +234,10 @@ impl RecoveryBudget {
         if self.unparked && now_ms.saturating_sub(parked) < STABLE_MS {
             return false;
         }
-        // A bound that has all but passed: an attempt can be scheduled now, and none after it.
-        let bound_from = if self.unparked {
-            now_ms.saturating_sub(BUDGET_MS - 1)
-        } else {
-            now_ms
-        };
+        self.single_attempt = self.unparked.then_some(true);
         self.unparked = true;
         *self.slot(Clock::Parked) = None;
-        *self.slot(Clock::Rung) = Some(bound_from);
+        *self.slot(Clock::Rung) = Some(now_ms);
         true
     }
 
@@ -248,6 +262,7 @@ impl RecoveryBudget {
     pub(crate) fn attached(&mut self, now_ms: u64) -> bool {
         let was_rung = self.slot(Clock::Rung).take().is_some();
         *self.slot(Clock::Parked) = None;
+        self.single_attempt = None;
         *self.slot(Clock::Attached) = Some(now_ms);
         was_rung
     }
@@ -333,6 +348,9 @@ impl RecoveryBudget {
         let running = |clock| self.at(clock).is_some();
         if self.parked() && !running(Clock::Rung) {
             out.push("parked without a rung re-attach pending".into());
+        }
+        if self.single_attempt.is_some() && (!running(Clock::Rung) || self.parked()) {
+            out.push("one attempt counted with no rung re-attach pending".into());
         }
         if running(Clock::Rung) && !self.stall_recovery {
             out.push("a rung re-attach pending outside a stall recovery".into());
@@ -672,15 +690,16 @@ mod tests {
             assert!(!budget.unpark(parked + STABLE_MS - 1), "parked {parked}");
             let now = parked + STABLE_MS;
             assert!(budget.unpark(now), "parked {parked}");
-            assert_eq!(
-                budget.applies(false),
-                Budget::Rung {
-                    ends_at_ms: now + 1
-                },
-                "one attempt can be scheduled at {now} and none after it"
+            // Whatever the heartbeat's own requests have taken by then.
+            let ends = now + BUDGET_MS;
+            assert!(budget.take_rung_attempt(now + 45_000, ends), "one attempt");
+            assert!(
+                !budget.take_rung_attempt(now + 45_000, ends),
+                "and one only"
             );
             assert!(budget.violations().is_empty());
             budget.park(now + 500);
+            assert!(!budget.take_rung_attempt(now + 1_000, ends), "parked");
         }
         budget.stall_recovery_over();
         assert!(!budget.parked() && !budget.in_stall_recovery());
