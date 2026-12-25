@@ -230,11 +230,8 @@ struct AndroidView {
     model: AppModel,
     focus: Focus,
     safe_area: Edges<Pixels>,
-    /// The software keyboard as last asked for: the focused field, by element id, and the keyboard
-    /// of its kind; or none.
-    keyboard: Option<(String, Keyboard)>,
-    /// There was a tap since the last frame.
-    tapped: bool,
+    /// The software keyboard: raised for the focused text field, dismissed when none has focus.
+    keyboards: taps::Keyboards,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
     /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
@@ -391,8 +388,7 @@ impl AndroidView {
             model,
             focus,
             safe_area: safe_area(),
-            keyboard: None,
-            tapped: false,
+            keyboards: taps::Keyboards::default(),
             drawn_map: Arc::default(),
             awake,
             #[cfg(feature = "seed")]
@@ -405,24 +401,6 @@ impl AndroidView {
             _appearance: appearance,
             _palette_escape: palette_escape,
             _keys_without_focus: keys_without_focus,
-        }
-    }
-
-    /// Raise the software keyboard the focused text field asks for, or dismiss it when none has
-    /// focus. Asked of the activity only when the field or its kind changed (two fields of one kind
-    /// are two fields: each has its own input connection), or after a tap that left a field with
-    /// focus (`taps::asks`).
-    fn follow_keyboard(&mut self, wanted: Option<(String, Keyboard)>) {
-        let tapped = std::mem::take(&mut self.tapped);
-        if !taps::asks(&self.keyboard, &wanted, tapped) {
-            return;
-        }
-        self.keyboard = wanted;
-        match &self.keyboard {
-            Some((_, keyboard)) => {
-                gpui_android::show_keyboard_with_type(keyboard_type(*keyboard));
-            }
-            None => gpui_android::hide_keyboard(),
         }
     }
 }
@@ -555,21 +533,20 @@ impl Render for AndroidView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        let field = view::focused_text_field(&screen, &self.focus, window, cx).and_then(|id| {
-            let keyboard = photon::elements::keyboard_for(&screen, &id)?;
-            Some((id, keyboard))
-        });
-        self.follow_keyboard(field);
-        // Every tap, before it reaches what it lands on (`follow_keyboard`). On a page, a tap
-        // outside the field takes its focus first (`tap_blurs`), so only one on a field finds a
-        // field with focus. Over the search palette or a dialog nothing takes it, so a tap beside
-        // the field brings the keyboard back too.
-        let view = cx.entity().downgrade();
-        taps::watched(screens::render(&screen, &ui, cx), move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
-                view.tapped = true;
-                cx.notify();
-            });
-        })
+        self.keyboards.follow(
+            &screen,
+            &self.focus,
+            window,
+            cx,
+            |keyboard| match keyboard {
+                Some(kind) => gpui_android::show_keyboard_with_type(keyboard_type(kind)),
+                None => gpui_android::hide_keyboard(),
+            },
+        );
+        taps::watched(
+            screens::render(&screen, &ui, cx),
+            |view: &mut Self| &mut view.keyboards,
+            cx,
+        )
     }
 }

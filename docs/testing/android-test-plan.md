@@ -91,10 +91,17 @@ otherwise, first after `photon-build.sh android --fake-quasar`:
 9. Leave with Home while a word is being composed, come back, and type without tapping first. Do the
    same with the notification shade and with the screen turned off and on. The word is whole, and
    typing goes on.
-10. Dismiss the keyboard with Back, tap the field again, and type; then twice more, since the field
-    keeps its focus. In a form, in the library's search field and in the search palette (the strip's
-    magnifier): the palette is a layer over the page, and did not bring the keyboard back before.
-    Each time `adb shell dumpsys input_method` shows `mInputShown=true`.
+10. The keyboard after Back. Focus a field and press Back: `adb shell dumpsys input_method` shows
+    `mInputShown=false`. Tap the field: `mInputShown=true`, and typing works. Twice more, since the
+    field keeps its focus. In a form, in the library's search field, in the search palette (the
+    strip's magnifier) and in a dialog with a field (Account, rename a device); the palette and the
+    dialog are layers over the page. Do the Account page's password fields too. Then, each time
+    after focusing the field and pressing Back, with `mInputShown=false` throughout, no
+    `showSoftInput` in the log and no flash of the keyboard:
+    - in the palette, tap a group's title, the panel's padding and the footer; scroll the results;
+      tap a result row; tap the scrim;
+    - in the dialog, tap its title and its padding, and a button that leaves it open, if it has one;
+    - in a session, tap the picture and the HUD's controls.
 11. The accessibility tree of the sign-in form and of the library (`agent-device snapshot`): every
     control is there after repeated reads. Turn TalkBack on and move through both.
 12. Steps 3 and 5 with a keyboard that composes, for example one for Japanese or Chinese. The app
