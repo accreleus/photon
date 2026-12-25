@@ -77,17 +77,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
     static FOCUS_HANDLES: RefCell<HashMap<ElementId, FocusHandle>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static EDIT_STATES: RefCell<HashMap<ElementId, Rc<RefCell<EditState>>>> = RefCell::new(HashMap::new());
-}
-thread_local! {
-    // Each field's left text edge as its last click took it, and the number of characters the
-    // field held then (`InputEntity::kept_text_origin`).
-    static TEXT_ORIGINS: RefCell<HashMap<ElementId, (f32, usize)>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static FOCUS_SUBS: RefCell<HashMap<ElementId, Subscription>> = RefCell::new(HashMap::new());
@@ -110,6 +106,7 @@ mod input_size;
 mod misc;
 mod platform_edit;
 mod secure;
+mod text_place;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
@@ -119,6 +116,7 @@ pub use input_size::InputSize;
 use misc::keystroke_to_char;
 pub use misc::{clear_all_input_states, input_state_count, is_input_editing};
 pub use secure::{new_password_input, secure_text_input};
+use text_place::TextPlace;
 pub use types::{InputTheme, InputVariant};
 
 /// The current native text selection, expressed in Unicode scalar indices.
@@ -733,14 +731,57 @@ impl InputEntity {
         window.refresh();
     }
 
-    /// The left edge of the text as the last click in this field took it. It rests on how many
-    /// characters there were (a click behind them counts as their end; in an empty field it is
-    /// the click's own place), so there is none for a text of another length (#326).
-    fn kept_text_origin(&self, text_len: usize) -> Option<f32> {
-        TEXT_ORIGINS
-            .with(|origins| origins.borrow().get(&self.props.id).copied())
-            .filter(|(_, len)| *len == text_len)
-            .map(|(origin, _)| origin)
+    /// Where the text the field holds now was painted, if a record of that very text exists
+    /// (`text_place.rs`, issue #326). `text`: the edit's text. Nothing painted yet, or a text
+    /// that changed since the last paint, has none. A secure text field is painted as a
+    /// mask, and its record is of the mask.
+    fn text_place_of(&self, text: &str) -> Option<TextPlace> {
+        let painted = if self.props.password {
+            text_place::fingerprint(&Self::cached_password_mask(
+                &self.display_password_mask,
+                text,
+            ))
+        } else {
+            text_place::fingerprint(text)
+        };
+        self.text_place
+            .borrow()
+            .as_ref()
+            .filter(|place| place.is_of(painted))
+            .cloned()
+    }
+
+    /// One piece of a single-line text as it is drawn, kept with the `char` index it begins
+    /// at, so that the paint can record where its character boundaries are.
+    fn drawn_piece(at: usize, text: SharedString, drawn: &mut Vec<DrawnPiece>) -> gpui::StyledText {
+        let styled = gpui::StyledText::new(text.clone());
+        drawn.push((at, text, styled.layout().clone()));
+        styled
+    }
+
+    /// Where the pieces of a single-line text were painted (`text_place.rs`): the x of every
+    /// boundary between whole characters, in the window. Called at paint, when the pieces
+    /// have been laid out and placed. `left`: where an empty text would begin. `text`: the
+    /// painted text's fingerprint.
+    fn painted_place(left: f32, drawn: &[DrawnPiece], text: u64) -> Option<TextPlace> {
+        let mut boundaries: Vec<(usize, f32)> = Vec::new();
+        for (at, piece, layout) in drawn {
+            let mut chars = 0;
+            for (byte, character) in piece.grapheme_indices(true) {
+                let index = at + chars;
+                // Where two pieces meet (at the caret, at a selection's ends) the boundary is
+                // where the first piece ends.
+                if boundaries.last().is_none_or(|(last, _)| *last < index) {
+                    boundaries.push((index, layout.position_for_index(byte)?.x.into()));
+                }
+                chars += character.chars().count();
+            }
+            boundaries.push((at + chars, layout.position_for_index(piece.len())?.x.into()));
+        }
+        if boundaries.is_empty() {
+            boundaries.push((0, left));
+        }
+        TextPlace::new(boundaries, text)
     }
 
     fn handle_mouse_down(
@@ -770,30 +811,13 @@ impl InputEntity {
             return;
         }
 
-        // Calculate cursor position from click.
+        // The caret goes to the character boundary that was painted nearest to the click
+        // (`text_place.rs`, #326). With no record of where this text is (nothing painted yet,
+        // or the text changed since the last paint) it goes to the end.
         let mut edit_text = state.text.clone();
         let text_len = edit_text.chars().count();
-        let char_width = 8.0_f32;
         let click_x: f32 = event.position.x.into();
-        let id = self.props.id.clone();
-
-        let char_pos_f = click_x / char_width;
-        let origin = if self.props.password {
-            // A click in a password field goes to the end: a caret among the masked letters
-            // goes unnoticed. The drag that may follow selects from there (#326).
-            click_x - text_len as f32 * char_width
-        } else {
-            // The edge is kept from click to click within one edit only (#326).
-            self.kept_text_origin(text_len)
-                .filter(|_| state.clicked)
-                .unwrap_or_else(|| {
-                    let cp = char_pos_f.round().min(text_len as f32);
-                    (click_x - cp * char_width).max(0.0)
-                })
-        };
-        TEXT_ORIGINS.with(|o| {
-            o.borrow_mut().insert(id, (origin, text_len));
-        });
+        self.pressed_at = click_x;
 
         let char_pos = if self.props.multiline {
             self.multiline_layout.as_ref().map_or(text_len, |layout| {
@@ -803,8 +827,13 @@ impl InputEntity {
                     .min(edit_text.len());
                 edit_text[..byte].chars().count()
             })
+        } else if self.props.password {
+            // A click in a password field goes to the end: a caret among the masked letters
+            // goes unnoticed. The drag that may follow selects from there (#326).
+            text_len
         } else {
-            (((click_x - origin) / char_width).round() as usize).min(text_len)
+            self.text_place_of(&edit_text)
+                .map_or(text_len, |place| place.boundary_at(click_x))
         };
         if self.props.password {
             edit_state::wipe(&mut edit_text);
@@ -833,9 +862,7 @@ impl InputEntity {
         if state.is_dragging && state.editing {
             let mut edit_text = state.text.clone();
             let text_len = edit_text.chars().count();
-            let char_width = 8.0_f32;
             let move_x: f32 = event.position.x.into();
-            let origin = self.kept_text_origin(text_len).unwrap_or(0.0);
             let char_pos = if self.props.multiline {
                 self.multiline_layout.as_ref().map_or(text_len, |layout| {
                     let byte = layout
@@ -845,7 +872,16 @@ impl InputEntity {
                     edit_text[..byte].chars().count()
                 })
             } else {
-                (((move_x - origin) / char_width).round() as usize).min(text_len)
+                // The boundary painted nearest to the pointer. In a password field, whose
+                // press went to the end wherever it was, the boundary as far from the end
+                // as the pointer has travelled since. With no record of this text the
+                // selection stays as it is (`text_place.rs`, #326).
+                let from_end = self.props.password.then_some(move_x - self.pressed_at);
+                self.text_place_of(&edit_text)
+                    .map_or(state.cursor, |place| match from_end {
+                        Some(moved) => place.boundary_from_end(moved),
+                        None => place.boundary_at(move_x),
+                    })
             };
             if self.props.password {
                 edit_state::wipe(&mut edit_text);
@@ -1531,14 +1567,18 @@ impl EntityInputHandler for InputEntity {
                 gpui::size((finish.x - origin.x).max(px(1.5)), px(20.0)),
             ));
         }
-        let char_width = 8.0_f32;
+        // Where the range was painted (`text_place.rs`, #326). With no record of this text,
+        // a caret's width at the field's corner.
+        let corner: f32 = element_bounds.origin.x.into();
+        let (left, right) = self
+            .text_place_of(&state.text)
+            .map_or((corner, corner), |place| {
+                (place.x_of(start), place.x_of(end))
+            });
         Some(Bounds {
-            origin: gpui::point(
-                element_bounds.origin.x + px(start as f32 * char_width),
-                element_bounds.origin.y,
-            ),
+            origin: gpui::point(px(left.min(right)), element_bounds.origin.y),
             size: gpui::size(
-                px((end - start).max(1) as f32 * char_width),
+                px((right - left).abs().max(1.5)),
                 element_bounds.size.height,
             ),
         })
@@ -1560,9 +1600,13 @@ impl EntityInputHandler for InputEntity {
                 .min(state.text.len());
             return Some(state.text[..byte].encode_utf16().count());
         }
-        let char_width = 8.0_f32;
+        // The boundary painted nearest to the point (`text_place.rs`, #326); with no record
+        // of this text, its end.
         let x: f32 = point.x.into();
-        Some(((x / char_width).round().max(0.0) as usize).min(state.text.chars().count()))
+        let chars = self
+            .text_place_of(&state.text)
+            .map_or(state.text.chars().count(), |place| place.boundary_at(x));
+        Some(Self::char_to_utf16(&state.text, chars))
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
@@ -1876,6 +1920,15 @@ impl Render for InputEntity {
 
         // Build the text element with partial selection support
         let mut text_el = div().id(field_id).flex_1().flex().items_center();
+        // Photon delta 11 (`text_place.rs`, #326): the pieces of a single-line text as they
+        // are drawn, and what the drawn text is, for the record of where it is painted. A
+        // placeholder stands for no text.
+        let mut drawn: Vec<DrawnPiece> = Vec::new();
+        let painted_text = text_place::fingerprint(if !editing && props.value.is_empty() {
+            ""
+        } else {
+            display_text.as_ref()
+        });
 
         text_el = match props.size {
             InputSize::Xs => text_el.text_xs(),
@@ -1966,7 +2019,7 @@ impl Render for InputEntity {
                 };
 
                 if !before.is_empty() {
-                    text_el = text_el.child(before);
+                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
                 }
                 text_el = text_el.child(
                     div()
@@ -1977,7 +2030,7 @@ impl Render for InputEntity {
                         .bg(cursor_color),
                 );
                 if !after.is_empty() {
-                    text_el = text_el.child(after);
+                    text_el = text_el.child(Self::drawn_piece(cursor_pos, after, &mut drawn));
                 }
             } else {
                 let text = display_text.as_ref();
@@ -1988,17 +2041,41 @@ impl Render for InputEntity {
                 let after: SharedString = text[sel_end_byte..].into();
 
                 if !before.is_empty() {
-                    text_el = text_el.child(before);
+                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
                 }
-                text_el = text_el.child(div().bg(selection_bg).child(selected));
+                text_el = text_el.child(
+                    div()
+                        .bg(selection_bg)
+                        .child(Self::drawn_piece(sel_start, selected, &mut drawn)),
+                );
                 if !after.is_empty() {
-                    text_el = text_el.child(after);
+                    text_el = text_el.child(Self::drawn_piece(sel_end, after, &mut drawn));
                 }
             }
         } else if props.value.is_empty() {
             text_el = text_el.text_color(placeholder_color).child(display_text);
         } else {
-            text_el = text_el.text_color(text_color).child(display_text);
+            text_el = text_el.text_color(text_color).child(Self::drawn_piece(
+                0,
+                display_text,
+                &mut drawn,
+            ));
+        }
+        if !props.multiline {
+            // Painted after the pieces are laid out and placed: where each character
+            // boundary is on screen now. It draws nothing and takes no room.
+            let place = self.text_place.clone();
+            text_el = text_el.relative().child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), _, _| {
+                        *place.borrow_mut() =
+                            Self::painted_place(bounds.origin.x.into(), &drawn, painted_text);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
         }
 
         input_wrapper = input_wrapper.child(text_el);
@@ -2055,8 +2132,16 @@ impl Render for InputEntity {
 }
 
 /// Internal entity that renders an [`Input`] with stable identity across frames.
+/// A piece of a single-line text as it is drawn: the `char` index it begins at, its text, and
+/// the layout that draws it.
+type DrawnPiece = (usize, SharedString, gpui::TextLayout);
+
 pub struct InputEntity {
     multiline_layout: Option<gpui::TextLayout>,
+    /// Where the single-line text was last painted (`text_place.rs`, #326). Written at paint.
+    text_place: Rc<RefCell<Option<TextPlace>>>,
+    /// Where the pointer was pressed last, for a password field's drag (`handle_mouse_move`).
+    pressed_at: f32,
     props: Input,
     focus_handle: FocusHandle,
     edit_state: Rc<RefCell<EditState>>,
@@ -2094,6 +2179,8 @@ impl RenderOnce for Input {
             }
             let entity = cx.new(|_cx| InputEntity {
                 multiline_layout: None,
+                text_place: Rc::new(RefCell::new(None)),
+                pressed_at: 0.0,
                 props: Input::new(id.clone()),
                 focus_handle: focus_handle.clone(),
                 edit_state: edit_state.clone(),
@@ -2167,6 +2254,10 @@ mod composing_tests;
 #[cfg(test)]
 #[path = "input/click_tests.rs"]
 mod click_tests;
+
+#[cfg(test)]
+#[path = "input/place_tests.rs"]
+mod place_tests;
 
 #[cfg(test)]
 mod window_tests;

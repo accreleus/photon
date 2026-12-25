@@ -1,6 +1,5 @@
 use super::EDIT_STATES;
 use super::FOCUS_HANDLES;
-use super::TEXT_ORIGINS;
 use gpui::Keystroke;
 
 const MAX_THREAD_LOCAL_INPUT_STATES: usize = 1000;
@@ -8,10 +7,9 @@ const MAX_THREAD_LOCAL_INPUT_STATES: usize = 1000;
 /// Evict oldest entries if thread-local storage exceeds maximum size.
 /// This prevents unbounded memory growth when cleanup functions are not called.
 /// Returns the number of entries evicted from each map.
-fn trim_thread_local_storage() -> (usize, usize, usize) {
+fn trim_thread_local_storage() -> (usize, usize) {
     let mut focus_evicted = 0;
     let mut edit_evicted = 0;
-    let mut origins_evicted = 0;
 
     FOCUS_HANDLES.with(|handles| {
         let mut handles = handles.borrow_mut();
@@ -35,17 +33,7 @@ fn trim_thread_local_storage() -> (usize, usize, usize) {
         }
     });
 
-    TEXT_ORIGINS.with(|origins| {
-        let mut origins = origins.borrow_mut();
-        while origins.len() > MAX_THREAD_LOCAL_INPUT_STATES {
-            if let Some(key) = origins.keys().next().cloned() {
-                origins.remove(&key);
-                origins_evicted += 1;
-            }
-        }
-    });
-
-    (focus_evicted, edit_evicted, origins_evicted)
+    (focus_evicted, edit_evicted)
 }
 
 /// Convert a keystroke to an insertable character, explicitly handling the
@@ -71,12 +59,11 @@ pub fn is_input_editing() -> bool {
 ///
 /// # Returns
 /// A tuple of (`focus_handle_count`, `edit_state_count`)
-pub fn input_state_count() -> (usize, usize, usize) {
+pub fn input_state_count() -> (usize, usize) {
     let _ = trim_thread_local_storage();
     let focus_count = FOCUS_HANDLES.with(|handles| handles.borrow().len());
     let edit_count = EDIT_STATES.with(|states| states.borrow().len());
-    let origins_count = TEXT_ORIGINS.with(|origins| origins.borrow().len());
-    (focus_count, edit_count, origins_count)
+    (focus_count, edit_count)
 }
 
 /// Clear all input states.
@@ -98,8 +85,7 @@ pub fn clear_all_input_states() {
 #[cfg(test)]
 mod tests {
     use super::{
-        EDIT_STATES, MAX_THREAD_LOCAL_INPUT_STATES, TEXT_ORIGINS, clear_all_input_states,
-        input_state_count, is_input_editing, keystroke_to_char, trim_thread_local_storage,
+        EDIT_STATES, clear_all_input_states, input_state_count, is_input_editing, keystroke_to_char,
     };
     use gpui::{ElementId, Keystroke, Modifiers, SharedString};
     use std::cell::RefCell;
@@ -113,30 +99,6 @@ mod tests {
             modifiers: Modifiers::default(),
         };
         assert_eq!(keystroke_to_char(&ks), Some(' '));
-    }
-
-    #[test]
-    fn test_text_origins_trimmed() {
-        // Fill TEXT_ORIGINS beyond the limit
-        TEXT_ORIGINS.with(|origins| {
-            let mut origins = origins.borrow_mut();
-            origins.clear();
-            for i in 0..=MAX_THREAD_LOCAL_INPUT_STATES {
-                origins.insert(
-                    ElementId::Name(SharedString::from(format!("origin-{i}"))),
-                    (i as f32, 0),
-                );
-            }
-        });
-
-        let (_, _, evicted) = trim_thread_local_storage();
-        assert!(evicted > 0, "TEXT_ORIGINS should have been trimmed");
-
-        let count = TEXT_ORIGINS.with(|origins| origins.borrow().len());
-        assert!(
-            count <= MAX_THREAD_LOCAL_INPUT_STATES,
-            "TEXT_ORIGINS count {count} should be <= {MAX_THREAD_LOCAL_INPUT_STATES}"
-        );
     }
 
     #[test]
@@ -166,17 +128,8 @@ mod tests {
     }
 
     #[test]
-    fn input_state_count_trims_all_maps() {
+    fn input_state_count_counts_both_maps() {
         clear_all_input_states();
-        TEXT_ORIGINS.with(|origins| {
-            origins
-                .borrow_mut()
-                .insert(ElementId::Name(SharedString::from("count-test")), (42.0, 0));
-        });
-        let (focus, edit, origins) = input_state_count();
-        assert_eq!(focus, 0);
-        assert_eq!(edit, 0);
-        assert_eq!(origins, 1);
-        clear_all_input_states();
+        assert_eq!(input_state_count(), (0, 0));
     }
 }
