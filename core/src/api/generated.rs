@@ -36451,16 +36451,24 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionAppLaunchState {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct SessionBudgets {
     #[doc = "The agent's boot budget for the current generation; null when unknown or off."]
+    #[serde(default, deserialize_with = "lenient_budget_s")]
     pub app_boot_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "Amendment 118, optional: absent on a control plane from before it. The sum of the control plane's waits on the way out of assigned (the session_assign ack, the session_start ack, the start watchdog), counted from the first read that serves it as an integer; null at every other time: before the assign is sent, once the session has left assigned, and after a control-plane restart (control-api.md, budgets)."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient_budget_s",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
     pub assign_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "The agent's reveal cap for the current generation; null when unknown or off."]
+    #[serde(default, deserialize_with = "lenient_budget_s")]
     pub reveal_cap_s: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "The control plane's start watchdog (the agent's session_start ack to running; amendment 117)."]
-    pub start_timeout_s: ::std::num::NonZeroU64,
+    #[serde(default, deserialize_with = "lenient_budget_s")]
+    pub start_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "How long an accepted swap may stay unresolved before the control plane ends the session."]
-    pub swap_ready_timeout_s: ::std::num::NonZeroU64,
+    #[serde(default, deserialize_with = "lenient_budget_s")]
+    pub swap_ready_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
 }
 impl SessionBudgets {
     pub fn builder() -> builder::SessionBudgets {
@@ -77381,8 +77389,14 @@ pub mod builder {
             ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
-        start_timeout_s: ::std::result::Result<::std::num::NonZeroU64, ::std::string::String>,
-        swap_ready_timeout_s: ::std::result::Result<::std::num::NonZeroU64, ::std::string::String>,
+        start_timeout_s: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
+        swap_ready_timeout_s: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for SessionBudgets {
         fn default() -> Self {
@@ -77428,7 +77442,7 @@ pub mod builder {
         }
         pub fn start_timeout_s<T>(mut self, value: T) -> Self
         where
-            T: ::std::convert::TryInto<::std::num::NonZeroU64>,
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
             T::Error: ::std::fmt::Display,
         {
             self.start_timeout_s = value
@@ -77438,7 +77452,7 @@ pub mod builder {
         }
         pub fn swap_ready_timeout_s<T>(mut self, value: T) -> Self
         where
-            T: ::std::convert::TryInto<::std::num::NonZeroU64>,
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
             T::Error: ::std::fmt::Display,
         {
             self.swap_ready_timeout_s = value.try_into().map_err(|e| {
@@ -82935,4 +82949,16 @@ pub mod defaults {
     pub(super) fn dev_agent_session_request_role() -> super::DevAgentSessionRequestRole {
         super::DevAgentSessionRequestRole::User
     }
+}
+
+#[doc = r" Decodes one `SessionBudgets` field: a positive integer, else `None` (no bound)."]
+#[doc = r" Added by `scripts/codegen/postprocess-api.py` (#240)."]
+fn lenient_budget_s<'de, D>(
+    deserializer: D,
+) -> ::std::result::Result<::std::option::Option<::std::num::NonZeroU64>, D::Error>
+where
+    D: ::serde::Deserializer<'de>,
+{
+    let value = <::serde_json::Value as ::serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.as_u64().and_then(::std::num::NonZeroU64::new))
 }

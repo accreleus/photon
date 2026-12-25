@@ -14413,6 +14413,60 @@ mod typed_lifecycle {
         );
     }
 
+    /// #240: a control plane before 0.6.9 serves `reveal_cap_s: 0` for a host whose Steam reveal cap
+    /// is off. The launch proceeds, the loader times the app's boot on its own clock, and the
+    /// reveal stays the server's.
+    #[test]
+    fn a_launch_on_a_host_with_the_reveal_cap_off_proceeds_on_the_clients_own_clock() {
+        use quasar_client_core::api::LaunchResponse;
+        use quasar_client_core::session_view::loader;
+
+        let launch: LaunchResponse = serde_json::from_str(include_str!(
+            "../../fixtures/session-lifecycle/launch-response-reveal-cap-off.json"
+        ))
+        .expect("the launch response decodes");
+        let assigned = SessionLifecycle::from_wire(&launch.session).expect("a typed record");
+        let at = |revision, phase| SessionLifecycle {
+            budgets: assigned.budgets,
+            ..lifecycle(revision, Some(phase))
+        };
+        let boot = |revision| {
+            typed(
+                ServerSessionState::Running,
+                at(revision, LaunchPhase::Booting),
+            )
+        };
+        let mut reads: Vec<_> = (2..=4).map(boot).collect();
+        reads.push(typed(
+            ServerSessionState::Running,
+            at(5, LaunchPhase::Ready),
+        ));
+        let mut rig = launch_on(typed(ServerSessionState::Assigned, assigned.clone()), reads);
+        rig.media.emit_playing();
+        let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+        for at in [100, cap, cap * 2] {
+            rig.tick(at);
+            let waiting = progress(&rig);
+            assert!(
+                waiting.app_booting && !waiting.app_presented,
+                "at {at} ms: {waiting:?}"
+            );
+            let budgets = waiting.lifecycle.expect("typed").budgets;
+            assert_eq!(budgets, Budgets::default());
+            assert_eq!(
+                loader::LaunchPhase::App.stall_budget_ms(Some(&budgets)),
+                loader::LaunchPhase::App.stall_ms(),
+                "no cap from the server: the loader's own budget"
+            );
+        }
+        rig.tick(cap * 3);
+        let revealed = progress(&rig);
+        assert!(
+            revealed.app_presented && !revealed.app_booting,
+            "{revealed:?}"
+        );
+    }
+
     #[test]
     fn detail_prose_is_not_read_on_a_typed_record() {
         // `app presented` in the prose of a record whose server has not revealed: no reveal.

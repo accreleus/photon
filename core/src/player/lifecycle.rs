@@ -177,8 +177,14 @@ impl SessionLifecycle {
             .budgets
             .as_ref()
             .map(|budgets| Budgets {
-                start_timeout_s: budgets.start_timeout_s.get(),
-                swap_ready_timeout_s: budgets.swap_ready_timeout_s.get(),
+                // A budget the server sent malformed is no bound (#240): the same default as a
+                // record without budgets.
+                start_timeout_s: budgets
+                    .start_timeout_s
+                    .map_or(DEFAULT_START_TIMEOUT_S, |s| s.get()),
+                swap_ready_timeout_s: budgets
+                    .swap_ready_timeout_s
+                    .map_or(DEFAULT_SWAP_READY_TIMEOUT_S, |s| s.get()),
                 app_boot_timeout_s: budgets.app_boot_timeout_s.map(|s| s.get()),
                 reveal_cap_s: budgets.reveal_cap_s.map(|s| s.get()),
             })
