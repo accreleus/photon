@@ -118,7 +118,7 @@ use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
 pub use misc::{clear_all_input_states, input_state_count, is_input_editing};
-pub use secure::secure_text_input;
+pub use secure::{new_password_input, secure_text_input};
 pub use types::{InputTheme, InputVariant};
 
 /// The current native text selection, expressed in Unicode scalar indices.
@@ -185,6 +185,7 @@ pub struct Input {
     disabled: bool,
     readonly: bool,
     password: bool,
+    new_password: bool,
     kind: InputKind,
     select_all_on_ctrl: bool,
     error: Option<SharedString>,
@@ -251,6 +252,7 @@ impl Input {
             disabled: false,
             readonly: false,
             password: false,
+            new_password: false,
             kind: InputKind::Text,
             select_all_on_ctrl: false,
             error: None,
@@ -350,6 +352,15 @@ impl Input {
     /// documentation says what that guarantees.
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
+        self
+    }
+
+    /// Photon delta 9: say that a [`Self::password`] field takes a password being chosen (a new
+    /// one, or its confirmation) and not one there already is. A platform backend passes it on
+    /// where the system tells the two apart (`secure::new_password_input`). It changes nothing
+    /// else, and nothing for a field that is not a password field.
+    pub fn new_password(mut self, new_password: bool) -> Self {
+        self.new_password = new_password;
         self
     }
 
@@ -597,6 +608,11 @@ impl InputEntity {
             *state = EditState::begin(self.props.value.as_ref(), self.props.password);
             state.clear_selection();
         }
+    }
+
+    /// The length of the text being edited, in UTF-16 units, as a platform counts it.
+    fn length_utf16(state: &EditState) -> usize {
+        state.text.encode_utf16().count()
     }
 
     /// The text of `range` (UTF-16) that a platform's text input may read: an ordinary field's
@@ -1418,6 +1434,21 @@ impl EntityInputHandler for InputEntity {
         })
     }
 
+    /// Photon delta 9: how long the text is. A position, which a secure text field answers too:
+    /// a backend that is given none of its characters still has to keep a native field of the
+    /// same length in step.
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if self.props.disabled || self.props.readonly {
+            return None;
+        }
+        self.ensure_editing_state();
+        Some(Self::length_utf16(&self.edit_state.borrow()))
+    }
+
     fn marked_text_range(
         &self,
         _window: &mut Window,
@@ -1630,6 +1661,7 @@ impl Element for InputElement {
             &input.props.id,
             self.focus_handle.is_focused(window),
             input.props.accepts_secure_input(),
+            input.props.new_password,
         );
         window.handle_input(
             &self.focus_handle,

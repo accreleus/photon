@@ -39,6 +39,9 @@ mod logging;
 mod platform;
 #[cfg(any(target_family = "wasm", test))]
 mod run_replacements;
+// PHOTON (W7): the rules for a secure text field's hidden element; plain `std`, tested on the host.
+#[cfg(any(target_family = "wasm", test))]
+mod secure_mirror;
 #[cfg(target_family = "wasm")]
 mod text_system;
 #[cfg(target_family = "wasm")]
@@ -62,3 +65,5 @@ pub use logging::init_logging;
 pub use platform::{WebPlatform, WebWindowError};
 #[cfg(target_family = "wasm")]
 pub use window::WebWindow;
+#[cfg(target_family = "wasm")]
+pub use window::set_secure_text_input_source;

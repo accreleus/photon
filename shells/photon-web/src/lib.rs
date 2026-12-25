@@ -55,6 +55,13 @@ pub fn start() {
     page::watch();
     page::tell_presses();
     page::claim_webtransport();
+    // Secure text fields: the kit says when one has keyboard focus and whether it takes a new
+    // password, and the web backend then uses a password input (the kit's `input/secure.rs` has
+    // the rule).
+    gpui_web::set_secure_text_input_source(
+        gpui_ui_kit::secure_text_input,
+        gpui_ui_kit::new_password_input,
+    );
     let platform = Rc::new(gpui_web::WebPlatform::new(true));
     let handle = gpui::Application::with_platform(platform).run_embedded(move |cx: &mut App| {
         photon::theme::install(cx);

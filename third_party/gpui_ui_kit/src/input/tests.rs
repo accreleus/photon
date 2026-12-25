@@ -326,3 +326,22 @@ fn a_focused_password_field_is_a_secure_text_input_in_its_window(cx: &mut TestAp
     assert!(!secure_text_input(window_id));
     assert_eq!(handler_text(cx, FORM_EMAIL, 7).as_deref(), Some("me@exam"));
 }
+
+#[test]
+fn a_secure_field_still_reports_its_length() {
+    // Counted in UTF-16 units, as a platform counts positions; no character is given.
+    let state = EditState::begin("a😀b", true);
+    assert_eq!(InputEntity::length_utf16(&state), 4);
+    assert_eq!(InputEntity::length_utf16(&EditState::begin("", true)), 0);
+}
+
+#[test]
+fn new_password_is_said_only_by_the_builder() {
+    assert!(!Input::new("password").password(true).new_password);
+    assert!(
+        Input::new("password")
+            .password(true)
+            .new_password(true)
+            .new_password
+    );
+}

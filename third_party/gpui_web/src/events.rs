@@ -11,6 +11,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::composition::{self, Composition};
 use crate::ime_mirror::ImeMirror;
+use crate::secure_mirror::key_is_left_to_element;
 use crate::window::WebWindowInner;
 
 pub struct WebEventListeners {
@@ -506,6 +507,8 @@ impl WebWindowInner {
         if !self.touch_input {
             return;
         }
+        // PHOTON (W7): the keyboard is summoned for the element the tapped field needs.
+        self.refresh_input_owner();
         let was_enabled = self.ime_mirror.virtual_keyboard_enabled();
         self.ime_mirror.set_virtual_keyboard_enabled(true);
         // Trigger a focus event only when the keyboard actually needs
@@ -730,6 +733,10 @@ impl WebWindowInner {
 
             let is_held = event.repeat();
             let key_char = compute_key_char(&event, &key, &modifiers);
+            // PHOTON (W7): the key is for the field that has focus now, an ordinary one or a
+            // secure text field (`secure_mirror.rs`).
+            this.refresh_input_owner();
+            let secure = this.ime_mirror.is_secure();
 
             // The software keyboard must edit the mirror itself: cancelling
             // keydown prevents iOS from updating its autocorrect context and
@@ -740,7 +747,7 @@ impl WebWindowInner {
                 && !modifiers.platform
                 && !modifiers.control
                 && !modifiers.alt
-                && (key_char.is_some() || matches!(key.as_str(), "backspace" | "delete" | "enter"))
+                && key_is_left_to_element(secure, key.as_str(), key_char.is_some())
             {
                 return;
             }
@@ -880,6 +887,9 @@ impl WebWindowInner {
             {
                 return;
             }
+
+            // PHOTON (W7): the edit is for the field that has focus now.
+            this.refresh_input_owner();
 
             let new_value = this.ime_mirror.value();
             let old_value = this.ime_mirror.stored_text();
@@ -1251,6 +1261,11 @@ impl WebWindowInner {
                 if this.suppress_focus_status_events.get() {
                     return;
                 }
+                // PHOTON (W7): the password element was emptied when the window lost focus;
+                // it is filled to the field's length again.
+                if this.ime_mirror.is_secure() {
+                    this.schedule_ime_mirror_sync();
+                }
                 this.refresh_active_status();
             },
         )
@@ -1264,6 +1279,10 @@ impl WebWindowInner {
             move |_event: JsValue| {
                 if this.suppress_focus_status_events.get() {
                     return;
+                }
+                // PHOTON (W7): a window without focus keeps nothing in the password element.
+                if this.ime_mirror.is_secure() {
+                    this.ime_mirror.clear();
                 }
                 this.refresh_active_status();
             },
