@@ -4,6 +4,7 @@
 #   scripts/check/check-photon-macos.sh              everything (run before every photon PR)
 #   scripts/check/check-photon-macos.sh --no-bundle  skip building Photon.app
 #   scripts/check/check-photon-macos.sh --no-e2e     skip the offline e2e plans (step 7)
+#   scripts/check/check-photon-macos.sh --e2e-only   only the offline e2e plans (step 7)
 #   PHOTON_SOAK=1 scripts/check/check-photon-macos.sh  also the short resource soak (step 7)
 #
 # Steps, in order (each fails the script):
@@ -31,7 +32,11 @@
 #      passes) (a mismatch names the file),
 #      none the renderer no longer draws, and every key screen (`photon-snapshots --list`: every
 #      screen dark, the key screens light) committed (regenerate the whole set with
-#      scripts/dev/photon-snapshots-regen.sh, never a few)
+#      scripts/dev/photon-snapshots-regen.sh, never a few).
+#      PHOTON_SNAPSHOT_DIFFS=<dir> is for GitHub's hosted runners, which draw many screens further
+#      than ±1 from the set: a PNG that differs from the committed one is listed and its render
+#      copied into <dir>, and only that comparison stops failing the gate. Never commit those
+#      renders, and never set it for the local gate.
 #   5. shellcheck over the photon scripts (when shellcheck is installed)
 #   6. Photon.app: scripts/build/photon-macos-app.sh, which stages, signs and runs the bundled
 #      media runtime probe
@@ -63,12 +68,14 @@ TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 BUNDLE=1
 E2E=1
+E2E_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --no-bundle) BUNDLE=0 ;;
         --no-e2e) E2E=0 ;;
+        --e2e-only) E2E_ONLY=1 ;;
         -h | --help)
-            sed -n '3,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -78,9 +85,18 @@ for arg in "$@"; do
     esac
 done
 
+if [[ "$E2E" == 0 && "$E2E_ONLY" == 1 ]]; then
+    echo "ERROR: --no-e2e and --e2e-only leave nothing to run" >&2
+    exit 2
+fi
+
 step=0
 started="$(date +%s)"
+# `run <title> <command...>`. --e2e-only picks its step by the command, `check_e2e`, not the title.
 run() {
+    if [[ "$E2E_ONLY" == 1 && "$2" != check_e2e ]]; then
+        return 0
+    fi
     step=$((step + 1))
     echo ""
     echo "==> [$step] $1"
@@ -186,6 +202,8 @@ SNAPSHOT_DIR="docs/evidence/gpui-screens"
 # light; sorted).
 check_committed_snapshots() {
     local rendered="$1" list="$2" committed="$REPO_ROOT/$SNAPSHOT_DIR" png name bad=0 count=0 near=0
+    local diffs="${PHOTON_SNAPSHOT_DIFFS:-}" differ=0
+    [[ -z "$diffs" ]] || mkdir -p "$diffs"
     while IFS= read -r png; do
         name="$(basename "$png")"
         count=$((count + 1))
@@ -198,6 +216,10 @@ check_committed_snapshots() {
         # plain screens' antialiasing too (README, "Screen snapshots").
         elif "$renderer" --near-pixels "$png" "$rendered/$name"; then
             near=$((near + 1))
+        elif [[ -n "$diffs" ]]; then
+            echo "    differs (reported only): $name"
+            cp "$rendered/$name" "$diffs/"
+            differ=$((differ + 1))
         else
             echo "ERROR: $SNAPSHOT_DIR/$name differs from what the renderer draws now" >&2
             bad=1
@@ -213,9 +235,15 @@ check_committed_snapshots() {
         echo "    regenerate snapshots: scripts/dev/photon-snapshots-regen.sh (the whole set), and commit it" >&2
         return 1
     fi
+    if [[ "$differ" != 0 ]]; then
+        SNAPSHOTS_DIFFER="$differ of $count"
+        echo "    $SNAPSHOT_DIR: $differ of $count committed PNGs differ from this machine's render ($near more within ±1 per channel): NOT a pass of the comparison, reported only (PHOTON_SNAPSHOT_DIFFS); every key screen committed"
+        return 0
+    fi
     echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near within ±1 per channel, the rest byte-identical), every key screen committed"
 }
 
+SNAPSHOTS_DIFFER=""
 run "snapshots" check_snapshots
 
 check_shell_scripts() {
@@ -286,8 +314,18 @@ if [[ "$E2E" == 1 ]]; then
 fi
 
 echo ""
+if [[ "$E2E_ONLY" == 1 ]]; then
+    if [[ "$step" == 0 ]]; then
+        echo "ERROR: --e2e-only matched no step: nothing ran" >&2
+        exit 1
+    fi
+    echo "==> check-photon-macos --e2e-only: every other step was left out; this is not the gate"
+fi
 if [[ "$E2E_SKIPPED" == 1 ]]; then
     echo "==> check-photon-macos: $step steps in $(($(date +%s) - started)) s; the offline e2e step was SKIPPED (no GUI session)"
 else
     echo "==> check-photon-macos: all $step steps passed in $(($(date +%s) - started)) s"
+fi
+if [[ -n "$SNAPSHOTS_DIFFER" ]]; then
+    echo "==> snapshot pixel comparison reported only: NOT a snapshot pass ($SNAPSHOTS_DIFFER committed screens differ)"
 fi
