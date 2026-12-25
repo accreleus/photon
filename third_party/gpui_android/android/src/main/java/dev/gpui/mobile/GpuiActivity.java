@@ -22,6 +22,7 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -621,6 +622,63 @@ public class GpuiActivity extends NativeActivity {
         decor.setSystemGestureExclusionRects(barsHidden
                 ? Collections.singletonList(new Rect(0, 0, decor.getWidth(), decor.getHeight()))
                 : Collections.<Rect>emptyList());
+    }
+
+    // --- Until the first frame -----------------------------------------------
+
+    /** Longest the launch screen stays for a frame that does not come. */
+    private static final long FIRST_FRAME_WAIT_MS = 2000;
+
+    /** The window's surface has a frame of GPUI's on it. */
+    private boolean frameShown;
+    /** Tells the system that the window is drawn. */
+    private Runnable windowDrawn;
+    private final Runnable stopWaiting = this::reportWindowDrawn;
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        frameShown = false;
+        super.surfaceCreated(holder);
+    }
+
+    /**
+     * NativeActivity answers at once that the window is drawn, and the system takes
+     * the launch screen away from a surface with nothing on it. For a new surface the
+     * answer waits for GPUI's first frame.
+     */
+    @Override
+    public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
+        surfaceRedrawNeeded(holder);
+        reportWindowDrawn();
+        if (frameShown) {
+            drawingFinished.run();
+            return;
+        }
+        windowDrawn = drawingFinished;
+        getWindow().getDecorView().postDelayed(stopWaiting, FIRST_FRAME_WAIT_MS);
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        reportWindowDrawn();
+        super.surfaceDestroyed(holder);
+    }
+
+    /** Called by Rust, for each surface once: a frame was drawn on it. */
+    public void gpuiFirstFrame() {
+        runOnUiThread(() -> {
+            frameShown = true;
+            reportWindowDrawn();
+        });
+    }
+
+    private void reportWindowDrawn() {
+        getWindow().getDecorView().removeCallbacks(stopWaiting);
+        Runnable drawn = windowDrawn;
+        windowDrawn = null;
+        if (drawn != null) {
+            drawn.run();
+        }
     }
 
     /** Encrypt and persist a credential using a non-exportable AES-GCM key. */
