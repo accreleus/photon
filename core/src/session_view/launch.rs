@@ -663,17 +663,17 @@ impl<O> Follow<O> {
 /// first drew its loader, and whether it is a Continue playing / rejoin of a live session.
 #[derive(Debug, Clone)]
 pub struct Press {
-    pub app_id: Uuid,
-    pub choice: LaunchChoice,
-    pub publishes: u64,
-    pub stale: Option<ActiveSession>,
+    app_id: Uuid,
+    choice: LaunchChoice,
+    publishes: u64,
+    stale: Option<ActiveSession>,
     /// The player's problem at the press ([`launch_answered`]).
-    pub problem_at_press: Option<PlayerProblem>,
+    problem_at_press: Option<PlayerProblem>,
     /// When the model first drew this press's loader (monotonic ms): the loader built when the
     /// press is absorbed starts from the same moment, so its timeline does not restart.
-    pub shown_ms: Cell<Option<u64>>,
+    shown_ms: Cell<Option<u64>>,
     /// A Continue playing / rejoin (`ReattachTo` / `RejoinTo`) of this live session, not a launch.
-    pub resume: Option<Uuid>,
+    resume: Option<Uuid>,
 }
 
 impl Press {
@@ -701,6 +701,12 @@ impl Press {
             shown_ms: Cell::new(None),
             resume: Some(session_id),
         }
+    }
+
+    /// Whether this press is a Continue playing / background rejoin (`ReattachTo` / `RejoinTo`)
+    /// rather than a fresh launch.
+    pub fn is_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// What a press not yet absorbed shows: its loader with `seed` and the start time stamped on
@@ -739,7 +745,7 @@ impl Press {
 
     /// Convert this press into [`FollowPress`] for [`Launches::follow_press`], carrying forward
     /// its first-draw start time (`shown_ms`, or `now_ms` if never drawn before absorb).
-    pub fn into_follow_press<O>(
+    pub(crate) fn into_follow_press<O>(
         self,
         origin: O,
         now_ms: u64,
@@ -897,9 +903,10 @@ pub struct LoadingUpdate {
 pub enum Exit {
     /// Return to `app_id`'s game page with Play focused (`Failure`, `RejoinExpired`).
     ReturnToGame(Uuid),
-    /// A lifecycle card's own way out: Leave (`TakenOver` -> Home) or Back to library
-    /// (`HostLost` -> Library).
-    Leave(CardKind),
+    /// Leave a takeover card: go Home with Continue playing focused (`TakenOver`).
+    Home,
+    /// Leave a lost-host card: go back to the Library (`HostLost`).
+    Library,
 }
 
 /// The outcome of leaving a held failure card ([`Launches::card_back`]).
@@ -911,6 +918,26 @@ pub struct CardBack {
     pub dismiss_problem: bool,
 }
 
+/// An opaque token for a failure card removed by [`Launches::card_retry`] or
+/// [`Launches::take_back`], carrying the card and its `represented` problem so
+/// [`Launches::restore_card`] puts both back intact if the launch guard refuses. Cannot be
+/// constructed outside this module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenCard {
+    card: HeldCard,
+    represented: Option<PlayerProblem>,
+}
+
+impl TakenCard {
+    pub fn app_id(&self) -> Uuid {
+        self.card.app_id
+    }
+
+    pub fn choice(&self) -> &LaunchChoice {
+        &self.card.choice
+    }
+}
+
 /// The outcome of beginning a take-back from a taken-over card ([`Launches::take_back`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakeBack {
@@ -919,8 +946,9 @@ pub struct TakeBack {
     /// The app of that session.
     pub app_id: Uuid,
     /// The card removed, to pass to [`Launches::restore_card`] if the launch guard refuses.
-    pub card: HeldCard,
-    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`].
+    pub card: TakenCard,
+    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`] once the launch guard
+    /// accepts the resume.
     pub dismiss_problem: bool,
 }
 
@@ -934,6 +962,12 @@ pub struct ToastDismiss {
     pub dismiss_problem: bool,
 }
 
+/// An opaque token for a launch-refusal toast removed by [`Launches::toast_action`] (`TryAgain`).
+/// Cannot be constructed outside this module; pass back to [`Launches::restore_toast`] if the
+/// launch guard refuses the retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenToast(ShownToast);
+
 /// What acting on the held toast ([`Launches::toast_action`]) asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToastActionPlan {
@@ -943,7 +977,7 @@ pub enum ToastActionPlan {
     TryAgain {
         app_id: Uuid,
         choice: LaunchChoice,
-        toast: ShownToast,
+        toast: TakenToast,
     },
     /// Dismissed the toast and go to Home for the running session named by `session_id` (if any).
     OpenSession {
@@ -1466,7 +1500,8 @@ impl<O> Launches<O> {
         let card = self.card.take()?;
         let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
         let exit = match card.failure.kind {
-            CardKind::TakenOver | CardKind::HostLost => Exit::Leave(card.failure.kind),
+            CardKind::TakenOver => Exit::Home,
+            CardKind::HostLost => Exit::Library,
             CardKind::Failure | CardKind::RejoinExpired => Exit::ReturnToGame(card.app_id),
         };
         Some(CardBack {
@@ -1476,21 +1511,23 @@ impl<O> Launches<O> {
     }
 
     /// Begin retrying the held failure card: checks that a retryable card is held, removes it and
-    /// clears `represented`, and returns the card so the shell can run the launch guard (calling
-    /// [`Self::restore_card`] if the guard refuses).
-    pub fn card_retry(&mut self) -> Result<HeldCard, &'static str> {
+    /// `represented` into a [`TakenCard`], and returns the token so the shell can run the launch
+    /// guard (calling [`Self::restore_card`] if the guard refuses, which restores both the card
+    /// and `represented`).
+    pub fn card_retry(&mut self) -> Result<TakenCard, &'static str> {
         let card = self.card.as_ref().ok_or("no failure card")?;
         if !card.failure.retryable {
             return Err("this failure cannot be retried");
         }
         let card = self.card.take().expect("checked above");
-        self.represented = None;
-        Ok(card)
+        let represented = self.represented.take();
+        Ok(TakenCard { card, represented })
     }
 
-    /// Begin taking back a taken-over session: validates the held card, takes it, consumes
-    /// `represented`, and returns the resume target plus the card for [`Self::restore_card`] if
-    /// the launch guard refuses.
+    /// Begin taking back a taken-over session: validates the held card, moves it and `represented`
+    /// into [`TakeBack::card`], and reports whether `state.problem` matched `represented` so the
+    /// shell can dispatch [`PlayerAction::DismissProblem`] once the launch guard accepts (or call
+    /// [`Self::restore_card`] if the guard refuses, restoring both the card and `represented`).
     pub fn take_back(&mut self, state: Option<&PlayerState>) -> Result<TakeBack, &'static str> {
         let card = self.card.as_ref().ok_or("no card")?;
         if card.failure.kind != CardKind::TakenOver {
@@ -1498,18 +1535,25 @@ impl<O> Launches<O> {
         }
         let session_id = card.session_id.ok_or("the card names no session")?;
         let card = self.card.take().expect("checked above");
-        let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+        let represented = self.represented.take();
+        let dismiss_problem = state.is_some_and(|state| {
+            represented
+                .as_ref()
+                .is_some_and(|problem| state.problem.as_ref() == Some(problem))
+        });
         Ok(TakeBack {
             session_id,
             app_id: card.app_id,
-            card,
+            card: TakenCard { card, represented },
             dismiss_problem,
         })
     }
 
-    /// Put a failure card back after the launch guard refused a retry or take-back.
-    pub fn restore_card(&mut self, card: HeldCard) {
-        self.card = Some(card);
+    /// Put a failure card and its represented problem back after the launch guard refused a retry
+    /// or take-back.
+    pub fn restore_card(&mut self, taken: TakenCard) {
+        self.card = Some(taken.card);
+        self.represented = taken.represented;
     }
 
     /// Copy the held card's details text at `now_ms`, marking the card "Copied" until
@@ -1583,7 +1627,7 @@ impl<O> Launches<O> {
             ToastAction::TryAgain => Ok(ToastActionPlan::TryAgain {
                 app_id: toast.app_id,
                 choice: toast.choice.clone(),
-                toast,
+                toast: TakenToast(toast),
             }),
             ToastAction::OpenSession => {
                 let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
@@ -1601,8 +1645,8 @@ impl<O> Launches<O> {
     }
 
     /// Put a toast back after the launch guard refused its `TryAgain` action.
-    pub fn restore_toast(&mut self, toast: ShownToast) {
-        self.toast = Some(toast);
+    pub fn restore_toast(&mut self, toast: TakenToast) {
+        self.toast = Some(toast.0);
     }
 }
 

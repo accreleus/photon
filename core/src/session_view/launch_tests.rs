@@ -1175,8 +1175,8 @@ fn launches_follow_holds_card_arms_and_maps_card_back_exits() {
     for (kind, expected_exit) in [
         (CardKind::Failure, Exit::ReturnToGame(app(2))),
         (CardKind::RejoinExpired, Exit::ReturnToGame(app(2))),
-        (CardKind::TakenOver, Exit::Leave(CardKind::TakenOver)),
-        (CardKind::HostLost, Exit::Leave(CardKind::HostLost)),
+        (CardKind::TakenOver, Exit::Home),
+        (CardKind::HostLost, Exit::Library),
     ] {
         let p_old = problem(ProblemKind::HostLost, "old");
         let p_new = problem(ProblemKind::Control, "new");
@@ -1280,14 +1280,16 @@ fn launches_card_retry_take_back_copy_and_toggle_details() {
     assert!(at.changed);
     assert_eq!(launches.card().unwrap().copied_until, None);
 
-    // take_back succeeds and restore_card puts it back.
+    // take_back succeeds and restore_card puts both the card and represented back.
     let plan = launches.take_back(Some(&state)).expect("take back");
     assert_eq!(plan.session_id, sid);
     assert_eq!(plan.app_id, app(1));
     assert!(plan.dismiss_problem);
     assert!(launches.card().is_none());
+    assert!(!launches.problem_represented(&taken_problem));
     launches.restore_card(plan.card);
     assert!(launches.card().is_some());
+    assert!(launches.problem_represented(&taken_problem));
 
     // Retryable card: card_retry takes card and clears represented; restore_card puts card back.
     launches.reset();
@@ -1319,13 +1321,14 @@ fn launches_card_retry_take_back_copy_and_toggle_details() {
     assert!(launches.card().is_none());
     assert!(!launches.problem_represented(&media_problem));
     assert_eq!(
-        card.choice,
-        LaunchChoice::PyroWave {
+        card.choice(),
+        &LaunchChoice::PyroWave {
             profile_id: "ultra".into(),
         }
     );
     launches.restore_card(card);
     assert!(launches.card().is_some());
+    assert!(launches.problem_represented(&media_problem));
 }
 
 #[test]
