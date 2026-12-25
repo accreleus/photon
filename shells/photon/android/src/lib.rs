@@ -19,7 +19,8 @@
 //!   content rectangle;
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
-//! - the video views behind the window (`video.rs`);
+//! - the video views behind the window (`video.rs`), and a debug-only probe of them
+//!   (`video_probe.rs`);
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - the system's Back: Escape to the screens; one step back in the app from a text field
 //!   (`photon::view::install_system_back`) and where no control used it ([`step_on_back`]); and
@@ -59,6 +60,10 @@ mod keystore;
 mod links;
 mod taps;
 mod video;
+
+/// The video surface with nothing else around it, on request only.
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+mod video_probe;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -162,6 +167,17 @@ fn android_main(app: AndroidApp) {
             window_background: WindowBackgroundAppearance::Transparent,
             ..WindowOptions::default()
         };
+        #[cfg(all(feature = "fake-engine", debug_assertions))]
+        if let Some(mode) = video_probe::asked() {
+            let opened = cx.open_window(options, |_, cx| {
+                cx.new(|cx| video_probe::ProbeView::new(mode, cx))
+            });
+            if let Err(error) = opened {
+                photon::log_line!("photon-android: no window: {error:#}");
+            }
+            cx.activate(true);
+            return;
+        }
         let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| AndroidView::new(window, cx))
         });

@@ -7,7 +7,7 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 |---|---|
 | The window host: `android_main`, the view, the software keyboard, the safe area, Back | `src/lib.rs` |
 | `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
-| The Java video views as the backend asks for them | `src/video.rs` |
+| The Java video views as the backend asks for them, and a debug-only probe of them | `src/video.rs`, `src/video_probe.rs` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
 | The APK, and the Keystore's Java (`KeystoreVault`) | `gradle/` |
@@ -145,6 +145,16 @@ For whoever writes the engine (`AndroidSurfaceTarget`'s documentation has the co
 connect the codec to its window, look at `is_current` between frames, stop the codec, then drop the lease.
 The UI thread waits up to 500 ms for that when a surface goes. Never `ANativeWindow_lock` a product
 surface: it stays connected to the CPU, and no codec can be put on it.
+
+### The probe
+
+```sh
+scripts/build/photon-build.sh android --video-probe         # moving bars painted by the CPU, no codec
+scripts/build/photon-build.sh android --video-probe=codec   # an H.264 fixture through AMediaCodec
+```
+
+A debug build then shows the probe's one screen instead of the app, and logs a warning. It is compiled
+only with `fake-engine` and debug assertions. The launch extra is `photon.video_probe` (`1` or `codec`).
 
 ## Life cycle
 

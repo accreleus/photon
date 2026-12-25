@@ -133,6 +133,10 @@ mod android_surface;
 #[cfg(any(photon_android, test))]
 mod android_video;
 
+/// What Android's debug-only video probe feeds and paints, tested on every target.
+#[cfg(any(all(photon_android, feature = "fake-engine", debug_assertions), test))]
+pub mod android_probe;
+
 #[cfg(photon_android)]
 pub mod android;
 #[cfg(photon_android)]
