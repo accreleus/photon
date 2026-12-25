@@ -7,6 +7,7 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 |---|---|
 | The window host: `android_main`, the view, the software keyboard, the safe area, Back | `src/lib.rs` |
 | `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
+| The launcher icon and the launch screen's colour, made from Photon's icon and tokens | `icon/generate.py` |
 | The Java video views as the backend asks for them, and a debug-only probe of them | `src/video.rs`, `src/video_probe.rs` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
@@ -74,6 +75,29 @@ seed) the app claims none and offers no Launch.
 
 [`docs/testing/android-test-plan.md`](../../../docs/testing/android-test-plan.md) lists what has been
 checked this way and what still needs a real server or a device.
+
+## The first look
+
+Built, with their rules tested on a host; **no Android has run them yet**
+([`tests/walk-first-look.md`](tests/walk-first-look.md)).
+
+- **Icon and launch screen.** The adaptive icon's planes are the iOS icon's, from the same source;
+  `python3 icon/generate.py` writes them, and the launch screen's colour, into `gradle/`'s
+  resources (it needs `rsvg-convert`); what it writes is committed. The launch screen is the canvas the first
+  frame is painted on, and stays until that frame. It is always the dark one, as Photon's own theme is:
+  Android draws it before the app runs, so someone who chose a light theme sees it change.
+- **Edge to edge.** The window is the whole display. The screens keep clear of the bars, the cutout, the
+  home gesture's strip and the keyboard through the safe area, as on iOS (`gpui_android::insets`).
+- **The system's bars** have dark icons over the light theme and light ones over the dark theme, the one
+  drawn and not only the system's. A session, from its loader on, hides them and takes the swipes that begin at the
+  edges; the first such swipe shows the bars for a moment, and Back or Home works from there.
+- **Text weight.** Android 12 and later have Roboto as one variable file. Its medium, semibold and bold are
+  made from it at start-up (`gpui_android`'s `PHOTON.md`, 35).
+- **The person's settings** are followed while the app runs: the font size (up to the 135 % the screens go to),
+  "Remove animations", "High contrast text", light and dark, and "Display size".
+- **Phone or tablet** is the display's smallest width (`sw600dp`), so it does not change as the device is turned.
+  The model takes it once: a foldable opened while the app runs, or a "Display size" that crosses the line,
+  keeps the form it started with until the app starts again.
 
 ## Input
 
@@ -145,8 +169,7 @@ What makes (a) work in a `NativeActivity`, each a line that looks removable:
   and opaque everywhere else. Only the colour a frame starts from changes; no surface is made again.
 - A `SurfaceView` asks its window to be left out wherever only the video is, by the views above it.
   GPUI's UI is no view, so the HUD would be left out too. `GpuiVideoLayer` does not pass the request on.
-- The view hangs off the decor view, whose origin is the surface GPUI draws into; the content view starts
-  below the status bar.
+- The view hangs off the decor view, whose origin is the surface GPUI draws into.
 - GPUI's Android backend skipped empty scenes. A session with its HUD away is one, and the last HUD would
   have stayed on the video.
 - The system stretches a codec's buffers over the view, so the view has the picture's shape, not the
@@ -214,7 +237,7 @@ the Android 15 emulator ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md) sa
   Reopening the app from Recents does not open its link again. The log shows a link's scheme and host
   only.
 - **Split screen** is not offered yet: the activity is not resizable, because the display's size and
-  the phone or tablet form are read once, when the window opens.
+  the phone or tablet form are taken once, when the window opens.
 
 ## What is kept
 
