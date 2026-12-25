@@ -50,6 +50,7 @@
 pub mod account;
 mod certificate;
 mod error;
+pub mod exchange;
 mod model;
 
 pub use certificate::{
@@ -198,6 +199,13 @@ impl HttpResponse {
         self.header("Retry-After")?.trim().parse().ok()
     }
 
+    /// The `Date` header, the server's clock when it answered, in Unix ms. `None` when it is
+    /// absent or not a date after 1970 in the one form a server may send (RFC 9110 §5.6.7).
+    pub fn date_unix_ms(&self) -> Option<u64> {
+        let date = chrono::DateTime::parse_from_rfc2822(self.header("Date")?.trim()).ok()?;
+        u64::try_from(date.timestamp_millis()).ok()
+    }
+
     /// Parse the body as JSON, or `None` when the body is empty.
     fn json(&self) -> Result<Option<Value>, ApiError> {
         if self.body.is_empty() {
@@ -223,6 +231,17 @@ pub trait HttpTransport {
     /// `Err` (the [`Client`] maps statuses to typed errors itself).
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError>;
 
+    /// Execute one request and say everything the transport knows about how it ended: an answer
+    /// whose body was lost is still an answer, and a request with no answer says why, and whether
+    /// it can have reached the server (ADR-0007 C1 to C4). The request on the wire is
+    /// [`Self::execute`]'s.
+    ///
+    /// Defaulted to what `execute` alone can tell, which is little: a real transport overrides
+    /// it.
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
+        exchange::Exchange::from_executed(self.execute(request))
+    }
+
     /// Bound the requests this transport makes from now on to `limit`, or lift the bound with
     /// `None` (the transport's own timeout applies again). For a caller on a deadline (an app
     /// leaving the foreground, releasing its session) that cannot wait out the transport's
@@ -235,6 +254,9 @@ pub trait HttpTransport {
 impl<T: HttpTransport + ?Sized> HttpTransport for &T {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
+    }
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
+        (**self).exchange(request)
     }
     fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
@@ -249,6 +271,9 @@ impl<T: HttpTransport + ?Sized> HttpTransport for &T {
 impl<T: HttpTransport + ?Sized> HttpTransport for std::sync::Arc<T> {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
+    }
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
+        (**self).exchange(request)
     }
     fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
@@ -1055,7 +1080,55 @@ impl<T: HttpTransport> Client<T> {
         first_error.map_or(Ok(()), Err)
     }
 
+    // --- a launch's requests, as exchanges (ADR-0007 C1 to C4) -----------------------
+    //
+    // The same requests as `launch`, `get_session`, `list_sessions` and `mint_signaling`, with
+    // everything the transport knows about the answer. `crate::control_answer` says what each
+    // answer means. The one error is local and nothing was sent: there is no token to send.
+
+    /// `POST /v1/sessions` with this body, as it is: every repeat of one launch sends the same.
+    pub fn exchange_launch(&self, body: &Value) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Post, "/v1/sessions", Some(body.clone()))
+    }
+
+    /// `GET /v1/sessions/{id}`.
+    pub fn exchange_session(&self, id: Uuid) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Get, &format!("/v1/sessions/{id}"), None)
+    }
+
+    /// `GET /v1/sessions`, the first page with the server's defaults: the newest sessions.
+    pub fn exchange_sessions(&self) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Get, "/v1/sessions", None)
+    }
+
+    /// `POST /v1/sessions/{id}/signaling-token` or `…/transport-token`.
+    pub fn exchange_mint(
+        &self,
+        id: Uuid,
+        route: crate::launch_wait::TokenKind,
+    ) -> Result<exchange::Exchange, ApiError> {
+        let route = match route {
+            crate::launch_wait::TokenKind::Signaling => "signaling-token",
+            crate::launch_wait::TokenKind::Transport => "transport-token",
+        };
+        self.exchange(
+            HttpMethod::Post,
+            &format!("/v1/sessions/{id}/{route}"),
+            None,
+        )
+    }
+
     // --- internals ---------------------------------------------------------------
+
+    fn exchange(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<exchange::Exchange, ApiError> {
+        let request = self.request(method, path, true, body)?;
+        Ok(self.transport.exchange(request))
+    }
 
     /// Build and execute a request, attaching auth + JSON headers as needed.
     fn send(
@@ -1065,6 +1138,18 @@ impl<T: HttpTransport> Client<T> {
         auth: bool,
         body: Option<Value>,
     ) -> Result<HttpResponse, ApiError> {
+        let request = self.request(method, path, auth, body)?;
+        self.transport.execute(request)
+    }
+
+    /// Build a request, attaching auth + JSON headers as needed.
+    fn request(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        auth: bool,
+        body: Option<Value>,
+    ) -> Result<HttpRequest, ApiError> {
         // Amendment 50, enforced before a body exists: a password must never be put on the wire
         // over plain HTTP, so the refusal is local rather than waiting for the server's 403.
         if is_credential_path(path) && !self.credential_transport.permits_credentials() {
@@ -1093,13 +1178,12 @@ impl<T: HttpTransport> Client<T> {
                 ));
             }
         }
-        let request = HttpRequest {
+        Ok(HttpRequest {
             method,
             path: path.to_string(),
             headers,
             body,
-        };
-        self.transport.execute(request)
+        })
     }
 
     /// Decode a success response body into `D`, mapping non-success statuses to [`ApiError`].

@@ -34,6 +34,7 @@
 use crate::sync::Mutex;
 use crate::timing::{Duration, Instant};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -41,10 +42,12 @@ use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvi
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 
+use crate::control::exchange::{Exchange, Sent};
 use crate::control::{
     fetch_tls_certificate, ApiError, CertificateOffer, CredentialTransport, HttpMethod,
     HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
 };
+use crate::launch_wait::SilenceCause;
 use crate::media_candidate::TrustPolicy;
 use crate::server_url::{self, ServerUrlError};
 use crate::tls_pin;
@@ -118,6 +121,9 @@ pub struct ControlTransport {
     /// A bound on each request shorter than [`REQUEST_TIMEOUT`], while a caller on a deadline has
     /// set one ([`HttpTransport::set_request_limit`]).
     request_limit: Mutex<Option<Duration>>,
+    /// How many redirects this client has followed. A request during which it moved may have been
+    /// read by a server although its last connection failed ([`no_answer`]).
+    followed: Arc<AtomicU64>,
 }
 
 /// Hand-written: a derived `Debug` would print the client, which owns the TLS configuration (the
@@ -153,11 +159,12 @@ impl ControlTransport {
         // session, which uses the system proxy settings. TLS runs end to end through a `CONNECT`
         // tunnel, so the pin is still checked against the server's own certificate. The
         // certificate review is different and never uses a proxy (see `review_client`).
+        let followed = Arc::new(AtomicU64::new(0));
         let client = reqwest::blocking::Client::builder()
             .use_preconfigured_tls(tls)
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(redirect_policy())
+            .redirect(redirect_policy(Arc::clone(&followed)))
             .build()
             .map_err(|error| TransportSetupError::Tls(error.to_string()))?;
         Ok(ControlTransport {
@@ -165,6 +172,7 @@ impl ControlTransport {
             client,
             last_failure: Mutex::new(None),
             request_limit: Mutex::new(None),
+            followed,
         })
     }
 
@@ -229,20 +237,19 @@ impl TransportBaseUrl for ControlTransport {
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl HttpTransport for ControlTransport {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        let limit = *self
-            .request_limit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let response = match send(
-            &self.client,
-            &self.base,
-            request,
-            MAX_CONTROL_RESPONSE_BYTES,
-            limit,
-        ) {
+        let response = match self.send(request) {
             Ok(response) => response,
-            Err(SendError::Transport(failure)) => return Err(self.record(failure)),
-            Err(SendError::TooLarge(message)) => {
+            Err(
+                SendError::NoAnswer { failure, .. }
+                | SendError::BodyLost {
+                    why: BodyLoss::Transport(failure),
+                    ..
+                },
+            ) => return Err(self.record(failure)),
+            Err(SendError::BodyLost {
+                why: BodyLoss::TooLarge(message),
+                ..
+            }) => {
                 // The server answered, so the connection is not what failed.
                 self.clear_failure();
                 return Err(ApiError::Decode(message));
@@ -250,6 +257,33 @@ impl HttpTransport for ControlTransport {
         };
         self.clear_failure();
         Ok(response)
+    }
+
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        match self.send(request) {
+            Ok(response) => {
+                self.clear_failure();
+                Exchange::read(response)
+            }
+            Err(SendError::BodyLost {
+                status,
+                headers,
+                why,
+            }) => {
+                // A status line is contact, whatever became of the body.
+                self.clear_failure();
+                Exchange::body_lost(status, headers, why.into_message())
+            }
+            Err(SendError::NoAnswer {
+                failure,
+                sent,
+                cause,
+            }) => {
+                let message = failure.message().to_owned();
+                self.record(failure);
+                Exchange::silent(sent, cause, message)
+            }
+        }
     }
 
     fn set_request_limit(&self, limit: Option<Duration>) {
@@ -262,6 +296,22 @@ impl HttpTransport for ControlTransport {
 
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl ControlTransport {
+    /// [`send`] over this transport, within the request limit a caller has set.
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, SendError> {
+        let limit = *self
+            .request_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        send(
+            &self.client,
+            &self.base,
+            request,
+            MAX_CONTROL_RESPONSE_BYTES,
+            limit,
+            &self.followed,
+        )
+    }
+
     fn clear_failure(&self) {
         *self
             .last_failure
@@ -273,10 +323,63 @@ impl ControlTransport {
 /// Why [`send`] produced no response.
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 enum SendError {
-    /// Below HTTP: DNS, connect, TLS, timeout, or the connection failing mid-body.
+    /// No status line: DNS, connect, TLS, timeout, or a connection lost before the answer.
+    NoAnswer {
+        failure: TransportFailure,
+        sent: Sent,
+        cause: SilenceCause,
+    },
+    /// The status line and the headers arrived, and the body did not.
+    BodyLost {
+        status: u16,
+        headers: Vec<(String, String)>,
+        why: BodyLoss,
+    },
+}
+
+/// Why a body could not be had.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+enum BodyLoss {
+    /// The connection failed inside it.
     Transport(TransportFailure),
-    /// The body grew past the caller's cap while it was being read.
+    /// It grew past the caller's cap while it was being read.
     TooLarge(String),
+}
+
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+impl BodyLoss {
+    fn into_message(self) -> String {
+        match self {
+            BodyLoss::Transport(failure) => failure.message().to_owned(),
+            BodyLoss::TooLarge(message) => message,
+        }
+    }
+}
+
+/// What a request that got no status line says about itself.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+fn no_answer(error: &reqwest::Error, redirected: bool) -> SendError {
+    let failure = classify(error);
+    let cause = if failure.is_certificate() {
+        SilenceCause::Certificate
+    } else if error.is_timeout() {
+        SilenceCause::Timeout
+    } else {
+        SilenceCause::Unreachable
+    };
+    // Certainly not sent: it could not be built, or its connection never came up (TCP, TLS, the
+    // pin). Not so after a redirect: the first server had the request, and only the second
+    // connection failed. Everything else, a timeout above all, may have been written.
+    let sent = if (error.is_connect() || error.is_builder()) && !redirected {
+        Sent::No
+    } else {
+        Sent::Maybe
+    };
+    SendError::NoAnswer {
+        failure,
+        sent,
+        cause,
+    }
 }
 
 /// Execute one request against `base` and read the response, at most `max_body_bytes` of body.
@@ -290,6 +393,7 @@ fn send(
     request: HttpRequest,
     max_body_bytes: usize,
     limit: Option<Duration>,
+    followed: &AtomicU64,
 ) -> Result<HttpResponse, SendError> {
     let method = match request.method {
         HttpMethod::Get => reqwest::Method::GET,
@@ -309,11 +413,14 @@ fn send(
     if let Some(body) = request.body {
         builder = builder.json(&body);
     }
+    // The blocking client's errors name the address first asked, never where a redirect led. A
+    // redirect of another request at the same time only makes this one's answer more careful.
+    let before = followed.load(Ordering::SeqCst);
     let response = builder
         .send()
-        .map_err(|error| SendError::Transport(classify(&error)))?;
+        .map_err(|error| no_answer(&error, followed.load(Ordering::SeqCst) != before))?;
     let status = response.status().as_u16();
-    let headers = response
+    let headers: Vec<(String, String)> = response
         .headers()
         .iter()
         .filter_map(|(name, value)| {
@@ -323,7 +430,16 @@ fn send(
                 .map(|value| (name.as_str().to_owned(), value.to_owned()))
         })
         .collect();
-    let body = read_capped(response, max_body_bytes)?;
+    let body = match read_capped(response, max_body_bytes) {
+        Ok(body) => body,
+        Err(why) => {
+            return Err(SendError::BodyLost {
+                status,
+                headers,
+                why,
+            })
+        }
+    };
     let mut http = HttpResponse::new(status, body);
     http.headers = headers;
     Ok(http)
@@ -331,7 +447,7 @@ fn send(
 
 /// Read `response`'s body into memory, refusing it once it passes `limit` bytes.
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
-fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>, SendError> {
+fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>, BodyLoss> {
     use std::io::Read;
     let mut body = Vec::new();
     // `limit + 1` so "exactly at the cap" and "past it" can be told apart without reading more.
@@ -348,10 +464,10 @@ fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Ve
             Some(Err(other)) => TransportFailure::Unreachable(other.to_string()),
             None => TransportFailure::Unreachable("the response body could not be read".into()),
         };
-        return Err(SendError::Transport(failure));
+        return Err(BodyLoss::Transport(failure));
     }
     if body.len() > limit {
-        return Err(SendError::TooLarge(format!(
+        return Err(BodyLoss::TooLarge(format!(
             "the server's response is larger than this client accepts ({limit} bytes)"
         )));
     }
@@ -360,15 +476,17 @@ fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Ve
 
 /// Follow a redirect only when [`server_url::is_allowed_redirect`] allows it from the original
 /// request, for at most [`server_url::MAX_REDIRECTS`] hops; otherwise stop and return the `3xx`.
+/// `followed` counts the ones it follows.
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
-fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+fn redirect_policy(followed: Arc<AtomicU64>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         // `previous()` holds the original request and every hop already followed.
         let allowed = attempt.previous().len() <= server_url::MAX_REDIRECTS
             && attempt.previous().first().is_some_and(|original| {
                 server_url::is_allowed_redirect(original.as_str(), attempt.url().as_str())
             });
         if allowed {
+            followed.fetch_add(1, Ordering::SeqCst);
             attempt.follow()
         } else {
             attempt.stop()
@@ -656,12 +774,20 @@ impl HttpTransport for OfferTransport {
             request,
             MAX_REVIEW_RESPONSE_BYTES,
             None,
+            &AtomicU64::new(0), // this client follows none
         )
         .map_err(|error| {
             match error {
-                SendError::Transport(failure) => ApiError::Transport(failure.message().to_owned()),
+                SendError::NoAnswer { failure, .. }
+                | SendError::BodyLost {
+                    why: BodyLoss::Transport(failure),
+                    ..
+                } => ApiError::Transport(failure.message().to_owned()),
                 // Reported as a refusal, not as an unreachable server: it answered.
-                SendError::TooLarge(message) => ApiError::Decode(message),
+                SendError::BodyLost {
+                    why: BodyLoss::TooLarge(message),
+                    ..
+                } => ApiError::Decode(message),
             }
         })
     }
