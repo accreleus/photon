@@ -73,7 +73,7 @@ KIT_FILES: dict[str, tuple[str, ...]] = {
             "AccessibilityExt AccessibilityNode AccessibilityTree AriaLive AriaProps AriaRole AriaState "
             "DesignSystem DesignSystemState FocusTrap InputKind Theme ThemeState ThemeVariant accessibility "
             "apply_native_accessibility clear_all_input_states close_input_edit cycle_index focus_handle_for "
-            "input"
+            "input secure_text_input"
         ).split(),
         (),
     ),
