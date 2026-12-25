@@ -68,18 +68,29 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    that cannot pass are ignored, each with its reason: the clipboard and credential tests of
    `android::platform` need an activity, and five of `android::display` expect a size that
    `AndroidDisplay::headless` ignores.
-14. **Edits from the input method** (`text_input::field_edit`, tested on any host; `window.rs`,
-   `GpuiActivity.java`). Composing and committed text take the place of the composing text; they
-   went in at the cursor beside it. A suggestion picked for a word already committed replaces it:
-   from Android 14 it arrives as `InputConnection.replaceText`, which reached only the host's own
-   copy of the text, so the pick did nothing.
+14. **The text input bridge** (`text_input::{TextInput, field_edits}`, tested on any host; `jni.rs`,
+   `window.rs`, `lib.rs`, `GpuiActivity.java`). The input method's view of the field is kept in Rust:
+   the Java `InputConnection` holds a number and passes every call and query on, and the shadow
+   buffer and `InputShadowBufferPolicy.java` are gone. The view follows the input method's own
+   edits, positions included (`newCursorPosition`, `setSelection`, `setComposingRegion`, and
+   `replaceText`, by which Android 14 and later replace a word with a picked suggestion and which did
+   nothing before), in checked UTF-16. Each connection is numbered. `show_keyboard_with_type`,
+   `hide_keyboard` and a paused activity end the open one with what it had queued, so an edit reaches
+   the field it was made in or none; call `show_keyboard_with_type` with every change of field.
+   Composing and committed text take the place of the composing text. Deleting around a selection
+   leaves the selection. Delete and character keys sent through the connection are edits like the
+   others, in their order. Every queued edit wakes the event loop.
 15. **Key events are not logged** (`src/android/jni.rs`).
+16. **Strings returned to Java** (`jni.rs`, `returned_string`) are made in the caller's local
+   frame. `with_env` pushes a frame of its own and frees what was made in it before the native method
+   returns, which `nativeAccessibilitySnapshot` did not allow for.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out (A3); Android 15 ships its system font as one variable file, of
 which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
-(COLR v1) is not drawn.
+(COLR v1) is not drawn; keys of a hardware keyboard edit the field directly, and an
+open input connection is not told.
 
 ## Checking it
 
@@ -97,7 +108,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 15 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 16 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
