@@ -199,6 +199,8 @@ const DIALOG_CONTEXT: &str = "PhotonDialog";
 const TEXT_CONTEXT: &str = "PhotonText";
 /// Key context of the open ⌘K palette.
 const PALETTE_CONTEXT: &str = "PhotonPalette";
+/// Where Left and Right move focus in the frame: outside its text fields.
+const ACROSS_CONTEXT: &str = "PhotonFrame && !PhotonText && !PhotonPalette";
 /// Key context of Couch mode's on-screen keyboard (modal over any screen).
 const KEYBOARD_CONTEXT: &str = "PhotonKeyboard";
 /// The Edit menu's bindings' context: no element carries it (`bind_keys`).
@@ -289,8 +291,10 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
         bound(chord(Chord::FindGames), FindGames, Some(FRAME_CONTEXT)),
         bound(key("up"), FocusUp, Some(FRAME_CONTEXT)),
         bound(key("down"), FocusDown, Some(FRAME_CONTEXT)),
-        bound(key("left"), FocusLeft, Some("PhotonFrame && !PhotonText")),
-        bound(key("right"), FocusRight, Some("PhotonFrame && !PhotonText")),
+        // Not in a text field, where they move the caret: the search page's and Account's have
+        // `PhotonText`, and in the palette only its field takes focus.
+        bound(key("left"), FocusLeft, Some(ACROSS_CONTEXT)),
+        bound(key("right"), FocusRight, Some(ACROSS_CONTEXT)),
         // The search field: Escape clears it (rather than going back).
         bound(key("escape"), ClearSearch, Some(TEXT_CONTEXT)),
         // The palette, over the frame: its own arrows, Return, Escape and ⌘K.
