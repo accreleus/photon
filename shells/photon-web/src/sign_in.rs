@@ -20,6 +20,31 @@ pub(crate) enum Seen<'a> {
     Account(&'a str),
 }
 
+/// Whether a `401` to a request that carried the page's token says that the token is dead.
+///
+/// The contract's error body names the reason (`{"error":{"code":…}}`, `control-api.md`):
+/// `invalid_credentials` is a password the person typed that the server did not accept (the
+/// current one, where the password is changed), and the token is as good as before. Any other
+/// code (`unauthorized` for a token that is missing, expired or revoked), and a body that
+/// cannot be read, is the token's.
+pub(crate) fn token_refused(body: &[u8]) -> bool {
+    error_code(body) != Some("invalid_credentials")
+}
+
+/// The `code` of the contract's error body: the string of its first `"code"` key. Read without
+/// a JSON parser, so that this file stays plain `std`.
+fn error_code(body: &[u8]) -> Option<&str> {
+    const KEY: &str = "\"code\"";
+    let text = std::str::from_utf8(body).ok()?;
+    let after = &text[text.find(KEY)? + KEY.len()..];
+    let value = after
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    Some(&value[..value.find('"')?])
+}
+
 /// What the page tells the bootstrap when its sign-in changed inside the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Told {
@@ -117,7 +142,7 @@ impl Followed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Followed, Seen, Told};
+    use super::{Followed, Seen, Told, token_refused};
 
     const ONE: &str = "made-up-account-1";
     const TWO: &str = "made-up-account-2";
@@ -213,6 +238,31 @@ mod tests {
         // It is added again and the same account signs in: that is a sign-in, and is told.
         assert_eq!(page.now(Seen::Between), None);
         assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
+    }
+
+    #[test]
+    fn a_wrong_password_is_not_a_dead_token() {
+        // `POST /v1/me/password` with a wrong current password: the token is as good as before.
+        let wrong = br#"{ "error": { "code": "invalid_credentials", "message": "made up" } }"#;
+        assert!(!token_refused(wrong));
+        assert!(!token_refused(br#"{"error":{"code":"invalid_credentials"}}"#));
+        assert!(!token_refused(br#"{"error":{"message":"m","code" : "invalid_credentials"}}"#));
+        // The same request with a token that is missing, expired or revoked: the page ends.
+        let dead = br#"{ "error": { "code": "unauthorized", "message": "made up" } }"#;
+        assert!(token_refused(dead));
+        // Whatever cannot be read as that is the token's as well.
+        let unread: [&[u8]; 7] = [
+            b"",
+            b"Unauthorized",
+            b"{}",
+            br#"{"error":{"code":7}}"#,
+            br#"{"error":{"code":"invalid_credentials_and_more"}}"#,
+            br#"{"error":{"code":"invalid_credentials"#,
+            &[0xff, 0xfe],
+        ];
+        for body in unread {
+            assert!(token_refused(body), "{body:?}");
+        }
     }
 
     #[test]
