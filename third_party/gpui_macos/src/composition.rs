@@ -21,6 +21,9 @@ pub(crate) struct Composition<F> {
     marked: bool,
     /// The input context is to discard its marked text, and has not been told yet.
     discarding: bool,
+    /// It is to be told for another reason than a composition left behind (what it allows
+    /// changed), and has not been told yet. Text is taken meanwhile.
+    due: bool,
 }
 
 impl<F: Copy + PartialEq> Composition<F> {
@@ -29,6 +32,7 @@ impl<F: Copy + PartialEq> Composition<F> {
             focus: None,
             marked: false,
             discarding: false,
+            due: false,
         }
     }
 
@@ -56,14 +60,32 @@ impl<F: Copy + PartialEq> Composition<F> {
         self.marked = false;
     }
 
-    /// The input context was told to discard its marked text.
-    pub(crate) fn discarded(&mut self) {
-        self.discarding = false;
+    /// What the input context allows changed (a secure text field took the keyboard or gave
+    /// it up): the context is to discard its marked text, whatever it holds. Unlike a
+    /// composition left behind, this refuses no text: a plain key pressed before the context
+    /// has been told is taken.
+    pub(crate) fn restriction_changed(&mut self) {
+        self.due = true;
     }
 
-    /// Whether the input context is still to be told (it is told only in a key window).
+    /// The input context was told to discard its marked text: nothing is marked in it any
+    /// more (the text input's own mark is cleared with it), so the next plain key is taken.
+    pub(crate) fn discarded(&mut self) {
+        self.discarding = false;
+        self.due = false;
+        self.marked = false;
+    }
+
+    /// Whether the input context is still to be told.
     pub(crate) fn is_discarding(&self) -> bool {
-        self.discarding
+        self.discarding || self.due
+    }
+
+    /// Whether the input context is told to discard now. It is told in a key window only
+    /// (`key`), where the system hears it; in any other window it stays to be told, and is
+    /// told when the window is key again. The caller tells it and then says [`Self::discarded`].
+    pub(crate) fn tells_now(&self, key: bool) -> bool {
+        key && self.is_discarding()
     }
 
     /// The marked text's text input is `gone`: with marked text in the input context, that
@@ -98,8 +120,13 @@ mod tests {
         Waiting(bool),
         /// The input context said that nothing is marked any more.
         Unmarked,
+        /// What the input context allows changed.
+        Restriction,
+        /// The window's state is put to the input context, in a key window or not; whether
+        /// the context is told to discard (and then it is).
+        Tell(bool, bool),
     }
-    use Step::{Discarded, Focus, Insert, Mark, Unmarked, Waiting};
+    use Step::{Discarded, Focus, Insert, Mark, Restriction, Tell, Unmarked, Waiting};
 
     fn run(name: &str, steps: &[Step]) {
         let mut composition = Composition::new();
@@ -122,6 +149,13 @@ mod tests {
                 Discarded => composition.discarded(),
                 Waiting(still) => assert_eq!(composition.is_discarding(), still, "{said}"),
                 Unmarked => composition.unmarked(),
+                Restriction => composition.restriction_changed(),
+                Tell(key, told) => {
+                    assert_eq!(composition.tells_now(key), told, "{said}");
+                    if told {
+                        composition.discarded();
+                    }
+                }
             }
         }
     }
@@ -300,6 +334,117 @@ mod tests {
                 Insert(false, false, false),
                 Discarded,
                 Mark("n", false, true, false),
+            ],
+        );
+    }
+
+    #[test]
+    fn what_the_context_allows_changes() {
+        let (a, b) = (Some(1), Some(2));
+        run(
+            "a dead key, the window's key status lost and regained, then a plain letter",
+            &[
+                Focus(a, false),
+                Mark("´", false, true, false),
+                // Lost: the restriction is lifted, and the window is not key, so the context
+                // is not told yet.
+                Restriction,
+                Waiting(true),
+                // Regained: restricted again, and told now. Nothing is marked any more.
+                Restriction,
+                Discarded,
+                Waiting(false),
+                // The field's own mark went with the discard: the letter is taken.
+                Insert(false, true, false),
+                Focus(a, false),
+            ],
+        );
+        run(
+            "Tab to another text input, a dead key before the next frame, then its letter",
+            &[
+                Focus(a, false),
+                // No composition was left behind: nothing is due, and nothing is discarded.
+                Focus(b, false),
+                Waiting(false),
+                Mark("´", false, true, false),
+                Insert(true, true, false),
+                Waiting(false),
+            ],
+        );
+        run(
+            "Tab from an ordinary text input to a secure one, a dead key at once, its letter",
+            &[
+                Focus(a, false),
+                Focus(b, false),
+                Restriction,
+                // The key's own handling tells the context first, in a key window.
+                Tell(true, true),
+                Mark("´", false, true, false),
+                Insert(true, true, false),
+                // The telling that was scheduled finds nothing more to tell.
+                Tell(true, false),
+                Waiting(false),
+            ],
+        );
+        run(
+            "a plain key before the context was told of a change of what it allows",
+            &[
+                Focus(a, false),
+                Restriction,
+                Insert(false, true, false),
+                Waiting(true),
+                Discarded,
+                Waiting(false),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_context_is_told_in_a_key_window_only() {
+        let (a, b) = (Some(1), Some(2));
+        run(
+            "a composition left behind in a window that is not key",
+            &[
+                Focus(a, false),
+                Mark("ka", false, true, false),
+                Focus(b, true),
+                // Not key: not told, and it stays to be told however often that is asked.
+                Tell(false, false),
+                Tell(false, false),
+                Waiting(true),
+                Insert(false, false, false),
+                // Key again: told, once.
+                Tell(true, true),
+                Waiting(false),
+                Tell(true, false),
+                Insert(false, true, false),
+            ],
+        );
+        run(
+            "a change of what the context allows in a window that is not key",
+            &[
+                Focus(a, false),
+                Restriction,
+                Tell(false, false),
+                Waiting(true),
+                Tell(true, true),
+                Tell(true, false),
+            ],
+        );
+        run(
+            "a change of focus that leaves no composition behind",
+            &[
+                Focus(a, false),
+                Focus(b, false),
+                Tell(true, false),
+                Focus(None, false),
+                Tell(true, false),
+                // Nor after a composition that ended by itself.
+                Focus(a, false),
+                Mark("´", false, true, false),
+                Insert(true, true, false),
+                Focus(b, false),
+                Tell(true, false),
             ],
         );
     }

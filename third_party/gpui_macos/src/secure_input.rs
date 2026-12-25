@@ -345,6 +345,37 @@ pub(crate) fn input_source_to_restore<'a>(
     (forced.is_some() && forced == now && now != Some(before)).then_some(before)
 }
 
+/// Whether the keyboard input source there was before is asked for now. `due`: the
+/// restriction to Roman sources was lifted and the source is still remembered. `secure`: the
+/// context is restricted again (the same field has the keyboard once more), so there is
+/// nothing to go back to yet. It is asked for at once when the restriction is lifted, in a key
+/// window or not, and again each time until it is forgotten ([`forgets_input_source`]): what
+/// is asked for is decided anew each time ([`input_source_to_restore`]), so a source that is
+/// already selected again, or one the person chose, is left alone.
+pub(crate) fn restores_input_source(due: bool, secure: bool) -> bool {
+    due && !secure
+}
+
+/// Whether the remembered keyboard input source is forgotten once it has been asked for.
+/// `settled`: nothing was to be asked for, or the source read back afterwards is the one
+/// asked for, so the person has their source and whatever they select from here on is their
+/// choice. `switch_pending`: the system has not been seen to select a Roman source for the
+/// field yet and the source from before is still selected, so it may still switch, and
+/// nothing is settled by that. `key`: the window is key, or is closing. A window that is not
+/// key may not be heard by the system: while the source asked for is not selected there, it
+/// stays remembered and is asked for again when the window is key.
+pub(crate) fn forgets_input_source(key: bool, settled: bool, switch_pending: bool) -> bool {
+    key || (settled && !switch_pending)
+}
+
+/// Whether the source remembered from before is kept when the context is restricted again
+/// while it is still remembered (the window is key again with the same field focused).
+/// Only while the source selected `now` is still the one the system `forced`: one the person
+/// chose meanwhile, or their own selected again, is the one there is before from here on.
+pub(crate) fn keeps_remembered_source(due: bool, forced: Option<&str>, now: Option<&str>) -> bool {
+    due && forced.is_some() && forced == now
+}
+
 /// Whether the keyboard input source read again is taken as the one the system selected for
 /// a secure text field. At a key in the field it is: whatever is selected then, the person
 /// typed with. Before any key (the turn of the run loop after the field took focus) only when
@@ -412,8 +443,9 @@ pub(crate) fn secure_input_owner() -> Option<i32> {
 mod tests {
     use super::{
         NoSource, SecureInput, SecureInputHold, SecureTextInputSource, SystemSecureInput,
-        answers_text, forced_source_is_settled, input_method_gets_key_first,
-        input_source_to_restore, is_held, modifiers_before_key, secure_input_owner, sync, wanted,
+        answers_text, forced_source_is_settled, forgets_input_source, input_method_gets_key_first,
+        input_source_to_restore, is_held, keeps_remembered_source, modifiers_before_key,
+        restores_input_source, secure_input_owner, sync, wanted,
     };
     use gpui::{Modifiers, WindowId};
     use std::cell::Cell;
@@ -666,6 +698,57 @@ mod tests {
         source.set(|window| window == WindowId::from(1));
         assert_eq!(source.ask(WindowId::from(1)), Ok(true));
         assert_eq!(source.ask(WindowId::from(2)), Ok(false));
+    }
+
+    #[test]
+    fn the_input_source_is_asked_for_at_once_and_remembered_until_a_key_window() {
+        // The restriction was lifted: asked for, in a key window or not.
+        assert!(restores_input_source(true, false));
+        // Restricted again with the same field focused: nothing to go back to yet.
+        assert!(!restores_input_source(true, true));
+        // Nothing was restricted.
+        assert!(!restores_input_source(false, false));
+        // Forgotten where the system hears it (a key window, or one that closes), and at
+        // once when the source asked for is selected or nothing was to be asked for: a
+        // source the person then picks elsewhere, the forced one too, is theirs.
+        assert!(forgets_input_source(true, false, false));
+        assert!(forgets_input_source(true, true, false));
+        assert!(forgets_input_source(false, true, false));
+        assert!(!forgets_input_source(false, false, false));
+        // The system had not switched to a Roman source yet when the field was left, and the
+        // source from before is still selected: nothing was to be asked for, but the system
+        // may still switch, so it stays remembered until the window is key.
+        assert!(!forgets_input_source(false, true, true));
+        assert!(forgets_input_source(true, true, true));
+
+        // The window resigned key (asked for, remembered) and is key again, away from the
+        // field. Heard the first time: Japanese is selected, nothing more is asked.
+        assert_eq!(
+            input_source_to_restore(Some("Japanese"), Some("ABC"), false, Some("Japanese")),
+            None
+        );
+        // Not heard: still the forced one, so it is asked for again.
+        assert_eq!(
+            input_source_to_restore(Some("Japanese"), Some("ABC"), false, Some("ABC")),
+            Some("Japanese")
+        );
+    }
+
+    #[test]
+    fn a_source_chosen_while_away_is_the_one_there_is_before() {
+        // Key again with the same field focused, the source still remembered.
+        // Still the forced one: the remembered one is kept.
+        assert!(keeps_remembered_source(true, Some("ABC"), Some("ABC")));
+        // The person chose another meanwhile, or their own is selected again: that one counts.
+        assert!(!keeps_remembered_source(true, Some("ABC"), Some("Dvorak")));
+        assert!(!keeps_remembered_source(
+            true,
+            Some("ABC"),
+            Some("Japanese")
+        ));
+        // Nothing remembered, or nothing known of what was forced.
+        assert!(!keeps_remembered_source(false, Some("ABC"), Some("ABC")));
+        assert!(!keeps_remembered_source(true, None, None));
     }
 
     #[test]
