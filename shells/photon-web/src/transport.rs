@@ -26,8 +26,10 @@ use photon::runtime::ControlPlane;
 /// The longest any request may take (core's native transport uses the same bound).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Set when the server refused the bearer token (`401` on a request that carried one); the
-/// page's thread reads it ([`take_signed_out`]) and sends the person to sign-in.
+/// Set when the server refused the bearer token: a `401` on a request that carried one, unless
+/// its body says that it was a password the person typed, and not the token, that the server
+/// did not accept (`sign_in::token_refused`). The page's thread reads it ([`take_signed_out`])
+/// and sends the person to sign-in.
 static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Whether the server refused the token since the last call.
@@ -158,7 +160,16 @@ impl XhrControlPlane {
         } else {
             Ok(bytes)
         };
-        if status == 401 && authorised && self.reports_sign_out && body.is_ok() {
+        // A `401` to a request with the token is the token's, whatever the path, unless the answer
+        // names a password as the reason: a wrong current password on a change of password is no
+        // dead sign-in. A dead token on that same request still ends the page.
+        let refused = status == 401
+            && authorised
+            && self.reports_sign_out
+            && body
+                .as_ref()
+                .is_ok_and(|bytes| crate::sign_in::token_refused(bytes));
+        if refused {
             SIGNED_OUT.store(true, Ordering::Release);
         }
         XhrOutcome::Returned {
