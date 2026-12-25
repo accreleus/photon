@@ -10,6 +10,19 @@
 #              mention. The verbatim vendored file is added in a section of its own.
 #              <covers> is the code it is for.
 #
+#   holder   - a holder named only in a source file of the crate, whose licence text is in the notices
+#              without that name. <vendor-path> and <sha256> are "-", <covers> is "file: line". All of
+#              them share one section.
+#
+# An embedded row may have two more columns, <preface-path><TAB><sha256>: a file that stands above the
+# text instead of the "Notice from" line, where a notice needs more than that line.
+#
+# <locked-version> "*" is for Photon's own crates, whose version moves with every release. rust-std and
+# rust-std-wasm32 are no crates: they are the standard library of the toolchain that builds the app or
+# /play, and the generator passes their version. A new toolchain needs its texts compared again.
+#
+# Texts named *-header.txt are the file header of the source named, without its comment marks.
+#
 # scripts/release/embedded_notices.py applies the rows by exact (crate, version) and verifies each
 # file's SHA-256, without network access. A row for a crate or version that an output does not have
 # is skipped; a crate that needs one of these notices and has none fails the build.
@@ -21,6 +34,12 @@
 #     of text naming a path; the seven crates below resolve to one of the two. In Zed each of them is
 #     Apache-2.0 and its LICENSE-APACHE is a symlink to that file.
 #   thinking-orbs-0.3.1: byte-identical to LICENSE in the npm package thinking-orbs 0.3.1.
+#   pretext-0.0.4, gpui-fast-67a24c6f, arboard-3.4.1: the upstream version closest to the port, found by
+#     comparing the code. display-link: the ported part is the same at every upstream commit.
+#   d3-*, versor: the versions of gpui-d3rs' own reference data, golden/package-lock.json.
+#   pdf.js-8ed36921: the port's tables equal those of pdf.js up to 2016-01-01, and differ later.
+#   freetype-57617782: the credit that docs/FTL.TXT asks for, with the year of that version (2.13.2).
+#   gaussian-ipol-87: the page that resvg names is gone; this is a later publication of the author.
 #   microsoft-terminal-1283c0f5: the commit the comments in gpui name. The file has CRLF line
 #     endings; the notices carry it with LF.
 licence	sotf-collections	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/collections	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
@@ -33,3 +52,51 @@ licence	sotf-refineable	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf
 embedded	gpui-ui-kit	0.11.1	MIT	vendor/thinking-orbs-0.3.1/LICENSE	915a283980628a0ca9e7b423ebafc6f3a0fa1e630ff17d34e59034808d92011c	src/thinking_orb/, a Rust port of thinking-orbs 0.3.1	https://github.com/pierreaubert/gpui-toolkit@eb292cf5b114b190cd0bd053203d8fa9b44e75c6:crates/gpui-ui-kit/src/thinking_orb/LICENSE
 embedded	sotf-gpui-toolkit-gpui	0.2.4	MIT	vendor/microsoft-terminal-1283c0f5/LICENSE	5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b	src/platform.rs, get_gamma_correction_ratios, adapted from src/renderer/atlas/dwrite.cpp	https://github.com/microsoft/terminal@1283c0f5b99a2961673249fa77c6b986efb5086c:LICENSE
 embedded	sotf-gpui-toolkit-gpui-wgpu	0.1.3	MIT	vendor/microsoft-terminal-1283c0f5/LICENSE	5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b	src/shaders.wgsl, contrast and gamma correction, adapted from src/renderer/atlas/dwrite.hlsl	https://github.com/microsoft/terminal@1283c0f5b99a2961673249fa77c6b986efb5086c:LICENSE
+embedded	gpui-pretext	0.11.1	MIT	vendor/pretext-0.0.4/LICENSE	e9355cb16457e81acd97dac2e50f2f8bbf2a9a464025f9c46db3680cf9598846	the whole crate, a Rust port of pretext	https://github.com/chenglou/pretext@4e7139033640e09a299b06c240981eadb5894d74:LICENSE
+embedded	sotf-gpui-toolkit-gpui	0.2.4	Apache-2.0	vendor/gpui-fast-67a24c6f/LICENSE	5f78a733701db49b73da93addad8cb74f816f3789ef30c3c0e959e943ecd99b4	src/fast/ and its hooks, ported from gpui-fast	https://github.com/longbridge/gpui-fast@67a24c6f7e2ef2a74722175ea33d7440ce00851b:LICENSE
+embedded	gpui-d3rs	0.11.2	ISC	vendor/d3-7.9.0/LICENSE	3e6849627f74ff73c257a3ae1efb574015d94fc1035c05ec3c15805165efcbc4	modules written after those of D3	https://github.com/d3/d3@1f8dd3b92960f58726006532c11e9457864513ec:LICENSE
+embedded	gpui-d3rs	0.11.2	ISC AND MIT	vendor/d3-geo-3.1.1/LICENSE	3e3edc1224eec9c39cd26491a21304a62883c1e5b6a65c5283ccc7a6cc94baee	src/geo/, ported from d3-geo	https://github.com/d3/d3-geo@8c53a90ae70c94bace73ecb02f2c792c649c86ba:LICENSE
+embedded	gpui-d3rs	0.11.2	ISC	vendor/versor-0.2.0/LICENSE	4c1cd1d0c4f880ec6cc58495f54e57877fccefcf0a4050fe09c9d81b757bf494	src/geo/versor.rs, a Rust port of versor	https://github.com/Fil/versor@49590ccb344cc51e2801da71905fa4e8c73225b4:LICENSE
+embedded	gpui-d3rs	0.11.2	ISC	vendor/d3-delaunay-6.0.4/LICENSE	582c3022bd01942336095f92b58a90b1be624dc547d987555c6c956512dd24c1	src/delaunay/, after d3-delaunay	https://github.com/d3/d3-delaunay@c5a08b375cd57f4a314b07979e25e3e30387943f:LICENSE
+embedded	math-delaunay	0.5.4	ISC	vendor/d3-delaunay-6.0.4/LICENSE	582c3022bd01942336095f92b58a90b1be624dc547d987555c6c956512dd24c1	the whole crate, a Rust port of d3-delaunay	https://github.com/d3/d3-delaunay@c5a08b375cd57f4a314b07979e25e3e30387943f:LICENSE
+embedded	gpui-d3rs	0.11.2	BSD-3-Clause	vendor/d3-ease-3.0.1/LICENSE	b989d9085148d21ff64a75e14462aefa06b2589a55553b07b1460c70081c7d08	src/ease/, after d3-ease	https://github.com/d3/d3-ease@a0919680efc6f8e667275ba1d6330bf6a4cc9301:LICENSE
+embedded	gpui-d3rs	0.11.2	BSD-3-Clause	vendor/d3-hexbin-0.2.2/LICENSE	9ae2b9fe1b61a313151f4ca9aa0f5c11d04aba157f469ec5690639dc0f1d401f	src/hexbin/, after d3-hexbin	https://github.com/d3/d3-hexbin@6d5c3e295f81975049e48a56866b87eb316c60d5:LICENSE
+embedded	gpui-d3rs	0.11.2	BSD-3-Clause	vendor/d3-sankey-0.12.3/LICENSE	2bf785e778d67a4f5266cffcd4f2cc5bb98cde73791666e7efeb8002ba32dfa5	src/sankey/, after d3-sankey	https://github.com/d3/d3-sankey@bb7233ea0004669878d922e55fe83084ef3cb555:LICENSE
+embedded	gpui-d3rs	0.11.2	ISC AND Apache-2.0	vendor/d3-scale-chromatic-3.1.0/LICENSE	0986d93944902cca9af86824b6a641b4b7c2d10602fc510c433a8bcd443919fe	src/color/chromatic, after d3-scale-chromatic	https://github.com/d3/d3-scale-chromatic@2c52792197299346b7bdb94322bb4dff8f554fea:LICENSE
+embedded	ring	0.17.14	Apache-2.0	vendor/fiat-ring-0.17.14/LICENSE	9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f	third_party/fiat/, from fiat-crypto	https://github.com/briansmith/ring@2723abbca9e83347d82b056d5b239c6604f786df:third_party/fiat/LICENSE
+embedded	quasar-client-core	*	MIT	vendor/pyrowave-7fe0e266/LICENSE	2bda201d3849fcb515f784a299c4eb0c3e0c86f4a134484e73af29684e51bb15	src/pyrowave/, after the PyroWave bitstream description; in the macOS app also its decoder shaders, ported to Metal	https://github.com/Themaister/pyrowave@7fe0e2667cd3076b8b2bf04bcb80bc8d691b800b:LICENSE
+embedded	rust-std	1.100.0	MIT	vendor/rust-1.100.0/LICENSE-MIT	b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1	the Rust standard library (std, core, alloc and what they contain), linked in by the compiler	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:LICENSE-MIT
+embedded	wasm_thread	0.3.3	MIT	vendor/rust-1.100.0/LICENSE-MIT	b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1	src/wasm32/scoped.rs and src/wasm32/mod.rs, code copied from the standard library's std::thread	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:LICENSE-MIT
+embedded	sotf-wgpu-types	29.0.3	MIT	vendor/rust-1.100.0/LICENSE-MIT	b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1	src/write_only.rs, portions copied from the standard library	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:LICENSE-MIT
+embedded	rust-std-wasm32	1.100.0	MIT	vendor/dlmalloc-0.2.14/LICENSE-MIT	378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397	the crate dlmalloc 0.2.14, inside the Rust standard library	https://github.com/alexcrichton/dlmalloc-rs@f2c9f2b0c356e173b34c902f74641b8b3aeffb22:LICENSE-MIT
+embedded	rust-std	1.100.0	Unicode-3.0	vendor/rust-1.100.0/Unicode-3.0.txt	f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443	library/core/src/unicode/, data inside the Rust standard library	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:LICENSES/Unicode-3.0.txt
+embedded	futures-channel	0.3.34	BSD-2-Clause	vendor/futures-channel-0.3.34/queue.rs-header.txt	bed825ccbe62b2a32c4091d70d57c1de215381d037011fb67d4fbfa5c26acc4d	src/mpsc/queue.rs	https://crates.io/crates/futures-channel/0.3.34:src/mpsc/queue.rs, file header
+embedded	image-webp	0.2.4	BSD-3-Clause	vendor/libwebp-7f8472a6/COPYING	5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf	src/huffman.rs, src/yuv.rs and src/alpha_blending.rs, based on libwebp	https://github.com/webmproject/libwebp@7f8472a610b61ec780ef0a8873cd954ac512a505:COPYING
+embedded	image	0.25.10	IJG	vendor/ijg-image-0.25.10/transform.rs-header.txt	504fa8e3832260edeee074cac682a92ceb1d8bf08f203e025ec9c8402c3300ac	src/codecs/jpeg/transform.rs, a Rust translation of jfdctint.c from libjpeg 9a	https://crates.io/crates/image/0.25.10:src/codecs/jpeg/transform.rs, file header; the first sentence is the one its condition (2) asks for
+embedded	skrifa	0.40.0	FTL	vendor/freetype-57617782/CREDIT.txt	be54040c5b9a1eb222c9511ad6027fcf885019f1c42f40750b6021b01d94d70f	the autohinter, the TrueType interpreter and the CFF hinter, which follow FreeType	https://github.com/freetype/freetype@57617782464411201ce7bbc93b086c1b4d7d84a5:docs/FTL.TXT, the credit it asks for, with the year of this version (2.13.2)
+embedded	skrifa	0.44.0	FTL	vendor/freetype-57617782/CREDIT.txt	be54040c5b9a1eb222c9511ad6027fcf885019f1c42f40750b6021b01d94d70f	the autohinter, the TrueType interpreter and the CFF hinter, which follow FreeType	https://github.com/freetype/freetype@57617782464411201ce7bbc93b086c1b4d7d84a5:docs/FTL.TXT, the credit it asks for, with the year of this version (2.13.2)
+embedded	resvg	0.48.1	BSD-2-Clause	vendor/gaussian-ipol-87/NOTICE.txt	a9371cfa1c4d8146817a501ef944663b8a40ee684f767b21ccb1c7047ac7cf00	src/filter/iir_blur.rs, based on gaussianiir	http://www.ipol.im/pub/art/2013/87/gaussian_20131215.tgz: gaussian_conv_am.c (holder) and BSD_simplified.txt
+embedded	regex-syntax	0.8.11	Unicode data licence	vendor/regex-syntax-0.8.11/LICENSE-UNICODE	74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3	src/unicode_tables/	https://crates.io/crates/regex-syntax/0.8.11:src/unicode_tables/LICENSE-UNICODE
+embedded	color_quant	1.1.0	NeuQuant licence	vendor/color_quant-1.1.0/lib.rs-header.txt	a6fe83b6f9b068e02728e5faa9111cbd8eca2e6bbbc1a2f047269cc0c87abe5c	src/lib.rs	https://crates.io/crates/color_quant/1.1.0:src/lib.rs, file header
+embedded	lyon_geom	1.0.20	MIT	vendor/paper.js-0deddebb/LICENSE.txt	7a4af3392db8241f161d0f5856107b853d5776d9a1160a5795dbb1327264e806	src/cubic_bezier_intersections.rs, ported from Paper.js	https://github.com/paperjs/paper.js@0deddebb2c83ea2a0c848f7c8ba5e22fa7562a4e:LICENSE.txt
+embedded	sotf-gpui-toolkit-http-client	0.1.0	MIT	vendor/isahc-1.7.2/LICENSE	ee39452efe545a752a69349de9f51dd93394c899c62e69494aabf6421a30d3d7	src/async_body.rs, based on AsyncBody of isahc	https://github.com/sagebind/isahc@5c533f1ef4d6bdf1fd291b5103c22110f41d0bf0:LICENSE
+embedded	zmij	1.0.23	MIT	vendor/zmij-69bbda0a/LICENSE	a69b36adb8d116376bcd580772fa45f08fffecc17833cb9822532f4e4f5ec372	the whole crate, a Rust port of zmij in C++	https://github.com/vitaut/zmij@69bbda0ad4c64553b131674237eab189b2a9ca53:LICENSE
+embedded	regex-lite	0.1.9	MIT	vendor/utf8-decoder-hoehrmann/LICENSE.txt	1da87af8d463ae6d68c65aab46c7574e338fec745b98ab0cc80c7480c062a7cb	src/utf8.rs, the decoder state table	https://bjoern.hoehrmann.de/utf-8/decoder/dfa/	vendor/utf8-decoder-hoehrmann/PREFACE.txt	45ba319ed936dd2a7e2bcca3d2dd40976240ddcd919395fe2570e70a45c58c72
+embedded	fontdue	0.9.5	SunPro	vendor/sunpro-fontdue-0.9.5/atan2.rs-header.txt	6b8be64d9074c5e9d2109967684775a60bc6a5d883cb3123578a354f551072ea	src/platform/float/atan.rs and atan2.rs, from FreeBSD msun	https://crates.io/crates/fontdue/0.9.5:src/platform/float/atan2.rs, file header
+embedded	fontdue	0.9.5	MIT	vendor/fontdue-0.9.5/libm	42926e590380d9377ad083dcd5a7618b0952dac81a929244f84d43fb5619acdd	src/platform/float/, from the crate libm	https://crates.io/crates/fontdue/0.9.5:licenses/rust-lang/libm
+embedded	fontdue	0.9.5	Apache-2.0	vendor/fontdue-0.9.5/xi-unicode	58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd	src/unicode/, from xi-unicode	https://crates.io/crates/fontdue/0.9.5:licenses/xi-editor/xi-unicode	vendor/fontdue-0.9.5/xi-unicode-PREFACE.txt	589d05a6f892c74bf5d3e111b07dfbc94fd6bbf93d64ce1e718d88bc1f718059
+embedded	gpui-pretext	0.11.1	Apache-2.0	vendor/pdf.js-8ed36921/LICENSE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	src/bidi/, modified from the bidi code of pdf.js	https://github.com/mozilla/pdf.js@8ed369211af8c077f744b0e79b640b795a0fba43:LICENSE	vendor/pdf.js-8ed36921/PREFACE.txt	9c70c973c79f24ae3909279a0cfcf89c9c36c53ee76d238f03da4cae73f587cf
+embedded	accesskit	0.25.2	BSD-3-Clause	vendor/accesskit-0.25.2/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308	src/lib.rs, derived from Chromium's accessibility abstraction	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE.chromium
+embedded	accesskit_consumer	0.39.2	BSD-3-Clause	vendor/accesskit-0.25.2/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308	src/node.rs and src/iterators.rs, derived from Chromium's accessibility abstraction	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE.chromium
+embedded	accesskit_atspi_common	0.21.1	BSD-3-Clause	vendor/accesskit-0.25.2/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308	src/adapter.rs and src/node.rs, derived from Chromium's accessibility abstraction	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE.chromium
+embedded	accesskit_macos	0.27.2	BSD-3-Clause	vendor/accesskit-0.25.2/LICENSE.chromium	845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308	src/node.rs, derived from Chromium's accessibility abstraction	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE.chromium
+embedded	sotf-gpui-toolkit-gpui-linux	0.1.0	MIT	vendor/arboard-3.4.1/LICENSE-MIT.txt	f35468024534e0f4f16bb94cd0e88c87fbd1314f919c2645a07d350fb77b40c0	src/linux/x11/clipboard.rs, adapted from the x11 module of arboard	https://github.com/1Password/arboard@6b45272702b1caeff0fa6eb96e1b9fd2f0f557d9:LICENSE-MIT.txt
+embedded	sotf-gpui-toolkit-gpui-macos	0.1.2	MIT	vendor/display-link-0.2.0/LICENSE-MIT	30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652	src/display_link.rs, the module sys, derived from display-link	https://github.com/BrainiumLLC/display-link@32780138c65ee3981d0fa44f321bb9946146a580:LICENSE-MIT
+holder	ring	0.17.14	ISC	-	-	src/digest/sha1.rs: Copyright 2016 Simon Sapin.	https://crates.io/crates/ring/0.17.14:src/digest/sha1.rs
+holder	ring	0.17.14	ISC	-	-	src/debug.rs: Copyright 2018 Trent Clarke.	https://crates.io/crates/ring/0.17.14:src/debug.rs
+holder	ring	0.17.14	ISC	-	-	src/limb.rs: Copyright 2016 David Judd.	https://crates.io/crates/ring/0.17.14:src/limb.rs
+holder	rustls-webpki	0.103.17	ISC	-	-	src/crl/mod.rs: Copyright 2023 Daniel McCarney.	https://crates.io/crates/rustls-webpki/0.103.17:src/crl/mod.rs
+holder	rustls-webpki	0.103.17	ISC	-	-	src/subject_name/mod.rs: Copyright 2022 Rafael Fernández López.	https://crates.io/crates/rustls-webpki/0.103.17:src/subject_name/mod.rs
+holder	chrono	0.4.45	MIT or Apache-2.0	-	-	src/format/parse.rs: Portions copyright (c) 2015, John Nagle.	https://crates.io/crates/chrono/0.4.45:src/format/parse.rs
+holder	lazy_static	1.5.1	MIT or Apache-2.0	-	-	src/inline_lazy.rs: Copyright 2016 lazy-static.rs Developers	https://crates.io/crates/lazy_static/1.5.1:src/inline_lazy.rs
+holder	ryu	1.0.23	Apache-2.0	-	-	src/f2s.rs: Copyright 2018 Ulf Adams	https://crates.io/crates/ryu/1.0.23:src/f2s.rs
