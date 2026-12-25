@@ -443,8 +443,8 @@ jobs:
             echo "AR_${TARGET//-/_}=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       # `--tests` also compiles the Android-only tests; nothing here runs them. The features are
-      # those a mobile shell links, without a GStreamer feature: the GStreamer ones bring
-      # `native-tls`, and so `openssl-sys`, which has no Android OpenSSL to link.
+      # those a mobile shell links, without a GStreamer feature: an engine feature needs
+      # GStreamer's Android binaries to link, which this job does not fetch.
       - name: check core for Android
         if: env.IS_ANDROID == 'true'
         run: >
