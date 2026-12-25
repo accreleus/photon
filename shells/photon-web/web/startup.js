@@ -310,3 +310,46 @@ export function startWatchdog(
     doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
   };
 }
+
+/**
+ * Load the page anew when the browser returns to it.
+ *
+ * A browser may keep a page it leaves and show it again on Back or Forward, as it was. Such a
+ * page is out of date: its connections are closed, and what it checked as it loaded may have
+ * changed. So a page that went away and is shown again loads itself at its own address, and every
+ * return is the same as one to a page the browser did not keep.
+ *
+ * - `pagehide` (the page is unloaded, or kept): `hide()` takes what the page drew off the screen,
+ *   so nothing out of date shows before the load.
+ * - A `pageshow` after that, or one that says `persisted`: `hide()` again, then `reload()`.
+ *   Nothing shows the page again before the load. The first `pageshow` of a load has no
+ *   `pagehide` before it and changes nothing, so the new page does not load itself once more.
+ *
+ * The page's other listeners hear neither that `pageshow` nor the `pagehide` of this load: the
+ * record a reload rejoins a session from keeps the time the page was left (`src/page.rs`), and
+ * is not written afresh much later. Call it before anything else listens to either event.
+ */
+export function loadAnewOnReturn(target, { hide, reload }) {
+  let left = false;
+  let returning = false;
+  const hideNow = () => {
+    try {
+      hide();
+    } catch { /* the load below matters more */ }
+  };
+  target.addEventListener("pagehide", (event) => {
+    if (returning) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    left = true;
+    hideNow();
+  });
+  target.addEventListener("pageshow", (event) => {
+    if (!left && !event.persisted) return;
+    event.stopImmediatePropagation();
+    returning = true;
+    hideNow();
+    reload();
+  });
+}

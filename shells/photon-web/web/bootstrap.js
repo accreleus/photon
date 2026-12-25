@@ -16,6 +16,7 @@ import {
   checkIsolation, watchWorkers, startWatchdog,
   checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
   probeRenderer, buildDeviceFacts, fallbackStickyForError,
+  loadAnewOnReturn,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -82,6 +83,18 @@ function signIn(refused = false) {
   }
   location.replace(loginPath(here));
 }
+
+// --- a return by Back or Forward -------------------------------------------------------------------
+// First of all listeners: the module adds its own to the same events later. A page that went away
+// is leaving for good: nothing it still hears (a refused request, a lost GPU device) may go
+// somewhere else or change what is stored, over the load of a return.
+loadAnewOnReturn(globalThis, {
+  hide: () => {
+    leaving = true;
+    document.documentElement.style.visibility = "hidden";
+  },
+  reload: () => location.reload(),
+});
 
 // --- the sticky flag -----------------------------------------------------------------------------
 if (checkClassicFlag(localStorage, { params, build: GLUE, fixture, key: CLASSIC_KEY })) {
