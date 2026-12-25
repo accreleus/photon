@@ -23,8 +23,9 @@ gstreamer_lock_read() {
         echo "the release lock is malformed (homebrew_core_commit, or a bottle's version or revision): $lock"
         return 1
     fi
-    if ! rows="$(awk -F '\t' '/^#/ || /^$/ { next }
-        NF != 5 || $1 == "" || $2 == "" || $5 !~ /^[0-9a-f]+$/ || length($5) != 64 { bad = 1 }
+    # The names become arguments of `brew`, so nothing that could be an option or a path passes.
+    if ! rows="$(LC_ALL=C awk -F '\t' '/^#/ || /^$/ { next }
+        NF != 5 || $1 !~ /^[a-z0-9][a-z0-9@._+-]*$/ || $2 == "" || $5 !~ /^[0-9a-f]+$/ || length($5) != 64 { bad = 1 }
         { n++ } END { if (bad || n == 0) exit 1; print n }' "$table")" || [[ -z "$rows" ]]; then
         echo "the runtime table is malformed (each row: package, version, licence, source, SHA-256): $table"
         return 1
@@ -45,7 +46,7 @@ gstreamer_lock_read() {
 # because which of them a build finds is not in the list.
 gstreamer_lock_compare() {
     local table="$1" installed="$2" package want have differs=0
-    while IFS=$'\t' read -r package want _; do
+    while IFS=$'\t' read -r package want _ || [[ -n "$package" ]]; do # a last line may lack its newline
         [[ -n "$package" && "$package" != \#* ]] || continue
         have="$(awk -v p="$package" '$1 == p { $1 = ""; sub(/^ /, ""); print }' <<<"$installed")"
         [[ "$have" == "$want" ]] && continue

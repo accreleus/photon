@@ -87,6 +87,10 @@ mv "$lock.away" "$lock"
 cp "$table" "$table.good"
 printf 'gstreamer\t1.28.10_2\n' >"$table"
 refuses "a truncated table" "the runtime table is malformed"
+for name in --force ../evil 'a b' Gstreamer 'x;y'; do
+    { cat "$table.good"; printf '%s\t1.0\tX\thttps://example.invalid\t%s\n' "$name" "$sha"; } >"$table"
+    refuses "a package named '$name'" "the runtime table is malformed"
+done
 : >"$table"
 refuses "an empty table" "the runtime table is malformed"
 mv "$table.good" "$table"
@@ -96,6 +100,15 @@ PATH="$tmp/tools" refuses "no Homebrew" "Homebrew is not installed"
 cp "$tmp/bin/brew" "$tmp/tools/brew"
 PATH="$tmp/tools" refuses "no pkg-config" "pkg-config is not installed"
 unset PHOTON_ALLOW_GSTREAMER_DRIFT
+
+# A table whose last line has no newline: that row counts like any other.
+cp "$table" "$table.good"
+printf '%s' "$(cat "$table.good")" >"$table"
+installed "${right[@]:0:4}" "srtp 2.8.1_1"
+refuses "a different package in an unterminated last row" "srtp is 2.8.1_1, the release lock has 2.8.3"
+installed "${right[@]}"
+gate || fail "a table without a final newline was refused"
+mv "$table.good" "$table"
 
 # The repository's own files: they can be read, and the staging script pins the lock's versions.
 real_lock="$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json"
@@ -126,5 +139,6 @@ bash "$REPO_ROOT/scripts/build/install-locked-gstreamer.sh" >"$tmp/err" 2>&1 || 
 if ! grep -q 'srtp is 1.0' "$tmp/err" || ! grep -q 'Nothing changed' "$tmp/err"; then
     fail "the installer without --yes does not list the difference and stop"
 fi
+# What it does with --yes: scripts/check/test-install-locked-gstreamer.sh.
 
 echo "==> media runtime lock checks PASSED"
