@@ -1638,6 +1638,35 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         for chunk in hud.rows.chunks(per_column.max(1)) {
             readings = readings.child(rows(chunk).flex_none());
         }
+        // How the session reaches its host, under the readings and over their whole width: beside
+        // the verdict's explanation it made the shelf taller, and its end was cut (#356). In a region
+        // too narrow for the readings, which run past its edge, the text wraps in what shows.
+        let mut around = tokens::S4 + tokens::S4;
+        if beside(hud) {
+            around += m::SHELF_COL_W + tokens::S4;
+        }
+        let shows = hud
+            .region_w
+            .filter(|_| dock.horizontal())
+            .map(|width| (px(width as f32) - len(around)).max(px(0.0)));
+        let connection = (!hud.connection.is_empty()).then(|| {
+            let mut lines = div()
+                .flex()
+                .flex_wrap()
+                .gap_x(len(tokens::S5))
+                .when_some(shows, |lines, width| lines.max_w(width));
+            for line in &hud.connection {
+                lines = lines.child(note(line.clone()).min_w_0());
+            }
+            lines
+        });
+        let readings = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(len(tokens::S1))
+            .child(readings.flex_none())
+            .children(connection);
         div()
             .flex()
             .gap(len(if dock.horizontal() {
@@ -1646,7 +1675,7 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                 tokens::S4
             }))
             .when(!dock.horizontal(), |columns| columns.flex_col())
-            .child(readings.flex_none())
+            .child(readings)
             .child(
                 div()
                     .flex_1()
@@ -1658,10 +1687,7 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                         theme::TypeRole::GlassKicker,
                         "Server verdict",
                     ))
-                    .child(verdict)
-                    // How the session reaches its host. Beside the readings, not one of them: a
-                    // relay's name is a sentence, and a row of its own would widen every column.
-                    .children(hud.connection.iter().cloned().map(note)),
+                    .child(verdict),
             )
     } else {
         // The four cards: a row on a top or bottom dock, one column on a side one (a 2x2 grid
