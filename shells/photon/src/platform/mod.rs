@@ -113,6 +113,10 @@ use apple_mobile as backend;
 #[cfg(any(photon_android, test))]
 mod android_rules;
 
+/// What Android's activity life means for the app, tested on every target against the real model.
+#[cfg(any(photon_android, test))]
+mod android_lifecycle;
+
 /// Who a debug run on the fake engine claims decoders to, tested on every target.
 #[cfg(any(photon_android, test))]
 mod android_claims;
