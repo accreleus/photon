@@ -182,6 +182,23 @@ fn the_home_button_leaves_couch_mode_off_where_the_platform_says_so() {
     assert_eq!(rig.model.route(), Route::Home);
 }
 
+/// Account > Appearance names a controller's Home as a way into Couch mode only where it is one.
+#[test]
+fn appearance_names_the_home_button_only_where_it_enters_couch_mode() {
+    for home in [true, false] {
+        let store = Store::new();
+        let mut rig = framed_rig(&store);
+        rig.input.home_couch.set(home);
+        assert!(rig.model.navigate(Route::Account));
+        rig.model
+            .activate(&crate::model::account::Section::Appearance.id())
+            .unwrap();
+        let page = format!("{:?}", frame_of(&rig).page);
+        assert!(page.contains("for a controller from the sofa"), "{page}");
+        assert_eq!(page.contains("a controller's Home button"), home, "{page}");
+    }
+}
+
 /// Back at Home's root in Couch mode offers "Leave Couch mode" (focused), modal; Back again or
 /// Stay closes it; Leave Couch mode leaves. Outside Couch mode Back there does nothing.
 #[test]

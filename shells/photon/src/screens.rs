@@ -679,7 +679,7 @@ pub const NO_FRAME_SIGNED_OUT: &str = "sign in first";
 /// Help > Keyboard Shortcuts: every chord the app binds on `os`, as the menus show it (keys,
 /// what it does). A row whose chords `os` does not bind is left out. `tests` hold it against the
 /// bindings.
-pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
+pub fn shortcut_sheet_rows(os: Os, home_couch: bool) -> Vec<(String, &'static str)> {
     use Chord::*;
     let rows: [(&[Chord], &'static str); 15] = [
         (
@@ -694,7 +694,11 @@ pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
         (&[Fullscreen], "Enter or leave full screen"),
         (
             &[Couch],
-            "Couch mode: the TV layout for a controller (also a controller's Home)",
+            if home_couch {
+                "Couch mode: the TV layout for a controller (also a controller's Home)"
+            } else {
+                "Couch mode: the TV layout for a controller"
+            },
         ),
         (&[HudSummon], "In a session: the session menu (HUD)"),
         (
@@ -722,13 +726,14 @@ pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
 }
 
 /// [`shortcut_sheet_rows`] for this platform as the sheet's text, one shortcut a line.
-pub fn shortcut_sheet() -> String {
-    shortcut_sheet_for(Os::current())
+/// `home_couch`: a controller's Home turns Couch mode on (`GameInput::home_enters_couch`).
+pub fn shortcut_sheet(home_couch: bool) -> String {
+    shortcut_sheet_for(Os::current(), home_couch)
 }
 
 /// [`shortcut_sheet_rows`] for `os` as the sheet's text.
-pub fn shortcut_sheet_for(os: Os) -> String {
-    shortcut_sheet_rows(os)
+pub fn shortcut_sheet_for(os: Os, home_couch: bool) -> String {
+    shortcut_sheet_rows(os, home_couch)
         .iter()
         .map(|(keys, does)| format!("{keys}  {does}"))
         .collect::<Vec<_>>()
@@ -5181,7 +5186,7 @@ mod tests {
     #[test]
     fn the_shortcut_sheet_lists_every_bound_chord() {
         for os in Os::ALL {
-            let sheet = shortcut_sheet_for(os);
+            let sheet = shortcut_sheet_for(os, true);
             let tokens: Vec<&str> = sheet.split_whitespace().collect();
             for (keys, action) in chords_on(os) {
                 let shown = keys::label_keys(&keys, os);
@@ -5192,11 +5197,22 @@ mod tests {
             }
         }
         // The Mac's sheet is the one it showed before the platform layer.
-        assert!(shortcut_sheet_for(Os::MacOs).starts_with(
+        assert!(shortcut_sheet_for(Os::MacOs, true).starts_with(
             "⌘1 ⌘2 ⌘3 ⌘4  Home, Library, Search, Account\n⌘K  Open or close the palette"
         ));
-        assert!(shortcut_sheet_for(Os::MacOs).contains("\n⌘H ⌥⌘H  Hide Photon, hide others\n"));
-        assert!(shortcut_sheet_for(Os::Linux).contains("\nF11  Enter or leave full screen\n"));
+        assert!(
+            shortcut_sheet_for(Os::MacOs, true).contains("\n⌘H ⌥⌘H  Hide Photon, hide others\n")
+        );
+        assert!(shortcut_sheet_for(Os::Linux, true).contains("\nF11  Enter or leave full screen\n"));
+        // A controller's Home is named only where it turns Couch mode on.
+        for os in Os::ALL {
+            let without = shortcut_sheet_for(os, false);
+            assert!(!without.contains("Home)"), "{os:?}: {without}");
+            assert_eq!(
+                shortcut_sheet_for(os, true).replace(" (also a controller's Home)", ""),
+                without
+            );
+        }
     }
 
     /// Stream > Continue Playing is listed, enabled, only while the page offers it (U9), and a
