@@ -29,7 +29,8 @@ mkdir "$tmp/good"
     cp "$NOTICES" "$LICENCES/gstreamer/SOURCE-NOTICES.txt"
     # What the strings of the Rust plugin name, and a list that has it.
     commit="$(sed -n 's/^Rust standard library: .*(commit \(.*\))$/\1/p' "$RUST_NOTICES")"
-    printf '%s\0' "/rustc/$commit/library/core/src/fmt/mod.rs" "/rust/deps/gimli-0.34.0/src/read/line.rs" \
+    printf '%s\0' "/rustc/$commit/library/core/src/fmt/mod.rs" "/rust/deps/memchr-2.8.3/src/lib.rs" \
+        "/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/read/line.rs" \
         "/tmp/cargo/registry/src/index.crates.io-1/tokio-1.2.3/src/lib.rs" \
         "/tmp/cargo/git/checkouts/gstreamer-rs-1/abc1234/gstreamer/sys/src/lib.rs" >"$PLUGIN"
     { printf '%s\n' "  - tokio 1.2.3 <https://example.invalid>" "  - gstreamer-sys 0.25.4"; cat "$RUST_NOTICES"; } \
@@ -125,9 +126,13 @@ refuses "a plugin built by another compiler" "standard library of Rust commit $o
 refuses "a plugin with the code of two compilers" "$other, and the list is for" \
     "printf '/rustc/$other/library/std/src/lib.rs' >>$PLUGIN"
 refuses "a plugin that names no compiler" "names no Rust compiler" "printf 'registry/src/i/tokio-1.2.3/' >$PLUGIN"
-refuses "a plugin that names no crate" "names no crate" "tr -d '\\0' <$PLUGIN | sed 's/registry/x/' >new; mv new $PLUGIN"
+refuses "a plugin that names no crate" "names no crate" "tr -d '\\0' <$PLUGIN | sed 's|registry/src|x|' >new; mv new $PLUGIN"
 refuses "another version of a crate in the standard library" "gimli 0.99.0 in its Rust standard library" \
+    "printf '/cargo/registry/25cdd57fae9f0462/gimli-0.99.0/src/lib.rs' >>$PLUGIN"
+refuses "the same in the other form of path" "gimli 0.99.0 in its Rust standard library" \
     "printf '/rust/deps/gimli-0.99.0/src/lib.rs' >>$PLUGIN"
+refuses "a plugin that names no crate in the standard library" "no crate inside its standard library" \
+    "tr '\\0' '\\n' <$PLUGIN | grep -v 'gimli\|memchr' >new; mv new $PLUGIN"
 refuses "a crate that is not listed" "the library has evil 0.1.0, which the list lacks" \
     "printf 'registry/src/i/evil-0.1.0/src/lib.rs' >>$PLUGIN"
 refuses "a crate from git that is not listed" "the library has glib-sys, which the list lacks" \
