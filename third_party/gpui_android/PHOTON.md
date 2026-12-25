@@ -149,6 +149,30 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    finger of several can be withdrawn (a palm) with `FLAG_CANCELED` on its lift, which tapped what
    it rested on.
 
+### Video surface (A5)
+
+For video composed behind GPUI's window (`shells/photon/android/README.md`, "The video surface"). Not
+proven on a device yet.
+
+26. **The window format has alpha** (`GpuiActivity.onCreate`). `NativeActivity` asks for RGB_565, and
+   the system then composes the window as opaque. `TRANSLUCENT` is asked for before the window has a
+   surface, for every host: changing it later would make the surface again. An opaque GPUI window looks
+   as before, since its frames start from opaque black; the system blends one more layer.
+27. **`WindowBackgroundAppearance` is honoured** (`src/android/window.rs`). `set_background_appearance`
+   did nothing and `background_appearance` always said opaque. Anything but `Opaque` now starts each
+   frame from transparent; there is no blur. A renderer recovered on a new surface is told again, since
+   the setting does not reach a parked one. `gpui_wgpu` needs no change: of the alpha modes it prefers
+   for a transparent window, Android's Vulkan offers `Inherit`, and its blending leaves premultiplied
+   colour in the buffer in that mode, which is what the system expects. As on every platform, GPUI draws
+   text in a transparent window without subpixel antialiasing.
+28. **An empty scene is drawn in a transparent window** (`event_stages::skips_scene`, tested;
+   `AndroidWindow::draw`). Skipping it would leave the last UI on the video.
+29. **Video views** (`GpuiVideoLayer.java`, `GpuiActivity.gpuiVideo{Place,Hide,Remove}`,
+   `src/android/video_surface.rs`, a module of `src/android/mod.rs`). The host places a `SurfaceView` behind the window in the window
+   surface's pixels, from any thread, and is told on the UI thread when its surface comes, changes and
+   goes. The layer keeps the view's transparent-region request from the window, which would otherwise be
+   left out, GPUI's UI with it, over the whole video.
+
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
@@ -173,7 +197,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 25 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 29 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

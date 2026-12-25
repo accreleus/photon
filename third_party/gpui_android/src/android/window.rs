@@ -739,6 +739,8 @@ impl AndroidWindow {
                     gpui::DevicePixels(state.width),
                     gpui::DevicePixels(state.height),
                 ));
+                // `set_transparent` does not reach a parked renderer.
+                renderer.update_transparency(state.transparent);
                 state.renderer = Some(renderer);
                 state.recovery = None;
                 log::info!(
@@ -970,12 +972,15 @@ impl AndroidWindow {
     ///   and the next frame callback produces an empty scene.
     /// - Intermittently during fast scrolling if the layout pass
     ///   hasn't produced new content yet.
+    ///
+    /// A transparent window draws an empty scene: what it shows is the video
+    /// surface behind it, with no UI over it (`event_stages::skips_scene`).
     pub fn draw(&self, scene: &gpui::Scene) {
         // Skip only truly empty scenes. Text and images are emitted as sprite
         // primitives, not quads, so checking `scene.quads` alone can drop
         // valid text-only frames during scroll or cache refresh and produce
         // the flicker we were trying to avoid.
-        if Self::scene_is_empty(scene) {
+        if crate::event_stages::skips_scene(Self::scene_is_empty(scene), self.is_transparent()) {
             log::trace!("AndroidWindow::draw — skipping empty scene");
             return;
         }
@@ -1217,7 +1222,14 @@ impl AndroidWindow {
 
     // ── transparency ──────────────────────────────────────────────────────────
 
-    /// Enable or disable transparent compositing.
+    /// Whether the window lets what is behind it show through.
+    pub fn is_transparent(&self) -> bool {
+        self.state.lock().transparent
+    }
+
+    /// Enable or disable transparent compositing: whether a frame starts from
+    /// transparent or from opaque black. The window's own format has an alpha
+    /// channel either way (`GpuiActivity.onCreate`).
     pub fn set_transparent(&self, transparent: bool) {
         let mut state = self.state.lock();
         if state.transparent == transparent {
@@ -1907,7 +1919,11 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        if self.window.is_transparent() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
     }
 
     fn set_title(&mut self, title: &str) {
@@ -1916,8 +1932,10 @@ impl PlatformWindow for AndroidPlatformWindow {
         log::debug!("AndroidPlatformWindow::set_title({title})");
     }
 
-    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {
-        // Could toggle transparency on the renderer, but for now no-op.
+    fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
+        // There is no blur to ask for: anything but opaque is transparent.
+        self.window
+            .set_transparent(background != WindowBackgroundAppearance::Opaque);
     }
 
     fn minimize(&self) {
