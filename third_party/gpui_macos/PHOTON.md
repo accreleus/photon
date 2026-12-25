@@ -48,6 +48,23 @@ delta against the fork.
    its dynamic subclass before the view is first focused or KVO-observed, and `MacWindow::new`
    makes the `GPUIView` first responder before `a11y_init` runs.
 
+5. **`src/window.rs`, `src/composition.rs` (new): a composition ends when the focus moves to
+   another text field (2026-12-26).** AppKit composes in the view's one input context,
+   whichever text input has focus; a composition now stays with the text input it began in.
+   The window remembers the focus id of the installed input handler
+   (`set_input_handler`, and `text_input_state_changed` when none is left). When it changes
+   while the input context holds marked text, or when the text input holds no marked text any
+   more while it keeps focus, the context is told `discardMarkedText` a turn of the run loop
+   later (not inside the draw, with no window lock held, never after the window closed, and
+   only while the window is key: otherwise when it is key again), and
+   `insertText:`/`setMarkedText:` are not taken until it has been told. What was composed stays
+   in its field; a key outside a composition is always taken. The rule is plain `std` in
+   `composition.rs`, with a table test (the crate is no member of the shell's workspace, so
+   cargo does not test it from there: `rustc --edition 2024 --test
+   third_party/gpui_macos/src/composition.rs -o /tmp/composition_tests &&
+   /tmp/composition_tests`). PR #285 carries a fuller form of this; this
+   item goes when that one lands.
+
 ## Dropping it
 
 When the fork carries the fix: delete the `[patch]` entry and this directory, move the lock to

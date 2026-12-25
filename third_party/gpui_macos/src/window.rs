@@ -725,6 +725,9 @@ struct MacWindowState {
     toggle_tab_bar_callback: Option<Box<dyn FnMut()>>,
     activated_least_once: bool,
     closed: Arc<AtomicBool>,
+    /// Photon delta 5: the composition in the view's input context and the text input it
+    /// belongs to (`composition.rs`).
+    composition: crate::composition::Composition<gpui::FocusId>,
     accesskit_adapter: Option<accesskit_macos::SubclassingAdapter>,
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<id>,
@@ -1182,6 +1185,7 @@ impl MacWindow {
                 toggle_tab_bar_callback: None,
                 activated_least_once: false,
                 closed: Arc::new(AtomicBool::new(false)),
+                composition: crate::composition::Composition::new(),
                 accesskit_adapter: None,
                 sheet_parent: None,
             }));
@@ -1733,7 +1737,24 @@ impl PlatformWindow for MacWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.0.as_ref().lock().input_handler = Some(input_handler);
+        let mut lock = self.0.as_ref().lock();
+        // Photon delta 5: GPUI installs the focused text input's handler after each frame.
+        let focus = input_handler.focus_id();
+        lock.input_handler = Some(input_handler);
+        if lock.composition.focus_is(focus) {
+            schedule_discard_marked_text(&self.0, &lock.foreground_executor);
+        }
+    }
+
+    /// Photon delta 5: a frame that ends with no text input focused installs no handler, and
+    /// says so here.
+    fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
+        let mut lock = self.0.as_ref().lock();
+        if matches!(change, gpui::TextInputStateChange::FocusLost)
+            && lock.composition.focus_is(None)
+        {
+            schedule_discard_marked_text(&self.0, &lock.foreground_executor);
+        }
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -3289,6 +3310,10 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
     }
 
     let executor = lock.foreground_executor.clone();
+    // Photon delta 5: a discard that waited for the window to be key is due now.
+    if is_active && lock.composition.is_discarding() {
+        schedule_discard_marked_text(&window_state, &executor);
+    }
     drop(lock);
 
     let a11y_events = {
@@ -3593,6 +3618,9 @@ extern "C" fn insert_text(this: &Object, _: Sel, text: id, replacement_range: NS
 
         let text = text.to_str();
         let replacement_range = replacement_range.to_range();
+        if !takes_composed_text(this, false) {
+            return;
+        }
         with_input_handler(this, |input_handler| {
             input_handler.replace_text_in_range(replacement_range, text)
         });
@@ -3617,13 +3645,71 @@ extern "C" fn set_marked_text(
         let selected_range = selected_range.to_range();
         let replacement_range = replacement_range.to_range();
         let text = text.to_str();
+        if !takes_composed_text(this, !text.is_empty()) {
+            return;
+        }
         with_input_handler(this, |input_handler| {
             input_handler.replace_and_mark_text_in_range(replacement_range, text, selected_range)
         });
     }
 }
 extern "C" fn unmark_text(this: &Object, _: Sel) {
+    unsafe { get_window_state(this) }.lock().composition.unmarked();
     with_input_handler(this, |input_handler| input_handler.unmark_text());
+}
+
+/// Photon delta 5: whether text that the input context gives now is taken (`composition.rs`):
+/// not what is left of a composition whose text input lost focus or ended its edit. `marking`:
+/// it is marked text, and not empty.
+fn takes_composed_text(this: &Object, marking: bool) -> bool {
+    let marked_in_field =
+        with_input_handler(this, |input_handler| input_handler.marked_text_range()).flatten();
+    let window_state = unsafe { get_window_state(this) };
+    let mut lock = window_state.lock();
+    let (taken, discard) = lock.composition.text(marking, marked_in_field.is_some());
+    if discard {
+        schedule_discard_marked_text(&window_state, &lock.foreground_executor);
+    }
+    taken
+}
+
+/// Photon delta 5: tell the view's input context to discard its marked text, a turn of the
+/// run loop later: outside the frame that is being drawn, and with no window lock held.
+///
+/// Text is taken again only after the input context has been told, so what it gives while
+/// it discards is not taken either. What ends that in each case: the window is key, and the
+/// context is told (or has none); the window has closed, and nothing is sent to it (the task
+/// holds the window's state, not its view, and `closed` is set before the view goes); the
+/// window is not key, where the system may not hear a discard: the task leaves it, and
+/// `window_did_change_key_status` schedules it again when the window is key, before which no
+/// key reaches the window. An app that quits first never runs the task.
+fn schedule_discard_marked_text(
+    window_state: &Arc<Mutex<MacWindowState>>,
+    executor: &ForegroundExecutor,
+) {
+    let window_state = window_state.clone();
+    executor
+        .spawn(async move {
+            let lock = window_state.lock();
+            let closed = lock.closed.load(Ordering::Acquire);
+            let (window, view) = (lock.native_window, lock.native_view.as_ptr());
+            drop(lock);
+            if !closed {
+                // SAFETY: the window is not closed, so it and its view are alive, and this
+                // runs on the main thread.
+                unsafe {
+                    if window.isKeyWindow() != YES {
+                        return;
+                    }
+                    let context: id = msg_send![view, inputContext];
+                    if context != nil {
+                        let _: () = msg_send![context, discardMarkedText];
+                    }
+                }
+            }
+            window_state.lock().composition.discarded();
+        })
+        .detach();
 }
 
 extern "C" fn attributed_substring_for_proposed_range(

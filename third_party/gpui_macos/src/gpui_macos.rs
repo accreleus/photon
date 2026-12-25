@@ -16,6 +16,8 @@
 #![allow(clippy::type_complexity)]
 #![allow(unused_imports)]
 
+// Photon delta 5: the rule that ties a composition to its text input.
+mod composition;
 mod display;
 mod display_link;
 mod events;
