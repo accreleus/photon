@@ -114,6 +114,19 @@ pub(super) fn end_reason(session: &api::Session) -> Option<SessionEndReason> {
     .then_some(SessionEndReason::GameExited)
 }
 
+/// The end reason a record carries, as the wire spells it: `end_reason`, or, from a server that
+/// has no `end_reason` to serve, what [`end_reason`] reads. An unknown value stays as served.
+pub(crate) fn end_reason_on_the_wire(session: &api::Session) -> Option<String> {
+    if session.end_reason.is_some() || session.revision.is_some() {
+        return session.end_reason.as_ref().map(ToString::to_string);
+    }
+    match end_reason(session)? {
+        SessionEndReason::EntitlementRevoked => Some("entitlement_revoked".to_owned()),
+        SessionEndReason::GameExited => Some("game_exited".to_owned()),
+        _ => None,
+    }
+}
+
 /// The app is launched and has not presented: `app_launch_state: starting`, or a `running` record
 /// whose detail is `app booting` (#484 §3.2).
 pub(super) fn app_booting(session: &api::Session) -> bool {

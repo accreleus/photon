@@ -71,7 +71,7 @@ use uuid::Uuid;
 
 mod account;
 mod home_layout;
-mod legacy_lifecycle;
+pub(crate) mod legacy_lifecycle;
 pub mod lifecycle;
 mod settings;
 mod shell_rules;
