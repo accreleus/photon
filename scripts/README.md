@@ -61,6 +61,8 @@ first).
 and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
+`cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
+archives for the release's source bundle, also when the server compresses them with gzip.
 
 **`lib/`: sourced by other scripts, not run directly**
 

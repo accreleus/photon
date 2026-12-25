@@ -159,6 +159,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Media compliance approval self-test
         run: scripts/release/test-gstreamer-compliance.sh
+      - name: Source archive self-test
+        run: scripts/release/test-cache-gitlab-sources.sh
 
   # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR --
   # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never

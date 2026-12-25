@@ -170,10 +170,11 @@ jobs:
           # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
           # patches, checksum-verified by brew; and the formulae themselves, which are the build
           # scripts.
-          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
           for package in "${packages[@]}"; do
             cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
           done
+          scripts/release/cache-gitlab-sources.sh "$SRC/homebrew-cache" "$SRC"/homebrew-formulae/*.rb
+          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
           # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
           url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
