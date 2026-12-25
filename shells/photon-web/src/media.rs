@@ -432,6 +432,7 @@ impl MediaCandidate for BrowserCandidate {
                 self.attached = Some(generation);
                 self.ladder.reset();
                 self.stall.reset();
+                self.media_count = None;
                 let attach = json!({
                     "gen": generation,
                     "url": url,
@@ -469,6 +470,10 @@ impl MediaCandidate for BrowserCandidate {
                     .on_reattach_started(rebuild, [video_offer, audio_offer]);
                 self.stall
                     .reattach_started(rebuild, video_offer, Instant::now());
+                if rebuild {
+                    // New peer connections count from zero: the old peer's count is not theirs.
+                    self.media_count = None;
+                }
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
@@ -550,6 +555,7 @@ impl MediaCandidate for BrowserCandidate {
                 if let Some(generation) = self.attached.take() {
                     self.ladder.reset();
                     self.stall.reset();
+                    self.media_count = None;
                     queue(PageCommand::Stop(generation));
                     // A new generation, so nothing the stopped session still reports (a late
                     // negotiation failure, a last stats sample) reaches the player after this.
