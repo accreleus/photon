@@ -130,6 +130,13 @@ pub mod wire;
 ))]
 pub(crate) mod media_shared;
 
+/// What Android's engine does with an access unit and a decoder, with nothing of Android's or
+/// GStreamer's in it (ADR-0008 §2). Tests only for now: the PR that brings the engine adds
+/// `all(target_os = "android", feature = "gstreamer-android")` here, with that feature (an unknown
+/// feature's name is a warning).
+#[cfg(test)]
+pub(crate) mod media_android;
+
 // The measured GStreamer candidate behind the native-shell interface. This module owns WebRTC,
 // decoded buffers, audio, and plugin policy; a shell sees only state and actions. One
 // platform-neutral engine (`media_gstreamer`) plus one adapter per platform — `apple` for the
