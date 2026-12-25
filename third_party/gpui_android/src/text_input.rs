@@ -173,10 +173,17 @@ pub struct Key {
 
 // `android.view.KeyEvent`.
 const KEYCODE_BACK: i32 = 4;
+const KEYCODE_DPAD_UP: i32 = 19;
+const KEYCODE_DPAD_RIGHT: i32 = 22;
+const KEYCODE_TAB: i32 = 61;
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_DEL: i32 = 67;
+const KEYCODE_PAGE_UP: i32 = 92;
+const KEYCODE_PAGE_DOWN: i32 = 93;
 const KEYCODE_ESCAPE: i32 = 111;
 const KEYCODE_FORWARD_DEL: i32 = 112;
+const KEYCODE_MOVE_HOME: i32 = 122;
+const KEYCODE_MOVE_END: i32 = 123;
 const META_ALT_ON: i32 = 0x02;
 const META_ALT_LEFT_ON: i32 = 0x10;
 const META_ALT_RIGHT_ON: i32 = 0x20;
@@ -208,6 +215,30 @@ impl Key {
         self.meta & (META_ALT_RIGHT_ON | OTHERS) == META_ALT_RIGHT_ON && self.printable().is_some()
     }
 
+    /// Whether the window gets this press. A held key types on in a text field,
+    /// and deletes and moves on anywhere. Any other acts once, however long it is
+    /// held: Enter, Space on a button, Escape, a shortcut. Nothing behind this
+    /// tells a repeat from a press, so one that acts must not get there.
+    pub fn passes(self, in_text_field: bool) -> bool {
+        if !self.down || !self.repeat {
+            return true;
+        }
+        if self.character().is_some() {
+            return in_text_field;
+        }
+        // Alt or Meta with an arrow is a shortcut: Back, for one.
+        self.meta & (META_ALT_ON | META_META_ON) == 0
+            && matches!(
+                self.code,
+                KEYCODE_DEL | KEYCODE_FORWARD_DEL | KEYCODE_TAB | KEYCODE_DPAD_UP
+                    ..=KEYCODE_DPAD_RIGHT
+                        | KEYCODE_PAGE_UP
+                        | KEYCODE_PAGE_DOWN
+                        | KEYCODE_MOVE_HOME
+                        | KEYCODE_MOVE_END
+            )
+    }
+
     /// `Keystroke::key_char` for a key named `name`. A key that came without its
     /// character types its name, if that is one.
     pub fn key_char(self, name: &str) -> Option<String> {
@@ -237,8 +268,12 @@ pub fn typed_character(unicode: i32) -> u32 {
 }
 
 /// What a key event sent through an `InputConnection` is to a text field.
-/// Nothing for the release of a key whose press was an edit.
+/// Nothing for the release of a key whose press was an edit, nor for a repeat
+/// that is not to act again.
 pub fn key_request(key: Key) -> Option<Request> {
+    if !key.passes(true) {
+        return None;
+    }
     let held = key.meta & (META_ALT_ON | META_CTRL_ON | META_META_ON) != 0;
     let edit = match key.code {
         KEYCODE_DEL if !held => Some(Request::DeleteKey { forward: false }),
@@ -1619,6 +1654,15 @@ fn record(target: &mut impl Target, edited: bool) {
     }
 }
 
+/// A key from a keyboard of the device's own. What was typed before it goes
+/// first: see [`before_event`].
+pub fn deliver_key(target: &mut impl Target, key: Key) {
+    // Not read from the field: a field that is read begins an edit.
+    if key.passes(true) && (key.passes(false) || target.input(|input| input.has_field())) {
+        hand_on(target, key);
+    }
+}
+
 /// Give the window a key. What it does to the field there and then, as it types,
 /// deletes, pastes or undoes, is not taken for a change by something else.
 pub fn hand_on(target: &mut impl Target, key: Key) {
@@ -1870,7 +1914,9 @@ mod tests {
         /// Which field that is; the others are in `others`.
         id: u32,
         others: Vec<(u32, Field)>,
-        /// What the field held when a key other than an edit reached the window.
+        /// No text field has focus.
+        fieldless: bool,
+        /// What the field held when a key reached the window.
         keys: Vec<(i32, String)>,
         /// How often the field was read, and how often before the last key.
         reads: (usize, usize),
@@ -1890,6 +1936,9 @@ mod tests {
         }
 
         fn field(&mut self) -> Option<(u32, FieldState)> {
+            if self.fieldless {
+                return None;
+            }
             self.reads.0 += 1;
             if self.nowhere {
                 return None;
@@ -1910,10 +1959,11 @@ mod tests {
             if key.down {
                 self.escapes.push(escape_press());
                 self.keys.push((key.code, self.field.text()));
-                if let Some(character) = key.character() {
+                (self.acts)(&mut self.field, key);
+                // As GPUI does with a character it prefers to the bindings.
+                if let Some(character) = key.character().filter(|_| !self.fieldless) {
                     self.field.replace(None, &character.to_string());
                 }
-                (self.acts)(&mut self.field, key);
             }
             // As `android::keyboard` names them.
             let name = match key.code {
@@ -1942,6 +1992,7 @@ mod tests {
                 field,
                 id: 1,
                 others: Vec::new(),
+                fieldless: false,
                 keys: Vec::new(),
                 reads: (0, 0),
                 nowhere: false,
@@ -1967,6 +2018,13 @@ mod tests {
             self.input.focus(Some(keyboard));
             self.show(id);
             self.draw();
+        }
+
+        /// Something that takes no text has focus.
+        fn lose_the_field(&mut self) {
+            self.fieldless = true;
+            self.input.focus(None);
+            let _ = self.draw();
         }
 
         fn show(&mut self, id: u32) {
@@ -3897,6 +3955,101 @@ mod tests {
         assert!(!press(33, 0x22, '\0').has_alt_gr());
         assert!(!press(33, 0x12, 'e').has_alt_gr());
         assert!(!press(33, 0x3022, '\u{20ac}').has_alt_gr());
+    }
+
+    #[test]
+    fn a_held_key_types_and_moves_on_and_acts_once() {
+        const ALWAYS: (bool, bool) = (true, true);
+        const IN_A_FIELD: (bool, bool) = (true, false);
+        const ONCE: (bool, bool) = (false, false);
+        for (key, passes) in [
+            // Letters, a digit, Space, and AltGr with E for the euro sign.
+            (press(29, 0, 'a'), IN_A_FIELD),
+            (press(29, 0x41, 'A'), IN_A_FIELD),
+            (press(8, 0, '1'), IN_A_FIELD),
+            (press(62, 0, ' '), IN_A_FIELD),
+            (press(33, 0x22, '\u{20ac}'), IN_A_FIELD),
+            // Backspace, Delete, the arrows, Home and End, the pages, Tab.
+            (press(67, 0, '\u{8}'), ALWAYS),
+            (press(112, 0, '\u{7f}'), ALWAYS),
+            (press(19, 0, '\0'), ALWAYS),
+            (press(20, 0, '\0'), ALWAYS),
+            (press(21, 0, '\0'), ALWAYS),
+            (press(22, 0, '\0'), ALWAYS),
+            (press(122, 0, '\0'), ALWAYS),
+            (press(123, 0, '\0'), ALWAYS),
+            (press(92, 0, '\0'), ALWAYS),
+            (press(93, 0, '\0'), ALWAYS),
+            (press(61, 0x41, '\t'), ALWAYS),
+            // By words, and selecting.
+            (press(21, 0x3000, '\0'), ALWAYS),
+            (press(22, 0x41, '\0'), ALWAYS),
+            // Both Enters, the middle of a D-pad, Escape, F5, Insert, Menu.
+            (press(66, 0, '\n'), ONCE),
+            (press(160, 0, '\n'), ONCE),
+            (press(23, 0, '\0'), ONCE),
+            (press(111, 0, '\u{1b}'), ONCE),
+            (press(135, 0, '\0'), ONCE),
+            (press(124, 0, '\0'), ONCE),
+            (press(82, 0, '\0'), ONCE),
+            // Ctrl-V, Meta-V, Alt-Left.
+            (press(50, 0x3000, 'v'), ONCE),
+            (press(50, 0x3_0000, 'v'), ONCE),
+            (press(21, 0x12, '\0'), ONCE),
+        ] {
+            let held = Key {
+                repeat: true,
+                ..key
+            };
+            assert!(key.passes(true) && key.passes(false), "the first {key:?}");
+            assert_eq!((held.passes(true), held.passes(false)), passes, "{key:?}");
+            let release = Key {
+                down: false,
+                ..held
+            };
+            assert!(release.passes(true) && release.passes(false), "{key:?}");
+            // The same from an input method, which always has a field.
+            assert_eq!(key_request(held).is_some(), passes.0, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_key_reaches_the_window_as_long_as_it_may_act() {
+        let hold = |session: &mut Session, key: Key| {
+            session.keys.clear();
+            for repeat in [false, true, true] {
+                deliver_key(session, Key { repeat, ..key });
+            }
+            session.keys.len()
+        };
+        let mut session = Session::new();
+        assert_eq!(hold(&mut session, press(29, 0, 'a')), 3);
+        assert_eq!(hold(&mut session, press(62, 0, ' ')), 3);
+        assert_eq!(session.field.text(), "aaa   ");
+        assert_eq!(hold(&mut session, ENTER), 1);
+        assert_eq!(hold(&mut session, press(67, 0, '\0')), 3);
+        // A button has focus.
+        session.lose_the_field();
+        assert_eq!(hold(&mut session, press(62, 0, ' ')), 1);
+        assert_eq!(hold(&mut session, press(29, 0, 'a')), 1);
+        assert_eq!(hold(&mut session, ENTER), 1);
+        assert_eq!(hold(&mut session, press(20, 0, '\0')), 3);
+        // What was typed before a repeat that is dropped is not.
+        session.fieldless = false;
+        session.go_to(1, KeyboardType::Default);
+        session.reopen();
+        let _ = session.send(typed("x"));
+        let _ = session.draw();
+        let reads = session.reads.0;
+        deliver_key(
+            &mut session,
+            Key {
+                repeat: true,
+                ..ENTER
+            },
+        );
+        assert_eq!(session.reads.0, reads, "a dropped key reads nothing");
+        assert_eq!(session.field.text(), "aaa   x");
     }
 
     #[test]
