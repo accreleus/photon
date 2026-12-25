@@ -363,6 +363,8 @@ compile-time facade over one backend, chosen by `build.rs`:
 - `cfg(photon_macos)`, `platform/macos/`: macOS with the default `platform-macos` feature;
 - `cfg(photon_apple_mobile)`, `platform/apple_mobile/`: iOS and tvOS (the Swift hosts in
   `apple-mobile/`);
+- `cfg(photon_android)`, `platform/android/`: Android (the `NativeActivity` host in `android/`,
+  ADR-0008);
 - `cfg(photon_linux)`, `platform/linux/`: Linux with the default `platform-linux` feature, unless
   the stub is asked for (the host is the `photon` binary's `linux_app.rs`, on GPUI's Wayland and
   X11 platform, `gpui_linux`; the feature links core's `gstreamer-linux` engine and the
@@ -378,31 +380,32 @@ backend, with a TODO naming the platform (as iOS/tvOS's menus, glass and audio d
 Nothing outside `src/platform/` names an OS API, and `src/model` stays GPUI-free and
 platform-free (it reads chord labels from the pure `platform::keys`).
 
-| Role | Contract | macOS | iOS / tvOS | Linux | Stub |
-|---|---|---|---|---|---|
-| Video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's (`video_host`) | the host's `CAMetalLayer` view | a `wl_subsurface` below GPUI's surface (`platform/linux/video_host.rs`) that core's engine presents the decoder's dmabufs into (`zwp_linux_dmabuf_v1`, `docs/spec/linux-video-spike.md` path A); X11 not yet | none |
-| Frame pacing | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | a timer on GPUI's executors (core presents each frame on arrival; the compositor paces the picture) | a timer on GPUI's executors |
-| Drop shadows | `draws_shadows` | yes (Metal) | no: the pinned `gpui_wgpu` draws them wrong | no: the same `gpui_wgpu` | yes |
-| Backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge; `NSVisualEffectView` over the picture | not yet: `glass-fallback` | not yet: `glass-fallback` | no blur: `glass-fallback`, the plain tint |
-| Pointer capture, raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router: pads, and on iOS/iPadOS touch (the on-screen pad as one more controller after the physical ones, direct touch on the picture as a trackpad, `model::touch`); hardware keyboard and pointer not yet | our own `wl_pointer`/`wl_keyboard`, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none |
-| Gamepads | `Gamepads::poll`, `connected_gamepads` | GameController (`platform/apple_gamepad.rs`) | GameController (the same module); on tvOS UIKit's navigation buttons are left to UIKit outside a session | gilrs over evdev (`platform/linux/gamepad.rs`) | none |
-| Audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`) plays the stream; iOS mic not yet | core's device provider (PipeWire or PulseAudio, `platform/linux/audio.rs`); no mic permission exists to ask | none (`NoAudio`) |
-| Secure storage | `SecureVault`, `secure_vault` | login keychain (`platform/keychain.rs`) | the app's Keychain | the Secret Service through oo7 (`platform/linux/vault.rs`), never prompting; else a 0600 file under `$XDG_DATA_HOME/photon[-dev]/`, with a logged warning naming why | in memory (the same) |
-| List file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` (`O_NOFOLLOW`, 0600, `RENAME_EXCL`) | `unix_fs` | `unix_fs` (`RENAME_NOREPLACE`) | `portable_fs` (`std::fs`; Windows is a TODO) |
-| Wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host (holds counted, `awake::SharedSwitch`) | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (`platform/linux/wake.rs`); each take its own hold | refused (logged) |
-| App menus | `install_menus` | the menu bar | not yet: none | none, by design (GPUI has no menu bar there): the command palette covers them | none: the actions must be reachable in the window |
-| Device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`, phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | `Form::Desktop`; the OS from `/etc/os-release`, the display from GPUI; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys), read at start-up and on activation (`platform/linux/settings.rs`) | unknown, `Form::Desktop`, defaults |
-| PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`platform::macos::pyrowave`); the `platform-macos` feature turns on core's `webtransport` | not yet | not yet | none |
-| Keyboard shortcuts | `platform::keys` (every backend) | ⌘ as the primary modifier | ⌘, without the Mac's app chords; none shown on a TV, phone or pad (`keys::show_chords`) | Ctrl as the primary modifier, F11, Alt+arrows | the target's convention |
+| Role | Contract | macOS | iOS / tvOS | Android | Linux | Stub |
+|---|---|---|---|---|---|---|
+| Video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's (`video_host`) | the host's `CAMetalLayer` view | not yet: none | a `wl_subsurface` below GPUI's surface (`platform/linux/video_host.rs`) that core's engine presents the decoder's dmabufs into (`zwp_linux_dmabuf_v1`, `docs/spec/linux-video-spike.md` path A); X11 not yet | none |
+| Frame pacing | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | a timer on GPUI's executors | a timer on GPUI's executors (core presents each frame on arrival; the compositor paces the picture) | a timer on GPUI's executors |
+| Drop shadows | `draws_shadows` | yes (Metal) | no: the pinned `gpui_wgpu` draws them wrong | no: the same `gpui_wgpu` | no: the same `gpui_wgpu` | yes |
+| Backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge; `NSVisualEffectView` over the picture | not yet: `glass-fallback` | not yet: `glass-fallback` | not yet: `glass-fallback` | no blur: `glass-fallback`, the plain tint |
+| Pointer capture, raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router: pads, and on iOS/iPadOS touch (the on-screen pad as one more controller after the physical ones, direct touch on the picture as a trackpad, `model::touch`); hardware keyboard and pointer not yet | not yet: none (`NoGameInput`) | our own `wl_pointer`/`wl_keyboard`, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none |
+| Gamepads | `Gamepads::poll`, `connected_gamepads` | GameController (`platform/apple_gamepad.rs`) | GameController (the same module); on tvOS UIKit's navigation buttons are left to UIKit outside a session | not yet: none | gilrs over evdev (`platform/linux/gamepad.rs`) | none |
+| Audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`) plays the stream; iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio, `platform/linux/audio.rs`); no mic permission exists to ask | none (`NoAudio`) |
+| Secure storage | `SecureVault`, `secure_vault` | login keychain (`platform/keychain.rs`) | the app's Keychain | not yet: in memory (`memory_vault`), warned in the log | the Secret Service through oo7 (`platform/linux/vault.rs`), never prompting; else a 0600 file under `$XDG_DATA_HOME/photon[-dev]/`, with a logged warning naming why | in memory (the same) |
+| List file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` (`O_NOFOLLOW`, 0600, `RENAME_EXCL`) | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` (`RENAME_NOREPLACE`) | `portable_fs` (`std::fs`; Windows is a TODO) |
+| Wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host (holds counted, `awake::SharedSwitch`) | not yet: refused | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (`platform/linux/wake.rs`); each take its own hold | refused (logged) |
+| App menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design (GPUI has no menu bar there): the command palette covers them | none: the actions must be reachable in the window |
+| Device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`, phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; accessibility settings not yet (defaults) | `Form::Desktop`; the OS from `/etc/os-release`, the display from GPUI; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys), read at start-up and on activation (`platform/linux/settings.rs`) | unknown, `Form::Desktop`, defaults |
+| PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`platform::macos::pyrowave`); the `platform-macos` feature turns on core's `webtransport` | not yet | not yet | not yet | none |
+| Keyboard shortcuts | `platform::keys` (every backend) | ⌘ as the primary modifier | ⌘, without the Mac's app chords; none shown on a TV, phone or pad (`keys::show_chords`) | Ctrl as the primary modifier; none shown | Ctrl as the primary modifier, F11, Alt+arrows | the target's convention |
 
 Where the app keeps its files is `platform/app_dirs.rs`: `~/Library/Application Support/<app>[.dev]`
 and `~/Library/Caches/<app>[.dev]` on Apple's systems (and with the stub), and on Linux the XDG
 base directories: the server list and the preferences in `$XDG_CONFIG_HOME/photon` (default
 `~/.config/photon`), the artwork cache in `$XDG_CACHE_HOME/photon`, `photon-dev` for a debug
-build.
+build. On Android they are the activity's own private directories (`files/photon`, `cache/photon`,
+`photon-dev` for a debug build), which the host names at start-up.
 
 Every word that names the device comes from its `Form` (`Form::noun`: "this Mac", "this
-computer", "this iPad"), through `form_text!` or `Form::words`; `Form` has no default, so each
+computer", "this iPad", "this tablet" on Android), through `form_text!` or `Form::words`; `Form` has no default, so each
 backend says what it is.
 
 The `photon` binary (`main.rs`, `app.rs`, `scroll_synth.rs`) is the macOS window host: it wires

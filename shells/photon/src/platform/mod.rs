@@ -5,6 +5,7 @@
 //!
 //! - `photon_macos` ([`macos`]): macOS with the default `platform-macos` feature;
 //! - `photon_apple_mobile` ([`apple_mobile`]): iOS and tvOS, whose hosts are `apple-mobile/`'s;
+//! - `photon_android` ([`android`]): Android, whose host is `android/`'s `NativeActivity`;
 //! - `photon_linux` ([`linux`]): Linux, whose host is the `photon` binary's `linux_app.rs` (GPUI's
 //!   Wayland and X11 platform), unless the stub is asked for;
 //! - `photon_stub` ([`stub`]): only on request, with the `platform-stub` feature (the portable
@@ -13,31 +14,31 @@
 //! A target with no backend and no `platform-stub` is a `compile_error!` below: a new platform
 //! never gets the stub silently. `cfg(photon_keychain)` (both Apple backends) adds the Keychain
 //! as secure storage ([`keychain`]). Where the app keeps its files is [`app_dirs`]: the XDG base
-//! directories on Linux, `~/Library` everywhere else.
+//! directories on Linux, the activity's own on Android, `~/Library` everywhere else.
 //!
 //! **The contract.** A backend is a module exporting every name below; the facade re-exports
 //! them by name and [`contract`] checks their types, so a backend that leaves one out, or gets
 //! its type wrong, does not compile. A new platform is a module beside `macos`, `apple_mobile`,
-//! `linux` and `stub` (start from `stub`), a `cfg` in `build.rs` and a line in the selection
-//! below. A piece the platform does not have yet is an explicit, documented "not yet" in its own
+//! `android`, `linux` and `stub` (start from `stub`), a `cfg` in `build.rs` and a line in the
+//! selection below. A piece the platform does not have yet is an explicit, documented "not yet" in its own
 //! backend (as `apple_mobile`'s menus and `linux`'s video are), never the stub's.
 //!
-//! | Role | Names | macOS | iOS / tvOS | Linux | stub |
-//! |---|---|---|---|---|---|
-//! | video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's | the host's `CAMetalLayer` view | a `wl_subsurface` below GPUI's surface, core presenting dmabufs into it (Wayland; X11 not yet) | none |
-//! | frame pacing / display link | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | a timer on GPUI's executors (core presents on arrival; the compositor paces the picture) | a timer on GPUI's executors |
-//! | drop shadows | `draws_shadows` | yes (Metal) | no: the pinned `gpui_wgpu` draws them wrong | no: the same `gpui_wgpu` | yes |
-//! | backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | no blur: the `glass-fallback` tint |
-//! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
-//! | gamepad backend | `Gamepads::poll`, `connected_gamepads` | GameController (`apple_gamepad`) | GameController (`apple_gamepad`, shared); tvOS's UIKit navigation left to UIKit | gilrs over evdev (`linux::gamepad`) | none |
-//! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
-//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
-//! | list file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` | `unix_fs` | `unix_fs` | `portable_fs` (`std::fs`) |
-//! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
-//! | app menus | `install_menus` | the menu bar | not yet: none | none, by design: the command palette covers them | none: reach them in the window |
-//! | device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`; phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | `Form::Desktop`; `/etc/os-release` and GPUI's display; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys) | unknown, `Form::Desktop`, defaults |
-//! | PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`macos::pyrowave`) | not yet | not yet | none |
-//! | keyboard shortcuts | [`keys`] (every backend) | ⌘ as the primary modifier | ⌘, without the Mac's app chords; none shown on a TV, phone or pad (`keys::show_chords`) | Ctrl as the primary modifier (`keys::Os::Linux`) | the target's (`keys::Os::current`) |
+//! | Role | Names | macOS | iOS / tvOS | Android | Linux | stub |
+//! |---|---|---|---|---|---|---|
+//! | video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's | the host's `CAMetalLayer` view | not yet: none | a `wl_subsurface` below GPUI's surface, core presenting dmabufs into it (Wayland; X11 not yet) | none |
+//! | frame pacing / display link | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | a timer on GPUI's executors | a timer on GPUI's executors (core presents on arrival; the compositor paces the picture) | a timer on GPUI's executors |
+//! | drop shadows | `draws_shadows` | yes (Metal) | no: the pinned `gpui_wgpu` draws them wrong | no: the same `gpui_wgpu` | no: the same `gpui_wgpu` | yes |
+//! | backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | no blur: the `glass-fallback` tint |
+//! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | not yet: none (`NoGameInput`) | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
+//! | gamepad backend | `Gamepads::poll`, `connected_gamepads` | GameController (`apple_gamepad`) | GameController (`apple_gamepad`, shared); tvOS's UIKit navigation left to UIKit | not yet: none | gilrs over evdev (`linux::gamepad`) | none |
+//! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
+//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | not yet: in memory (`memory_vault`), warned in the log | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
+//! | list file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` | `portable_fs` (`std::fs`) |
+//! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | not yet: refused | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
+//! | app menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design: the command palette covers them | none: reach them in the window |
+//! | device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`; phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; accessibility settings not yet (defaults) | `Form::Desktop`; `/etc/os-release` and GPUI's display; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys) | unknown, `Form::Desktop`, defaults |
+//! | PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`macos::pyrowave`) | not yet | not yet | not yet | none |
+//! | keyboard shortcuts | [`keys`] (every backend) | ⌘ as the primary modifier | ⌘, without the Mac's app chords; none shown on a TV, phone or pad (`keys::show_chords`) | Ctrl as the primary modifier (`keys::Os::Linux`); none shown (`keys::show_chords`) | Ctrl as the primary modifier (`keys::Os::Linux`) | the target's (`keys::Os::current`) |
 //!
 //! Host glue that only a macOS window host uses (the video host itself, the glass backdrops'
 //! per-paint hooks, the window frame and refresh rate, the event monitor's install) stays
@@ -45,7 +46,8 @@
 //! `platform::apple_mobile::{PhotonHost, PhotonSystem, run_display_link, set_accessibility,
 //! set_controllers_to_system}` for the iOS/tvOS host. Neither is
 //! part of the contract, since a port's host is its own. The Linux host (`linux_app.rs`) makes the
-//! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`.
+//! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`,
+//! and the Android host (`android/`) calls `platform::android::{set_directories, form_for}`.
 //!
 //! [`keys`] is pure and compiles for every backend: the model may read chord labels from it and
 //! stay platform-free.
@@ -56,11 +58,17 @@ pub mod keys;
 #[cfg(feature = "automation")]
 pub mod resources;
 
-#[cfg(not(any(photon_macos, photon_apple_mobile, photon_linux, photon_stub)))]
+#[cfg(not(any(
+    photon_macos,
+    photon_apple_mobile,
+    photon_android,
+    photon_linux,
+    photon_stub
+)))]
 compile_error!(
     "photon has no platform backend for this target. macOS takes the default `platform-macos` \
-     feature; iOS and tvOS have `platform::apple_mobile`, Linux `platform::linux`. For a compile \
-     check of the shared code anywhere else, ask for the stub explicitly with \
+     feature; iOS and tvOS have `platform::apple_mobile`, Android `platform::android`, Linux \
+     `platform::linux`. For a compile check of the shared code anywhere else, ask for the stub explicitly with \
      `--features platform-stub` \
      (scripts/check/check-photon-portable.sh); a real port adds its backend (src/platform/mod.rs)."
 );
@@ -70,7 +78,7 @@ pub mod keychain;
 
 pub mod app_dirs;
 
-#[cfg(any(photon_macos, photon_apple_mobile, photon_linux))]
+#[cfg(any(photon_macos, photon_apple_mobile, photon_android, photon_linux))]
 pub mod unix_fs;
 
 /// GameController pads, read the same way on macOS, iOS and tvOS.
@@ -80,11 +88,11 @@ pub mod apple_gamepad;
 #[cfg(photon_stub)]
 pub mod portable_fs;
 
-/// The in-memory vault: the stub's secure storage.
-#[cfg(photon_stub)]
+/// The in-memory vault: the stub's secure storage, and Android's until it has the Keystore.
+#[cfg(any(photon_android, photon_stub))]
 pub mod memory_vault;
 
-#[cfg(any(photon_apple_mobile, photon_linux, photon_stub))]
+#[cfg(any(photon_apple_mobile, photon_android, photon_linux, photon_stub))]
 mod tint;
 
 #[cfg(photon_macos)]
@@ -97,6 +105,11 @@ pub mod apple_mobile;
 #[cfg(photon_apple_mobile)]
 use apple_mobile as backend;
 
+#[cfg(photon_android)]
+pub mod android;
+#[cfg(photon_android)]
+use android as backend;
+
 #[cfg(photon_linux)]
 pub mod linux;
 #[cfg(photon_linux)]
@@ -108,7 +121,8 @@ pub mod stub;
 use stub as backend;
 
 /// The app runs in a desktop window whose title bar is its own strip (a press there drags the
-/// window, a double-click zooms): macOS, and the Linux and Windows desktops. Not iOS or tvOS.
+/// window, a double-click zooms): macOS, and the Linux and Windows desktops. Not iOS, tvOS or
+/// Android.
 /// Decided by the target, not the backend, so the stub keeps the Mac's layout on a Mac.
 pub const fn desktop_window() -> bool {
     cfg!(any(
@@ -116,6 +130,12 @@ pub const fn desktop_window() -> bool {
         target_os = "linux",
         target_os = "windows"
     ))
+}
+
+/// This build is Android's: where the shared code says or does something that is neither a
+/// backend's piece nor a `Form`'s alone (a phone here is "this phone", not "this iPhone").
+pub const fn android() -> bool {
+    cfg!(photon_android)
 }
 
 pub use backend::{

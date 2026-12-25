@@ -13,6 +13,9 @@
 //!   flavour's separation, as on the Mac), the name `fake-quasar`'s own cache already uses.
 //!   `$XDG_DATA_HOME/photon` ([`data_dir`]) holds what is the app's own data rather than the
 //!   person's settings: the secret vault's file fallback (`platform::linux::vault`).
+//! - Android (`cfg(photon_android)`): `photon` (`photon-dev` for a debug build) in the activity's
+//!   private files and cache directories, which the host names (`platform::android`): Android sets
+//!   no `HOME`, and none is read.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,13 @@ use quasar_client_core::storage::VaultNaming;
 
 /// The directory of the server list and the preferences; an error when no home is known.
 pub fn config_dir(naming: &VaultNaming) -> Result<PathBuf, String> {
-    resolve(naming, Kind::Config, &env).ok_or_else(|| "HOME is not set".to_owned())
+    resolve(naming, Kind::Config, &env).ok_or_else(|| {
+        if super::android() {
+            "the host named no files directory".to_owned()
+        } else {
+            "HOME is not set".to_owned()
+        }
+    })
 }
 
 /// The artwork cache's parent directory (`artwork` goes inside); `None` without a home.
@@ -57,14 +66,23 @@ fn resolve(
     {
         xdg(naming, kind, var)
     }
-    #[cfg(not(photon_linux))]
+    #[cfg(photon_android)]
+    {
+        let _ = var;
+        let base = match kind {
+            Kind::Config | Kind::Data => super::android::files_dir(),
+            Kind::Cache => super::android::cache_dir(),
+        };
+        base.map(|base| base.join(xdg_name(naming)))
+    }
+    #[cfg(not(any(photon_linux, photon_android)))]
     {
         apple(naming, kind, var)
     }
 }
 
 /// `~/Library/Application Support/<app>[.dev]`, `~/Library/Caches/<app>[.dev]`.
-#[cfg_attr(photon_linux, allow(dead_code))]
+#[cfg_attr(any(photon_linux, photon_android), allow(dead_code))]
 fn apple(
     naming: &VaultNaming,
     kind: Kind,

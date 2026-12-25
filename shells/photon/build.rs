@@ -464,6 +464,7 @@ fn platform_cfgs() {
     for cfg in [
         "photon_macos",
         "photon_apple_mobile",
+        "photon_android",
         "photon_linux",
         "photon_stub",
         "photon_keychain",
@@ -475,6 +476,7 @@ fn platform_cfgs() {
     let backend = match target_os.as_str() {
         "macos" if feature("PLATFORM_MACOS") => Some("photon_macos"),
         "ios" | "tvos" => Some("photon_apple_mobile"),
+        "android" => Some("photon_android"),
         "linux" if feature("PLATFORM_LINUX") && !feature("PLATFORM_STUB") => Some("photon_linux"),
         _ => None,
     };
@@ -482,7 +484,7 @@ fn platform_cfgs() {
         Some(backend) => {
             println!("cargo::rustc-cfg={backend}");
             // The Keychain is the Apple backends' secure store.
-            if backend != "photon_linux" {
+            if matches!(backend, "photon_macos" | "photon_apple_mobile") {
                 println!("cargo::rustc-cfg=photon_keychain");
             }
         }

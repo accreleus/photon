@@ -205,9 +205,12 @@ pub enum Form {
 impl Form {
     pub const ALL: [Form; 5] = [Form::Mac, Form::Desktop, Form::Phone, Form::Pad, Form::Tv];
 
-    /// "this Mac", "this computer", "this iPhone", "this iPad", "this Apple TV".
+    /// "this Mac", "this computer", "this iPhone", "this iPad", "this Apple TV"; on Android "this
+    /// phone" and "this tablet".
     pub fn noun(self) -> &'static str {
         match self {
+            Form::Phone if crate::platform::android() => "this phone",
+            Form::Pad if crate::platform::android() => "this tablet",
             Form::Mac => "this Mac",
             Form::Desktop => "this computer",
             Form::Phone => "this iPhone",
@@ -219,6 +222,8 @@ impl Form {
     /// [`Form::noun`] at the start of a sentence: "This Mac".
     pub fn noun_capitalised(self) -> &'static str {
         match self {
+            Form::Phone if crate::platform::android() => "This phone",
+            Form::Pad if crate::platform::android() => "This tablet",
             Form::Mac => "This Mac",
             Form::Desktop => "This computer",
             Form::Phone => "This iPhone",
@@ -228,9 +233,10 @@ impl Form {
     }
 
     /// The system this form runs, in the screens' words ("{os} asks for permission"): "macOS",
-    /// "iOS", "iPadOS", "tvOS", and "the system" on a desktop that is not a Mac.
+    /// "iOS", "iPadOS", "tvOS", "Android", and "the system" on a desktop that is not a Mac.
     pub fn os_name(self) -> &'static str {
         match self {
+            Form::Phone | Form::Pad if crate::platform::android() => "Android",
             Form::Mac => "macOS",
             Form::Desktop => "the system",
             Form::Phone => "iOS",
@@ -269,8 +275,12 @@ impl Form {
     pub fn monospace_family(self) -> &'static str {
         // Figures are Geist Mono (design language §1.4, delta 9): the settings line, the
         // history, the option rows, the tile captions and the HUD read the same face. The
-        // iOS/tvOS host has not been shown to load the bundled faces yet, so it keeps Menlo.
+        // iOS/tvOS host has not been shown to load the bundled faces yet, so it keeps Menlo. The
+        // Android host adds the bundled faces itself, and Android has no Menlo.
         match self {
+            Form::Phone | Form::Pad if crate::platform::android() => {
+                crate::design::tokens::FACE_FIGURE
+            }
             Form::Mac | Form::Desktop => crate::design::tokens::FACE_FIGURE,
             Form::Phone | Form::Pad | Form::Tv => "Menlo",
         }

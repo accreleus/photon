@@ -1424,8 +1424,9 @@ pub fn bundled_faces() -> [&'static str; 3] {
 /// is logged and skipped: text set in it falls back to the platform face.
 pub fn load_fonts(cx: &mut App) {
     // A browser has no file system: the browser host compiles the faces in
-    // (`shells/photon-web/src/fonts.rs`).
-    if cfg!(target_family = "wasm") {
+    // (`shells/photon-web/src/fonts.rs`). An Android package's files are not on one either, and its
+    // host does the same (`android/src/lib.rs`).
+    if cfg!(target_family = "wasm") || crate::platform::android() {
         return;
     }
     let dir = font_dir();

@@ -2724,6 +2724,8 @@ fn rename_placeholder(form: Form) -> &'static str {
     match form {
         Form::Mac => "Living-room Mac",
         Form::Desktop => "Living-room PC",
+        Form::Phone if crate::platform::android() => "My phone",
+        Form::Pad if crate::platform::android() => "My tablet",
         Form::Phone => "My iPhone",
         Form::Pad => "My iPad",
         Form::Tv => "Living-room Apple TV",
