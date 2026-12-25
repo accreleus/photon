@@ -22,6 +22,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.TextAttribute;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
@@ -64,6 +65,7 @@ public class GpuiActivity extends NativeActivity {
     private static native void nativeSetComposingText(String text);
     private static native void nativeFinishComposingText();
     private static native void nativeDeleteSurroundingText(int before, int after);
+    private static native void nativeReplaceNear(int start, int end, String text);
     private static native String nativeAccessibilitySnapshot();
     private static native boolean nativeAccessibilityAction(long nodeId, int action);
 
@@ -121,10 +123,17 @@ public class GpuiActivity extends NativeActivity {
         }
     }
 
-    /** Called by Rust; safely moves focus and IME operations to the UI thread. */
-    public void gpuiShowKeyboard(int inputType) {
+    /**
+     * Called by Rust; safely moves focus and IME operations to the UI thread.
+     * Both arguments are {@link EditorInfo}'s, decided in text_input.rs.
+     */
+    public void gpuiShowKeyboard(int inputType, int imeOptions) {
         runOnUiThread(() -> {
-            inputView.setInputType(inputType);
+            // Before restartInput: the input method must not find one field's
+            // text under another field's type.
+            if (inputView.setEditorOptions(inputType, imeOptions)) {
+                inputView.resetEditable();
+            }
             inputView.requestFocus();
             InputMethodManager manager =
                     (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -144,9 +153,7 @@ public class GpuiActivity extends NativeActivity {
                 manager.hideSoftInputFromWindow(inputView.getWindowToken(), 0);
             }
             inputView.clearFocus();
-            if (inputView.isPassword()) {
-                inputView.resetEditable();
-            }
+            inputView.resetEditable();
         });
     }
 
@@ -289,6 +296,7 @@ public class GpuiActivity extends NativeActivity {
         private final Editable editable = new SpannableStringBuilder();
         private final GpuiAccessibilityProvider accessibilityProvider;
         private int inputType = EditorInfo.TYPE_CLASS_TEXT;
+        private int imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
 
         GpuiInputView(Context context) {
             super(context);
@@ -297,13 +305,12 @@ public class GpuiActivity extends NativeActivity {
             setFocusableInTouchMode(true);
         }
 
-        void setInputType(int value) {
-            inputType = value;
-        }
-
-        boolean isPassword() {
-            return (inputType & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION))
-                    == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD);
+        /** Returns whether either changed. */
+        boolean setEditorOptions(int type, int options) {
+            boolean changed = inputType != type || imeOptions != options;
+            inputType = type;
+            imeOptions = options;
+            return changed;
         }
 
         @Override
@@ -331,14 +338,16 @@ public class GpuiActivity extends NativeActivity {
         @Override
         public InputConnection onCreateInputConnection(EditorInfo attributes) {
             attributes.inputType = inputType;
-            attributes.imeOptions = EditorInfo.IME_ACTION_NONE
-                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
-            if (isPassword()) {
-                attributes.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
-            }
+            attributes.imeOptions = imeOptions;
             attributes.initialSelStart = editable.length();
             attributes.initialSelEnd = editable.length();
             return new BaseInputConnection(this, true) {
+                // Where the input method takes the cursor to be. It counts from
+                // initialSelStart and its own edits, not from `editable`, which
+                // is emptied with every frame.
+                private int cursor = editable.length();
+                private int composing;
+
                 @Override
                 public Editable getEditable() {
                     return editable;
@@ -347,6 +356,8 @@ public class GpuiActivity extends NativeActivity {
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
                     nativeCommitText(text == null ? "" : text.toString());
+                    cursor += (text == null ? 0 : text.length()) - composing;
+                    composing = 0;
                     boolean committed = super.commitText(text, newCursorPosition);
                     trimEditable();
                     return committed;
@@ -355,6 +366,9 @@ public class GpuiActivity extends NativeActivity {
                 @Override
                 public boolean setComposingText(CharSequence text, int newCursorPosition) {
                     nativeSetComposingText(text == null ? "" : text.toString());
+                    int length = text == null ? 0 : text.length();
+                    cursor += length - composing;
+                    composing = length;
                     boolean composing = super.setComposingText(text, newCursorPosition);
                     trimEditable();
                     return composing;
@@ -363,15 +377,30 @@ public class GpuiActivity extends NativeActivity {
                 @Override
                 public boolean finishComposingText() {
                     nativeFinishComposingText();
+                    composing = 0;
                     return super.finishComposingText();
                 }
 
                 @Override
                 public boolean deleteSurroundingText(int beforeLength, int afterLength) {
                     nativeDeleteSurroundingText(beforeLength, afterLength);
+                    cursor = Math.max(0, cursor - Math.max(0, beforeLength));
                     boolean deleted = super.deleteSurroundingText(beforeLength, afterLength);
                     trimEditable();
                     return deleted;
+                }
+
+                /** From Android 14, how a picked suggestion replaces a committed word. */
+                @Override
+                public boolean replaceText(int start, int end, CharSequence text,
+                        int newCursorPosition, TextAttribute textAttribute) {
+                    int from = Math.min(start, end);
+                    int to = Math.max(start, end);
+                    nativeReplaceNear(from - cursor, to - cursor, text.toString());
+                    cursor = from + text.length();
+                    composing = 0;
+                    resetEditable();
+                    return true;
                 }
             };
         }
@@ -521,7 +550,10 @@ public class GpuiActivity extends NativeActivity {
                 }
 
                 String role = node.optString("role", "Unknown");
-                info.setClassName(classNameForRole(role));
+                boolean editable = node.optBoolean("editable", false);
+                info.setClassName(editable
+                        ? android.widget.EditText.class.getName()
+                        : classNameForRole(role));
                 String label = node.isNull("label") ? "" : node.optString("label", "");
                 String value = node.isNull("value") ? "" : node.optString("value", "");
                 String description = node.isNull("description")
@@ -532,7 +564,7 @@ public class GpuiActivity extends NativeActivity {
                     info.setText(value);
                 }
                 info.setPassword(node.optBoolean("password", false));
-                info.setEditable(isTextField(role));
+                info.setEditable(editable);
                 info.setEnabled(!node.optBoolean("disabled", false));
                 info.setVisibleToUser(true);
 
@@ -634,21 +666,6 @@ public class GpuiActivity extends NativeActivity {
             }
         }
 
-        /** AccessKit's text field roles: what a field holds is part of its role. */
-        private static boolean isTextField(String role) {
-            switch (role) {
-                case "TextInput":
-                case "MultilineTextInput":
-                case "SearchInput":
-                case "EmailInput":
-                case "UrlInput":
-                case "PasswordInput":
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
         private static String classNameForRole(String role) {
             if (role.contains("Button")) {
                 return android.widget.Button.class.getName();
@@ -658,9 +675,6 @@ public class GpuiActivity extends NativeActivity {
             }
             if (role.contains("Switch")) {
                 return android.widget.Switch.class.getName();
-            }
-            if (isTextField(role)) {
-                return android.widget.EditText.class.getName();
             }
             if (role.contains("Slider")) {
                 return android.widget.SeekBar.class.getName();

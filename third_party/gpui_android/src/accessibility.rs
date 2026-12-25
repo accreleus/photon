@@ -1,6 +1,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate};
+use accesskit::{Action, ActionRequest, Node, NodeId, TreeId, TreeUpdate};
 use gpui::A11yCallbacks;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -18,18 +18,6 @@ struct AccessibilityTree {
 
 fn encode_node_id(id: NodeId) -> String {
     format!("{:016x}", id.0)
-}
-
-/// What a node's value may leave the process as. A password field's is one
-/// bullet per character whatever the widget put there, which is what Android's
-/// own password fields report.
-fn exposed_value(node: &Node) -> Option<String> {
-    let value = node.value()?;
-    Some(if node.role() == Role::PasswordInput {
-        "\u{2022}".repeat(value.chars().count())
-    } else {
-        value.to_owned()
-    })
 }
 
 impl AccessibilityTree {
@@ -75,12 +63,15 @@ impl AccessibilityTree {
                 let bounds = node
                     .bounds()
                     .map(|bounds| json!([bounds.x0, bounds.y0, bounds.x1, bounds.y1]));
+                let role = format!("{:?}", node.role());
+                let text = crate::text_input::node_text(&role, node.value());
                 json!({
                     "id": encode_node_id(*id),
-                    "role": format!("{:?}", node.role()),
+                    "role": role,
                     "label": node.label(),
-                    "value": exposed_value(node),
-                    "password": node.role() == Role::PasswordInput,
+                    "value": text.value,
+                    "editable": text.editable,
+                    "password": text.password,
                     "description": node.description(),
                     "disabled": node.is_disabled(),
                     "bounds": bounds,
@@ -192,7 +183,9 @@ mod tests {
         };
         assert_eq!(node(password_id)["password"], true);
         assert_eq!(node(password_id)["value"], "\u{2022}".repeat(6));
+        assert_eq!(node(password_id)["editable"], true);
         assert_eq!(node(email_id)["password"], false);
+        assert_eq!(node(email_id)["editable"], true);
         assert_eq!(node(email_id)["value"], "player@example.com");
     }
 

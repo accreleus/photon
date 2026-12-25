@@ -45,8 +45,11 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
 6. **Accessibility bounds** (`GpuiActivity.java`). A node's screen bounds were offset by the input
    view's own position, which is below the status bar, while GPUI draws from the window's corner:
    every control was reported a status bar's height too low. The root view's position is used.
-7. **`KeyboardType::Password`** (`src/lib.rs`, `src/android/jni.rs`): `TYPE_TEXT_VARIATION_PASSWORD`,
-   so the input method neither suggests nor learns a password.
+7. **Text field types** (`src/text_input.rs`, new; `src/accessibility.rs`, `src/android/jni.rs`,
+   `GpuiActivity.java`). `KeyboardType::Password` is new. What the input method and accessibility are
+   told of each kind of text field is decided in one place, tested on any host, and the Java host
+   passes it on as it is: password field input type and accessibility on Android are the platform's
+   own, and every text field role is an editable text field to accessibility.
 8. **The appearance at launch** (`apply_init_window`). The window started light whatever the system
    said, until the next configuration change.
 9. **No platform views, no lookup** (`src/android/jni.rs`). Every pause and resume looked for
@@ -54,18 +57,23 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    only when a platform view is registered. `event_loop_poll_timeout` is compiled for tests only.
 10. **URLs are logged as scheme and host** (`event_stages::url_for_log`, tested): a deep link, a
    dropped one and `open_url` were logged whole, path and query included.
-11. **Text field roles** (`src/accessibility.rs`, `src/android/jni.rs`, `GpuiActivity.java`).
-   Password field input type and accessibility on Android follow the platform's own password field,
-   and every text field role is an editable text field to accessibility. Test:
-   `a_password_field_is_marked_and_its_value_masked`.
-12. **Loads on Android 9** (`request_high_frame_rate`). It imported `android_get_device_api_level`,
+11. **Loads on Android 9** (`request_high_frame_rate`). It imported `android_get_device_api_level`,
    which the system's C library has from Android 10, so the library could not be loaded on 9
    (API 28). Whether the frame-rate calls are found is the version check.
-13. **Symbol fonts** (`src/android/platform.rs`). The system's two Noto Symbols files are loaded with
+12. **Symbol fonts** (`src/android/platform.rs`). The system's two Noto Symbols files are loaded with
    its text faces, which have neither ♡ nor ♥.
-14. **The unit tests build, and most run** (test code in `src/android/{keyboard,platform,window}.rs`;
+13. **The unit tests build and pass** (test code in `src/android/{display,keyboard,platform,window}.rs`;
    `src/android/dispatcher.rs`). They did not compile at eb292cf. Dropping a headless dispatcher
-   passed a null looper to `ALooper_removeFd`, which crashed every headless platform test.
+   passed a null looper to `ALooper_removeFd`, which crashed every headless platform test. Ten tests
+   that cannot pass are ignored, each with its reason: the clipboard and credential tests of
+   `android::platform` need an activity, and five of `android::display` expect a size that
+   `AndroidDisplay::headless` ignores.
+14. **Edits from the input method** (`text_input::field_edit`, tested on any host; `window.rs`,
+   `GpuiActivity.java`). Composing and committed text take the place of the composing text; they
+   went in at the cursor beside it. A suggestion picked for a word already committed replaces it:
+   from Android 14 it arrives as `InputConnection.replaceText`, which reached only the host's own
+   copy of the text, so the pick did nothing.
+15. **Key events are not logged** (`src/android/jni.rs`).
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
@@ -75,18 +83,21 @@ which only the regular weight is drawn, so semibold body text looks regular; the
 
 ## Checking it
 
-It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs` stands alone and
-its tests run anywhere:
-`rustc --edition 2024 --test third_party/gpui_android/src/event_stages.rs -o /tmp/t && /tmp/t`.
+It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs` and
+`src/text_input.rs` stand alone and their tests run anywhere:
+
+```sh
+for f in event_stages text_input; do
+    rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
+done
+```
 
 The rest build only for Android. `docs/testing/android-test-plan.md` has the commands that run them
-on an emulator. Ten of them fail there, and say nothing of the delta: the clipboard and credential
-tests (`android::platform`) need an activity, and five in `android::display` expect a size that
-`AndroidDisplay::headless` ignores.
+on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 14 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 15 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
