@@ -4708,9 +4708,10 @@ fn safe_overlay(ui: &Ui) -> gpui::Div {
 /// How far in from each edge of the full-bleed region the session's overlays keep (window
 /// points, at the frame's layout): nothing in a desktop window; the TV form's overscan margins
 /// on a TV; elsewhere the safe area (`safe_area`). The model sizes the picture's room for the HUD
-/// by it (`AppModel::set_overlay_safe`); read after the frame's layout is set.
+/// by it (`AppModel::set_overlay_safe`); read after the frame's layout is set. A phone's or a pad's
+/// form in a desktop build is a test's, and keeps the safe area it was given.
 pub fn overlay_safe(form: Form, safe_area: Edges<Pixels>) -> Edges<Pixels> {
-    if crate::platform::desktop_window() {
+    if crate::platform::desktop_window() && !matches!(form, Form::Phone | Form::Pad) {
         Edges::default()
     } else if form == Form::Tv {
         // The whole overscan margin (80 / 60 pt on the TV canvas, §3.1): the chrome's safe area

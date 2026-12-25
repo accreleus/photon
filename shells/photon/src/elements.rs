@@ -428,6 +428,12 @@ pub fn hud_scale(percent: u32) -> String {
     format!("hud.display.scale.{percent}")
 }
 
+/// A connection line of the detailed statistics, by its words: where it was laid out
+/// (`theme::placed`), not a control.
+pub fn hud_connection(line: &str) -> String {
+    format!("hud.stats.connection.{line}")
+}
+
 /// A preset: `hud.prefs.preset.<full|minimal|metrics>`.
 pub fn hud_preset(preset: crate::model::hud::Preset) -> String {
     format!("hud.prefs.preset.{}", preset.name())
