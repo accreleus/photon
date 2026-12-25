@@ -226,7 +226,9 @@ lost) and the input channel's ping/pong (input round trip).
 - Input: core's router (photon's `game_input`) fed from the page's keyboard, mouse and wheel,
   reported as Linux's (`KeyboardEvent.code` → evdev, `BTN_*`); what the router keeps for the game
   is stopped in the capture phase, so GPUI never sees it. The browser's pointer lock; a press while
-  captured asks again when the first request came outside a gesture.
+  captured asks again when the first request came outside a gesture. Leaving full screen by a route
+  the page did not ask for (the window's button, the browser's own shortcut) releases the capture
+  through core's policy, as Escape does (#197); the HUD's own full-screen button does not.
 - Not yet: the microphone (reported as unavailable), controllers (Gamepad API), WebTransport
   (`MediaSession.webtransport` is not taken: the session plays WebRTC).
 

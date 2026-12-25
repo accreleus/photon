@@ -794,6 +794,90 @@ test("losing a wanted pointer lock releases held keys then reports unlocked; whe
   assert.deepEqual(inputs, []);
 });
 
+// #197: `document.exitFullscreen()` stands in for the browser's own exits (the window's button, a
+// full-screen shortcut): the page only hears `fullscreenchange`, with the pointer lock still held.
+test("an external full-screen exit while captured releases capture through the policy", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const docListeners = {};
+  const inputs = [];
+  let pointerExits = 0;
+  const doc = globalThis.document;
+  const canvas = { requestPointerLock() { doc.pointerLockElement = canvas; docListeners.pointerlockchange(); return Promise.resolve(); } };
+  const saved = {
+    addEventListener: globalThis.addEventListener,
+    docAdd: doc.addEventListener,
+    querySelector: doc.querySelector,
+    documentElement: Object.getOwnPropertyDescriptor(doc, "documentElement"),
+  };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  doc.addEventListener = (type, fn) => { docListeners[type] = fn; };
+  doc.querySelector = () => canvas;
+  doc.exitPointerLock = () => { pointerExits += 1; doc.pointerLockElement = null; docListeners.pointerlockchange(); };
+  doc.exitFullscreen = () => { doc.fullscreenElement = null; docListeners.fullscreenchange(); return Promise.resolve(); };
+  doc.documentElement = { requestFullscreen: () => { doc.fullscreenElement = {}; docListeners.fullscreenchange(); return Promise.resolve(); } };
+  t.after(() => {
+    media.unlockPointer();
+    globalThis.addEventListener = saved.addEventListener;
+    doc.addEventListener = saved.docAdd;
+    doc.querySelector = saved.querySelector;
+    if (saved.documentElement) Object.defineProperty(doc, "documentElement", saved.documentElement);
+    else delete doc.documentElement;
+    for (const key of ["fullscreenElement", "pointerLockElement", "exitPointerLock", "exitFullscreen"]) delete doc[key];
+  });
+  engine.start({
+    // As src/input.rs: `unlocked` goes to core's policy, whose release unlocks the pointer
+    // (`PointerLock::unlock`; `game_input.rs` tests that half).
+    photon_input: (kind, a, b, c) => {
+      inputs.push([kind, a, b, c]);
+      if (kind === "unlocked") media.unlockPointer();
+      return true;
+    },
+    photon_media_pump() {},
+  });
+  const press = (code) => winListeners.keydown({ type: "keydown", code, repeat: false, preventDefault() {}, stopImmediatePropagation() {} });
+
+  // Not captured: leaving full screen reports nothing.
+  media.toggleFullscreen();
+  doc.exitFullscreen();
+  assert.deepEqual(inputs, []);
+
+  // Captured with a key held: held keys go up, core hears it once, and its release ends the lock.
+  media.toggleFullscreen();
+  media.lockPointer();
+  press("KeyW");
+  inputs.length = 0;
+  doc.exitFullscreen();
+  assert.deepEqual(inputs, [["key", 17, 0, 0], ["unlocked", 0, 0, 0]]);
+  assert.equal(pointerExits, 1, "the policy's release, once");
+  assert.equal(media.pointerLocked(), false);
+
+  // Entering full screen while captured, and an exit the page asked for, keep the capture.
+  media.lockPointer();
+  inputs.length = 0;
+  assert.equal(media.toggleFullscreen(), "enter");
+  assert.equal(media.toggleFullscreen(), "exit");
+  assert.deepEqual(inputs, []);
+  assert.equal(media.pointerLocked(), true);
+
+  // An asked exit the browser refused does not excuse the next external one.
+  assert.equal(media.toggleFullscreen(), "enter");
+  const exitFullscreen = doc.exitFullscreen;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    doc.exitFullscreen = () => Promise.reject(new TypeError("refused"));
+    assert.equal(media.toggleFullscreen(), "exit");
+    await tick();
+  } finally {
+    console.warn = warn;
+    doc.exitFullscreen = exitFullscreen;
+  }
+  doc.exitFullscreen();
+  assert.deepEqual(inputs, [["unlocked", 0, 0, 0]]);
+  assert.equal(pointerExits, 2);
+});
+
 test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
   const { g, ws } = session(t);
   const Orig = globalThis.RTCPeerConnection;
