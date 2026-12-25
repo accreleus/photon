@@ -258,7 +258,16 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2021-2022 Alexei Sibidanov.",
         "Copyright 2016 The rust-dwarf Developers",
     ),
-    "rust-std-wasm32": ("the crate dlmalloc ",),
+    # wasm32-unknown-unknown has no libm of the system, so all of compiler_builtins' one is built.
+    "rust-std-wasm32": (
+        "the crate dlmalloc ",
+        "Copyright (c) 2005 David Schultz",
+        "Copyright (C) 2004 by Sun Microsystems, Inc.",
+        "Developed at SunPro, a Sun Microsystems, Inc. business.",
+        "Developed at SunSoft, a Sun Microsystems, Inc. business.",
+        "Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.",
+        "Copyright (c) 2022 Alexei Sibidanov.",
+    ),
     "rustc-hash": ("Copyright 2015 The Rust Project Developers.",),
     "rustls-webpki": (
         "Copyright 2023 Daniel McCarney.",
