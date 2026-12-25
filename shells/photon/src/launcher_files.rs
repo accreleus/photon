@@ -202,15 +202,14 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
         };
         let mut path = folder.join(format!("{stem}.{EXTENSION}"));
         let mut at = there(&path);
+        let mut renamed = false;
         // Another launch's file has the name: another server's game of that title, or one of this
         // export's that only the file system takes for the same (é as one character or two). It
         // stays, and this one goes beside it.
         if matches!(at, There::Launcher(other) if other != request) {
             path = folder.join(format!("{}.{EXTENSION}", with_id(&stem, *app_id)));
             at = there(&path);
-            if !matches!(at, There::Launcher(other) if other != request) {
-                report.renamed += 1;
-            }
+            renamed = true;
         }
         let inside = path.strip_prefix(folder).is_ok_and(|name| {
             matches!(
@@ -228,7 +227,10 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
             }
         };
         match wrote {
-            Ok(()) => report.written += 1,
+            Ok(()) => {
+                report.written += 1;
+                report.renamed += usize::from(renamed);
+            }
             Err(error) => {
                 crate::log_line!("photon: launcher file for app {app_id} not written: {error}");
                 report.failed += 1;
@@ -417,6 +419,21 @@ mod tests {
         let report = export(&folder.0, third, &[app(2, "Doom")]).unwrap();
         assert_eq!((report.written, report.skipped), (0, 1));
         assert_eq!(folder.read("Doom.photon"), before);
+    }
+
+    /// Second review of #214: both names taken, so nothing was written, under a longer name or
+    /// any other.
+    #[test]
+    fn a_name_nothing_was_written_under_is_not_counted_as_longer() {
+        let folder = Folder::new();
+        let other = Uuid::from_u128(0x5f);
+        export(&folder.0, SERVER, &[app(1, "Doom")]).unwrap();
+        let beside = format!("Doom ({}).photon", Uuid::from_u128(2));
+        fs::write(folder.0.join(&beside), "my notes").unwrap();
+        let report = export(&folder.0, other, &[app(2, "Doom")]).unwrap();
+        assert_eq!((report.written, report.renamed, report.skipped), (0, 0, 1));
+        assert!(!report.message().contains("longer name"));
+        assert_eq!(folder.read(&beside), "my notes");
     }
 
     #[test]
