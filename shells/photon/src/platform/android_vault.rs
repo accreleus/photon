@@ -12,7 +12,7 @@
 //!   ciphertext and the 16-byte GCM tag. The version and the item's full name (service and account,
 //!   as the Keychain's) are the associated data, so a file moved to another name, or another
 //!   build's, does not open.
-//! - **Not there** (`None`: the person signs in, or reviews the certificate, again): no file, a file
+//! - **Not there** (`None`: the person signs in again, a server whose pin it was is refused): no file, a file
 //!   that is not one of ours, one whose tag does not match, or a key that is gone. [`KeystoreVault`]
 //!   never deletes such a file on a read; the next write replaces it.
 //! - **An error**: anything else, a Keystore that cannot answer now included. Core then neither makes
