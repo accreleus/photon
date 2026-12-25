@@ -15,7 +15,8 @@
 # 2. The notices that stand only in source files are there, for these versions, with every holder.
 # 3. The build holds exactly the libraries, plugins and programs below, links included: one more would
 #    ship without a record, one fewer would leave a codec or a sound path out.
-# 4. The licence texts, the notices and the records are in the build.
+# 4. The licence texts, the notices and the records are in the build, and the Rust plugin's notices are for
+#    the compiler that built it and have every crate that its library names.
 #
 # Self-test, on broken copies: scripts/release/test-flatpak-runtime-check.sh.
 # Which plugins load in the sandbox is a different question: `photon-flatpak.sh runtime`.
@@ -208,6 +209,10 @@ if [[ $# -eq 1 ]]; then
     done
     cmp -s "$notices" "$licences/gstreamer/SOURCE-NOTICES.txt" \
         || fail "the build's gstreamer/SOURCE-NOTICES.txt is not this repository's"
+    # The Rust plugin: the compiler and the crates that its library names are those of its notices.
+    python3 "$REPO_ROOT/scripts/release/gstreamer_linux_notices.py" rust \
+        "$files/lib/gstreamer-1.0/libgstrsrtp.so" "$licences/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt" \
+        || fail "the Rust plugin has code that its notices do not name"
 fi
 
 [[ "$failures" == 0 ]] || exit 1

@@ -113,6 +113,13 @@ jobs:
           cd "$PHOTON_FLATPAK_DIR/build/files"
           echo "bytes, file (without the debug symbols, a separate extension):"
           find . -path ./lib/debug -prune -o \( -type f -o -type l \) -printf '%10s  %P\n' | sort -k2
+      - name: Which Rust compiler built the app and the plugin
+        run: |
+          set -euo pipefail
+          cd "$PHOTON_FLATPAK_DIR/build/files"
+          for file in bin/photon lib/gstreamer-1.0/libgstrsrtp.so; do
+            echo "$file: $(grep -aoE '/rustc/[0-9a-f]{40}' "$file" | sort | uniq -c | xargs)"
+          done
       # Asks the symbol table, which flatpak-builder moved to the debug file whole when it stripped the
       # app. A component is in the app when its module has a function, closure or drop code of its own,
       # or its thread-local list of entities. A name inside another type, such as

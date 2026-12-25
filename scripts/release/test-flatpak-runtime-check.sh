@@ -11,11 +11,15 @@ fail() { echo "ERROR: $*" >&2; [[ ! -s "$tmp/out" ]] || sed 's/^/    | /' "$tmp/
 MANIFEST=packaging/flatpak/com.accreleus.Photon.yml
 TABLE=docs/licenses/gstreamer-linux-runtime.tsv
 NOTICES=packaging/licenses/gstreamer-linux/SOURCE-NOTICES.txt
+RUST_NOTICES=packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt
 CHECK=scripts/release/check-flatpak-runtime.sh
 LICENCES=files/share/licenses/com.accreleus.Photon
+PLUGIN=files/lib/gstreamer-1.0/libgstrsrtp.so
+PLUGIN_NOTICES=$LICENCES/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt
 
 mkdir "$tmp/good"
-(cd "$REPO_ROOT" && tar -cf - "$MANIFEST" "$TABLE" "$NOTICES" "$CHECK") | tar -xf - -C "$tmp/good"
+(cd "$REPO_ROOT" && tar -cf - "$MANIFEST" "$TABLE" "$NOTICES" "$RUST_NOTICES" "$CHECK" \
+    scripts/release/gstreamer_linux_notices.py) | tar -xf - -C "$tmp/good"
 (
     cd "$tmp/good"
     bash "$CHECK" --expected | while read -r file; do
@@ -23,6 +27,13 @@ mkdir "$tmp/good"
         echo stand-in >"files/$file"
     done
     cp "$NOTICES" "$LICENCES/gstreamer/SOURCE-NOTICES.txt"
+    # What the strings of the Rust plugin name, and a list that has it.
+    commit="$(sed -n 's/^Rust standard library: .*(commit \(.*\))$/\1/p' "$RUST_NOTICES")"
+    printf '%s\0' "/rustc/$commit/library/core/src/fmt/mod.rs" "/rust/deps/gimli-0.34.0/src/read/line.rs" \
+        "/tmp/cargo/registry/src/index.crates.io-1/tokio-1.2.3/src/lib.rs" \
+        "/tmp/cargo/git/checkouts/gstreamer-rs-1/abc1234/gstreamer/sys/src/lib.rs" >"$PLUGIN"
+    { printf '%s\n' "  - tokio 1.2.3 <https://example.invalid>" "  - gstreamer-sys 0.25.4"; cat "$RUST_NOTICES"; } \
+        >"$PLUGIN_NOTICES"
     # Debug symbols are a separate extension, and not looked at.
     mkdir -p files/lib/debug/bin && echo stand-in >files/lib/debug/bin/photon.debug
 )
@@ -106,5 +117,24 @@ refuses "a licence that a notice points to" "lacks: The licence that the KISS FF
     "drop $NOTICES 'The licence that the KISS FFT'"
 refuses "notices for another version" "is not made from libnice 0.1.25 as pinned" \
     "sed 's/0\.1\.24/0.1.25/g' $TABLE >new; mv new $TABLE"
+
+# The Rust plugin and its notices.
+other="$(printf 'b%.0s' {1..40})"
+refuses "a plugin built by another compiler" "standard library of Rust commit $other, and the list is for" \
+    "printf '/rustc/$other/library/std/src/lib.rs registry/src/i/tokio-1.2.3/' >$PLUGIN"
+refuses "a plugin with the code of two compilers" "$other, and the list is for" \
+    "printf '/rustc/$other/library/std/src/lib.rs' >>$PLUGIN"
+refuses "a plugin that names no compiler" "names no Rust compiler" "printf 'registry/src/i/tokio-1.2.3/' >$PLUGIN"
+refuses "a plugin that names no crate" "names no crate" "tr -d '\\0' <$PLUGIN | sed 's/registry/x/' >new; mv new $PLUGIN"
+refuses "another version of a crate in the standard library" "gimli 0.99.0 in its Rust standard library" \
+    "printf '/rust/deps/gimli-0.99.0/src/lib.rs' >>$PLUGIN"
+refuses "a crate that is not listed" "the library has evil 0.1.0, which the list lacks" \
+    "printf 'registry/src/i/evil-0.1.0/src/lib.rs' >>$PLUGIN"
+refuses "a crate from git that is not listed" "the library has glib-sys, which the list lacks" \
+    "printf 'git/checkouts/gtk-rs-core-1/abc1234/glib/sys/src/lib.rs' >>$PLUGIN"
+refuses "notices without the standard library" "and the list is for none" \
+    "grep -v '^Rust standard library' $PLUGIN_NOTICES >new; mv new $PLUGIN_NOTICES"
+refuses "notices without a crate of the standard library" "gimli 0.34.0 in its Rust standard library" \
+    "drop $PLUGIN_NOTICES 'the crate gimli'"
 
 echo "==> Flatpak runtime check: the good copy passes and $count broken ones are refused"

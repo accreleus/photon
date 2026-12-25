@@ -24,7 +24,8 @@ freedesktop runtime, which Photon does not redistribute.
 Under `/app/share/licenses/com.accreleus.Photon`:
 
 - `gstreamer/`: the licence files of everything above, and `SOURCE-NOTICES.txt`, below;
-- `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`: the notices of the crates in the `rsrtp` plugin;
+- `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`: the notices of the crates in the `rsrtp` plugin, and of the
+  Rust standard library in it;
 - this file and `gstreamer-linux-runtime.tsv`.
 
 ## Notices that stand only in source files
@@ -52,6 +53,19 @@ scripts/release/gstreamer_linux_notices.py write <dir> <log>
 
 The licences of KISS FFT and of xsimd (`gstcpuid.c`) are not in GStreamer's archives. Their texts are beside
 the file, from the projects themselves at the places it names.
+
+## The Rust standard library in the `rsrtp` plugin
+
+The compiler links its standard library, and the crates inside that, into the plugin. Their notices are in
+`packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt`, for one compiler: the one of the freedesktop SDK's
+rust-stable extension that builds the package, Rust 1.100.1. The plugin's strings name the compiler's commit,
+and `check-flatpak-runtime.sh` fails a build whose plugin names another one, or a crate that the notices do
+not have. The extension moves with Flathub, so that will happen. Then:
+
+1. take the version and the commit from the message (`git ls-remote` of rust-lang/rust has its tag);
+2. compare each text with the one at the place its "Notice from" line names, at the new commit, and the
+   crates with `library/Cargo.lock` there: those that `std` has for x86_64 Linux;
+3. look for new holders in the changed files of `library/`.
 
 ## Corresponding source, and using your own build
 
