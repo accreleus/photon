@@ -515,6 +515,17 @@ fn expiry_at(expires_at_unix_ms: Option<i64>, now_unix_ms: i64) -> TokenExpiry {
     }
 }
 
+/// Whether the account's running sessions have been read ([`PlayerAction::DiscoverSessions`]),
+/// by the last answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionsList {
+    /// Not asked, or not answered, since the sign-in.
+    #[default]
+    Unread,
+    Read,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryState {
     Unloaded,
@@ -1543,6 +1554,9 @@ pub struct PlayerState {
     /// [`PlayerAction::DiscoverSessions`]; policy fetches them itself rather than making the shell
     /// order a protocol step (POL-11).
     pub resumable_sessions: Vec<SessionRecord>,
+    /// Whether [`Self::resumable_sessions`] is an answer yet: empty means "none run" only once
+    /// it is [`SessionsList::Read`].
+    pub sessions_list: SessionsList,
     pub session: Option<ActiveSession>,
     pub problem: Option<PlayerProblem>,
     pub compatibility_warning: Option<String>,
@@ -1572,6 +1586,7 @@ impl Default for PlayerState {
             highlights: HighlightsState::Unloaded,
             home_layout: HomeLayoutState::Unloaded,
             resumable_sessions: Vec::new(),
+            sessions_list: SessionsList::Unread,
             session: None,
             problem: None,
             compatibility_warning: None,
@@ -4112,6 +4127,7 @@ impl Player {
                 self.state.highlights = HighlightsState::Unloaded;
                 self.state.home_layout = HomeLayoutState::Unloaded;
                 self.state.resumable_sessions.clear();
+                self.state.sessions_list = SessionsList::Unread;
                 self.state.account = AccountState::default();
             }
             Err(error) => {
@@ -4176,6 +4192,7 @@ impl Player {
         self.state.highlights = HighlightsState::Unloaded;
         self.state.home_layout = HomeLayoutState::Unloaded;
         self.state.resumable_sessions.clear();
+        self.state.sessions_list = SessionsList::Unread;
         self.state.session = None;
         self.state.round_trip_ms = None;
         self.pending_health.clear();
@@ -4499,9 +4516,11 @@ impl Player {
                     .into_iter()
                     .filter(|session| session.state.is_resumable())
                     .collect();
+                self.state.sessions_list = SessionsList::Read;
             }
             Err(error) => {
                 self.state.resumable_sessions.clear();
+                self.state.sessions_list = SessionsList::Failed;
                 self.record_control_failure(error);
             }
         }
