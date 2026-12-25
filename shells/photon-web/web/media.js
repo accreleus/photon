@@ -42,6 +42,9 @@ let wantLock = false;
 /** The Keyboard Lock on Escape, held while game input has the pointer and the page is in full
  *  screen (`syncKeyboardLock`). */
 let keyboardLock = null;
+/** The page itself asked to leave full screen (`toggleFullscreen`: the HUD's button, the launch's
+ *  own full screen at the session's end), and the browser has not answered yet. */
+let exitAsked = false;
 
 /** Hold the Keyboard Lock exactly while game input is captured and the page is in full screen,
  *  as the classic client does: Escape then goes to the game, and a long press is the browser's
@@ -954,7 +957,8 @@ const media = {
    *  person's click or key, inside the browser's user-activation window; a refusal is logged. The
    *  view follows `fullscreenchange`, Esc included. Returns "enter", "exit" or "none". */
   toggleFullscreen() {
-    return toggleFullscreen(globalThis.document);
+    exitAsked = globalThis.document?.fullscreenElement != null;
+    return toggleFullscreen(globalThis.document, () => { exitAsked = false; });
   },
   /** The connected pads, for core's router (`src/input.rs`), as JSON. */
   gamepads() {
@@ -968,10 +972,14 @@ const media = {
   },
 };
 
-/** `document`'s full screen, toggled on its root element. */
-export function toggleFullscreen(doc) {
+/** `document`'s full screen, toggled on its root element. `onRefused` hears a refusal, now
+ *  or when the browser's promise settles. */
+export function toggleFullscreen(doc, onRefused = () => {}) {
   if (!doc) return "none";
-  const refused = (error) => console.warn("photon-web: full screen was refused:", String(error?.message ?? error));
+  const refused = (error) => {
+    console.warn("photon-web: full screen was refused:", String(error?.message ?? error));
+    onRefused();
+  };
   if (doc.fullscreenElement) {
     try {
       doc.exitFullscreen?.()?.catch?.(refused);
@@ -1214,15 +1222,27 @@ function installInput(glue) {
   addEventListener("contextmenu", (event) => {
     if (document.pointerLockElement || wantLock) event.preventDefault();
   }, true);
+  // The browser ended the capture: held keys go up, and core's policy hears it (`unlocked`), so
+  // the model, the HUD and the pads follow. The policy then asks for the pointer back itself
+  // (`unlockPointer`), which is what ends a pointer lock still held.
+  const captureLost = () => {
+    if (!wantLock) return;
+    wantLock = false;
+    releaseHeld();
+    send("unlocked");
+  };
   document.addEventListener("pointerlockchange", () => {
-    if (!document.pointerLockElement && wantLock) {
-      wantLock = false;
-      releaseHeld();
-      send("unlocked");
-    }
+    if (!document.pointerLockElement) captureLost();
     syncKeyboardLock();
   });
-  document.addEventListener("fullscreenchange", syncKeyboardLock);
+  document.addEventListener("fullscreenchange", () => {
+    // Out of full screen by a route the page did not ask for (the browser's own exit, the window's
+    // button, `exitFullscreen`): the browser may keep the pointer lock, so the capture is released
+    // as Escape releases it (#197). An exit the page asked for leaves the capture as it is.
+    if (document.fullscreenElement == null && !exitAsked) captureLost();
+    exitAsked = false;
+    syncKeyboardLock();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) releaseHeld();
   });
