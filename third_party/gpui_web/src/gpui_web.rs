@@ -16,6 +16,9 @@ pub use canvas_fallback::CanvasFontFallback;
 mod canvas_size;
 #[cfg(target_family = "wasm")]
 mod canvas_text;
+// PHOTON (W6): the rule that ties a composition to its text input, tested on the host.
+#[cfg(target_family = "wasm")]
+mod composition;
 #[cfg(target_family = "wasm")]
 mod dispatcher;
 #[cfg(target_family = "wasm")]
