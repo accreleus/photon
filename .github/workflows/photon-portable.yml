@@ -9,7 +9,8 @@ name: photon-portable
 # Manual-only while the repository is private (see ci.yml): start it from the Actions tab.
 #
 # With the `flatpak` input it also builds the Linux package, checks which GStreamer it loads and prints
-# its size: gh workflow run photon-portable.yml --ref <branch> -f flatpak=true
+# its files, versions and size: gh workflow run photon-portable.yml --ref <branch> -f flatpak=true
+# It uploads nothing: the package is for looking at in the log, and a release builds its own.
 on:
   workflow_dispatch:
     inputs:
@@ -104,6 +105,37 @@ jobs:
         run: dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh build
       - name: The build has the recorded plugins and licences
         run: scripts/release/check-flatpak-runtime.sh "$PHOTON_FLATPAK_DIR/build/files"
+      - name: What is in the package
+        run: |
+          set -euo pipefail
+          cd "$PHOTON_FLATPAK_DIR/build/files"
+          echo "bytes, file (without the debug symbols, a separate extension):"
+          find . -path ./lib/debug -prune -o \( -type f -o -type l \) -printf '%10s  %P\n' | sort -k2
+      # Asks the symbol table, which flatpak-builder moved to the debug file whole when it stripped the
+      # app. Input is the control: its functions are certainly in the app.
+      - name: Which UI kit components are in the app
+        run: |
+          set -euo pipefail
+          debug="$(find "$PHOTON_FLATPAK_DIR/build/files/lib/debug" -name 'photon.debug' -print -quit)"
+          nm --demangle --defined-only "$debug" | cut -d ' ' -f 3- | sort -u > "$RUNNER_TEMP/symbols"
+          echo "$(wc -l < "$RUNNER_TEMP/symbols") symbols in ${debug##*/}"
+          count() { grep -c -- "$1" "$2" || true; }
+          for name in InputEntity SwipePanelEntity SwipePanelContentEntity SwipePanel; do
+            grep -E "(^|[^A-Za-z0-9_])$name([^A-Za-z0-9_]|$)" "$RUNNER_TEMP/symbols" > "$RUNNER_TEMP/$name" || true
+            # Its own methods and trait impls start with the type; anything else only mentions it.
+            grep -E "^<?(gpui_ui_kit::[a-z_:]*)$name( as [^>]*)?>?::" "$RUNNER_TEMP/$name" \
+              | grep -v closure > "$RUNNER_TEMP/$name.own" || true
+            echo "== $name: $(count '' "$RUNNER_TEMP/$name") symbols name it," \
+              "$(count '' "$RUNNER_TEMP/$name.own") are its own functions"
+            cut -c1-200 "$RUNNER_TEMP/$name.own" | sed -n 1,40p
+            echo "-- others:"
+            grep -vxFf "$RUNNER_TEMP/$name.own" "$RUNNER_TEMP/$name" | cut -c1-200 | sed -n 1,10p || true
+          done
+          echo "== modules: gpui_ui_kit::swipe_panel $(count 'gpui_ui_kit::swipe_panel::' "$RUNNER_TEMP/symbols")," \
+            "gpui_ui_kit::mobile $(count 'gpui_ui_kit::mobile::' "$RUNNER_TEMP/symbols")," \
+            "gpui_ui_kit::input $(count 'gpui_ui_kit::input::' "$RUNNER_TEMP/symbols")"
+          [[ -s "$RUNNER_TEMP/InputEntity.own" ]] \
+            || { echo "::error::The control is not found, so this says nothing"; exit 1; }
       - name: Bundle, and size
         run: |
           set -euo pipefail
@@ -114,3 +146,5 @@ jobs:
           set -euo pipefail
           bash packaging/flatpak/photon-flatpak.sh install
           dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh runtime
+      - name: The bundled media's source can be fetched as pinned
+        run: bash packaging/flatpak/photon-flatpak.sh sources "$RUNNER_TEMP/source"
