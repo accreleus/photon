@@ -1205,9 +1205,9 @@ impl AppModel {
         let live = Rc::clone(&self.live);
         Rc::new(move |rect| {
             live.hud_rect.set(rect);
-            // The resting pill laid out wider than the pad keeps clear of: draw again now, so
+            // The resting pill laid out where the pad does not keep clear of it: draw again now, so
             // the pad moves this frame rather than a control sitting under it until the next.
-            rect.is_some_and(|rect| live.rest_pill_outgrows(rect))
+            rect.is_some_and(|rect| live.pill_laid_out(rect))
         })
     }
 
