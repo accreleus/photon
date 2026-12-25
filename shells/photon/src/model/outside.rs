@@ -57,6 +57,7 @@ enum Step {
 }
 
 const NO_SERVER: &str = "open your server and sign in first";
+const SIGN_IN_FIRST: &str = "sign in to your server first";
 const ALREADY_STARTING: &str = "another game is already starting";
 
 /// At most [`LogLimit::PER_WINDOW`] lines a second: any page can open links in a loop.
@@ -234,7 +235,8 @@ impl AppModel {
             return true;
         }
         let step = match self.request_step(held) {
-            Step::Wait if self.now_ms() >= held.until_ms => {
+            // Also when it could go now: the refreshes may have stopped for longer than that.
+            Step::Wait | Step::Play | Step::Running if self.now_ms() >= held.until_ms => {
                 Step::Refuse("the server took too long to answer")
             }
             step => step,
@@ -269,7 +271,9 @@ impl AppModel {
         let state = &published.state;
         match &state.authentication {
             AuthenticationState::SignedIn { .. } => {}
-            AuthenticationState::SigningIn => return Step::Wait,
+            AuthenticationState::SigningIn if self.restoring => return Step::Wait,
+            // The person's own sign-in: it may be another account's.
+            AuthenticationState::SigningIn => return Step::Refuse(SIGN_IN_FIRST),
             AuthenticationState::SignedOut | AuthenticationState::Failed => {
                 let unpublished = self
                     .outside
@@ -278,7 +282,7 @@ impl AppModel {
                 return if self.restoring || unpublished {
                     Step::Wait
                 } else {
-                    Step::Refuse("sign in to your server first")
+                    Step::Refuse(SIGN_IN_FIRST)
                 };
             }
         }

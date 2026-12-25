@@ -2551,6 +2551,8 @@ impl AppModel {
         }
         // A launch held for the stored sign-in is not this one's: it may be another account.
         self.drop_held_launch("the person signed in");
+        // Nor is one asked for from now on: the restore's answer is no longer waited for.
+        self.outside.restored_at = None;
         // A new sign-in starts its Account page afresh.
         self.reset_account();
         // The model lets go of the password as soon as it is handed over, and wipes its copy.

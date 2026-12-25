@@ -462,6 +462,90 @@ fn a_sign_in_drops_a_held_launch() {
     assert_dropped(&mut rig, &runtime, "a sign-in");
 }
 
+/// Second review of #210: a link that arrives while the person's own sign-in is out is refused,
+/// whether the worker has published that sign-in yet or not; it may be another account's.
+#[test]
+fn a_link_during_a_sign_in_is_refused() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    for published in [true, false] {
+        let mut rig = starting(&store);
+        rig.background();
+        let runtime = rig.runtime(0);
+        runtime.run_jobs();
+        runtime.publish(PlayerState::default());
+        rig.model.tick();
+        rig.sign_in();
+        if published {
+            runtime.publish(PlayerState {
+                authentication: AuthenticationState::SigningIn,
+                ..PlayerState::default()
+            });
+        }
+        rig.model.open_link(&link(RALLY));
+        assert_eq!(
+            rig.model.notes.launch_refused().expect("said").body,
+            "Sign in to your server first.",
+            "published: {published}"
+        );
+        assert_dropped(&mut rig, &runtime, "a sign-in in flight");
+    }
+}
+
+/// Second review of #210: a request held on the sign-in form (a restore has ended and its publish
+/// is not in yet) is shown there, naming no game.
+#[test]
+fn a_launch_held_on_the_sign_in_form_is_shown() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let mut rig = starting(&store);
+    rig.model.open_link(&link(RALLY));
+    rig.background();
+    let runtime = rig.runtime(0);
+    runtime.run_jobs();
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    let problems = |rig: &Rig| match rig.screen() {
+        Screen::SignIn(sign_in) => sign_in.problems,
+        other => panic!("not the sign-in screen: {}", other.kind()),
+    };
+    assert!(rig.model.launch_held());
+    assert_eq!(problems(&rig), [crate::screens::HELD_LAUNCH]);
+    // The restore's publish: signed out after all.
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert_eq!(
+        problems(&rig),
+        ["The game didn't start. Sign in to your server first."]
+    );
+}
+
+/// Second review of #210: the limit holds however late the next refresh is (a Mac that slept):
+/// everything being ready by then does not launch it, or go to its page.
+#[test]
+fn a_request_past_its_time_never_goes() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let mut running = loaded();
+    running.resumable_sessions = vec![super::launch_caller_pin_tests::live_record(
+        0x11fe,
+        RALLY,
+        Some(1),
+    )];
+    for state in [loaded(), running] {
+        let (mut rig, runtime) = held(&store);
+        rig.clock.advance(Duration::from_millis(HOLD_MS * 4));
+        runtime.publish(state);
+        rig.model.tick();
+        assert!(launches(&runtime).is_empty());
+        assert_eq!(rig.model.route(), Route::Home);
+        assert_eq!(
+            toast(&rig).expect("said").1,
+            "The server took too long to answer."
+        );
+    }
+}
+
 /// Review of #210, Medium 4 and 5: whatever the person does instead drops a held launch.
 #[test]
 fn anything_the_person_does_instead_drops_a_held_launch() {
