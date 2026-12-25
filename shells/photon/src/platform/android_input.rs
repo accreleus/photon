@@ -16,7 +16,7 @@
 //! - **A mouse**: Android's pointer capture is core's pointer lock ([`PointerCapture`]). Captured,
 //!   the mouse sends relative motion and no cursor shows. A click on the picture captures again
 //!   after a release ([`Feed::engage_for_click`]).
-//! - **A return to the app** gives the session its input back if it had it ([`Returning`]).
+//! - **A return to the app** gives the session its input back if it had it ([`Feed::returning`]).
 //! - [`GameInput::captured`] stays false, as on iOS: a phone or a tablet shows its HUD over a
 //!   captured picture, and no hint of a chord to release it.
 
@@ -26,6 +26,7 @@ use std::rc::Rc;
 
 use quasar_client_core::input::{GamepadSnapshot, InputPlatform, RawInput, VideoGeometry};
 use quasar_client_core::input_capture::{CaptureState, Disposition, InputTarget};
+use quasar_client_core::keymap;
 use quasar_client_core::player::InputSink;
 use quasar_client_core::timing::{Duration, Instant};
 use uuid::Uuid;
@@ -45,6 +46,15 @@ fn is_mouse(source: u32) -> bool {
     [SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE]
         .iter()
         .any(|mouse| source & mouse == *mouse)
+}
+
+/// Whether `raw` is the press of core's release chord: Z with Control, Alt and Shift held, and no Meta.
+fn is_release_chord(raw: &RawInput) -> bool {
+    const KEY_Z: u32 = 44;
+    matches!(raw, RawInput::Key { platform, keycode: KEY_Z, pressed: true, flags, .. } if {
+        let held = keymap::modifiers(*platform, *flags);
+        held.control && held.alt && held.shift && !held.meta
+    })
 }
 
 /// `MotionEvent.BUTTON_PRIMARY`.
@@ -128,21 +138,6 @@ impl PointerCapture {
     }
 }
 
-/// The session that had the input when the app lost the focus, and is to have it again on the return.
-/// One whose menu was open had it too: closing the menu gives it back, and a stop closes the menu.
-///
-/// Core captures by itself once in a session and never again for a focus that comes back, which is a
-/// desktop's rule: there the click that brings the window back is a click on the picture. Here
-/// nothing need be clicked, and a keyboard that was the game's would type into the screens.
-#[derive(Clone, Copy)]
-struct Returning {
-    session: Uuid,
-    /// It has it again. It loses it once more, through no choice of the person's, where the app came
-    /// back before the worker had let go of the stream: the gate closes then, and opens with the
-    /// rejoin. So this stays, and only a release while the gate is open ends it.
-    given: bool,
-}
-
 struct CaptureLock(Rc<PointerCapture>);
 
 impl PointerLock for CaptureLock {
@@ -176,7 +171,21 @@ pub struct Feed<T: InputTarget> {
     mice: RefCell<BTreeSet<i32>>,
     /// A mouse's primary button is down, and the press was the screens'.
     clicking: Cell<bool>,
-    returning: Cell<Option<Returning>>,
+    /// The session that had the input when the app lost the focus, and is to have it after the return.
+    ///
+    /// Core captures by itself once in a session and never again for a focus that comes back, which is a
+    /// desktop's rule: there the click that brings the window back is a click on the picture. Here
+    /// nothing need be clicked, and a keyboard that was the game's would type into the screens.
+    ///
+    /// It stays once the input was given back: where the app came back before the worker had let go of
+    /// the stream, the gate closes only then, and opens with the rejoin. What ends it is what the
+    /// person does ([`Feed::let_go`]) or another session, never a guess from core's state, whose
+    /// changes may pass between two publishes.
+    returning: Cell<Option<Uuid>>,
+    /// The person released the input and has not taken it back since: a return does not either.
+    let_go: Cell<bool>,
+    /// The menu was asked for, and the model has not opened it yet.
+    summoned: Cell<bool>,
     /// The session's menu is open, and has the controllers.
     menu_open: Cell<bool>,
     /// Redraw the view (the capture state changed, the HUD was asked for, a controller came).
@@ -197,6 +206,8 @@ impl<T: InputTarget> Default for Feed<T> {
             mice: RefCell::default(),
             clicking: Cell::new(false),
             returning: Cell::new(None),
+            let_go: Cell::new(false),
+            summoned: Cell::new(false),
             menu_open: Cell::new(false),
             notify: RefCell::default(),
             attached: RefCell::default(),
@@ -249,7 +260,8 @@ impl<T: InputTarget> Feed<T> {
 
     /// Whether core or the client took `raw`.
     fn route(&self, raw: RawInput) -> bool {
-        self.with_input(|input| input.route(raw)) == Some(Disposition::Swallow)
+        self.noting_a_summons(|| self.with_input(|input| input.route(raw)))
+            == Some(Disposition::Swallow)
     }
 
     /// One event of the activity's. `true`: it is a controller's or the game's, and neither GPUI
@@ -292,6 +304,12 @@ impl<T: InputTarget> Feed<T> {
                 }
                 let raw = position(code, scan)
                     .and_then(|key| self.keyboard.borrow_mut().key(key, pressed, repeat, meta));
+                // Known here at once, and not from core's state at the next publish: the gate may have
+                // closed by then, which releases too. And core has no use for the chord while the
+                // session is still being rejoined, but the person has.
+                if raw.is_some_and(|raw| is_release_chord(&raw)) {
+                    self.let_go.set(true);
+                }
                 raw.map_or(captured, |raw| self.route(raw))
             }
             Raw::PointerDelta { dx, dy } => {
@@ -339,9 +357,50 @@ impl<T: InputTarget> Feed<T> {
     pub fn engage_for_click(&self) -> bool {
         let mouse = self.clicking.replace(false);
         if mouse {
-            self.with_input(|input| input.engage());
+            self.take();
         }
         mouse && self.game_has_input()
+    }
+
+    /// The person gives the game the input.
+    fn take(&self) {
+        self.with_input(|input| input.engage());
+        self.note_taken();
+    }
+
+    fn note_taken(&self) {
+        if self.game_has_input() {
+            self.let_go.set(false);
+            self.summoned.set(false);
+        }
+    }
+
+    /// `then`, which may be the key or the held button that asks for the menu: core takes the input for
+    /// it, and the model opens it a moment later.
+    fn noting_a_summons<R>(&self, then: impl FnOnce() -> R) -> R {
+        let had = self.game_has_input();
+        let done = then();
+        if had && !self.game_has_input() && self.gate_open() {
+            self.summoned.set(true);
+        }
+        done
+    }
+
+    fn summon(&self) {
+        self.summoned.set(self.gate_open());
+        self.with_input(|input| input.summon_hud());
+    }
+
+    /// The person takes it from the game.
+    fn release_input(&self) {
+        self.let_go.set(true);
+        self.with_input(|input| input.release());
+    }
+
+    /// Core's gate is open: a session plays.
+    fn gate_open(&self) -> bool {
+        self.with_input(|input| input.router().target().flow().open)
+            .unwrap_or(false)
     }
 
     /// The on-screen pad shows or hides with the list of controllers.
@@ -361,21 +420,25 @@ impl<T: InputTarget> Feed<T> {
     }
 
     fn poll_at(&self, now: Instant) -> Option<Duration> {
-        self.with_input(|input| {
-            input.poll_interval()?;
-            let pads = self.pads();
-            input.gamepads_with_touch(now, &pads, self.touch_pad.get());
-            input.poll_interval()
+        self.noting_a_summons(|| {
+            self.with_input(|input| {
+                input.poll_interval()?;
+                let pads = self.pads();
+                input.gamepads_with_touch(now, &pads, self.touch_pad.get());
+                input.poll_interval()
+            })
         })
         .flatten()
     }
 
     fn touch_pad_at(&self, now: Instant, pad: Option<GamepadSnapshot>) {
         self.touch_pad.set(pad);
-        self.with_input(|input| {
-            if input.poll_interval().is_some() {
-                input.gamepads_with_touch(now, &self.last_poll.borrow(), pad);
-            }
+        self.noting_a_summons(|| {
+            self.with_input(|input| {
+                if input.poll_interval().is_some() {
+                    input.gamepads_with_touch(now, &self.last_poll.borrow(), pad);
+                }
+            })
         });
     }
 
@@ -390,54 +453,38 @@ impl<T: InputTarget> Feed<T> {
         self.give_back();
     }
 
-    /// The focus is about to go, and the capture with it.
+    /// The focus is about to go, and the capture with it. A session whose menu is open had the input too:
+    /// closing the menu gives it back, and a stop closes it. One the person had released before the menu
+    /// stays released ([`Feed::let_go`]).
     fn note_leaving(&self) {
-        let playing = self.with_input(|input| input.router().target().flow().session);
-        let session = playing
-            .flatten()
-            .filter(|_| self.menu_open.get() || self.game_has_input());
-        self.returning.set(match (session, self.returning.get()) {
-            (Some(session), _) => Some(Returning {
-                session,
-                given: false,
-            }),
-            // Released by the person since it was given back.
-            (None, Some(returning)) if returning.given => None,
-            // Left again before the session was back.
-            (None, still) => still,
-        });
+        let menu = self.menu_open.get() || self.summoned.take();
+        if self.game_has_input() || menu {
+            let playing = self.with_input(|input| input.router().target().flow().session);
+            self.returning.set(playing.flatten());
+        }
+        // Else what is still due from the last time stays so: left again during the rejoin.
     }
 
-    /// Give the session its input back if it is due ([`Returning`]): on the return, and whenever core's
-    /// state may have moved, since the gate opens only once the session is rejoined.
+    /// Give the session its input back if it is due ([`Feed::returning`]): on the return, and whenever
+    /// core's state may have moved, since the gate opens only once the session is rejoined.
     fn give_back(&self) {
-        let Some(mut returning) = self.returning.get().filter(|_| self.window_key.get()) else {
+        let Some(returning) = self.returning.get().filter(|_| self.window_key.get()) else {
             return;
         };
         let Some(flow) = self.with_input(|input| input.router().target().flow()) else {
             return;
         };
-        if flow.session.is_some_and(|now| now != returning.session) {
-            // Core captures for another one by itself.
+        // Core captures for another session by itself, once.
+        if flow.session.is_some_and(|now| now != returning) || self.let_go.get() {
             self.returning.set(None);
             return;
         }
-        if !flow.open || flow.session.is_none() {
-            returning.given = false;
-        } else if self.game_has_input() {
-            returning.given = true;
-        } else if self.menu_open.get() {
-            // The model gives the input back as the menu closes.
-            return;
-        } else if returning.given {
-            self.returning.set(None);
-            return;
-        } else {
+        // From an open menu the model gives the input back as it closes.
+        let menu = self.menu_open.get() || self.summoned.get();
+        if flow.open && flow.session.is_some() && !menu && !self.game_has_input() {
             crate::input_trace::line(format_args!("back in the app: the session had the input"));
             self.with_input(|input| input.engage());
-            returning.given = self.game_has_input();
         }
-        self.returning.set(Some(returning));
     }
 
     fn follow(&self, stream: Option<(u32, u32)>) {
@@ -448,11 +495,17 @@ impl<T: InputTarget> Feed<T> {
             input.follow_core();
             input.sync();
         });
+        self.note_taken();
         self.give_back();
     }
 
+    /// The session's menu opened, or closed. In front of a session that plays the model gives the input
+    /// back itself where a closing menu is to, and does not where the session was ended from it.
     fn pads_to_ui(&self, on: bool) {
-        self.menu_open.set(on);
+        self.summoned.set(false);
+        if self.menu_open.replace(on) && !on && self.window_key.get() && self.gate_open() {
+            self.returning.set(None);
+        }
         self.with_input(|input| input.set_pads_to_ui(on));
     }
 }
@@ -494,11 +547,11 @@ impl GameInput for Input {
     }
 
     fn engage(&self) {
-        self.with_input(|input| input.engage());
+        self.take();
     }
 
     fn release(&self) {
-        self.with_input(|input| input.release());
+        self.release_input();
     }
 
     fn captured(&self) -> bool {
@@ -523,10 +576,11 @@ impl GameInput for Input {
 
     fn touch_pointer(&self, raw: &[RawInput]) {
         self.with_input(|input| input.touch_pointer(raw));
+        self.note_taken();
     }
 
     fn summon_hud(&self) {
-        self.with_input(|input| input.summon_hud());
+        self.summon();
     }
 
     fn set_pads_to_ui(&self, on: bool) {
@@ -655,12 +709,25 @@ mod tests {
         /// Core's gate moves, and the model follows the state that says so. A gate that closes takes
         /// the capture with it (`CapturePolicy::end_playback`).
         fn core(&self, open: bool, session: Option<Uuid>) {
+            self.gate(open, session);
+            self.feed.follow(None);
+        }
+
+        fn gate(&self, open: bool, session: Option<Uuid>) {
             self.gate.set((open, session));
             if !open {
                 self.feed
                     .with_input(|input| input.router().target().policy.borrow_mut().end_playback());
             }
-            self.feed.follow(None);
+        }
+
+        fn release_chord(&self) {
+            for (code, meta) in [(113, 0x2000), (57, 0x2010), (59, 0x2050), (54, 0x2050)] {
+                self.feed.raw(keyboard(code, true, meta));
+            }
+            for (code, meta) in [(54, 0x2050), (59, 0x2010), (57, 0x2000), (113, 0)] {
+                self.feed.raw(keyboard(code, false, meta));
+            }
         }
 
         fn sent(&self) -> Vec<InputEvent> {
@@ -1098,22 +1165,6 @@ mod tests {
         assert!(rig.feed.game_has_input());
     }
 
-    /// The person had released the input: it stays the screens', after a dialog and after a stop.
-    #[test]
-    fn a_return_gives_back_nothing_that_was_released() {
-        for stopped in [false, true] {
-            let rig = Rig::playing();
-            rig.feed.with_input(|input| input.release());
-            rig.feed.window_key(false);
-            if stopped {
-                rig.core(false, None);
-            }
-            rig.feed.window_key(true);
-            rig.core(true, Some(SESSION));
-            assert!(!rig.feed.game_has_input(), "stopped: {stopped}");
-        }
-    }
-
     /// The menu open over the session: it keeps the input over a dialog. A stop closes the menu, and
     /// the session is back without it and with its input.
     #[test]
@@ -1121,7 +1172,9 @@ mod tests {
         let rig = Rig::playing();
         // As the model opens it.
         let open = || {
-            rig.feed.with_input(|input| input.summon_hud());
+            rig.feed.summon();
+            rig.feed.follow(None);
+            assert!(!rig.feed.game_has_input(), "the menu is about to open");
             rig.feed.pads_to_ui(true);
         };
         open();
@@ -1144,27 +1197,167 @@ mod tests {
         assert!(rig.feed.game_has_input(), "nothing else would give it back");
     }
 
-    /// Given back once, the input is the person's to release: nothing takes it again, not the next
-    /// state, not another return, not a reattach.
+    /// The menu's chord after a return: a publish before the model has opened the menu gives the input to
+    /// nobody.
     #[test]
-    fn a_release_after_a_return_stays() {
+    fn the_menus_chord_after_a_return_keeps_the_input_from_the_game() {
         let rig = Rig::playing();
         rig.feed.window_key(false);
         rig.feed.window_key(true);
         assert!(rig.feed.game_has_input());
-        rig.feed.with_input(|input| input.release());
-        rig.feed.window_key(false);
-        rig.feed.window_key(true);
-        assert!(!rig.feed.game_has_input(), "another return");
-
-        rig.feed.with_input(|input| input.engage());
-        rig.feed.window_key(false);
-        rig.feed.window_key(true);
-        rig.feed.with_input(|input| input.release());
+        for (code, meta) in [(113, 0x2000), (57, 0x2010), (59, 0x2050), (45, 0x2050)] {
+            rig.feed.raw(keyboard(code, true, meta));
+        }
         rig.feed.follow(None);
-        rig.core(false, Some(SESSION));
+        assert!(!rig.feed.game_has_input());
+        // Left before it opened, it is the session's again: no menu is there after a stop.
+        rig.feed.window_key(false);
+        rig.core(false, None);
+        rig.feed.window_key(true);
         rig.core(true, Some(SESSION));
-        assert!(!rig.feed.game_has_input(), "a reattach");
+        assert!(rig.feed.game_has_input());
+    }
+
+    /// Ended from its menu, after a dialog over it: the menu goes before core has heard of the stop, and
+    /// the session that is ending gets nothing.
+    #[test]
+    fn a_session_ended_from_its_menu_gets_no_input() {
+        let rig = Rig::playing();
+        rig.feed.with_input(|input| input.summon_hud());
+        rig.feed.pads_to_ui(true);
+        rig.feed.window_key(false);
+        rig.feed.window_key(true);
+        rig.feed.pads_to_ui(false);
+        rig.feed.follow(None);
+        assert!(!rig.feed.game_has_input());
+    }
+
+    /// Released with the chord, then the menu, then Home: the stop closes the menu, and the input stays
+    /// the screens' until the person takes it back.
+    #[test]
+    fn a_release_before_the_menu_holds_over_a_stop() {
+        let rig = Rig::playing();
+        rig.release_chord();
+        rig.feed.summon();
+        rig.feed.pads_to_ui(true);
+        rig.feed.window_key(false);
+        rig.core(false, None);
+        rig.feed.pads_to_ui(false);
+        rig.feed.window_key(true);
+        rig.core(true, Some(SESSION));
+        assert!(!rig.feed.game_has_input());
+        rig.feed.take();
+        assert!(rig.feed.game_has_input());
+    }
+
+    /// Another session than the one that was left: the input it takes by itself it took, or let pass,
+    /// while the app was away.
+    #[test]
+    fn a_return_gives_another_session_nothing() {
+        let rig = Rig::playing();
+        rig.feed.window_key(false);
+        rig.core(false, None);
+        rig.core(true, Some(Uuid::from_u128(2)));
+        rig.feed.window_key(true);
+        rig.feed.follow(None);
+        assert!(!rig.feed.game_has_input());
+    }
+
+    /// The release chord at every step of a return, with the model following each step of core's or
+    /// only the last: the game has the input again only once the person takes it back. And with no
+    /// chord it has it at the end of each of these.
+    #[test]
+    fn a_release_holds_at_every_step_of_a_return() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Leave,
+            Back,
+            Gate(bool, Option<Uuid>),
+        }
+        use Step::{Back, Gate, Leave};
+        let detached = Gate(false, None);
+        let rejoining = Gate(false, Some(SESSION));
+        let playing = Gate(true, Some(SESSION));
+        let orders: [(&str, &[Step]); 6] = [
+            ("a dialog", &[Leave, Back]),
+            (
+                "back after the detach",
+                &[Leave, detached, Back, rejoining, playing],
+            ),
+            (
+                "back before it",
+                &[Leave, Back, detached, rejoining, playing],
+            ),
+            (
+                "left again during the rejoin",
+                &[Leave, detached, Back, rejoining, Leave, Back, playing],
+            ),
+            (
+                "a network drop after it",
+                &[Leave, Back, rejoining, playing],
+            ),
+            (
+                "a rejoin, and a network drop after it",
+                &[
+                    Leave, detached, Back, rejoining, playing, rejoining, playing,
+                ],
+            ),
+        ];
+        for (order, steps) in orders {
+            for every_publish in [true, false] {
+                // After how many steps the chord is pressed; none at all for the last.
+                for chord in 0..=steps.len() + 1 {
+                    let rig = Rig::playing();
+                    let mut in_front = true;
+                    let mut pressed = false;
+                    for done in 0..=steps.len() {
+                        // Nobody types into an app that is away.
+                        if done == chord && in_front {
+                            rig.release_chord();
+                            pressed = true;
+                        }
+                        match steps.get(done) {
+                            Some(Leave) => {
+                                in_front = false;
+                                rig.feed.window_key(false);
+                            }
+                            Some(Back) => {
+                                in_front = true;
+                                rig.feed.window_key(true);
+                            }
+                            Some(Gate(open, session)) => {
+                                rig.gate(*open, *session);
+                                // The gate that opens is always followed: nothing is published later.
+                                if every_publish || *open {
+                                    rig.feed.follow(None);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    rig.feed.follow(None);
+                    let what = format!("{order}, chord at {chord}, every publish {every_publish}");
+                    assert_eq!(rig.feed.game_has_input(), !pressed, "{what}");
+                    // Another dialog changes nothing about it, and the menu opened over it neither.
+                    rig.feed.window_key(false);
+                    rig.feed.window_key(true);
+                    assert_eq!(rig.feed.game_has_input(), !pressed, "{what}, and a dialog");
+                    rig.feed.summon();
+                    rig.feed.pads_to_ui(true);
+                    rig.feed.window_key(false);
+                    rig.core(false, None);
+                    rig.feed.pads_to_ui(false);
+                    rig.feed.window_key(true);
+                    rig.core(true, Some(SESSION));
+                    assert_eq!(rig.feed.game_has_input(), !pressed, "{what}, and the menu");
+                    // Taken back, it is the game's over the next return as ever.
+                    rig.feed.take();
+                    rig.feed.window_key(false);
+                    rig.feed.window_key(true);
+                    assert!(rig.feed.game_has_input(), "{what}, and taken back");
+                }
+            }
+        }
     }
 
     /// After the release chord a click on the picture captures again. The click is the screens'; the
