@@ -46,6 +46,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- photon://launch/<app-id>, from a page or another app. Anything can send one (and an
+                 explicit intent can carry any link): photon::launch_link takes ids and nothing else. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="launch" android:scheme="photon" />
+            </intent-filter>
         </activity>
         <!-- GpuiActivity's "open with the system" hands files out through it, never by path. -->
         <provider
