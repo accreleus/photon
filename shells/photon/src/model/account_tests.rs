@@ -756,6 +756,22 @@ fn an_accepted_save_says_so_and_gives_way_to_cores_value_at_the_next_publish() {
     assert!(!off, "core's value shows once the change has given way");
 }
 
+/// An Escape that no control used closes a dialog over Account and never goes back behind it.
+#[test]
+fn an_unclaimed_escape_closes_an_account_dialog_before_the_page() {
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    let revoke = account::device_id(uuid::Uuid::from_u128(2), "revoke");
+    rig.model.activate(&revoke).unwrap();
+    assert!(account_of(&rig).dialog.is_some());
+    assert!(rig.model.unclaimed_escape());
+    assert!(account_of(&rig).dialog.is_none());
+    assert_eq!(rig.model.route(), Route::Account, "the dialog only");
+    assert!(rig.model.unclaimed_escape());
+    assert_eq!(rig.model.route(), Route::Home);
+}
+
 #[test]
 fn revoking_another_device_confirms_on_cancel_and_escape_backs_out() {
     let store = Store::new();
