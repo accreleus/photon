@@ -14,11 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_backend_licences as mod  # noqa: E402
 
 THIRD_PARTY = mod.REPO_ROOT / "third_party"
-SHA256 = {
-    "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "LICENSE-APACHE-gpui-mobile": "ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d",
-    "LICENSE-APACHE-zed": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
-}
+IN_RECORDS = (mod.APACHE, mod.GPUI_MOBILE, "LICENSE-APACHE-zed")
 
 
 class MobileBackendLicencesTest(unittest.TestCase):
@@ -45,7 +41,8 @@ class MobileBackendLicencesTest(unittest.TestCase):
     def test_vendored_texts_are_the_recorded_ones(self) -> None:
         for crate in ("gpui_ios", "gpui_android", "gpui_ui_kit"):
             record = (THIRD_PARTY / crate / "PHOTON.md").read_text(encoding="utf-8")
-            for name, sha in SHA256.items():
+            for name in IN_RECORDS:
+                sha = mod.SHA256[name]
                 file = THIRD_PARTY / crate / name
                 if name == "LICENSE-APACHE-zed" and crate != "gpui_ios":
                     self.assertFalse(file.exists())
@@ -91,6 +88,22 @@ class MobileBackendLicencesTest(unittest.TestCase):
         apache.unlink()
         with self.assertRaisesRegex(mod.Missing, "gpui_ios/LICENSE-APACHE"):
             mod.document("ios", root)
+
+    def test_a_changed_source_text_fails(self) -> None:
+        root = self.tmp / "root"
+        texts = mod.APPLE_TEXTS + mod.ANDROID_TEXTS + mod.KIT_TEXTS
+        for path in texts:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(mod.REPO_ROOT / path, root / path)
+        for platform, (_, backend, _) in mod.PLATFORMS.items():
+            for path in backend + mod.KIT_TEXTS:
+                original = (root / path).read_bytes()
+                (root / path).write_bytes(original.replace(b"a", b"e", 1))
+                with self.subTest(platform=platform, path=path):
+                    with self.assertRaisesRegex(mod.Missing, "is not the recorded text"):
+                        mod.write(platform, self.tmp / "out", root)
+                (root / path).write_bytes(original)
+            self.assertEqual(mod.document(platform, root), mod.document(platform))
 
     def test_unknown_arguments_are_refused(self) -> None:
         self.assertEqual(mod.main(["check", "macos", "x"]), 2)

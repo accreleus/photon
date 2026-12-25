@@ -74,8 +74,8 @@ tasks.configureEach {
     if (name == "preBuild") {
         val licences = project.file("build/licences/MOBILE-BACKEND-LICENCES.txt")
         doFirst {
-            if (!licences.isFile) {
-                throw GradleException("$licences is missing: build with scripts/build/photon-build.sh android")
+            if (licences.length() == 0L) {
+                throw GradleException("$licences is missing or empty: build with scripts/build/photon-build.sh android")
             }
         }
     }
