@@ -140,6 +140,8 @@ enum Step {
     PeerHeard,
     /// A replacement socket came up on the kept peer connections.
     Reattached,
+    /// The replacement socket is confirmed open, whoever asked for it.
+    SignalingOpened,
     /// The engine says whether it serves the attach on new peer connections.
     AttachServed(bool),
     /// A run of 500 ms heartbeats from `from`, with nothing else in between: the only way the
@@ -165,7 +167,7 @@ const HEARTBEAT_MS: u64 = 500;
 fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
     let mut clock: i64 = 0;
     (0..steps)
-        .map(|_| match rng.below(37) {
+        .map(|_| match rng.below(38) {
             0 => Step::Launch,
             1 => Step::Cancel,
             2 => Step::Stop,
@@ -213,6 +215,7 @@ fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
             33 => Step::PeerHeard,
             34 => Step::Reattached,
             36 => Step::AttachServed(rng.below(2) == 0),
+            37 => Step::SignalingOpened,
             35 => {
                 let count = *rng.one_of(&HEARTBEAT_RUNS);
                 let from = clock as u64;
@@ -751,6 +754,7 @@ impl Harness {
             }
             Step::PeerHeard => self.engine.emit_metric(MetricName::VideoPeerHeard),
             Step::Reattached => self.engine.emit(CandidateEvent::Reattached),
+            Step::SignalingOpened => self.engine.emit(CandidateEvent::SignalingOpened),
             Step::AttachServed(new_peer_connections) => {
                 self.engine.emit(CandidateEvent::AttachServed {
                     new_peer_connections,
@@ -1250,12 +1254,12 @@ fn the_generator_reaches_every_kind_of_step() {
         }
     }
     // Exact, not a floor: `>=` would keep passing if a new arm were added and never generated,
-    // which is the drift this test exists to catch. Thirty-eight kinds from thirty-seven
+    // which is the drift this test exists to catch. Thirty-nine kinds from thirty-eight
     // generator arms — one arm produces either `Stopped` or `SwapContinuous`.
     assert_eq!(
         seen.len(),
-        38,
-        "the generator reached {} step kinds, not the 38 it declares",
+        39,
+        "the generator reached {} step kinds, not the 39 it declares",
         seen.len()
     );
 }
