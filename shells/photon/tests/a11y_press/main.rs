@@ -29,7 +29,7 @@ use gpui::{
 use gpui_macos::metal_renderer::MetalHeadlessRenderer;
 use gpui_ui_kit::Button;
 use photon::elements;
-use photon::model::account::INPUT_LAYOUT;
+use photon::model::account::AUDIO_OUTPUT;
 use photon::model::library::PaletteCommand;
 use photon::model::nav::Route;
 use photon::model::AppModel;
@@ -370,9 +370,9 @@ fn a_press_behind_the_launch_options_changes_nothing() {
 fn a_press_behind_an_account_dialog_changes_nothing() {
     presses_behind(Route::Account, |model| {
         model
-            .activate("account.section.input")
+            .activate("account.section.audio")
             .expect("the section");
-        live::wait(model, |model| model.activate(INPUT_LAYOUT).ok());
+        model.activate(AUDIO_OUTPUT).expect("the sound outputs");
     });
 }
 
