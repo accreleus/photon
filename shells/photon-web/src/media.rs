@@ -379,8 +379,8 @@ pub struct BrowserCandidate {
     /// (`TransportFallback { needs_signaling: true }`): the `Reattach` that brings it starts
     /// WebRTC on new peer connections, whatever its mode says.
     fallback_awaiting_signaling: bool,
-    /// The longest interval one of the page's stats reports has covered: how far before its
-    /// stamp a frame it describes may lie (`MediaCandidate::frame_sample_span_ns`).
+    /// The interval the page's latest stats report covered: how far before its stamp a frame
+    /// it describes may lie (`MediaCandidate::frame_sample_span_ns`).
     frame_sample_span: Duration,
 }
 
@@ -721,9 +721,16 @@ impl MediaCandidate for BrowserCandidate {
             self.apply_ladder_actions(actions, &mut events);
         }
         // A report's per-frame samples are spread over the interval it covers, the oldest a
-        // whole interval before it: that is the report's span.
-        if let Some(span) = raw_metrics.iter().map(|(.., before)| *before).max() {
-            self.frame_sample_span = self.frame_sample_span.max(span);
+        // whole interval before it: that is the report's span. The latest report's, not the
+        // longest ever seen: kept as a maximum, one ten-second gap between two reports (a
+        // throttled tab) made every later stop discard ten seconds of frames.
+        if let Some(span) = raw_metrics
+            .iter()
+            .map(|(.., before)| *before)
+            .max()
+            .filter(|span| !span.is_zero())
+        {
+            self.frame_sample_span = span;
         }
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
         let mut metrics: Vec<MetricSample> = raw_metrics
