@@ -53,10 +53,13 @@ impl WebInput {
     pub fn install() -> Rc<WebInput> {
         let input = Rc::new(WebInput {
             slot: InputSlot::default(),
-            window_key: Cell::new(true),
+            window_key: Cell::new(false),
             flags: Cell::new(0),
             attached: RefCell::new(None),
         });
+        // The page says when the focus comes and goes (`blur`, `focus`), not where it was as the
+        // page opened: a page opened in the background has none.
+        input.set_window_key(crate::page::focused());
         INPUT.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&input)));
         input
     }
@@ -245,15 +248,15 @@ impl GameInput for WebInput {
         true
     }
 
-    fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
-        if !self.window_key.get() {
-            return Vec::new();
     /// Home is the browser's or the system's here, and Couch mode asks for full screen, which a pad
     /// cannot give a page: Account turns it on.
     fn home_enters_couch(&self) -> bool {
         false
     }
 
+    fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
+        if !self.window_key.get() {
+            return Vec::new();
         }
         browser_gamepads(&crate::media::js_gamepads())
     }
