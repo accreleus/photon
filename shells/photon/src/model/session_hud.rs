@@ -952,6 +952,16 @@ impl AppModel {
                 if let Some(note) = self.switch_note() {
                     alerts.push(hud::switch_alert(note));
                 }
+                if let Some(toast) = self.notes.launch_refused() {
+                    alerts.push(hud::Alert {
+                        kind: hud::AlertKind::Launch,
+                        tone: hud::Tone::Warning,
+                        title: toast.title.clone(),
+                        message: toast.body.clone(),
+                        figure: None,
+                        dismissable: false,
+                    });
+                }
                 if let Some(toast) = self.audio_toast() {
                     alerts.push(hud::Alert {
                         kind: hud::AlertKind::Audio,

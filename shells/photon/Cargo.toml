@@ -355,10 +355,10 @@ metal = { version = "0.33", optional = true }
 dispatch2 = { version = "0.3", optional = true }
 # Same objc2 0.6 / *-0.3 family `core` uses for its Metal present path.
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSGeometry", "NSRunLoop", "NSObject", "NSProcessInfo", "NSArray"] }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSGeometry", "NSRunLoop", "NSObject", "NSProcessInfo", "NSArray", "NSBundle", "NSURL"] }
 # `NSEvent` + `block2`: the local event monitor game input reads raw keycodes and pointer deltas
 # from (`macos_input.rs`); `NSCursor`: hiding the cursor while it is locked.
-objc2-app-kit = { version = "0.3", optional = true, features = ["NSView", "NSResponder", "NSWindow", "NSScreen", "objc2-quartz-core", "NSEvent", "NSCursor", "NSWorkspace", "NSAccessibility", "NSVisualEffectView", "NSAppearance", "NSFont", "NSFontDescriptor", "block2"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSView", "NSResponder", "NSWindow", "NSScreen", "objc2-quartz-core", "NSEvent", "NSCursor", "NSWorkspace", "NSAccessibility", "NSVisualEffectView", "NSAppearance", "NSFont", "NSFontDescriptor", "NSRunningApplication", "block2", "libc"] }
 # The event monitor's handler block. Already in the lock through objc2-app-kit (same 0.6.2).
 block2 = { version = "0.6", optional = true }
 objc2-core-foundation = { version = "0.3", optional = true, features = ["CFCGTypes"] }

@@ -178,6 +178,8 @@ pub struct PhotonView {
     refresh_task: gpui::Task<()>,
     /// Follows each runtime publish as it happens ([`photon::wake::Wake`]).
     _woken: gpui::Task<()>,
+    /// Opens the links the system hands over ([`Self::follow_links`]).
+    _links: gpui::Task<()>,
     paint_now: PaintNow,
     /// The display kept awake while a stream plays (`photon::awake`); shared with the quit
     /// path, which gives it back before the process goes.
@@ -248,6 +250,33 @@ impl ModelView for PhotonView {
 }
 
 impl PhotonView {
+    /// Launch what the command line asked for, then every `photon://` link as it arrives.
+    pub fn follow_links(
+        &mut self,
+        request: Option<photon::launch_link::LaunchRequest>,
+        links: Rc<photon::launch_link::Inbox>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(request) = request {
+            self.model.request_launch(request);
+        }
+        self._links = cx.spawn_in(window, async move |this, cx| loop {
+            links.arrived().await;
+            let Some(link) = links.take() else {
+                continue;
+            };
+            let alive = this.update_in(cx, |view: &mut PhotonView, window, cx| {
+                window.activate_window();
+                view.model.open_link(&link);
+                cx.notify();
+            });
+            if alive.is_err() {
+                break;
+            }
+        });
+    }
+
     /// `started`: the `Instant` `main` took, where the automation driver's clock starts.
     /// `automation`: the socket `--automation` named (used only with the `automation` feature).
     pub fn new(
@@ -562,6 +591,7 @@ impl PhotonView {
             window_state,
             refresh_task: refresh,
             _woken: woken,
+            _links: gpui::Task::ready(()),
             paint_now,
             awake,
             drawn_revision: None,

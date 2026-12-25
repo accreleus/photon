@@ -596,6 +596,14 @@ window, each bundle's path printed; with no GUI session that step says SKIPPED (
 it). Needs the Metal toolchain (`xcodebuild -downloadComponent
 MetalToolchain`) and Rust 1.100.0. CI's `photon-macos` job runs the same script (manual dispatch).
 
+### Launching from outside (`--launch`, `photon://`)
+
+`Photon --launch <app-id> [--server <saved-server-id>]`, `Photon --launch-file <path>` and
+`photon://launch/<app-id>` start a game on the saved, signed-in server, as a tile's Play does
+(`src/launch_link.rs`, `src/model/outside.rs`). With a Photon already running, the command line
+hands the request to it and exits. macOS only so far. Rules, formats and what is deferred:
+`docs/design/frontend-integration.md`.
+
 ### Dev sign-in (debug builds only)
 
 The Rust twin of `shells/macos/.../DevTokenLogin.swift`. Active when `PHOTON_DEV_API` and

@@ -1292,6 +1292,8 @@ pub enum AlertKind {
     /// The game switcher's news (core's `SwitchNote`): "Now playing …", or why the switch did not
     /// happen.
     Switch,
+    /// A launch asked for from outside the window did not go (`model::outside`).
+    Launch,
 }
 
 /// How long the switcher's "Now playing" banner stays (the web client's toast default).

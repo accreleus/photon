@@ -26,6 +26,7 @@
 //! - `frames`: when a host may draw (not in the background).
 //! - `dev_login` (debug builds): the `PHOTON_DEV_*` sign-in.
 //!
+//! - `launch_link`: a launch asked for by the command line, a `photon://` link or a launcher file.
 //! - `game_input`: core's input router plus the pointer lock and redraws (platform-free, so the
 //!   headless tests drive it); `input_trace`: in debug builds only, `PHOTON_INPUT_TRACE=1` prints
 //!   what game input routes and sends.
@@ -66,6 +67,7 @@ pub mod game_input;
 pub mod glass;
 pub mod glyphs;
 pub mod input_trace;
+pub mod launch_link;
 pub mod local_jobs;
 pub mod model;
 pub mod notes;

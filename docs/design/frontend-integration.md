@@ -42,6 +42,7 @@ Any web page or program can open a link, so a link may do only what a click on a
 
 A request naming another saved server switches to it, as picking it in the list does. Server ids
 are random and local, so a web page cannot guess one.
+If that server's stored sign-in no longer works, its sign-in screen shows with the message.
 
 ## Signed out, or still starting
 
