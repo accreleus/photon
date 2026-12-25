@@ -20,9 +20,8 @@ if [[ "$(uname -m)" != "$expected_arch" ]]; then
 fi
 
 # PHOTON_SKIP_XCODE_CHECK: CI's macos-gstreamer job (ci.yml) reuses this script to gate its
-# GStreamer/libnice pin against the release lock's `homebrew_core_commit`, but it runs on
-# GitHub-hosted macos-14/macos-15 runners, which never carry the exact release-locked Xcode
-# (26.3/17C529 — that pin is for the self-hosted "macos-26" release runner). The Xcode check is
+# GStreamer/libnice pin against the release lock's `homebrew_core_commit`, but it uses whichever
+# Xcode the hosted runner image selects, not the release-locked one (26.3/17C529). The Xcode check is
 # release-provenance-specific, not part of the GStreamer/libnice pin this script otherwise
 # verifies, so CI opts out of it explicitly rather than this script silently ignoring drift.
 # release.yml never sets this and keeps the full check.
