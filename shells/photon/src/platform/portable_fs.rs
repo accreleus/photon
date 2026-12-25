@@ -1,15 +1,13 @@
 //! `platform::fs` for the stub backend: the list file's I/O in plain `std::fs`, so it compiles on
-//! any target. It keeps what `std` can keep and checks the rest before acting, which leaves a
-//! window between the check and the call that the Unix version (`unix_fs`) does not have:
+//! any target. Weaker than the Unix version (`unix_fs`): it keeps what `std` can keep and checks
+//! the rest before acting:
 //!
 //! - a symlink or anything but a regular file at the list is refused (checked with
 //!   `symlink_metadata` before the open, rather than by `O_NOFOLLOW`);
 //! - new files and directories take the process's default permissions (no 0600 / 0700);
 //! - setting aside refuses a name already taken (checked before the rename, rather than by
 //!   `RENAME_EXCL`);
-//! - a [`Folder`] is its resolved path, checked again before each file, not an open directory:
-//!   `std` opens nothing relative to one. So it cannot promise that a directory replaced while it
-//!   is in use is never written into; the Unix version does.
+//! - a [`Folder`] is its resolved path, not an open directory.
 //!
 //! TODO(Windows): a Windows backend gets its own: `FILE_FLAG_OPEN_REPARSE_POINT` for the open,
 //! an owner-only ACL for new files, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` for the

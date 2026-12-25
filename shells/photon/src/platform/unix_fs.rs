@@ -429,6 +429,93 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// What decides is the file that was opened, whatever its name leads to a moment later: with a
+    /// launcher file and a named pipe taking turns at one name, every read is answered at once.
+    #[test]
+    fn a_launcher_file_is_judged_once_it_is_open() {
+        use crate::launch_link::{read_launcher_file, LaunchRequest, LinkError};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let root = scratch();
+        let path = root.join("Doom.photon");
+        let request = LaunchRequest {
+            app_id: uuid::Uuid::from_u128(9),
+            server: None,
+        };
+        fs::write(&path, request.link()).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let (turning, names) = (Arc::clone(&done), path.clone());
+        let turns = std::thread::spawn(move || {
+            let next = names.with_extension("next");
+            let c_next = CString::new(next.as_os_str().as_bytes()).unwrap();
+            while !turning.load(Ordering::Relaxed) {
+                // SAFETY: a valid NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(c_next.as_ptr(), 0o600) }, 0);
+                fs::rename(&next, &names).unwrap();
+                fs::write(&next, request.link()).unwrap();
+                fs::rename(&next, &names).unwrap();
+            }
+        });
+        let (sent, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..5_000 {
+                if sent.send(read_launcher_file(&path)).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut read = 0;
+        for _ in 0..5_000 {
+            match answer.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(Ok(asked)) => {
+                    assert_eq!(asked, request);
+                    read += 1;
+                }
+                Ok(Err(error)) => assert_eq!(error, LinkError::NotALaunchLink),
+                Err(_) => panic!("a read waited on the pipe"),
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        turns.join().unwrap();
+        assert!(read > 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The lock file is one of ours, never what a link at its name leads to.
+    #[test]
+    fn a_lock_file_is_not_opened_through_a_link() {
+        let root = scratch();
+        let (real, link) = (root.join("real"), root.join("start.lock"));
+        fs::write(&real, "kept").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(super::open_lock(&link).is_err());
+        assert!(crate::platform::start_lock::take(&root).is_err());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "kept");
+        fs::remove_file(&link).unwrap();
+        assert!(super::open_lock(&link).is_ok());
+        assert_eq!(mode(&link), 0o600);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// No program this app starts is given the folder, a file in it or the lock.
+    #[test]
+    fn what_is_open_is_not_passed_on() {
+        use std::os::fd::AsRawFd as _;
+
+        let root = scratch();
+        let folder = super::Folder::open(&root).unwrap();
+        let made = folder.create_new("a").unwrap();
+        let read = folder.open_file("a").unwrap();
+        let lock = super::open_lock(&root.join("lock")).unwrap();
+        for file in [&folder.0, &made, &read, &lock] {
+            // SAFETY: an open descriptor.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Folders of games may hold links to the files.
     #[test]
     fn a_link_to_a_launcher_file_is_read() {
