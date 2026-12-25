@@ -2,8 +2,8 @@
 //! does about it. Pure data and rules; the by-id follow itself is the driver's.
 
 use super::{
-    AttachedTo, CardAction, Cause, Ms, Record, RecordState, FOLLOW_IDLE_MS, FOLLOW_SHOWN_MS,
-    REPLACEMENT_WAIT_MS,
+    AttachedTo, CardAction, Cause, Ms, Record, RecordState, ServerEnd, FOLLOW_IDLE_MS,
+    FOLLOW_SHOWN_MS, REPLACEMENT_WAIT_MS,
 };
 
 /// What the by-id follow last learned.
@@ -65,6 +65,9 @@ pub struct Abandoned {
     pub followed: Followed,
     /// CN-9, from the last record that carried it.
     pub attached: Option<AttachedTo>,
+    /// Why the server ended it, once the follow read that. Its card is keyed on the
+    /// `end_reason` here, never on whether the record read `stopped` or `failed`.
+    pub end: Option<ServerEnd>,
     /// When End-and-replace released it, in awake time.
     replaced_at: Option<Ms>,
 }
@@ -89,6 +92,7 @@ impl Abandoned {
             cause,
             followed,
             attached: None,
+            end: None,
             replaced_at: None,
         }
     }
@@ -101,6 +105,9 @@ impl Abandoned {
                     self.attached = record.attached;
                 }
                 self.app = Some(record.app.clone());
+                if record.end.is_some() {
+                    self.end = record.end.clone();
+                }
                 Followed::of(record.state)
             }
             FollowRead::Gone => Followed::Ended,

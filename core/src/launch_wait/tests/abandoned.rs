@@ -236,3 +236,79 @@ fn a_401_or_a_426_keeps_the_session_to_follow_after_sign_in() {
         assert!(run.ended().abandoned.is_none());
     }
 }
+
+/// The end of a session nothing connected to, in both forms a server serves: `stopped` with
+/// `idle_timeout`, and (a coming server) `failed` with `idle_timeout` and a new failure code.
+pub(super) fn never_connected() -> [Record; 2] {
+    let end = |state, failure_code: Option<&str>| Record {
+        end: Some(ServerEnd {
+            end_reason: Some("idle_timeout".to_owned()),
+            failure_code: failure_code.map(str::to_owned),
+            message: None,
+        }),
+        ..record(state)
+    };
+    [
+        end(RecordState::Stopped, None),
+        end(RecordState::Failed, Some("client_never_connected")),
+    ]
+}
+
+#[test]
+fn the_follow_reads_failed_idle_timeout_as_it_reads_stopped_idle_timeout() {
+    // The give-up left the session to the server, and about 2 min later the server ended it
+    // because nothing connected. That is one end, whichever state carries it: keyed on
+    // `end_reason`, never on `state`.
+    let seen: Vec<Abandoned> = never_connected()
+        .iter()
+        .map(|ended| {
+            let mut abandoned = stalled();
+            abandoned.read(FollowRead::Record(ended));
+            assert_eq!(abandoned.followed, Followed::Ended);
+            assert_eq!(abandoned.primary(), None);
+            let end = abandoned.end.as_ref().expect("the server's end is kept");
+            assert!(end.nobody_connected(), "{end:?}");
+            // Not something to retry by itself: the next Play is a plain launch, by the player.
+            for press in [NextPress::Play { app: APP }, NextPress::LaunchAgain] {
+                assert_eq!(abandoned.press(press), PressPlan::Launch);
+            }
+            abandoned
+        })
+        .collect();
+    assert_eq!(seen[0].followed, seen[1].followed);
+    assert_eq!(
+        seen[0].end.as_ref().and_then(|e| e.end_reason.as_deref()),
+        seen[1].end.as_ref().and_then(|e| e.end_reason.as_deref())
+    );
+    // A failure code this build does not know is tolerated: it classifies nothing.
+    let mut abandoned = stalled();
+    let mut unknown = record(RecordState::Failed);
+    unknown.end = Some(ServerEnd {
+        end_reason: Some("idle_timeout".to_owned()),
+        failure_code: Some("a_code_from_the_future".to_owned()),
+        message: None,
+    });
+    abandoned.read(FollowRead::Record(&unknown));
+    assert_eq!(abandoned.followed, Followed::Ended);
+    assert!(abandoned
+        .end
+        .as_ref()
+        .is_some_and(ServerEnd::nobody_connected));
+    // And with no `end_reason` at all it is still an end, just not this one.
+    let mut abandoned = stalled();
+    unknown.end = Some(ServerEnd {
+        end_reason: None,
+        failure_code: Some("a_code_from_the_future".to_owned()),
+        message: None,
+    });
+    abandoned.read(FollowRead::Record(&unknown));
+    assert_eq!(abandoned.followed, Followed::Ended);
+    assert!(!abandoned
+        .end
+        .as_ref()
+        .is_some_and(ServerEnd::nobody_connected));
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Launch
+    );
+}

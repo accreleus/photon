@@ -224,7 +224,7 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
 |---|---|---|---|
 | update required; sign in | as today | Update; Sign in | no claim; a session the launch had is followed as unknown (G6) |
 | rejected | the server's refusal (toast, as today) | as today | none exists |
-| server end with `end_reason` | keyed on `end_reason`, never on `state`. `idle_timeout` and `client_disconnected` in the app's words: nobody connected, so the server closed it | Try again | ended |
+| server end with `end_reason` | keyed on `end_reason`, never on `state` and never on `failure_code`. `idle_timeout` and `client_disconnected` in the app's words: nobody connected, so the server closed it. That holds whether the record reads `stopped` or `failed` (CN-12): it is not a host fault and nothing retries it. A failure code this build does not know is ignored for classification | Try again | ended |
 | server end with no reason, or `404` | "The server stopped this session before it started", or "no longer exists" | Try again | ended |
 | lost contact; certificate | the cause; "it may still be starting" | Check again, Back | unknown |
 | server stalled (D4 ceiling) | still preparing on the server; while it is `assigned` it holds your quota until you end it | Keep waiting, End session | live at last read |
@@ -556,6 +556,12 @@ Answered by amendments 117 and 118 and the amendment 111 erratum (merged, not ye
 | CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (optional, int or null) is an integer only while the assign is in progress; no integer returns for a session after a null that follows one. A session still `assigned` when the bound and the client's margin have both passed is not failed by the server; the client may stop waiting and end it with `DELETE` | D4. The bound's clock starts when the client receives the first read that serves an integer and is never restarted or replaced; until then the 300 s ceiling runs from the first `assigned` read. The automatic give-up does not `DELETE` (lead decision) |
 | CN-11 | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
 | CN-3 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
+| CN-12 | Draft erratum, relayed 2026-12-25, treated as coming: from server 0.6.9 a session no client ever connected to ends as `failed`, not `stopped`, with `end_reason: idle_timeout` and the new failure code `client_never_connected`. Older servers keep `stopped` with `end_reason: idle_timeout` | X5, G5, G6: the two forms are one end. The machine, the follow and the cards key on `end_reason`, never on `state`; `failed` with `idle_timeout` is not retried and is not a host fault; an unknown failure code is tolerated on every path |
+| CN-4 | A second `POST` creates a second session. Only quota and capacity limit it | G2, G6: rejoin by id is required |
+| CN-5 | Any client may attach the WebRTC tail without a `hello`, PyroWave included. A client that cannot use WebTransport asks for `webrtc` and reports nothing | D7, G3 |
+| CN-6 | A passed connect deadline or a spent `session_not_ready` budget reports `connect_timeout` | A.15, slice 4 |
+| CN-7 | The session read never answers `403` to the owner. It is final for that account | X8 |
+| also | An early `hello` gets `session_not_ready` only while its token is valid, then `auth_failed` | D6, A.14 |
 
 Decided as additive amendments, not merged. The defaults below hold until a server sends the
 field, and the served field replaces them when present.
