@@ -96,25 +96,32 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 - **What:** `third_party/gpui_ios/`, with the local changes its `PHOTON.md` lists; used only by
   `shells/photon/apple-mobile`.
 - **Source:** `pierreaubert/gpui-toolkit` at `eb292cf5b114b190cd0bd053203d8fa9b44e75c6`
-  (`crates/gpui-ios`). Part of it derives from `itsbalamurali/gpui-mobile` (best match
-  `f75068f0e036c82fb10436549537d8daea83ef06`), and part of that from Zed's `crates/gpui`
+  (`crates/gpui-ios`).
+- **Inside it:** files derived from gpui-mobile (https://github.com/itsbalamurali/gpui-mobile), by
+  Balamurali Pandranki, used under Apache-2.0, and modified. Full licence text beside each crate. Best match
+  `f75068f0e036c82fb10436549537d8daea83ef06`. Part of that code derives from Zed's `crates/gpui`
   (`2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c`). `PHOTON.md` names the files.
 - **Licence:** ISC, Copyright 2025-2025 Pierre F. Aubert (`LICENSE`); the files from gpui-mobile
-  under Apache-2.0 (`LICENSE-APACHE`, and gpui-mobile's own `LICENSE-APACHE-gpui-mobile`), the Zed code
-  under Apache-2.0, Copyright 2022 - 2025 Zed Industries, Inc. (`LICENSE-APACHE-zed`).
+  under Apache-2.0 (`LICENSE-APACHE`, the full text from apache.org, and gpui-mobile's own file,
+  `LICENSE-APACHE-gpui-mobile`); the Zed code under Apache-2.0, Copyright 2022 - 2025 Zed
+  Industries, Inc. (`LICENSE-APACHE-zed`).
 
 ## GPUI Android backend
 
 - **What:** `third_party/gpui_android/`, with the local changes its `PHOTON.md` lists; used only by
   `shells/photon/android`.
 - **Source:** `pierreaubert/gpui-toolkit` at `eb292cf5b114b190cd0bd053203d8fa9b44e75c6`
-  (`crates/gpui-android`). Part of it derives from `itsbalamurali/gpui-mobile` (best match
-  `1d3ec2a1d14a63b74d1f4269340441d4eeada27a`). `PHOTON.md` names the files.
+  (`crates/gpui-android`).
+- **Inside it:** files derived from gpui-mobile (https://github.com/itsbalamurali/gpui-mobile), by
+  Balamurali Pandranki, used under Apache-2.0, and modified. Full licence text beside each crate. Best match
+  `1d3ec2a1d14a63b74d1f4269340441d4eeada27a`. `PHOTON.md` names the files.
 - **Licence:** ISC, Copyright 2025-2025 Pierre F. Aubert (`LICENSE`); the files from gpui-mobile
-  under Apache-2.0 (`LICENSE-APACHE`, and gpui-mobile's own `LICENSE-APACHE-gpui-mobile`).
+  under Apache-2.0 (`LICENSE-APACHE`, the full text from apache.org, and gpui-mobile's own file,
+  `LICENSE-APACHE-gpui-mobile`).
 
-`third_party/gpui_ui_kit/src/mobile/momentum.rs`, which every platform compiles, derives from
-gpui-mobile too, with the same licence files beside it.
+The same holds for one file that every platform compiles,
+`third_party/gpui_ui_kit/src/mobile/momentum.rs`: from gpui-mobile, used under Apache-2.0, and
+modified, with the same licence files beside that crate.
 
 ## GPUI web backend and wgpu renderer (browser build)
 
