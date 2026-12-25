@@ -2270,6 +2270,8 @@ const SESSION_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
 /// Pad, a phone held landscape (upright, the Account's sidebar leaves its page one column wide:
 /// the touch forms are landscape, `screens::centered`), TV.
 const PAGE_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
+    // The launch options are lowest on a phone held landscape (#252 review).
+    ("options-default", &["-phone-w852-h393"]),
 
 /// `fixtures` and, after them, [`FORM_VARIANTS`]: each a copy of its base under a new name.
 fn with_form_variants(mut fixtures: Vec<Fixture>) -> Vec<Fixture> {
