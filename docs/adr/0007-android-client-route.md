@@ -1,0 +1,143 @@
+# ADR-0007: Android client route (GPUI on NativeActivity, GStreamer Android, core transport)
+
+- Status: accepted for the 0.6.9 Android workstream (owner, 2026-12-25: "Android builds going as
+  well. should be feature parity to iOS ... Just use simulators for now"; decisions delegated to
+  the workstream for the day). Emulator only; no physical device has run any of this.
+- Supersedes the "Android is deferred" line of the phase 1 scope and the Compose + UniFFI shell
+  the 0.6 client spec assumed for Android (§4.3 "Android (deferred)"; UniFFI has since been
+  removed, and ADR-0004 makes GPUI the one UI).
+
+## Context
+
+Photon has one Rust UI on GPUI (ADR-0004) for macOS, Linux, tvOS, iOS/iPadOS and wasm, over a
+shared `core`. There was no Android client. The questions were whether the pinned GPUI fork can
+draw on Android, how media, transport and input map, and what a distributed build owes its
+licences.
+
+## Decision
+
+### 1. UI: the toolkit's `gpui-android`, vendored, on a `NativeActivity`
+
+`pierreaubert/gpui-toolkit` ships `crates/gpui-android` at the `rev` Photon already pins for
+`gpui-ios` and `gpui-ui-kit` (`eb292cf`): a `gpui::Platform` over `android-activity`
+(`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan, GLES
+fallback), cosmic-text over the system fonts, JNI for IME, insets and system chrome, and a Java
+host (`GpuiActivity`). The fork's `gpui` itself has no Android backend; this crate is it.
+
+- Vendor it as `third_party/gpui_android` at the same `rev`, with a `PHOTON.md` delta, exactly as
+  `third_party/gpui_ios` is. One `gpui` in the lock stays the rule.
+- A new crate `shells/photon/android` (a `cdylib`, `android_main`) mirrors
+  `shells/photon/apple-mobile`: it links `photon` with `default-features = false` and runs the
+  same app model and screens. A Gradle project beside it packages the APK.
+- `shells/photon/src/platform/android` is the platform backend behind a new `cfg(photon_android)`
+  set by `build.rs` for `target_os = "android"`. It starts from the stub; every piece it does
+  not have is an explicit "not yet" in the backend, per the contract in `platform/mod.rs`.
+- `draws_shadows` is false, as on iOS and Linux (the pinned `gpui_wgpu` draws them wrong).
+
+Rejected: a Kotlin/Compose UI (a second UI, against ADR-0004, with no bridge left to core);
+writing a backend from winit (the toolkit's exists and already speaks `gpui_wgpu`); moving the
+whole `gpui` pin forward to pick up the toolkit's newer Android fixes (a lock change every other
+platform would have to re-gate; individual fixes are backported into the vendored copy instead).
+
+### 2. Media: GStreamer Android with `androidmedia`, a `SurfaceView` under GPUI
+
+iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libnice, `vtdec_hw`,
+`appsink`, Metal into a host `CAMetalLayer` under GPUI's view; Opus audio through
+`osxaudiosink`. Android takes the same engine (spec path A):
+
+- GStreamer's official Android binaries, 1.28.6 to match the Apple pin, fetched and
+  SHA-256-pinned by a script like `fetch-tvos-gstreamer.sh`; a curated plugin set linked by
+  `ndk-build` into one shared `libgstreamer_android.so`.
+- Decode with MediaCodec through `androidmedia` (`amcviddec-*`), presenting to a `SurfaceView`
+  placed under a transparent GPUI surface, the shape iOS and Linux already have. Audio out and
+  mic through `openslessink`/`openslessrc` (or `aaudio`), Opus as elsewhere.
+- Fallback (spec path B) if GL latency misses p50 12 ms / p95 25 ms: keep `webrtcbin`, feed
+  access units from an `appsink` to NDK `AMediaCodec` bound to the `SurfaceView`.
+- A new core feature `gstreamer-android`, cfg-gated to `target_os = "android"`. Until it lands
+  Android has `NoMediaEngine`; debug builds use core's fake engine (synthetic frames).
+
+Licence consequences (the notices gate applies):
+
+- GStreamer and its plugins are LGPL-2.1+. Android links them as a shared object inside the APK,
+  which Photon's own `libphoton_android.so` loads dynamically, so the relink duty is met by
+  shipping the build recipe and pin; Photon is MIT and its source is public. This must be
+  re-checked against the actual link when the slice lands, not assumed.
+- Excluded from the plugin set: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
+  sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
+  AAC codec is shipped; decode is the device's MediaCodec.
+- The slice adds: the two Android targets to `packaging/licenses/about.toml`,
+  `docs/licenses/gstreamer-android.md` with the pin and plugin list, an SBOM with licence texts,
+  in-app notices, and an APK checker in the shape of `check-macos-bundle-licences.sh`.
+- `gpui-android` is ISC (the toolkit's licence), `android-activity`, `ndk`, `jni` are
+  MIT/Apache-2.0: all inside the existing allow-list.
+- No APK is published as a release asset under this ADR.
+
+### 3. Transport: core's stacks as they are
+
+- HTTP, WebSocket signalling, WebTransport: `reqwest` 0.12, `tokio-tungstenite`, `wtransport`
+  0.7 / `quinn` 0.11 on `rustls` 0.23 + `ring` 0.17. `ring` needs only the NDK's clang, set by
+  `cargo-ndk`. Roots are compiled-in `webpki-roots` plus Photon's pins on every platform, so no
+  platform verifier and no JNI trust setup (user-installed Android CAs are ignored, as designed).
+- WebRTC is GStreamer's `webrtcbin` + libnice, from the Android binaries (§2).
+- One known obstacle: `tokio-tungstenite`'s `native-tls` feature pulls `openssl-sys` on
+  non-Apple Unix. Android gets the `rustls` connector through a `target_os = "android"`
+  dependency gate in core. That is a shared-manifest change and goes through the 0.6.9 lead's
+  batch gate.
+
+### 4. Input: core's router, fed by the Android backend
+
+- Touch and the on-screen controls are the shared `model::touch` and `touch_view.rs` that iOS
+  uses; `gpui-android` already turns `MotionEvent`s into GPUI pointer events.
+- Gamepads: the backend reads Android `InputDevice`/`MotionEvent`/`KeyEvent` and hands core
+  `GamepadSnapshot`s with a stable `id` per device; numbering (amendment 80) stays in
+  `core/src/input_capture.rs` and is not reimplemented. The vendored crate today treats every
+  motion event as touch and swallows all keys; separating joystick sources and passing the
+  volume keys through is a delta to it.
+- Hardware keyboard and mouse: an Android keycode mapping beside the macOS and Linux ones.
+
+### 5. Storage and system pieces
+
+Secrets: Android Keystore (AES-GCM key wrapping a private file) behind core's `SecretVault`; a
+private-file vault with a warning until then. Lists and settings: the app's files directory
+(`app_dirs` learns Android). Deep links: an intent filter for `photon://launch/`. Wake: a
+`FLAG_KEEP_SCREEN_ON` hold behind `WakeAssertion`.
+
+## Parity matrix (iOS/iPadOS feature → Android)
+
+Status words: **works** (seen on the emulator), **built** (compiles, not verified), **missing**.
+Kept current in the tracking issue; this is the state when the ADR was written.
+
+| Feature (iOS/iPadOS) | Android today | Slice |
+|---|---|---|
+| App starts, sign-in screen renders | missing | A1 |
+| Sign-in (server, account, form) | missing | A1, verified against fake-quasar in A4 |
+| QR / device pairing sign-in | missing on every platform (API types only) | not an iOS feature yet |
+| Library, artwork | missing | A1 (seed), A4 (fake-quasar) |
+| Launch, loader steps | missing | A1 (fake engine) |
+| Play: video | missing | A5 |
+| Play: audio | missing | A5 |
+| Mic | missing (iOS has none yet either) | A5, after iOS |
+| HUD, session menu | missing | A1 (fake engine), A5 (real stream) |
+| Recovery (drop, re-attach, ended card) | missing | A6 |
+| Settings | missing | A1, persistence A3 |
+| Touch, on-screen controls | missing | A2 |
+| Gamepads (amendment 80 numbering) | missing | A2 |
+| Hardware keyboard / mouse | missing (iOS: not yet) | A2 |
+| Secure storage | missing | A3 |
+| Deep links, wake hold, insets, IME | missing | A3 |
+| Licence notices in the build | missing | A5 |
+
+Slice order: **A0** core cross-compiles for both Android targets + a build-only CI job;
+**A1** vendored backend, shell crate, Gradle host, `photon-build.sh android` + `doctor`, the
+sign-in screen on the emulator; **A2** input; **A3** storage and system pieces; **A4** the
+offline stack (fake-quasar over `adb reverse`): sign-in, library, launch; **A5** media and its
+licence work; **A6** lifecycle and recovery.
+
+## Consequences
+
+- Android shares every screen and the app model; a UI change lands once.
+- Photon carries a third vendored toolkit crate and its upstream drift. Fixes are offered
+  upstream through the owner, never filed directly.
+- The x86_64 target is build-only on Apple Silicon (the emulator image is arm64).
+- An emulator cannot certify hardware decode, latency, HEVC, or vendor decoders; those wait for
+  a device and are listed on the test plan, as is everything that needs a real Quasar server.
