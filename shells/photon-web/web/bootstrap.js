@@ -15,7 +15,7 @@ import {
 import {
   checkIsolation, watchWorkers, startWatchdog,
   checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
-  probeRenderer, buildDeviceFacts, fallbackStickyForError,
+  probeRenderer, buildDeviceFacts, fallbackStickyForError, dropHeldKeys,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -235,6 +235,7 @@ async function boot() {
     // Arm the startup watchdog only once the wasm/font downloads have completed, so slow links
     // are not forced back to the classic view; pauses automatically while the tab is hidden.
     cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
+    dropHeldKeys(globalThis);
     media.install(glue);
     await glue.default({ module_or_path: module });
     media.start(glue);
