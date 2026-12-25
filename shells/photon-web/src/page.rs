@@ -98,6 +98,14 @@ pub fn library_ready() {
 /// A worker thread's failure, for the page's thread to report ([`watch`]).
 static WORKER_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Whether the tab is hidden (`document.hidden`): in the background, or its window minimized.
+/// A page with no document (a worker) is not hidden.
+pub fn hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
 /// The player cannot go on: the bootstrap falls back to the classic view. From a worker thread
 /// (which has no document) the page's thread reports it on its next look ([`watch`]).
 pub fn fail(why: &str) {

@@ -177,19 +177,38 @@ const FOLLOW: std::time::Duration = std::time::Duration::from_millis(8);
 /// drains no mailbox), so the page looks every few milliseconds instead and ticks the model only
 /// when it was raised. A look is a lock and a flag; the media engine's own pump (`web/media.js`)
 /// runs every 4 ms, and a hidden tab's timers are slowed by the browser.
+///
+/// The same look tells core whether the tab is hidden (`AppModel::presentation_changed`), as the
+/// native shells do for a covered or minimized window: core does not watch a hidden picture for
+/// stalls (a hidden tab may present nothing, and its timers are slowed), and its telemetry says
+/// the player was not looking. A tab going hidden is seen at its next timer, which the browser
+/// may delay by a second; coming back is seen at once.
 fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
-    cx.spawn(async move |this, cx| loop {
-        cx.background_executor().timer(FOLLOW).await;
-        if !wake.take_raised() {
-            continue;
-        }
-        let alive = this.update(cx, |view, cx| {
-            if view.model.tick() {
-                cx.notify();
+    cx.spawn(async move |this, cx| {
+        let mut hidden = None;
+        loop {
+            cx.background_executor().timer(FOLLOW).await;
+            let now_hidden = crate::page::hidden();
+            if hidden != Some(now_hidden) {
+                hidden = Some(now_hidden);
+                let alive = this.update(cx, |view, _| {
+                    view.model.presentation_changed(Some(now_hidden), None);
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
-        });
-        if alive.is_err() {
-            break;
+            if !wake.take_raised() {
+                continue;
+            }
+            let alive = this.update(cx, |view, cx| {
+                if view.model.tick() {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
         }
     })
 }
