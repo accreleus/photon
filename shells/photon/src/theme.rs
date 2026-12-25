@@ -943,7 +943,7 @@ pub fn placed(id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
 
 /// A zero-cost child that records `id`'s laid-out bounds (automation and snapshot builds only).
 #[cfg(any(feature = "automation", feature = "snapshots"))]
-fn place_marker(id: &str) -> impl IntoElement {
+pub(crate) fn place_marker(id: &str) -> impl IntoElement {
     use gpui::Styled as _;
     let id = id.to_owned();
     canvas(

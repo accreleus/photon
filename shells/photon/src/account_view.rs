@@ -610,15 +610,11 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
         Some(secret) => secret.as_str().to_owned(),
         None => field.text.clone(),
     };
-    // Only a described setting's text field (it has `submit`) moves focus on Tab; the other
-    // fields (password change, rename) keep develop's behaviour, where Tab does nothing.
-    let tab = if field.submit.is_some() {
-        match cycle {
-            Some(cycle) => FieldTab::Cycle(Rc::clone(cycle)),
-            None => FieldTab::Window,
-        }
-    } else {
-        FieldTab::PassThrough
+    // Every Account field advances focus on Tab: window Tab order on the card, or the modal
+    // dialog's shared control cycle inside a dialog.
+    let tab = match cycle {
+        Some(cycle) => FieldTab::Cycle(Rc::clone(cycle)),
+        None => FieldTab::Window,
     };
     let mut spec = kit::field(
         SharedString::from(field.id.clone()),
