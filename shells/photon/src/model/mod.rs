@@ -554,6 +554,10 @@ struct PadPoll {
     generation: u64,
 }
 
+/// What a shell is told with as the person signs out of a server: the server's address
+/// (`AppModel::on_sign_out`).
+type SignOutTold = Rc<dyn Fn(&str)>;
+
 pub struct AppModel {
     host: Rc<dyn Host>,
     clock: Arc<dyn Clock>,
@@ -632,7 +636,10 @@ pub struct AppModel {
     wake: Option<crate::wake::Wake>,
     /// Called as the person signs out, before anything is asked of the server
     /// ([`Self::on_sign_out`]).
-    sign_out_told: Option<Rc<dyn Fn(&str)>>,
+    sign_out_told: Option<SignOutTold>,
+    /// The account whose page played the session a reload rejoins
+    /// (`AppModel::rejoin_only_as`).
+    rejoin_account: Option<String>,
     /// The sign-in form after a sign-out is empty, where it otherwise offers the address that
     /// was signed in ([`Self::forget_email_at_sign_out`]).
     forgets_email: bool,
@@ -1095,6 +1102,7 @@ impl AppModel {
             clock_seen_ms: 0,
             wake: None,
             sign_out_told: None,
+            rejoin_account: None,
             forgets_email: false,
             edits: 0,
             sign_in_edge: SignInEdge::default(),

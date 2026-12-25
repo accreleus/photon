@@ -460,6 +460,10 @@ test("the module starts from the token the bootstrap chose, and from no other", 
   // module follows itself (`sign_in.rs`), and no store's.
   const live = readFileSync(new URL("../src/live.rs", import.meta.url), "utf8");
   assert.ok(live.includes("page::note_playing(kept, self.followed.account());"));
+  // And the rejoin itself is for that account only, whoever signs in on the page.
+  assert.ok(live.includes(`            model.resume_after_reload(session, app, left);
+            // For the account whose page played it, which the record named, and for no other.
+            model.rejoin_only_as(crate::seed::web_account_id());`));
   const pageRs = readFileSync(new URL("../src/page.rs", import.meta.url), "utf8");
   const record = pageRs.slice(pageRs.indexOf("pub fn note_playing("), pageRs.indexOf("pub fn keep_through_reload("));
   assert.ok(record.includes('"w": account'));

@@ -82,11 +82,27 @@ impl AppModel {
             .resume_after_reload(session_id, app_id, left_unix_ms);
     }
 
+    /// The session a reload rejoins ([`Self::resume_after_reload`]) was played by the account
+    /// with this id, and is rejoined for that account only. Where the stored sign-in could not
+    /// be restored and another account signs in on the page, the rejoin is dropped: a rejoin
+    /// belongs to one account. Unknown (`None`), whoever signs in rejoins.
+    pub fn rejoin_only_as(&mut self, account: Option<String>) {
+        self.rejoin_account = account;
+    }
+
     /// A reload's rejoin becomes the session left running once the account is signed in: opening
-    /// the saved server before that starts the lifecycle afresh ([`Self::reset_loading`]).
+    /// the saved server before that starts the lifecycle afresh ([`Self::reset_loading`]). Not
+    /// for another account than the one that played it ([`Self::rejoin_only_as`]).
     pub(super) fn follow_reload(&mut self, state: &PlayerState) {
-        self.life
-            .follow_reload(state.authentication.account().is_some());
+        let Some(account) = state.authentication.account() else {
+            return;
+        };
+        if let Some(played) = self.rejoin_account.take() {
+            if account.id.to_string() != played {
+                self.life.forget_reload();
+            }
+        }
+        self.life.follow_reload(true);
     }
 
     /// The app is back in the foreground (iOS, tvOS). A session left running when it went is
