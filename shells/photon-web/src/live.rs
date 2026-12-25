@@ -114,6 +114,9 @@ pub struct LiveView {
     /// The session recorded for a reload ([`page::note_playing`]), and when it was last looked at.
     kept: Option<(uuid::Uuid, uuid::Uuid)>,
     kept_checked: Option<quasar_client_core::timing::Instant>,
+    /// The account the page is signed in to, and what the bootstrap was told of it
+    /// (`sign_in.rs`).
+    followed: crate::sign_in::Followed,
     /// The page's address, followed from the route on screen (#186).
     address: AddressBar,
     /// The browser's Back or Forward, heard and not yet followed, oldest first.
@@ -191,6 +194,7 @@ impl LiveView {
             session_drawn: false,
             kept: None,
             kept_checked: None,
+            followed: crate::sign_in::Followed::started_on(crate::seed::web_account_id()),
             address,
             moved,
             _refresh: view::refresh(cx),
@@ -291,7 +295,28 @@ impl LiveView {
         };
         if kept != self.kept {
             self.kept = kept;
-            page::note_playing(kept);
+            // Whose session it is: the account the page is signed in to, not a store's.
+            page::note_playing(kept, self.followed.account());
+        }
+    }
+
+    /// Follow the page's sign-in, and tell the bootstrap of a sign-out or a sign-in made
+    /// inside the page.
+    fn note_sign_in(&mut self) {
+        use crate::sign_in::Seen;
+        use quasar_client_core::player::AuthenticationState;
+        let state = self.model.authentication();
+        let id = state
+            .as_ref()
+            .and_then(|state| state.account())
+            .map(|account| account.id.to_string());
+        let seen = match (&state, &id) {
+            (_, Some(id)) => Seen::Account(id),
+            (Some(AuthenticationState::SignedOut), None) => Seen::SignedOut,
+            _ => Seen::Between,
+        };
+        if let Some(told) = self.followed.now(seen) {
+            page::sign_in_changed(&told);
         }
     }
 }
@@ -351,6 +376,7 @@ impl Render for LiveView {
             fit(&mut self.model, session);
             window.request_animation_frame();
         }
+        self.note_sign_in();
         self.note_kept(session);
         // Full screen as the native views have it (the HUD's button, the menu, launch in full
         // screen): the page's, since the picture is a <video> under the canvas. Asked on the

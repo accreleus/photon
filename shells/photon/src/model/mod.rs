@@ -2590,6 +2590,11 @@ impl AppModel {
         self.epoch.advance()
     }
 
+    /// The open server's sign-in as last published, or `None` with no server open.
+    pub fn authentication(&self) -> Option<quasar_client_core::player::AuthenticationState> {
+        Some(self.runtime()?.snapshot().state.authentication.clone())
+    }
+
     /// What shows the forms goes away while the app lives on (a browser's page that is left,
     /// and that the browser may keep): both forms with a secure field end, as when they are
     /// left.
