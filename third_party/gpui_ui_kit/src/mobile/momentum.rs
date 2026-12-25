@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Momentum scrolling (inertia / fling) for touch-based interactions.
 //!
 //! This is a self-contained copy of the velocity tracker and momentum scroller

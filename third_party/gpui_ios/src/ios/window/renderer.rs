@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Metal/wgpu renderer lifecycle for [`IosWindow`](super::ios_window::IosWindow).
 //!
 //! Extracted from `ios_window.rs`: renderer construction (previously inline

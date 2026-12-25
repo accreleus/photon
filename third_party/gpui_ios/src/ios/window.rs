@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS Window implementation using UIWindow and UIViewController.
 //!
 //! iOS windows are fundamentally different from desktop windows:

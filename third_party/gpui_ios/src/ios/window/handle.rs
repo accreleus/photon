@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::consts::GPUI_WINDOW_IVAR;
 use super::ios_window::IosWindow;
 use super::misc::ns_string_to_string;

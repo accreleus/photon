@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::consts::IOS_APP_STATE;
 use super::consts::IOS_WINDOW_LIST;
 use super::consts::REQUEST_FRAME_DISABLED;

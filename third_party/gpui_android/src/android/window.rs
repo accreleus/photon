@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android window implementation.
 //!
 //! `AndroidWindow` wraps an `ANativeWindow *` (handed to us by the system via

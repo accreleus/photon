@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS text system using CoreText.
 //! Adapted from the macOS text system since both platforms share CoreText.
 

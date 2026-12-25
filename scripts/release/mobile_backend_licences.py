@@ -26,8 +26,8 @@ APPLE = """\
 gpui-ios (third_party/gpui_ios), the iOS and tvOS backend
   From pierreaubert/gpui-toolkit: ISC.
   Part of it derives from itsbalamurali/gpui-mobile by Balamurali Pandranki, used under Apache-2.0
-  and changed since. Part of that derives from Zed's gpui: Apache-2.0, Copyright 2022 - 2025 Zed
-  Industries, Inc., changed since.
+  and changed since. Part of that, and the Keychain code, derive from Zed's gpui: Apache-2.0,
+  Copyright 2022 - 2025 Zed Industries, Inc., changed since.
 """
 ANDROID = """\
 gpui-android (third_party/gpui_android), the Android backend

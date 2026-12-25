@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Touch, gesture, and momentum input for [`IosWindow`](super::ios_window::IosWindow).
 //!
 //! Extracted from `ios_window.rs`: the tap-vs-scroll state machine

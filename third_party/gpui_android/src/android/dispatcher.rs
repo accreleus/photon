@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android task dispatcher.
 //!
 //! Mirrors the two-queue model used in `gpui_linux` and `IosDispatcher`:

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::PlatformView;
 use super::platform_view_factory::PlatformViewFactory;
 use super::platform_view_id::PlatformViewId;

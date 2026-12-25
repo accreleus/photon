@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::platform_view_accessibility::PlatformViewAccessibility;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};

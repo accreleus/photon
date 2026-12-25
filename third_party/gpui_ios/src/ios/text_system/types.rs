@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use gpui::{FontFallbacks, FontFeatures, SharedString};
 
 #[derive(Clone, PartialEq, Eq, Hash)]

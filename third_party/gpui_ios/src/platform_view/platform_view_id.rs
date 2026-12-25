@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlatformViewId(pub u64);
 

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android keyboard handling.
 //!
 //! This module provides keyboard input support for Android, mapping
