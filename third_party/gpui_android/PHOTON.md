@@ -54,6 +54,10 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    only when a platform view is registered. `event_loop_poll_timeout` is compiled for tests only.
 10. **URLs are logged as scheme and host** (`event_stages::url_for_log`, tested): a deep link, a
    dropped one and `open_url` were logged whole, path and query included.
+11. **Text field roles** (`src/accessibility.rs`, `src/android/jni.rs`, `GpuiActivity.java`).
+   Password field input type and accessibility on Android follow the platform's own password field,
+   and every text field role is an editable text field to accessibility. Test:
+   `a_password_field_is_marked_and_its_value_masked`.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
@@ -69,7 +73,7 @@ only for Android; `src/event_stages.rs` stands alone and its tests run anywhere:
 
 ## Upstream
 
-Items 2 to 10 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 11 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

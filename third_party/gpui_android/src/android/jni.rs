@@ -1546,8 +1546,8 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
         crate::KeyboardType::NumberPad => 2,
         crate::KeyboardType::URL => 17,
         crate::KeyboardType::Decimal => 8194,
-        // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
-        crate::KeyboardType::Password => 129,
+        // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        crate::KeyboardType::Password => 0x1 | 0x80 | 0x8_0000,
     };
     let result = with_env(|env| {
         let activity = activity(env)?;
