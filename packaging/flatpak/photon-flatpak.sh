@@ -9,6 +9,7 @@
 #   photon-flatpak.sh runtime          prove the sandbox loads only the bundled GStreamer and libnice
 #   photon-flatpak.sh size             the build's installed size, with and without the bundled media
 #   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
+#   photon-flatpak.sh sources DIR      download the bundled media's source, checked against its pins
 #
 # State, build tree, repo and bundle live outside the repository, under
 # $PHOTON_FLATPAK_DIR (default ~/.cache/photon-flatpak). Needs, for this user:
@@ -23,7 +24,7 @@ DIR=${PHOTON_FLATPAK_DIR:-$HOME/.cache/photon-flatpak}
 REMOTE=photon-local
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -55,12 +56,8 @@ preflight() {
       gst-inspect-1.0 --exists "$element" || { echo "MISSING: $element"; missing=1; }
     done
     va=$(gst-inspect-1.0 va 2>/dev/null | sed -n "s/^ *\(va[A-Za-z0-9]*\(h264\|h265\|av1\)dec\):.*/\1/p")
-    nv=$(gst-inspect-1.0 nvcodec 2>/dev/null | sed -n "s/^ *\(nv\(h264\|h265\|av1\)dec\):.*/\1/p")
     for element in $va; do
       echo "VA decoder:     $element ($(gst-inspect-1.0 "$element" | sed -n "s/.*Default: \"\(\/dev\/dri\/[^\"]*\)\".*/\1/p" | head -1))"
-    done
-    for element in $nv; do
-      echo "NVIDIA decoder: $element (not used by the Wayland video surface: nvcodec cannot export dmabufs)"
     done
     if gst-inspect-1.0 --exists vah264dec; then
       echo "OK: hardware H.264 decode for the Wayland video surface: vah264dec"
@@ -86,6 +83,11 @@ runtime() {
     have=$(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")
     echo "GStreamer: $have"
     [ "$have" = "$WANT" ] || { echo "ERROR: GStreamer is $have, the package bundles $WANT"; bad=1; }
+    env | grep "^GST_" | sort
+    [ -x "$GST_PLUGIN_SCANNER_1_0" ] || { echo "ERROR: no plugin scanner at $GST_PLUGIN_SCANNER_1_0"; bad=1; }
+    for file in /app/lib/gstreamer-1.0/*.so; do
+      echo "plugin: ${file##*/} $(gst-inspect-1.0 "$file" | sed -n "s/^  *Version  *//p" | head -1)"
+    done
 
     loader=$(ls /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 2>/dev/null | head -1)
     for file in /app/bin/photon /app/lib/gstreamer-1.0/*.so; do
@@ -124,7 +126,11 @@ runtime() {
       gst-inspect-1.0 --exists "$element" || { echo "ERROR: missing element $element"; bad=1; }
     done
     others=$(find /usr/lib /usr/lib64 -name "libgstcoreelements.so" 2>/dev/null | head -1)
-    echo "elements: $(echo "$elements" | wc -l), all from /app; the runtime has its own at: ${others:-none found}"
+    if [ -z "$others" ]; then
+      echo "ERROR: found no plugin directory of the runtime, so this does not show that it is ignored"
+      bad=1
+    fi
+    [ $bad = 1 ] || echo "elements: $(echo "$elements" | wc -l), all from /app; ignored: the runtime'"'"'s in ${others%/*}"
     exit $bad
   '
 }
@@ -177,23 +183,55 @@ notices() {
   # The bundled GStreamer and libnice: the record, and the notices of the crates in the Rust plugin,
   # from the source archive the manifest builds.
   cp "$root"/docs/licenses/gstreamer-linux.md "$root"/docs/licenses/gstreamer-linux-runtime.tsv "$out/"
-  local url sha source
-  IFS=$'\t' read -r url sha < <(awk -F '\t' '$1 == "gst-plugin-rtp" { print $4 "\t" $5 }' \
-    "$root/docs/licenses/gstreamer-linux-runtime.tsv")
+  local source
   source=$(mktemp -d)
-  curl -fsSL --retry 3 -o "$source/source.tar.bz2" "$url"
-  echo "$sha  $source/source.tar.bz2" | shasum -a 256 -c - >/dev/null
+  sources "$source" gst-plugin-rtp
   mkdir "$source/tree"
-  tar -xjf "$source/source.tar.bz2" -C "$source/tree" --strip-components=1
+  tar -xzf "$source"/*.tar.gz -C "$source/tree" --strip-components=1
   bash "$root/scripts/release/third-party-notices.sh" --gst-plugin-rtp "$source/tree" \
     "$out/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
   rm -rf "$source"
   ls "$out"
 }
 
+# The source of the bundled media, one file for each row of the licence table, into DIR: what a release
+# attaches. An archive must have the table's SHA-256; a git source is fetched by the table's commit, which
+# is its checksum, and packed here. With a package name, only that row.
+sources() {
+  local dir="$1" only="${2:-}" package url pin file have tree tag n=0
+  mkdir -p "$dir"
+  while IFS=$'\t' read -r package _ _ url pin || [[ -n "$package" ]]; do
+    [[ -n "$package" && "$package" != \#* ]] || continue
+    [[ -z "$only" || "$package" == "$only" ]] || continue
+    if [[ "$url" == *.git#* ]]; then
+      tag="${url#*#}"
+      file="$dir/$(basename "${url%%#*}" .git)-$tag.tar.gz"
+      tree="$dir/.git-source"
+      git init -q "$tree"
+      git -C "$tree" fetch -q --depth=1 "${url%%#*}" "$pin" \
+        || { echo "photon-flatpak: ${url%%#*} does not give the pinned commit $pin" >&2; exit 1; }
+      git -C "$tree" archive --prefix="$package-source/" -o "$file" "$pin"
+      rm -rf "$tree"
+    else
+      file="$dir/$(basename "$url")"
+      curl -fsSL --retry 3 -o "$file" "$url" \
+        || { echo "photon-flatpak: could not download $url" >&2; exit 1; }
+      have=$(shasum -a 256 "$file" | cut -d ' ' -f 1)
+      if [[ "$have" != "$pin" ]]; then
+        echo "photon-flatpak: $url is not the archive that is pinned: SHA-256 $have, expected $pin" >&2
+        exit 1
+      fi
+    fi
+    echo "photon-flatpak: $package: $(basename "$file") matches $pin"
+    n=$((n + 1))
+  done <"$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv"
+  [[ "$n" -gt 0 ]] || { echo "photon-flatpak: no source '$only' in the licence table" >&2; exit 1; }
+}
+
 case "${1:-}" in
   build) build ;;
   notices) notices ;;
+  sources) [[ -n "${2:-}" ]] || usage 2; sources "$2" ;;
   install) install_app ;;
   run) shift; run_app "$@" ;;
   bundle) bundle ;;
