@@ -2048,14 +2048,15 @@ impl gpui::RenderOnce for Dialog {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(theme::type_role(theme::TypeRole::CardTitle, self.title).flex_none());
         if let Some(content) = self.content {
-            panel = panel.child(
+            // A control at the content's edge keeps its whole ring (#223).
+            panel = panel.child(theme::with_ring_line_room(
                 gpui::div()
                     .id((content_id, "content"))
                     .flex_initial()
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(content),
-            );
+            ));
         }
         if let Some(footer) = self.footer {
             panel = panel.child(gpui::div().flex_none().child(footer));

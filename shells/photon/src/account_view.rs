@@ -23,10 +23,10 @@ use quasar_client_core::ui::{LabelContext, TargetKind, Tone as ButtonTone};
 /// card a row opens. Half folded, the frame places the two halves itself ([`folded_halves`]).
 pub fn account_page(account: &Account, ui: &Ui, cx: &mut App) -> AnyElement {
     match account.layout {
-        AccountLayout::List => section_scroll(account, true, ui, cx)
-            .flex_1()
-            .min_h_0()
-            .into_any_element(),
+        AccountLayout::List => {
+            theme::with_ring_line_room(section_scroll(account, true, ui, cx).flex_1())
+                .into_any_element()
+        }
         AccountLayout::Card => div()
             .flex_1()
             .min_h_0()
@@ -58,7 +58,7 @@ pub fn folded_halves(
 ) -> Option<(gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>)> {
     account.layout.folded().then(|| {
         (
-            section_scroll(account, false, ui, cx),
+            theme::with_ring_line_room(section_scroll(account, false, ui, cx)),
             card_scroll(account, ui, cx),
         )
     })
@@ -702,11 +702,36 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
     }
 }
 
+/// Scrolls the picker's options to the one the ring moved onto (only then: the wheel browses
+/// freely). Laid out after the list, so the list's own size is known when it asks, on a dialog's
+/// first frame too; the scroll is the next frame's.
+fn reveal_option(dialog: &Dialog, ui: &Ui) -> Option<impl IntoElement> {
+    let ringed_on = dialog.list.iter().position(|opt| ui.ring.shows_on(&opt.id));
+    let moved = ui.focus.account_pick_shown.replace(ringed_on) != ringed_on;
+    let index = ringed_on.filter(|_| moved)?;
+    let scroll = ui.focus.account_pick_scroll.clone();
+    Some(
+        gpui::canvas(
+            move |_, window, _| {
+                scroll.scroll_to_item(index);
+                window.on_next_frame(|window, _| window.refresh());
+            },
+            |_, (), _, _| {},
+        )
+        .absolute(),
+    )
+}
+
 /// The dialog over the page, if one is open: `kit::dialog` (a scrim, and a level-2 panel with its
 /// title, words, field or list, and buttons). Modal: Tab stays inside it via `cycle`, Escape and B
 /// cancel it (the model's `go_back`), a click outside cancels it.
 pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
-    let dialog: &Dialog = account.dialog.as_ref()?;
+    let Some(dialog): Option<&Dialog> = account.dialog.as_ref() else {
+        // The next picker opens at its top.
+        ui.focus.account_pick_shown.set(None);
+        ui.focus.account_pick_scroll.set_offset(Default::default());
+        return None;
+    };
     let cycle: Rc<Vec<String>> = Rc::new(
         dialog
             .controls()
@@ -728,13 +753,18 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
         content = content.child(field_view(field, Some(&cycle), ui, cx));
     }
     if !dialog.list.is_empty() {
-        let mut list = div()
-            .id("account.pick.list")
-            .max_h(len(metrics::ACCOUNT_LIST_MAX_H))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(len(tokens::S1));
+        let mut list = theme::with_ring_line_room(
+            div()
+                .id("account.pick.list")
+                .track_scroll(&ui.focus.account_pick_scroll)
+                .max_h(len(
+                    metrics::ACCOUNT_LIST_MAX_H + theme::ring_line_room_both()
+                ))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(len(tokens::S1)),
+        );
         for opt in &dialog.list {
             let mut row = kit::row(opt.label.clone())
                 .pressable(opt.id.clone())
@@ -746,7 +776,7 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
             }
             list = list.child(row.build(ui, cx));
         }
-        content = content.child(list);
+        content = content.child(list).children(reveal_option(dialog, ui));
     }
     let mut foot = div().flex().flex_wrap().justify_end().gap(len(tokens::S3));
     for b in &dialog.buttons {

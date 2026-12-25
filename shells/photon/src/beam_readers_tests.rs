@@ -17,8 +17,8 @@ use std::path::Path;
 /// destination's underline (`screens::strip_item`), the HUD's edge (`hud_view::beam_edge`), the
 /// loader's track (`loader_view::track`), the launch-options panel's selected row
 /// (`game_view::beam_lead`), `Ui::beam` (which makes the beam for them), and `design::beam` /
-/// `design::beam_width` (the tokens), and `design::ring_reach` (how far the ring reaches, the room
-/// a TV layout's scroll container keeps for it; it draws nothing).
+/// `design::beam_width` (the tokens), and `design::ring_reach` and `design::ring_line_reach` (how
+/// far the ring and its line reach, the room a scroll container keeps for them; they draw nothing).
 const READERS: &[(&str, &str)] = &[
     ("screens.rs", "beam"),
     ("screens.rs", "ring_shown"),
@@ -30,6 +30,7 @@ const READERS: &[(&str, &str)] = &[
     ("design.rs", "beam"),
     ("design.rs", "beam_width"),
     ("design.rs", "ring_reach"),
+    ("design.rs", "ring_line_reach"),
 ];
 
 const SCANNED: &[&str] = &[

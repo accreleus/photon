@@ -1666,6 +1666,124 @@ fn account_picker_dialog_rows_pin() {
     );
 }
 
+/// The beam's line round `id` lies inside the clip it is drawn in, on all four sides. `line` is
+/// the beam's thickness (token points): `placed` is the box inside it.
+fn assert_whole_ring(id: &str, line: f32, when: &str) {
+    let ring = photon::theme::placed(id)
+        .unwrap_or_else(|| panic!("{when}: {id} was not drawn"))
+        .dilate(photon::theme::len(line));
+    let clip = photon::theme::placed_clip(id).expect("placed with its clip");
+    // Half a point for the pixel grid.
+    let clip = clip.dilate(px(0.5));
+    assert!(
+        ring.left() >= clip.left()
+            && ring.top() >= clip.top()
+            && ring.right() <= clip.right()
+            && ring.bottom() <= clip.bottom(),
+        "{when}: the ring on {id} is cut: ring {ring:?}, clip {clip:?}"
+    );
+}
+
+/// #223: a scrolling list draws the whole ring on its rows (the first, the last, and one a key
+/// scrolled to): an Account picker's options, short and longer than the dialog, with either
+/// contrast and on the TV layout, and the section list where it scrolls on its own.
+fn scrolling_lists_draw_the_whole_ring() {
+    use photon::model::account::{AccountLayout, Opt};
+    use photon::theme::{tokens, Layout};
+    const LONG: usize = 24;
+    fn short() -> Screen {
+        fixture_screen("account-picker")
+    }
+    fn long() -> Screen {
+        let mut screen = short();
+        let Screen::Frame(Frame {
+            page: Page::Account(account),
+            ..
+        }) = &mut screen
+        else {
+            panic!("an Account page")
+        };
+        account.dialog.as_mut().expect("a picker").list = (0..LONG)
+            .map(|index| Opt {
+                id: format!("account.pick.{index}"),
+                label: format!("Option {index}"),
+                selected: index == 0,
+                enabled: true,
+            })
+            .collect();
+        screen
+    }
+    fn sections(layout: AccountLayout) -> Screen {
+        let mut screen = fixture_screen("account-profile");
+        if let Screen::Frame(Frame {
+            page: Page::Account(account),
+            ..
+        }) = &mut screen
+        {
+            account.layout = layout;
+        }
+        screen
+    }
+    fn list() -> Screen {
+        sections(AccountLayout::List)
+    }
+    fn beside() -> Screen {
+        sections(AccountLayout::Beside {
+            fold_left: 540.0,
+            fold_right: 580.0,
+        })
+    }
+    // The ring moves onto `id`, as a key's move does; a scroll it asks for is the next frame's.
+    fn ring_on(rig: &mut Rig, id: &str, contrast: bool) {
+        rig.cx
+            .update_window(rig.window, |root, _, app| {
+                root.downcast::<View>().unwrap().update(app, |view, cx| {
+                    view.ui.ring = screens::Ring {
+                        contrast,
+                        ..screens::Ring::on(id.to_owned())
+                    };
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        for _ in 0..3 {
+            rig.draw();
+        }
+    }
+
+    for (tv, layout) in [
+        (false, Layout::DESKTOP),
+        (true, Layout::of(photon::device::Form::Tv, 1120.0, 700.0)),
+    ] {
+        photon::theme::set_layout(layout);
+        for (contrast, line) in [(false, tokens::BEAM_W), (true, tokens::BEAM_W_CONTRAST)] {
+            let when = format!("tv {tv}, contrast {contrast}");
+            let mut rig = rig_on(short);
+            for id in ["account.pick.0", "account.pick.6"] {
+                ring_on(&mut rig, id, contrast);
+                assert_whole_ring(id, line, &when);
+            }
+            let mut rig = rig_on(long);
+            // Down to the end, a row in the middle on the way back up, then the top.
+            for index in [0, 12, LONG - 1, 9, 0] {
+                let id = format!("account.pick.{index}");
+                ring_on(&mut rig, &id, contrast);
+                assert_whole_ring(&id, line, &when);
+            }
+        }
+    }
+    photon::theme::set_layout(Layout::DESKTOP);
+    for (contrast, line) in [(false, tokens::BEAM_W), (true, tokens::BEAM_W_CONTRAST)] {
+        for (name, screen) in [("list", list as fn() -> Screen), ("beside", beside)] {
+            let mut rig = rig_on(screen);
+            for id in ["account.section.profile", "account.section.sessions"] {
+                ring_on(&mut rig, id, contrast);
+                assert_whole_ring(id, line, name);
+            }
+        }
+    }
+}
+
 /// Site pin (`hud_view::info_row`): the Microphone info row is non-interactive, while its
 /// below-row `HUD_MIC_SETTINGS` button keeps its a11y role/name and activates on Enter and click.
 fn hud_info_row_pin() {
@@ -2180,6 +2298,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "account_picker_dialog_rows_pin",
         account_picker_dialog_rows_pin,
+    ),
+    (
+        "scrolling_lists_draw_the_whole_ring",
+        scrolling_lists_draw_the_whole_ring,
     ),
     ("hud_info_row_pin", hud_info_row_pin),
     ("palette_result_rows_pin", palette_result_rows_pin),
