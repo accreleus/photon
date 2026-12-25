@@ -568,10 +568,13 @@ pub struct ServerEnd {
 
 impl ServerEnd {
     /// The session ended because nothing connected to it (`idle_timeout`, `client_disconnected`):
-    /// not a host fault and not something to retry by itself. An agent that has the erratum to
-    /// amendment 117 ends a session no client's media transport ever connected to as `failed`,
-    /// with the failure code `client_never_connected` and an error text, and never passes
-    /// `stopping`; an older one stores `stopped`. Both are this.
+    /// not a host fault and not something to retry by itself. A session no client's media
+    /// transport ever connected to ends `failed`, with the failure code `client_never_connected`
+    /// and an error text (erratum to amendment 117). Before that it reads `stopping` while the
+    /// host tears it down, where the host and the control plane both have
+    /// `idle_reap_stopping_v1` (amendment 123), and `running` where one of them does not. An
+    /// older agent's is stored `stopped`. Every form carries `idle_timeout` from its first ended
+    /// read, and the code only once it is `failed`: this reads the reason, never the code.
     pub fn nobody_connected(&self) -> bool {
         matches!(
             self.end_reason.as_deref(),
