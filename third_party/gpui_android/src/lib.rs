@@ -8,6 +8,7 @@ pub use gpui;
 
 pub mod event_stages;
 pub mod insets;
+pub mod key_layout;
 pub mod momentum;
 pub mod packages;
 pub mod platform_view;

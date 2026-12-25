@@ -1629,6 +1629,10 @@ impl Target for TextTarget<'_> {
     fn dispatch(&mut self, key: Key) -> Option<String> {
         dispatch_key(key, self.dispatch)
     }
+
+    fn join(&mut self, accent: u32, character: u32) -> u32 {
+        super::jni::join_accent(accent, character)
+    }
 }
 
 fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
@@ -1671,7 +1675,7 @@ fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) -> Opti
     }
 
     // None: a modifier alone, or a key without a name.
-    let keystroke = android_key_to_keystroke(key.code, key.meta, unicode)?;
+    let keystroke = android_key_to_keystroke(key)?;
     let name = keystroke.key.clone();
     dispatch(if key.down {
         gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
@@ -2528,6 +2532,8 @@ impl PlatformWindow for AndroidPlatformWindow {
                     repeat: key_event.repeat,
                     meta: key_event.meta_state,
                     unicode: key_event.unicode_char,
+                    accent: key_event.accent,
+                    plain: key_event.plain_char,
                 };
                 let mut dispatch = |input| {
                     let _ = (*cb.lock())(input);
@@ -2968,6 +2974,8 @@ mod tests {
             repeat: false,
             meta_state: 0,
             unicode_char: b'a' as u32,
+            accent: 0,
+            plain_char: b'a' as u32,
         });
 
         let events = received.lock();
