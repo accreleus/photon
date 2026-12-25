@@ -740,6 +740,9 @@ struct CandidateHandle {
     /// Every `SendInput` that reached the engine, whether it went out or was refused: what
     /// "nothing was sent" is measured against, since a refused send leaves no log entry.
     input_attempts: Arc<Mutex<usize>>,
+    /// `MediaCandidate::frame_sample_span_ns`: zero unless a test models an engine that reports
+    /// frames in batches.
+    frame_sample_span_ns: Arc<Mutex<u64>>,
 }
 
 impl CandidateHandle {
@@ -819,6 +822,10 @@ impl MediaCandidate for FakeCandidate {
             events: self.0.queued.lock().unwrap().drain(..).collect(),
             metrics: self.0.queued_metrics.lock().unwrap().drain(..).collect(),
         }
+    }
+
+    fn frame_sample_span_ns(&self) -> u64 {
+        *self.0.frame_sample_span_ns.lock().unwrap()
     }
 }
 
@@ -17914,22 +17921,39 @@ mod stall_clocks {
 
     /// Finding 2, a control plane that refuses every mint after the first rung: the stall clock
     /// started that re-attach over a path that may be healthy (a static picture), so no number
-    /// of refusals ends the session. It keeps asking at the ladder's pace.
+    /// of refusals ends the session. Round 3, finding D: nor does it ask for ever. It asks at
+    /// the ladder's pace for 120 s from the rung, then stops, and the session stays as it is.
     #[test]
-    fn a_deadline_reattach_whose_mints_all_fail_never_ends_the_session() {
+    fn a_deadline_reattach_whose_mints_all_fail_stops_asking_and_ends_nothing() {
         let mut control = running_control();
         control.mints = (0..200).map(|_| Err(agent_not_connected())).collect();
         let mut rig = rig_on(control);
         rig.play();
         rig.media.emit([video(attempt), video(recovered)]);
-        run(&mut rig, 1_000, 600_000, Feed::Heard);
-        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
-        assert_eq!(stops(&rig), 0);
+        // The rung fires at 21 s; its bound is 120 s later, and the last mint inside it is
+        // answered within one backoff of that.
+        run(&mut rig, 1_000, 160_000, Feed::Heard);
         let asked = mints(&rig);
         assert!(
-            (20..200).contains(&asked),
+            (8..40).contains(&asked),
             "retried at the ladder's pace, not every heartbeat: {asked}"
         );
+        run(&mut rig, 160_000, 600_000, Feed::Heard);
+        assert_eq!(mints(&rig), asked, "no mint after the bound");
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        assert_eq!(stops(&rig), 0);
+        // What the replaced socket still reports changes nothing about a session left there.
+        rig.media.emit([
+            CandidateEvent::SdpObserved {
+                peer: PeerConnection::Video,
+                role: SdpRole::HostOffer,
+                signature: video_signature("H264"),
+            },
+            CandidateEvent::Reattached,
+        ]);
+        run(&mut rig, 600_000, 610_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        assert_eq!(mints(&rig), asked);
     }
 
     /// The ordinary budget still bounds a real transport failure: the same refusals after an
@@ -18747,6 +18771,694 @@ mod stall_clocks {
         rig.media
             .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
         beat(&mut rig, at + BEAT_MS, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    // --- #213 review, round 3 ------------------------------------------------------
+
+    /// Heartbeats from `from` (exclusive) to `to` with every mint refused
+    /// (`503 agent_not_connected`), checking the invariants on each.
+    fn run_refused(rig: &mut Rig, armed: &Arc<Mutex<Armed>>, from: u64, to: u64, what: Feed) {
+        let mut at = from + BEAT_MS;
+        while at <= to {
+            armed.lock().unwrap().mint = Some(agent_not_connected());
+            beat(rig, at, what);
+            at += BEAT_MS;
+        }
+        armed.lock().unwrap().mint = None;
+    }
+
+    /// A played session, a frameless recovery on a heard peer, and the frame deadline's first
+    /// rung sent (at about 21 s): the rig, its control's switches, and the time.
+    fn after_rung_one() -> (Rig, Arc<Mutex<Armed>>, u64) {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        rig.media.emit([video(attempt), video(recovered)]);
+        let at = run_until(&mut rig, 1_000, 60_000, Feed::Heard, |rig| {
+            modes(rig).len() == 1
+        });
+        assert_eq!(modes(&rig), vec![ReattachMode::REQUEST_ALL]);
+        (rig, armed, at)
+    }
+
+    fn attempts(rig: &Rig) -> u8 {
+        rig.player
+            .state()
+            .session
+            .as_ref()
+            .unwrap()
+            .reconnect_attempt
+    }
+
+    /// The next session read says the host is lost.
+    fn host_lost(armed: &Arc<Mutex<Armed>>) {
+        let mut lost = record(ServerSessionState::Running);
+        lost.state_detail = Some("host_lost".into());
+        armed.lock().unwrap().session_reads.push_back(Ok(lost));
+    }
+
+    /// Finding A, sequence 1. After the first rung one real failure, its mints refused for
+    /// 100 s and then answered: the re-attach is made. Twenty frameless seconds later the
+    /// second rung is due, more than 120 s after that failure. A rung is not a failure: it is
+    /// not charged the failure budget of the one before it, and the rebuild goes out.
+    #[test]
+    fn a_rung_is_not_charged_the_budget_of_a_failure_before_it() {
+        let (mut rig, armed, at) = after_rung_one();
+        rig.media.emit([DROPPED]);
+        let failed = at + BEAT_MS;
+        beat(&mut rig, failed, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        run_refused(&mut rig, &armed, failed, failed + 100_000, Feed::Heard);
+        let landed = run_until(
+            &mut rig,
+            failed + 100_000,
+            failed + 110_000,
+            Feed::Heard,
+            |rig| modes(rig).len() == 2,
+        );
+        let rebuilt = run_until(&mut rig, landed, landed + 30_000, Feed::Heard, |rig| {
+            modes(rig).len() == 3
+        });
+        assert!(rebuilt - failed > 120_000, "the rung came {rebuilt}");
+        assert_eq!(modes(&rig)[2], ReattachMode::Rebuild);
+        // And a rung whose own mints are then refused parks; it ends nothing either.
+        let (mut rig, armed, at) = after_rung_one();
+        rig.media.emit([DROPPED]);
+        let at = run_until(&mut rig, at, at + 10_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        run(&mut rig, at, at + 15_000, Feed::Heard);
+        run_refused(&mut rig, &armed, at + 15_000, at + 300_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    }
+
+    /// Finding A, sequence 2. Both rungs spent, a 1006 re-attached at once, and a second 1006
+    /// two and a half minutes later: the first one's clock is not still running. The second is
+    /// a new outage, re-attached, with a budget of its own.
+    #[test]
+    fn a_failure_minutes_after_a_recovered_one_gets_a_budget_of_its_own() {
+        let (mut rig, armed, at) = after_rung_one();
+        let at = run_until(&mut rig, at, at + 60_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        assert_eq!(modes(&rig)[1], ReattachMode::Rebuild);
+        rig.media.emit([DROPPED]);
+        let at = run_until(&mut rig, at, at + 10_000, Feed::Heard, |rig| {
+            modes(rig).len() == 3
+        });
+        // 150 s attached with no frame: the session reads stalled, and is alive.
+        run(&mut rig, at, at + 150_000, Feed::Heard);
+        rig.media.emit([DROPPED]);
+        let second = at + 150_000 + BEAT_MS;
+        beat(&mut rig, second, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        // Its mints refused for 100 s are waited out, as the first failure's would be.
+        run_refused(&mut rig, &armed, second, second + 100_000, Feed::Heard);
+        run_until(
+            &mut rig,
+            second + 100_000,
+            second + 110_000,
+            Feed::Heard,
+            |rig| modes(rig).len() == 4,
+        );
+    }
+
+    /// Finding A, sequence 2's other form: one rung, a 1006 re-attached with no frame, five
+    /// minutes attached (the second rung fires in them), then one more 1006. Re-attached.
+    #[test]
+    fn a_blip_five_minutes_after_a_recovered_one_is_retried() {
+        let (mut rig, _armed, at) = after_rung_one();
+        rig.media.emit([DROPPED]);
+        let at = run_until(&mut rig, at, at + 10_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        run(&mut rig, at, at + 300_000, Feed::Heard);
+        let sent = modes(&rig).len();
+        assert_eq!(sent, 3, "the second rung, and nothing after it");
+        rig.media.emit([DROPPED]);
+        run_until(&mut rig, at + 300_000, at + 310_000, Feed::Heard, |rig| {
+            modes(rig).len() == sent + 1
+        });
+    }
+
+    /// Finding A, sequence 3. After the first rung a 1006 whose mints are refused until the
+    /// count is past the ordinary five (bounded by time, it may be), then the poll says the
+    /// host is lost. The failover starts with the attempt budget whole, instead of failing on
+    /// that heartbeat with no attempt made; a host that stays lost still ends the session.
+    #[test]
+    fn host_lost_during_a_failure_after_a_rung_gets_its_failover_attempts() {
+        let (mut rig, armed, at) = after_rung_one();
+        rig.media.emit([DROPPED]);
+        let mut now = at + BEAT_MS;
+        beat(&mut rig, now, Feed::Heard);
+        while attempts(&rig) < 7 {
+            run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Heard);
+            now += BEAT_MS;
+        }
+        host_lost(&armed);
+        armed.lock().unwrap().mint = Some(agent_not_connected());
+        beat(&mut rig, now + BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        let before = mints(&rig);
+        run(&mut rig, now + BEAT_MS, now + 4_000, Feed::Silent);
+        assert!(mints(&rig) > before, "a failover attempt is made");
+
+        // The host never comes back: the ordinary bound ends it.
+        let mut at = now + 4_000;
+        while at < now + 120_000 && rig.phase() != PlaybackPhase::Failed {
+            at += BEAT_MS;
+            host_lost(&armed);
+            armed.lock().unwrap().mint = Some(agent_not_connected());
+            set_clock(at);
+            rig.tick(at);
+        }
+        assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    }
+
+    /// Finding A, sequence 3 with `4500` on a current server: after the first rung a 1006,
+    /// seven refused mints, a mint that lands, and then the relay goes. The host-lost ladder
+    /// gets its failover attempts.
+    #[test]
+    fn a_relay_loss_after_a_failure_after_a_rung_gets_its_failover_attempts() {
+        let (mut rig, armed, at) = after_rung_one();
+        rig.media.emit([DROPPED]);
+        let mut now = at + BEAT_MS;
+        beat(&mut rig, now, Feed::Heard);
+        while attempts(&rig) < 8 {
+            run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Heard);
+            now += BEAT_MS;
+        }
+        let landed = run_until(&mut rig, now, now + 20_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        beat(&mut rig, landed + BEAT_MS, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        let before = mints(&rig);
+        run(&mut rig, landed + BEAT_MS, landed + 4_000, Feed::Silent);
+        assert!(mints(&rig) > before, "a failover attempt is made");
+    }
+
+    /// Finding A, the other side: the budget after a rung still ends a session whose path is
+    /// really dead. Every re-attach is dropped again ten seconds later, so no attach holds for
+    /// a stable minute and the failures share one budget: the session fails 120 s after the
+    /// first of them, with its `DELETE`.
+    #[test]
+    fn failures_that_follow_one_another_inside_a_minute_share_one_budget() {
+        let (mut rig, _armed, at) = after_rung_one();
+        let first = at + BEAT_MS;
+        let mut now = at;
+        let mut sent = modes(&rig).len();
+        let mut drop_at = first;
+        while now < first + 200_000 && rig.phase() != PlaybackPhase::Failed {
+            now += BEAT_MS;
+            if modes(&rig).len() > sent {
+                sent = modes(&rig).len();
+                drop_at = now + 10_000;
+            }
+            if now == drop_at {
+                rig.media.emit([DROPPED]);
+            }
+            set_clock(now);
+            feed(&rig, Feed::Heard, now);
+            rig.tick(now);
+        }
+        assert_eq!(rig.phase(), PlaybackPhase::Failed, "t={now}");
+        assert!(
+            (120_000..=135_000).contains(&(now - first)),
+            "ended {} ms after the first failure",
+            now - first
+        );
+        assert_eq!(stops(&rig), 1);
+        assert!(sent >= 5, "re-attached {sent} times on the way");
+    }
+
+    /// Finding D. A real failure while a rung's re-attach is still being refused its mints is
+    /// not retried without end: 120 s after the rung the mints stop. The session is not ended
+    /// and no `DELETE` is sent; it stays as it is until the player or the server says more.
+    #[test]
+    fn a_real_failure_inside_a_refused_deadline_reattach_stops_asking_and_ends_nothing() {
+        let failures = [
+            ("Disconnected", CandidateEvent::Disconnected),
+            ("1006", DROPPED),
+            ("4409", CandidateEvent::CloseObserved { code: 4409 }),
+            ("4401", CandidateEvent::CloseObserved { code: 4401 }),
+        ];
+        for (kind, failure) in failures {
+            let control = running_control();
+            let armed = control.armed.clone();
+            let mut rig = rig_on(control);
+            rig.play();
+            rig.media.emit([video(attempt), video(recovered)]);
+            run(&mut rig, 1_000, 20_000, Feed::Heard);
+            run_refused(&mut rig, &armed, 20_000, 24_000, Feed::Heard);
+            assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{kind}");
+            rig.media.emit([failure]);
+            run_refused(&mut rig, &armed, 24_000, 160_000, Feed::Silent);
+            let asked = mints(&rig);
+            assert!((8..40).contains(&asked), "{kind}: {asked}");
+            run_refused(&mut rig, &armed, 160_000, 620_000, Feed::Silent);
+            assert_eq!(mints(&rig), asked, "{kind}: no mint after the bound");
+            assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{kind}");
+            // The same failure reported again does not start the asking over.
+            rig.media.emit([CandidateEvent::Disconnected, DROPPED]);
+            run_refused(&mut rig, &armed, 620_000, 640_000, Feed::Silent);
+            assert_eq!(mints(&rig), asked, "{kind}");
+        }
+    }
+
+    /// Finding D, what the player has then. The session left there reads stalled, End ends it
+    /// with its one `DELETE`, and the server saying the host is lost starts a failover with
+    /// its attempts whole.
+    #[test]
+    fn a_session_left_after_refused_deadline_mints_reads_stalled_and_can_be_ended_or_failed_over() {
+        use quasar_client_core::session_view::lifecycle::{Life, LifeInputs, StalledAction, State};
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        let mut life = Life::default();
+        let mut view_state = State::Playing;
+        for at in (1_500..=200_000u64).step_by(BEAT_MS as usize) {
+            // Seen playing once, then the frameless recovery; every mint of the rung's
+            // re-attach (it fires 20 s on) is refused.
+            if at == 2_000 {
+                rig.media.emit([video(attempt), video(recovered)]);
+            }
+            armed.lock().unwrap().mint = (at > 20_000).then(agent_not_connected);
+            beat(&mut rig, at, Feed::Heard);
+            let state = rig.player.state().clone();
+            life.observe(&state, None, None, false, false, at);
+            view_state = life
+                .view(LifeInputs {
+                    state: &state,
+                    card_shown: None,
+                    loader_up: false,
+                    session_shown: state.session.as_ref(),
+                    offer_scope: None,
+                    now_ms: at,
+                })
+                .state;
+        }
+        assert_eq!(view_state, State::RejoinStalled);
+        let (_, message, figure) = life.rejoin_alert(200_000).expect("the stalled alert");
+        assert!(message.contains("End the session"), "{message}");
+        assert_eq!(figure, "stalled");
+        for action in StalledAction::End.actions(session_id()) {
+            rig.player.dispatch(action);
+        }
+        run_unchecked(&mut rig, 200_000, 210_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert_eq!(stops(&rig), 1);
+
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        rig.media.emit([video(attempt), video(recovered)]);
+        run(&mut rig, 1_000, 20_000, Feed::Heard);
+        run_refused(&mut rig, &armed, 20_000, 200_000, Feed::Heard);
+        let asked = mints(&rig);
+        host_lost(&armed);
+        beat(&mut rig, 200_500, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        run(&mut rig, 200_500, 204_000, Feed::Silent);
+        assert!(mints(&rig) > asked, "a failover attempt is made");
+    }
+
+    /// What the GStreamer engine reports for an attach: how it was served, the socket, the
+    /// host's offer, and `Reattached` (seat D's table of the engines' real orders).
+    fn gstreamer_attach(new_peer_connections: bool) -> [CandidateEvent; 4] {
+        [
+            CandidateEvent::AttachServed {
+                new_peer_connections,
+            },
+            CandidateEvent::SignalingOpened,
+            CandidateEvent::SdpObserved {
+                peer: PeerConnection::Video,
+                role: SdpRole::HostOffer,
+                signature: video_signature("H264"),
+            },
+            CandidateEvent::Reattached,
+        ]
+    }
+
+    /// The GStreamer engine with no first frame: a `RecoveryAttempt` when each first-frame
+    /// timer runs out (12 s), three of them, then `RecoveryExhausted`. From `from`, on a silent
+    /// engine; returns the time of the exhaustion, about 37 s on.
+    fn gstreamer_exhausts(rig: &mut Rig, from: u64) -> u64 {
+        let mut at = from;
+        for number in 1..=3u32 {
+            run(rig, at, at + 12_000 - BEAT_MS, Feed::Silent);
+            at += 12_000;
+            rig.media.emit([CandidateEvent::RecoveryAttempt {
+                peer: PeerConnection::Video,
+                attempt: number,
+            }]);
+            beat(rig, at, Feed::Silent);
+        }
+        run(rig, at, at + 500, Feed::Silent);
+        at += 1_000;
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        beat(rig, at, Feed::Silent);
+        at
+    }
+
+    /// Finding C, the stream the GStreamer engine really sends after policy's first rung on a
+    /// host that shows no frame: it re-arms its first-frame timers after every re-attach and
+    /// reports `RecoveryExhausted` about 37 s later, and never reports the peer heard in
+    /// between. Each exhaustion was a full drop on the ordinary budget: five mints, five
+    /// attaches, `Failed` and a `DELETE` three minutes after a rung that must end nothing,
+    /// with the second rung never reached. The exhaustion after a rung is the ladder's next
+    /// step instead: new peer connections once, then nothing, and the session waits.
+    #[test]
+    fn gstreamer_exhausting_after_a_rung_gets_new_peers_once_and_is_never_ended() {
+        let mut rig = rig_on(running_control());
+        rig.play();
+        rig.media.emit([video(attempt), video(recovered)]);
+        let at = run_until(&mut rig, 1_000, 60_000, Feed::Silent, |rig| {
+            modes(rig).len() == 1
+        });
+        rig.media.emit(gstreamer_attach(false));
+        beat(&mut rig, at + BEAT_MS, Feed::Silent);
+        let exhausted = gstreamer_exhausts(&mut rig, at + BEAT_MS);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        let at = run_until(
+            &mut rig,
+            exhausted,
+            exhausted + 10_000,
+            Feed::Silent,
+            |rig| modes(rig).len() == 2,
+        );
+        assert_eq!(modes(&rig)[1], ReattachMode::Rebuild);
+        rig.media.emit(gstreamer_attach(true));
+        beat(&mut rig, at + BEAT_MS, Feed::Silent);
+        // New peer connections show no frame either, and the engine goes on exhausting.
+        let mut at = at + BEAT_MS;
+        for _ in 0..8 {
+            at = gstreamer_exhausts(&mut rig, at);
+            assert!(rig.phase().is_live());
+            assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        }
+        run(&mut rig, at, 700_000, Feed::Silent);
+        assert_eq!(modes(&rig).len(), 2, "no re-attach after the rebuild");
+        assert_eq!(mints(&rig), 2);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        // The frame, whenever it comes, plays it.
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, 700_500, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// Finding C, sequence 3's GStreamer route: a rung, the engine's exhaustion, the mints of
+    /// the rebuild that follows refused, then `4500`. The failover gets its attempts.
+    #[test]
+    fn a_relay_loss_after_the_engines_exhaustion_after_a_rung_gets_its_failover_attempts() {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        rig.media.emit([video(attempt), video(recovered)]);
+        let at = run_until(&mut rig, 1_000, 60_000, Feed::Silent, |rig| {
+            modes(rig).len() == 1
+        });
+        rig.media.emit(gstreamer_attach(false));
+        beat(&mut rig, at + BEAT_MS, Feed::Silent);
+        let exhausted = gstreamer_exhausts(&mut rig, at + BEAT_MS);
+        let mut now = exhausted;
+        let before = mints(&rig);
+        while mints(&rig) < before + 5 {
+            run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Silent);
+            now += BEAT_MS;
+        }
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        beat(&mut rig, now + BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        let before = mints(&rig);
+        run(&mut rig, now + BEAT_MS, now + 4_000, Feed::Silent);
+        assert!(mints(&rig) > before, "a failover attempt is made");
+    }
+
+    /// The GStreamer engine's real order for a recovery it runs itself (seat D's table): up to
+    /// three `RecoveryAttempt`s, `RecoveryExhausted`, then for the rebuild policy sends the new
+    /// run's report, the socket, the offer, `Reattached` and `FirstFrame`. No `Interrupted`:
+    /// no engine sends one for video. The session plays at the frame and not before.
+    #[test]
+    fn the_gstreamer_order_of_an_exhausted_recovery_and_its_rebuild_plays_at_the_first_frame() {
+        let mut rig = playing();
+        let mut at = 2_000;
+        for number in 1..=3u32 {
+            rig.media.emit([CandidateEvent::RecoveryAttempt {
+                peer: PeerConnection::Video,
+                attempt: number,
+            }]);
+            beat(&mut rig, at, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+            at += 5_000;
+        }
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        beat(&mut rig, at, Feed::Silent);
+        let at = run_until(&mut rig, at, at + 10_000, Feed::Silent, |rig| {
+            modes(rig).len() == 1
+        });
+        assert_eq!(modes(&rig), vec![ReattachMode::Rebuild]);
+        let mut at = at;
+        for event in gstreamer_attach(true) {
+            at += BEAT_MS;
+            rig.media.emit([event]);
+            // The replaced run's frames are still draining: no evidence about the new one.
+            beat(&mut rig, at, Feed::Frames);
+            assert_ne!(rig.phase(), PlaybackPhase::Playing, "t={at}");
+        }
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, at + BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// The GStreamer order of a signaling-only re-attach: the report that the peers were kept,
+    /// the socket, `Reattached`, and no frame, because the frames never stopped.
+    #[test]
+    fn the_gstreamer_order_of_a_signaling_only_reattach_plays_at_reattached() {
+        let mut rig = playing();
+        rig.media.emit([DROPPED]);
+        let at = run_until(&mut rig, 1_500, 10_000, Feed::Heard, |rig| {
+            modes(rig).len() == 1
+        });
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+        rig.media.emit([
+            KEPT,
+            CandidateEvent::SignalingOpened,
+            CandidateEvent::Reattached,
+        ]);
+        beat(&mut rig, at + BEAT_MS, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// The browser's order for a re-attach that asks for both offers (seat D's table): it
+    /// keeps its peer connections and says so, opens the socket, takes the offer, and sends no
+    /// `Reattached` (that comes only when video stays in place). Its `FirstFrame` plays the
+    /// session; so do fresh frames alone when the page's latch does not fire again.
+    #[test]
+    fn the_browser_order_of_a_reattach_for_offers_plays_without_reattached() {
+        for first_frame in [true, false] {
+            let (mut rig, _armed, at) = after_rung_one();
+            rig.media.emit([
+                KEPT,
+                CandidateEvent::SignalingOpened,
+                CandidateEvent::SdpObserved {
+                    peer: PeerConnection::Video,
+                    role: SdpRole::HostOffer,
+                    signature: video_signature("H264"),
+                },
+                video(connected),
+            ]);
+            beat(&mut rig, at + BEAT_MS, Feed::Heard);
+            assert_ne!(rig.phase(), PlaybackPhase::Playing);
+            if first_frame {
+                rig.media.emit([CandidateEvent::FirstFrame]);
+                beat(&mut rig, at + 2 * BEAT_MS, Feed::Heard);
+            } else {
+                beat(&mut rig, at + 2 * BEAT_MS, Feed::Frames);
+            }
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "{first_frame}");
+        }
+    }
+
+    /// The native WebTransport engine's first attach reports no `AttachServed` at all (seat
+    /// D's table). Nothing waits on one: the attach is unproven until its `FirstFrame`, plays
+    /// on it, and its control stream's replies arm the `Playing` clock.
+    #[test]
+    fn a_first_attach_that_reports_no_attach_served_plays_and_is_timed() {
+        let mut rig = rig_on(running_control());
+        rig.play();
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        beat(&mut rig, 1_500, Feed::Heard);
+        run(&mut rig, 1_500, 1_500 + STALL_MS - BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        run(
+            &mut rig,
+            1_500 + STALL_MS - BEAT_MS,
+            1_500 + STALL_MS + BEAT_MS,
+            Feed::Silent,
+        );
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    }
+
+    /// Finding B. A session that has played and falls back from WebTransport lost its picture
+    /// with its transport: it reads `Reconnecting` and owes a frame, like any video that
+    /// stopped. Left `Playing`, it stayed so for as long as no frame came. What the replaced
+    /// transport still reports is no evidence; the WebRTC peers' `FirstFrame` plays it.
+    #[test]
+    fn a_played_session_that_falls_back_from_webtransport_owes_a_frame() {
+        for needs_signaling in [false, true] {
+            let mut rig = playing();
+            rig.media.emit([CandidateEvent::TransportFallback {
+                reason: "stream_lost".into(),
+                cause: "the session closed".into(),
+                needs_signaling,
+            }]);
+            beat(&mut rig, 2_000, Feed::Frames);
+            assert_eq!(
+                rig.phase(),
+                PlaybackPhase::Reconnecting,
+                "{needs_signaling}"
+            );
+            assert_eq!(
+                modes(&rig),
+                if needs_signaling {
+                    vec![ReattachMode::REQUEST_ALL]
+                } else {
+                    vec![]
+                }
+            );
+            run(&mut rig, 2_000, 8_000, Feed::Frames);
+            assert_eq!(
+                rig.phase(),
+                PlaybackPhase::Reconnecting,
+                "{needs_signaling}"
+            );
+            // Both engines start WebRTC on new peer connections and say so.
+            rig.media.emit([
+                REPLACED,
+                CandidateEvent::SignalingOpened,
+                CandidateEvent::FirstFrame,
+            ]);
+            beat(&mut rig, 8_500, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "{needs_signaling}");
+        }
+
+        // No frame ever: both rungs, and ten minutes on it is neither playing nor ended.
+        let mut rig = playing();
+        rig.media.emit([CandidateEvent::TransportFallback {
+            reason: "stream_lost".into(),
+            cause: "the session closed".into(),
+            needs_signaling: false,
+        }]);
+        run(&mut rig, 1_500, 600_000, Feed::Silent);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::REQUEST_ALL, ReattachMode::Rebuild]
+        );
+    }
+
+    /// Finding E. After a host-lost failover the engine is attached afresh on the new host: a
+    /// launch there, which may take as long as one. The frame deadline is for a stream that
+    /// was running and does not run over it: a host that shows its frame after 45 s is not
+    /// re-attached at 20 s and rebuilt at 40 s. Once it has played there the clocks are back.
+    #[test]
+    fn the_frame_deadline_does_not_run_over_a_failovers_first_attach() {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        beat(&mut rig, 1_500, Feed::Heard);
+        host_lost(&armed);
+        beat(&mut rig, 2_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        run(&mut rig, 2_000, 47_000, Feed::Silent);
+        let attaches = rig
+            .media
+            .log
+            .lock()
+            .unwrap()
+            .count(|command| matches!(command, CandidateCommand::Attach(_)));
+        assert_eq!(attaches, 2, "the launch's attach and the failover's");
+        assert_eq!(
+            modes(&rig),
+            vec![],
+            "no re-attach over the new host's launch"
+        );
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        rig.media.emit_playing();
+        beat(&mut rig, 47_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+        rig.media.emit([video(attempt), video(recovered)]);
+        let at = run_until(&mut rig, 47_500, 80_000, Feed::Heard, |rig| {
+            modes(rig).len() == 1
+        });
+        assert!(at >= 47_500 + DEADLINE_MS);
+    }
+
+    /// An `AttachServed` that says "new peer connections" late or twice, after the attach has
+    /// played, is about nothing policy still waits on. Taken, it forgot that the peer had been
+    /// heard, and a `Playing` session lost the clock that bounds it.
+    #[test]
+    fn a_late_new_peers_report_does_not_disarm_a_session_that_plays() {
+        let mut rig = playing();
+        rig.media.emit([REPLACED, REPLACED]);
+        beat(&mut rig, 2_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        // Its frames are still evidence: a blip with frames flowing plays again at once.
+        rig.media.emit([video(attempt), video(recovered)]);
+        beat(&mut rig, 2_500, Feed::Frames);
+        beat(&mut rig, 3_000, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        // And its silence still means something.
+        rig.media.emit([REPLACED]);
+        run(&mut rig, 3_000, 3_000 + STALL_MS + BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    }
+
+    /// An engine that reports frames in batches (the browser reads `getStats` twice a second)
+    /// stamps a decode time or a present interval when the report arrives, though the frame
+    /// behind it can be a whole interval older. A sample stamped inside that interval of a stop
+    /// is not a frame since the stop; one stamped more than an interval after it is.
+    #[test]
+    fn a_sample_inside_the_engines_report_interval_of_a_stop_is_not_a_frame_since_it() {
+        let mut rig = playing();
+        *rig.media.frame_sample_span_ns.lock().unwrap() = 500_000_000;
+        rig.media.emit([video(attempt), video(recovered)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        sample(&rig, MetricName::DecodeMs, 2_400);
+        beat(&mut rig, 2_500, Feed::Silent);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Reconnecting,
+            "a frame from before"
+        );
+        sample(&rig, MetricName::DecodeMs, 2_600);
+        beat(&mut rig, 3_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+        // An engine that stamps each frame as it is decoded needs no such margin.
+        let mut rig = playing();
+        rig.media.emit([video(attempt), video(recovered)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        sample(&rig, MetricName::DecodeMs, 2_400);
+        beat(&mut rig, 2_500, Feed::Silent);
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
     }
 }

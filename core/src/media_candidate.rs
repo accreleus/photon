@@ -878,6 +878,17 @@ pub trait MediaCandidate: Send {
     fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure>;
     fn execute(&mut self, command: CandidateCommand) -> Result<(), CandidateFailure>;
     fn drain(&mut self) -> CandidateOutput;
+
+    /// How far before a per-frame video sample's `observed_at_ns` the frames it describes may
+    /// have been observed. Zero for an engine that stamps each frame's sample as the frame is
+    /// decoded or presented (the default). An engine that reports frames in batches says how
+    /// long a batch spans: the browser reads `getStats` about twice a second, so a decode time
+    /// or a present interval stamped at the report can describe a frame half a second older.
+    /// Policy takes a sample as a frame since video stopped only if it is this much newer than
+    /// the stop.
+    fn frame_sample_span_ns(&self) -> u64 {
+        0
+    }
 }
 
 /// The candidate a build with no media engine compiled in gets.

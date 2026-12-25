@@ -3033,18 +3033,41 @@ pub struct Player {
     /// Whether fresh frames have kept arriving, for a video recovery the engine never reports
     /// complete ([`stall_watch::FrameFlow`]).
     frame_flow: FrameFlow,
-    /// The re-attach pending was started by the frame deadline, not by a transport failure.
-    /// Its failed mints are retried at the ladder's pace and never spend the attempt budget
-    /// that fails a session: the stall clocks end no session, directly or through the ladder.
+    /// The re-attach pending was started by a rung of the stall ladder (the frame deadline, or
+    /// the engine's exhaustion after one), not by a transport failure. Its failed mints never
+    /// spend the attempt budget that fails a session. They are bounded by time instead
+    /// (`stall_pending_since_ms`), and at that bound the session is parked, not ended.
     stall_reattach_pending: bool,
-    /// A rung of the frame deadline has fired and the session has not played since. A socket
-    /// or media failure in that time (`stall_failure_started_ms`) is retried for
-    /// [`SIGNALING_REATTACH_BUDGET_MS`], as an in-place episode's is, not for five attempts: the
+    /// When the rung whose re-attach is pending fired. Mints refused for
+    /// [`SIGNALING_REATTACH_BUDGET_MS`] from then stop being made (`stall_parked`).
+    stall_pending_since_ms: Option<u64>,
+    /// A rung's re-attach could not be made within its bound: nothing more is scheduled and the
+    /// session stays as it is, live and out of `Playing` (the model reads it stalled), until
+    /// the player rejoins or ends it, or the server says something about it. No clock of
+    /// policy's ends it and no `DELETE` is sent.
+    stall_parked: bool,
+    /// A rung of the stall ladder has fired and the session has not played since. A socket or
+    /// media failure in that time is retried for [`SIGNALING_REATTACH_BUDGET_MS`]
+    /// (`stall_failure_started_ms`), as an in-place episode's is, not for five attempts: the
     /// re-attach it interrupts was policy's own doing over a path that may have been healthy,
     /// and a control plane that restarts then must not cost the session.
     stall_recovery: bool,
-    /// When the first transport failure of the stall recovery under way was seen.
+    /// When the failures of the stall recovery under way began: the first transport failure
+    /// since a rung fired, or since an attach that then held for
+    /// [`SIGNALING_STABLE_RESET_MS`]. Failures that follow one another faster than that share
+    /// the one budget, so a path that is really dead still ends the session.
     stall_failure_started_ms: Option<u64>,
+    /// When the last attach of the stall recovery under way was made
+    /// (`stall_failure_started_ms`).
+    stall_attached_at_ms: Option<u64>,
+    /// The engine was attached afresh (`Attach`, not `Reattach`) on a session that has played:
+    /// the first attach to the host a failover moved it to. Until it shows a frame it is a
+    /// launch on that host, not a stream that stopped, and the frame deadline does not run
+    /// over it: the engine's own first-frame handling and the re-attach budget bound it.
+    fresh_attach_unframed: bool,
+    /// The attach in force has not played yet, so the engine's `AttachServed` for it is still
+    /// expected. Once it has, a late or repeated report says nothing about it.
+    attach_report_due: bool,
     /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
     /// typed lifecycle fields.
     legacy_reveal: LegacyReveal,
@@ -3389,8 +3412,13 @@ impl Player {
             replacement_socket_open: false,
             frame_flow: FrameFlow::default(),
             stall_reattach_pending: false,
+            stall_pending_since_ms: None,
+            stall_parked: false,
             stall_recovery: false,
             stall_failure_started_ms: None,
+            stall_attached_at_ms: None,
+            fresh_attach_unframed: false,
+            attach_report_due: false,
             legacy_reveal: LegacyReveal::default(),
             held_revision: None,
             decoded_codec_mime_type: None,
@@ -5464,7 +5492,11 @@ impl Player {
         if !self.media_started {
             return;
         }
-        let output = lock(&self.media).drain();
+        let (output, frame_sample_span_ns) = {
+            let mut media = lock(&self.media);
+            let output = media.drain();
+            (output, media.frame_sample_span_ns())
+        };
 
         if let Some(observer) = self.event_observer.as_mut() {
             observer(&output);
@@ -5515,10 +5547,16 @@ impl Player {
         }
         // What counts as evidence about the video now, read after this drain's events so a stop
         // or a `FirstFrame` in it is already applied:
-        // - a frame observed after video last stopped (`video_frame_fence_ns`);
+        // - a frame observed after video last stopped (`video_frame_fence_ns`), by more than
+        //   the span of frames the engine's samples describe
+        //   (`MediaCandidate::frame_sample_span_ns`): a sample stamped inside that span of the
+        //   stop may be of a frame from before it;
         // - nothing at all from peer connections that have not shown their `FirstFrame`
         //   (`attach_unproven`): until then a sample may be the replaced run's.
-        let fence_ns = self.video_frame_fence_ns;
+        let fence_ns = match self.video_frame_fence_ns {
+            0 => 0,
+            stopped_at => stopped_at.saturating_add(frame_sample_span_ns),
+        };
         let mut fresh_frames_ns: Vec<u64> = if self.attach_unproven {
             Vec::new()
         } else {
@@ -5827,7 +5865,7 @@ impl Player {
         // The replacement's own progress is reported after it attaches. (`Recovered` has its
         // own arm for this case below: it still ends that peer's recovery.)
         if !self.media_attached
-            && self.next_attempt_at_ms.is_some()
+            && (self.next_attempt_at_ms.is_some() || self.stall_parked)
             && matches!(
                 event,
                 CandidateEvent::SdpObserved { .. }
@@ -5865,6 +5903,21 @@ impl Player {
                     if let Some(session) = self.state.session.as_mut() {
                         session.transport_fallback = Some(reason);
                     }
+                    // A session that has played lost its transport, and with it its picture:
+                    // the WebRTC peer connections that replace it have shown nothing. Left
+                    // `Playing`, it stayed so with no frame for as long as none came, on a
+                    // transport whose engine reports no `VideoPeerHeard` to time (#213 review).
+                    // It owes a frame like any video that stopped, and nothing is evidence
+                    // until the new peers' `FirstFrame`.
+                    if self.watchdog.ever_played && self.media_attached {
+                        self.signaling_only_recovery = false;
+                        self.video_stopped();
+                        self.attach_unproven = true;
+                        self.attach_report_due = true;
+                        self.stall_watch.peer_replaced();
+                        self.apply_playback_event(PlaybackEvent::Interrupted);
+                        self.require_video_frame_after_recovery();
+                    }
                     if needs_signaling && self.media_started {
                         self.mint_signaling_for_fallback();
                     }
@@ -5894,8 +5947,11 @@ impl Player {
                     return;
                 }
                 self.stall_frame_seen = true;
-                // These peer connections have shown a frame: their samples are evidence now.
+                // These peer connections have shown a frame: their samples are evidence now,
+                // and nothing reported late about how they were served changes that.
                 self.attach_unproven = false;
+                self.attach_report_due = false;
+                self.fresh_attach_unframed = false;
                 self.media_ready = true;
                 self.awaiting_video_after_recovery = false;
                 self.video_owes_frame = false;
@@ -5982,10 +6038,15 @@ impl Player {
             // had. New ones have shown nothing, so nothing is evidence until their `FirstFrame`,
             // and what the old peer proved about being heard is forgotten. Kept ones go on
             // being evidence. Late from an attach that has since been dropped: not this one's.
+            //
+            // Only for an attach that has not played yet. Once it has, a late or repeated report
+            // is about nothing policy still waits on, and taking it reset what a proven peer
+            // had shown: a `Playing` session lost its heard capability, and with it the clock
+            // that bounds it (#213 review).
             CandidateEvent::AttachServed {
                 new_peer_connections,
             } => {
-                if self.media_attached {
+                if self.media_attached && self.attach_report_due {
                     self.attach_unproven = new_peer_connections;
                     if new_peer_connections {
                         self.stall_watch.peer_replaced();
@@ -6034,7 +6095,9 @@ impl Player {
                     attempt: attempts,
                     exhausted: true,
                 });
-                if peer == PeerConnection::Video {
+                if peer == PeerConnection::Video && self.stall_recovery {
+                    self.stall_engine_exhausted();
+                } else if peer == PeerConnection::Video {
                     self.peer_connections_lost = true;
                     self.begin_full_drop();
                 } else {
@@ -6316,9 +6379,89 @@ impl Player {
         self.attach_unproven = false;
         self.replacement_socket_open = false;
         self.frame_flow.reset();
+        self.fresh_attach_unframed = false;
+        self.attach_report_due = false;
+        self.end_stall_recovery();
+    }
+
+    /// The stall recovery under way is over: the session plays, or its engine is gone.
+    fn end_stall_recovery(&mut self) {
         self.stall_reattach_pending = false;
+        self.stall_pending_since_ms = None;
+        self.stall_parked = false;
         self.stall_recovery = false;
         self.stall_failure_started_ms = None;
+        self.stall_attached_at_ms = None;
+    }
+
+    /// One rung of the stall ladder: a re-attach that asks for both offers, on new peer
+    /// connections when `new_peer_connections`.
+    ///
+    /// Each rung is a recovery of its own, not one more failed attempt of the last: it starts
+    /// the attempt budget and the failure budget afresh, and its mints do not spend the attempt
+    /// budget (`stall_reattach_pending`). Otherwise a control plane that refused a few mints
+    /// after the first rung left the second one attempt from the budget that fails the
+    /// session, and a clock that must end no session ended one.
+    fn begin_stall_rung(&mut self, new_peer_connections: bool) {
+        self.clear_recovery_budget();
+        self.stall_recovery = true;
+        self.stall_reattach_pending = true;
+        self.stall_pending_since_ms = Some(self.now_monotonic_ms);
+        self.stall_parked = false;
+        self.stall_failure_started_ms = None;
+        self.stall_attached_at_ms = None;
+        if new_peer_connections {
+            self.peer_connections_lost = true;
+        }
+        self.begin_full_drop();
+    }
+
+    /// The engine's own video recovery ran out (`RecoveryExhausted`) after a rung of the stall
+    /// ladder, with no frame since. That is the ladder's next step, not a transport failure to
+    /// charge to the budget that ends a session: the engine re-arms its first-frame timers
+    /// after every re-attach, so on a host that sends no frame it exhausts again and again, and
+    /// counted as failures those ended the session a few minutes after a rung that was meant to
+    /// end none. New peer connections if the ladder has not tried them; after that nothing
+    /// more, and the session waits as it does after both rungs.
+    fn stall_engine_exhausted(&mut self) {
+        self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = false;
+        if !self.media_attached {
+            // A rung's re-attach is already on its way: this is the path it replaces.
+            return;
+        }
+        match self.stall_watch.engine_exhausted() {
+            Some(Escalation::Rebuild) => {
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    "the engine's video recovery ran out after a re-attach with no frame: new \
+                     peer connections",
+                );
+                self.begin_stall_rung(true);
+            }
+            _ => self.diagnostics.record_log(
+                LogLevel::Warning,
+                "the engine's video recovery ran out on new peer connections with no frame: \
+                 waiting for the stream",
+            ),
+        }
+    }
+
+    /// A rung's re-attach was refused for its whole bound: stop asking. See `stall_parked`.
+    fn park_stall_reattach(&mut self) {
+        if !self.stall_parked {
+            self.diagnostics.record_log(
+                LogLevel::Warning,
+                &format!(
+                    "no signaling token for {} s after the stream stalled: no further attempts",
+                    SIGNALING_REATTACH_BUDGET_MS / 1_000
+                ),
+            );
+        }
+        self.stall_parked = true;
+        self.next_attempt_at_ms = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.next_attempt_at_ms = None;
+        }
     }
 
     /// What the stall clocks time right now ([`stall_watch`] has the two rules).
@@ -6337,6 +6480,12 @@ impl Player {
         // the system may stop presenting it and throttle what would report it. Nor is a swap,
         // which may pause the stream on purpose.
         if self.presentation.hidden || self.swapping_to.is_some() {
+            return Watched::Off;
+        }
+        // The first attach to the host a failover moved the session to: a launch there, which
+        // may take as long as one. Bounded by the engine's first-frame handling, not by a
+        // deadline sized for a stream that was already running.
+        if self.fresh_attach_unframed {
             return Watched::Off;
         }
         let video = peer_slot(PeerConnection::Video);
@@ -6403,14 +6552,6 @@ impl Player {
                 self.require_video_frame_after_recovery();
             }
             StallVerdict::FrameOverdue(escalation) => {
-                // Each rung is a recovery of its own, not one more failed attempt of the last:
-                // it starts the attempt budget afresh, and its mints do not spend it
-                // (`stall_reattach_pending`). Otherwise a control plane that refused a few
-                // mints after the first rung left the second one attempt from the budget that
-                // fails the session, and a clock that must end no session ended one.
-                self.clear_recovery_budget();
-                self.stall_reattach_pending = true;
-                self.stall_recovery = true;
                 let seconds = stall_watch::RECOVERY_FRAME_DEADLINE_MS / 1_000;
                 match escalation {
                     Escalation::FullDrop => {
@@ -6418,7 +6559,7 @@ impl Player {
                             LogLevel::Warning,
                             &format!("no video frame for {seconds} s: re-attaching for offers"),
                         );
-                        self.begin_full_drop();
+                        self.begin_stall_rung(false);
                     }
                     // A re-attach on the kept peer connections brought no frame either: they
                     // are taken as lost, as after the engine's own `RecoveryExhausted`.
@@ -6430,8 +6571,7 @@ impl Player {
                                  connections"
                             ),
                         );
-                        self.peer_connections_lost = true;
-                        self.begin_full_drop();
+                        self.begin_stall_rung(true);
                     }
                 }
             }
@@ -7315,10 +7455,12 @@ impl Player {
             return;
         }
         self.release_held_input();
-        // The mints the frame deadline's re-attach was refused are not attempts at this
-        // failover: counted, they failed the session on this heartbeat with none made (#213
-        // review, H1). From here the ordinary bound applies: a host that stays lost ends it.
-        if self.stall_reattach_pending {
+        // What a stall recovery counted is not an attempt at this failover: the mints a rung's
+        // re-attach was refused, and the retries of a failure after one, which are bounded by
+        // time and leave the count high. Counted, they failed the session on this heartbeat
+        // with no failover attempt made (#213 review). From here the ordinary bound applies: a
+        // host that stays lost ends it.
+        if self.stall_reattach_pending || self.stall_recovery {
             self.clear_recovery_budget();
         }
         self.shutdown_media();
@@ -7396,11 +7538,20 @@ impl Player {
             // The media path is being replaced: what it showed up to now is no evidence about
             // the replacement.
             self.video_stopped();
-            // A failure of the re-attach the frame deadline started (its own entry here comes
-            // with `stall_reattach_pending` set): the time budget starts at the first one.
+            // A transport failure during a stall recovery (a rung's own entry here comes with
+            // `stall_reattach_pending` set): its time budget starts at the first one. An attach
+            // that held for a stable minute since is a new outage, with the budget whole;
+            // failures that follow one another faster share the one budget.
             if self.stall_recovery && !self.stall_reattach_pending {
-                self.stall_failure_started_ms
-                    .get_or_insert(self.now_monotonic_ms);
+                let now = self.now_monotonic_ms;
+                if self
+                    .stall_attached_at_ms
+                    .take()
+                    .is_some_and(|at| now.saturating_sub(at) >= SIGNALING_STABLE_RESET_MS)
+                {
+                    self.stall_failure_started_ms = None;
+                }
+                self.stall_failure_started_ms.get_or_insert(now);
             }
         } else {
             self.signaling_episode_open = true;
@@ -7434,11 +7585,20 @@ impl Player {
         };
         session.reconnect_attempt = session.reconnect_attempt.saturating_add(1);
         let attempt = session.reconnect_attempt;
-        // An in-place episode is bounded by time, not attempts (see `begin_signaling_reattach`).
-        if let Some(started) = self
+        if self.stall_reattach_pending {
+            // A rung's re-attach is bounded by time and ends no session: at its bound the mints
+            // stop and the session is left as it is (`stall_parked`).
+            if self.stall_pending_since_ms.is_some_and(|since| {
+                self.now_monotonic_ms.saturating_sub(since) >= SIGNALING_REATTACH_BUDGET_MS
+            }) {
+                return self.park_stall_reattach();
+            }
+        } else if let Some(started) = self
             .signaling_episode_started_ms
             .filter(|_| self.signaling_episode_open)
         {
+            // An in-place episode is bounded by time, not attempts (see
+            // `begin_signaling_reattach`).
             let elapsed = self.now_monotonic_ms.saturating_sub(started);
             if elapsed >= SIGNALING_REATTACH_BUDGET_MS {
                 let close_suffix = self
@@ -7463,7 +7623,7 @@ impl Player {
                     SIGNALING_REATTACH_BUDGET_MS / 1_000
                 ));
             }
-        } else if attempt > MAX_REATTACH_ATTEMPTS && !self.stall_reattach_pending {
+        } else if attempt > MAX_REATTACH_ATTEMPTS {
             // Named here, once, so both exhaustion messages below carry it: the generic
             // "recovery exhausted its budget" says nothing about why the transport kept
             // dropping, and the close code is the one signal available for that.
@@ -7724,6 +7884,7 @@ impl Player {
                 self.reattach_mode(),
                 ReattachMode::Rebuild | ReattachMode::REQUEST_ALL
             );
+        let was_started = self.media_started;
         let command = if self.media_started {
             CandidateCommand::Reattach {
                 signaling,
@@ -7754,10 +7915,20 @@ impl Player {
                 // refused on the way to it. Left counted, they put the next real failure one
                 // attempt from the budget that ends the session (#213 review, H1).
                 if std::mem::take(&mut self.stall_reattach_pending) {
+                    self.stall_pending_since_ms = None;
                     if let Some(session) = self.state.session.as_mut() {
                         session.reconnect_attempt = 1;
                     }
                 }
+                if self.stall_recovery {
+                    self.stall_attached_at_ms = Some(self.now_monotonic_ms);
+                }
+                // An engine attached afresh on a session that has played is the failover's
+                // first attach (`fresh_attach_unframed`).
+                if !was_started && self.watchdog.ever_played {
+                    self.fresh_attach_unframed = true;
+                }
+                self.attach_report_due = true;
                 self.replacement_socket_open = false;
                 self.frame_flow.reset();
                 // Until their `FirstFrame`, samples may still be the replaced run's; and what
@@ -8450,9 +8621,10 @@ impl Player {
         // problem `begin_host_lost` raised for the outage, leaving any other problem intact (#136).
         if now_playing {
             self.clear_host_lost_problem();
-            // And a stall recovery, with its failure budget, is over.
-            self.stall_recovery = false;
-            self.stall_failure_started_ms = None;
+            // And a stall recovery, with its budgets, is over; the attach in force is proven.
+            self.end_stall_recovery();
+            self.attach_report_due = false;
+            self.fresh_attach_unframed = false;
         }
         // The session's final burst, if any, has been attempted. A launch that ended before it
         // learned an id leaves nothing attachable, so what an earlier session left held goes.

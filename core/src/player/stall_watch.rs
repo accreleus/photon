@@ -17,7 +17,9 @@
 //!    (fresh token, offers for both peers), then new peer connections. Both keep the session,
 //!    and there is no third rung: neither clock ever ends a session. A session that has had
 //!    both recoveries goes on waiting, not `Playing`, until a frame arrives, the engine reports
-//!    something, or the player ends it.
+//!    something, or the player ends it. The engine's own recovery running out while the ladder
+//!    is being climbed is a step on it too ([`StallWatch::engine_exhausted`]): new peer
+//!    connections if they were not tried, then nothing.
 //!
 //! ## What the two signals are
 //!
@@ -37,10 +39,11 @@
 //! or was asked for again, and only a frame proves it is back (#151: ICE reconnecting, and so
 //! the peer being heard, was not proof). A frame can be legitimately absent there too (the
 //! static screen again), which is why being frameless costs at most the two recoveries and
-//! never the session: not directly, and not through the ladder either, whose attempt budget
-//! the deadline's re-attaches do not spend (`Player::stall_reattach_pending`). A path that is
-//! really dead still ends the way it did before: the engine's `RecoveryExhausted`, and the
-//! re-attach ladder's budget for the transport failures that follow it.
+//! never the session: not directly, and not through the ladder either. A rung's own re-attach
+//! spends no attempt budget, and when it cannot be made for two minutes it stops being asked
+//! for and the session is left as it is (`Player::begin_stall_rung`,
+//! `Player::park_stall_reattach`). A path that is really dead still ends on the transport
+//! failures that follow a rung, which have a budget of time (`Player::enter_reattach`).
 //!
 //! ## What holds the clocks
 //!
@@ -214,6 +217,16 @@ impl StallWatch {
     pub(crate) fn peer_replaced(&mut self) {
         self.reports_heard = false;
         self.watched = None;
+    }
+
+    /// The engine's own video recovery ran out while this stall was being climbed. It is the
+    /// ladder's next step: new peer connections if they have not been tried
+    /// ([`Escalation::Rebuild`], whatever rung came before: a full drop on peer connections the
+    /// engine has just given up on would prove nothing), and after that nothing.
+    pub(crate) fn engine_exhausted(&mut self) -> Option<Escalation> {
+        let rebuild_untried = self.escalations < 2;
+        self.escalations = if rebuild_untried { 2 } else { 3 };
+        rebuild_untried.then_some(Escalation::Rebuild)
     }
 
     /// Advance to `now_ms` with what was reported since the last tick.
@@ -583,6 +596,90 @@ mod tests {
         assert_eq!(
             third,
             vec![(80_500, StallVerdict::FrameOverdue(Escalation::FullDrop))]
+        );
+    }
+
+    /// The engine's own recovery running out while the ladder is being climbed is its next
+    /// step: new peer connections whichever rung came before (a full drop on peers the engine
+    /// has just given up on proves nothing), then nothing at all. Playing on a frame forgives
+    /// it like any rung.
+    #[test]
+    fn the_engines_exhaustion_is_the_next_rung_and_then_nothing() {
+        // After the first rung.
+        let mut watch = StallWatch::default();
+        let verdicts = run(
+            &mut watch,
+            0,
+            RECOVERY_FRAME_DEADLINE_MS + STEP_MS,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(
+            verdicts.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+            vec![StallVerdict::FrameOverdue(Escalation::FullDrop)]
+        );
+        assert_eq!(watch.engine_exhausted(), Some(Escalation::Rebuild));
+        assert_eq!(watch.engine_exhausted(), None, "new peers were tried");
+        assert_eq!(watch.engine_exhausted(), None);
+        // The deadline has nothing left either, however long the wait.
+        let from = RECOVERY_FRAME_DEADLINE_MS + STEP_MS;
+        assert_eq!(
+            run(
+                &mut watch,
+                from,
+                from + 10 * RECOVERY_FRAME_DEADLINE_MS,
+                Watched::AwaitingFrame,
+                false,
+                false
+            ),
+            vec![]
+        );
+
+        // Before any rung: still new peer connections, and the deadline's rebuild is spent.
+        let mut watch = StallWatch::default();
+        assert_eq!(watch.engine_exhausted(), Some(Escalation::Rebuild));
+        assert_eq!(
+            run(
+                &mut watch,
+                0,
+                10 * RECOVERY_FRAME_DEADLINE_MS,
+                Watched::AwaitingFrame,
+                false,
+                false
+            ),
+            vec![]
+        );
+
+        // After both rungs: nothing.
+        let mut watch = StallWatch::default();
+        run(
+            &mut watch,
+            0,
+            3 * RECOVERY_FRAME_DEADLINE_MS,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(watch.engine_exhausted(), None);
+
+        // Playing on a frame forgives it: the next stall has both rungs again.
+        let at = 3 * RECOVERY_FRAME_DEADLINE_MS + STEP_MS;
+        assert_eq!(tick(&mut watch, at, Watched::Playing, true, true), None);
+        let verdicts = run(
+            &mut watch,
+            at,
+            at + 3 * RECOVERY_FRAME_DEADLINE_MS,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(
+            verdicts.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+            vec![
+                StallVerdict::FrameOverdue(Escalation::FullDrop),
+                StallVerdict::FrameOverdue(Escalation::Rebuild)
+            ]
         );
     }
 
