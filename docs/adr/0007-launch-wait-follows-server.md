@@ -18,11 +18,12 @@ ADR because ADR-0006 records who owns what. The rules and the state by event gri
 [the appendix](0007-appendix-transition-matrix.md), which is part of this decision and is what
 slice 1 implements as `core/src/launch_wait.rs`.
 
-Contract basis: the pinned protocol (`8f35715`) plus amendments 117 and 118 and the amendment 111
-erratum (merged, not yet pinned). 117 is a clarification that changes no shape, status code or
-server behaviour; the others add `budgets.assign_timeout_s` and settle what a `409` from the
-signaling-token mint means. The lead decided the design builds on them now, with no submodule
-bump (§10).
+Contract basis: the pinned protocol (`8f35715`) plus three texts that are merged and not yet
+pinned. Amendment 117 is a clarification that changes no shape, status code or server behaviour.
+Amendment 118 adds `budgets.assign_timeout_s`. The amendment 111 erratum settles what a `409`
+from the signaling-token mint means (its rule C14b). One more is a draft: an erratum to 117 on
+how a never-attached session ends, relayed 2026-12-25 and treated as coming. §10 says which fact
+comes from which. The lead decided the design builds on them now, with no submodule bump.
 
 ## Why
 
@@ -71,7 +72,7 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   The served bound's clock starts when the client receives the first read that serves an
   integer. From then on the ceiling is that time plus the integer plus 60 s. Later reads never
   restart or replace it: a different integer does not move it, and a null after an integer does
-  not bring the 300 s back (the contract says no integer returns for a session after such a
+  not bring the 300 s back (amendment 118 says no integer returns for a session after such a
   null). So null for 200 s and then 110 is held until 370 s.
 
   A session still `assigned` when the bound and the client's margin have both passed is not
@@ -151,7 +152,8 @@ slice 7 may move it when it wires it.)
 `step` works in this order. Slice 1's generated matrix test fails on any pair that is missing
 or matches twice, on a live state with no bounded exit, and on a cycle edge that costs nothing:
 
-1. It updates the contact record (C1, C2) and maps a media event from a closed epoch to `Stale`.
+1. It updates the contact record (C1, C2) and maps to `Stale` what is not this launch's: a media
+   event from a closed epoch, and a mint's `409` that names another session.
 2. If a global rule names this event for this state, that rule applies. Global rules are keyed by
    event, so two never compete.
 3. Otherwise the state's own rule for the event applies. A state has at most one.
@@ -173,6 +175,7 @@ or matches twice, on a live state with no bounded exit, and on a cycle edge that
 | X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
 | X11 | `End` | every live state | K or E | as X10, but with an id it always releases: End session is explicit |
 | X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now |
+| X13 | `MintNotReconnectable` | H, R, W, A, C | C or same | a signaling-token `409` means the session has ended, whichever mint it answers, a late answer of a mint the launch has left included. H, R, W, A: C, as M.4. C: the reason becomes this one. From the transport-token route: ignored. (M has M.4 for the mint it waits on) |
 
 The events with their payloads, the launch's data, the state rules (P0.1 through K.11), the
 bound on each state, the cycle edges and the full grid are in the appendix. Actions are `Post`,
@@ -292,11 +295,13 @@ is shown either way.
   executor's and keeps today's handling, where a `426` on a release replaces a standing sign-in
   problem. Any `409` from the signaling-token mint means the session has ended, whatever its code
   (older control planes send `conflict`) and whichever mint it answers, a late answer of an
-  abandoned mint included. M.4 takes it to C, which reads for its 2 s and, with no end read, ends
-  as "ended, Try again": one lagging `running` read must not offer Rejoin. In another state the
-  late answer is ignored and the next read or the attach's own close says the same. The
-  transport-token route keeps its own codes: `409 transport_unavailable` is temporary while
-  `assigned`, and means "use WebRTC" at or after `running` (M.5).
+  abandoned mint included (amendment 111 erratum, C14b). M.4 takes the answer M waits on to C,
+  and X13 takes a late one there from H, R, W and A, so no state's default swallows it. C reads
+  for its 2 s and, with no end read, ends as "ended, Try again": one lagging `running` read must
+  not offer Rejoin. The event carries its route and the session the mint was for; one for
+  another session is `Stale`. The transport-token route keeps its own codes: `409
+  transport_unavailable` is temporary while `assigned` and means "use WebRTC" at or after
+  `running` (M.5), and a late `409` from that route is ignored.
 - **C4.** The native transport reports a body lost after the status as an answer. The browser
   transport is a synchronous XHR that reports status 0 for every send failure, so for a `POST`
   it cannot tell "never sent" from "sent" and maps both to `LaunchUnknown`. Slice 2 covers both
@@ -486,6 +491,7 @@ with no invariant broken, and found these. None is rejected. Tests are in
 | L | a 54.5 s old transport token attached with 500 ms to connect | D6 | `a_transport_token_with_under_5_s_left_is_not_attached` |
 | L | agent-side `session_ended` with a lagging record read "live" at once | C.1 | as M5 |
 | L | stale text: the module path, the missing `Follow`, "120 s" | §2, §7 | text |
+| decided | a late signaling-mint `409` outside M fell to a state's default | X13, a thirteenth global rule (C14b) | `a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session` |
 | also | nine mutants survived the 54 tests | pinned, one test each | H.7 order, X12 certificate count, W.1 milestone, D2 at 55 s, P1.1 with no refusal, W.3 backoff, A.10 across a hold, W.13, the follow's last read |
 
 ### 8. Amendment 106 audit (#161)
@@ -547,24 +553,34 @@ first whose code a player could see, and only with the gate on.
 
 ### 10. Contract needs
 
-Answered by amendments 117 and 118 and the amendment 111 erratum (merged, not yet pinned):
+Answered by three texts, all merged and not yet pinned: amendment 117, amendment 118 and the
+amendment 111 erratum. The From column says which. CN-12 is a draft erratum to 117, relayed
+2026-12-25 and treated as coming.
 
-| # | Answer | Rule it sets |
-|---|---|---|
-| CN-1 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
-| CN-10 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.17 |
-| CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (optional, int or null) is an integer only while the assign is in progress; no integer returns for a session after a null that follows one. A session still `assigned` when the bound and the client's margin have both passed is not failed by the server; the client may stop waiting and end it with `DELETE` | D4. The bound's clock starts when the client receives the first read that serves an integer and is never restarted or replaced; until then the 300 s ceiling runs from the first `assigned` read. The automatic give-up does not `DELETE` (lead decision) |
-| CN-11 | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
-| CN-3 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
-| CN-12 | Draft erratum, relayed 2026-12-25, treated as coming: from server 0.6.9 a session no client ever connected to ends as `failed`, not `stopped`, with `end_reason: idle_timeout` and the new failure code `client_never_connected`. Older servers keep `stopped` with `end_reason: idle_timeout` | X5, G5, G6: the two forms are one end. The machine, the follow and the cards key on `end_reason`, never on `state`; `failed` with `idle_timeout` is not retried and is not a host fault; an unknown failure code is tolerated on every path |
-| CN-4 | A second `POST` creates a second session. Only quota and capacity limit it | G2, G6: rejoin by id is required |
-| CN-5 | Any client may attach the WebRTC tail without a `hello`, PyroWave included. A client that cannot use WebTransport asks for `webrtc` and reports nothing | D7, G3 |
-| CN-6 | A passed connect deadline or a spent `session_not_ready` budget reports `connect_timeout` | A.15, slice 4 |
-| CN-7 | The session read never answers `403` to the owner. It is final for that account | X8 |
-| also | An early `hello` gets `session_not_ready` only while its token is valid, then `auth_failed` | D6, A.14 |
+| # | From | Answer | Rule it sets |
+|---|---|---|---|
+| CN-1 | 117 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
+| CN-10 | 117 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.17 |
+| CN-2 | 117; `assign_timeout_s`: 118 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (optional, int or null) is an integer only while the assign is in progress; no integer returns for a session after a null that follows one. A session still `assigned` when the bound and the client's margin have both passed is not failed by the server; the client may stop waiting and end it with `DELETE` | D4. The bound's clock starts when the client receives the first read that serves an integer and is never restarted or replaced; until then the 300 s ceiling runs from the first `assigned` read. The automatic give-up does not `DELETE` (lead decision) |
+| CN-11 | 111 erratum, C14b | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
+| CN-3 | 117 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
+| CN-12 | draft erratum to 117 | From server 0.6.9 a session no client ever connected to ends as `failed`, not `stopped`, with `end_reason: idle_timeout` and the new failure code `client_never_connected`. Older servers keep `stopped` with `end_reason: idle_timeout` | X5, G5, G6: the two forms are one end. The machine, the follow and the cards key on `end_reason`, never on `state`; `failed` with `idle_timeout` is not retried and is not a host fault; an unknown failure code is tolerated on every path |
+| CN-4 | 117 | A second `POST` creates a second session. Only quota and capacity limit it | G2, G6: rejoin by id is required |
+| CN-5 | 117 | Any client may attach the WebRTC tail without a `hello`, PyroWave included. A client that cannot use WebTransport asks for `webrtc` and reports nothing | D7, G3 |
+| CN-6 | 117 | A passed connect deadline or a spent `session_not_ready` budget reports `connect_timeout` | A.15, slice 4 |
+| CN-7 | 117 | The session read never answers `403` to the owner. It is final for that account | X8 |
+| also | 117 | An early `hello` gets `session_not_ready` only while its token is valid, then `auth_failed` | D6, A.14 |
 
-Decided as additive amendments, not merged. The defaults below hold until a server sends the
-field, and the served field replaces them when present.
+The amendment 111 erratum also has C17d: a rebuild not attached within 26 s is abandoned and a
+fresh one chosen, until 118 s. It is after the first frame and not part of this unit.
+
+Amendment 117 also states what this ADR already leaned on: tokens live 60 s and are minted at
+`running`, and the idle clock of a never-attached session is the same 120 s as the one from a
+failed transport (CN-3).
+
+Decided as additive amendments, not merged, with no number yet: CN-8, CN-9, and a host signal
+that video is being produced, which no rule here reads. The defaults below hold until a server
+sends the field, and the served field replaces them when present.
 
 - **CN-8. Idempotency key on `POST /v1/sessions`, echoed on the record.** With it, G2's match is
   exact and K may release it. Without it, G2 guesses, adopts with origin `Adopted`, and releases

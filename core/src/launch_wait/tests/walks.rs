@@ -170,7 +170,12 @@ impl Watch {
 
         // The one rule, by the table; a media event of a closed epoch is `Stale`.
         let stale = event.stamp().filter(|s| s.epoch != before.epoch());
-        let kind = if stale.is_some() && from != StateKind::E {
+        // So is a mint's `409` that names another session.
+        let foreign = matches!(
+            (event, before.id()),
+            (Event::MintNotReconnectable { id, .. }, Some(own)) if id != own
+        );
+        let kind = if (stale.is_some() || foreign) && from != StateKind::E {
             EventKind::Stale
         } else {
             event.kind()
@@ -571,6 +576,18 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
         K::MintRetry => Event::MintRetry {
             error: answer(503, "agent_not_connected"),
             retry_after_ms,
+        },
+        K::MintNotReconnectable => Event::MintNotReconnectable {
+            error: answer(409, "conflict"),
+            route: pick(
+                rng,
+                &[
+                    TokenKind::Signaling,
+                    TokenKind::Signaling,
+                    TokenKind::Transport,
+                ],
+            ),
+            id: pick(rng, &[ID, ID, ID, "another-session"]).to_owned(),
         },
         K::Found => Event::Found {
             record: any_record(rng, &first),

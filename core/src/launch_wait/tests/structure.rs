@@ -60,6 +60,7 @@ fn declared(rule: Rule) -> Declared {
         X10 => d(true, &[S::K], &[CANCELLED, RELEASED, DETACHED]),
         X11 => d(true, &[S::K], &[CANCELLED, RELEASED]),
         X12 => d(true, &[S::H], &[]),
+        X13 => d(true, &[S::C], &[]),
 
         P0_1 => d(false, &[S::H, S::R, S::M], &[SERVER_END]),
         P0_2 | P0_5 => d(false, &[S::P1], &[]),
@@ -637,7 +638,13 @@ fn every_entry_to_c_or_e_stops_the_engine() {
     };
     assert_eq!(
         entered(To::Go(StateKind::C)),
-        BTreeSet::from([StateKind::M, StateKind::R, StateKind::W, StateKind::A])
+        BTreeSet::from([
+            StateKind::H,
+            StateKind::M,
+            StateKind::R,
+            StateKind::W,
+            StateKind::A
+        ])
     );
     let ended: BTreeSet<StateKind> = corpus
         .steps

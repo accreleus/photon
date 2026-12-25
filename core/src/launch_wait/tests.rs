@@ -372,9 +372,7 @@ impl Run {
                 error: answer(503, "agent_not_connected"),
                 retry_after_ms: None,
             },
-            K::MintNotReconnectable => Event::MintNotReconnectable {
-                error: answer(409, "session_not_reconnectable"),
-            },
+            K::MintNotReconnectable => not_reconnectable("session_not_reconnectable"),
             K::MintTransportUnavailable => Event::MintTransportUnavailable {
                 error: answer(409, "transport_unavailable"),
             },
@@ -420,6 +418,15 @@ impl Run {
             K::Resumed => Event::Resumed,
             K::Tick => Event::Tick,
         }
+    }
+}
+
+/// A `409` from the signaling-token mint of this session.
+pub(super) fn not_reconnectable(code: &str) -> Event {
+    Event::MintNotReconnectable {
+        error: answer(409, code),
+        route: TokenKind::Signaling,
+        id: ID.to_owned(),
     }
 }
 
