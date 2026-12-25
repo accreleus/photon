@@ -1150,6 +1150,64 @@ fn look(life: &mut Life, session: &ActiveSession, phase: PlaybackPhase, now: u64
     })
 }
 
+/// #213 gates, L5. Past the grace the words follow what core is doing. While a re-attach is
+/// still scheduled (core is minting), they say it is still trying, not that the stream "isn't
+/// coming back on its own"; once nothing is scheduled (the re-attach is parked, or the attach
+/// made waits for a frame) they say that, and the picture alone does not change them.
+#[test]
+fn the_stalled_words_say_whether_core_is_still_trying() {
+    let mut session = active_session(Uuid::from_u128(1));
+    let mut life = Life::default();
+    look(&mut life, &session, PlaybackPhase::Playing, 1_000);
+    look(&mut life, &session, PlaybackPhase::Reconnecting, 10_000);
+    let past = 10_000 + REJOIN_GRACE_MS;
+
+    // A re-attach scheduled: still asking for the stream.
+    session.next_attempt_at_ms = Some(past + 4_000);
+    let view = look(&mut life, &session, PlaybackPhase::Reattaching, past);
+    assert_eq!(view.state, State::RejoinStalled);
+    let (title, message, figure) = life.rejoin_alert(past).expect("the alert");
+    assert_eq!(title, "The stream hasn't come back");
+    assert_eq!(
+        message,
+        "Photon is still trying to bring it back. You can end the session and start it again."
+    );
+    assert_eq!(figure, "still trying");
+
+    // Parked: nothing scheduled, and nothing will be.
+    session.next_attempt_at_ms = None;
+    look(&mut life, &session, PlaybackPhase::Reattaching, past + 500);
+    let (_, message, figure) = life.rejoin_alert(past + 500).expect("the alert");
+    assert_eq!(
+        message,
+        "It isn't coming back on its own. End the session and start it again."
+    );
+    assert_eq!(figure, "stalled");
+
+    // Started again (a picture that came back): it says so again.
+    session.next_attempt_at_ms = Some(past + 2_000);
+    look(
+        &mut life,
+        &session,
+        PlaybackPhase::Reattaching,
+        past + 1_000,
+    );
+    let (_, _, figure) = life.rejoin_alert(past + 1_000).expect("the alert");
+    assert_eq!(figure, "still trying");
+
+    // Inside the grace the countdown is what is shown, trying or not.
+    let mut life = Life::default();
+    look(&mut life, &session, PlaybackPhase::Playing, 1_000);
+    look(&mut life, &session, PlaybackPhase::Reattaching, 10_000);
+    let (title, _, figure) = life.rejoin_alert(10_000).expect("the alert");
+    assert_eq!(title, "Recovering connection");
+    assert_eq!(figure, "up to 2:00 left");
+    // And the free function a fixture calls keeps its meaning: not trying.
+    assert_eq!(rejoin_alert(0, false).2, "stalled");
+    assert_eq!(rejoin_alert_while(0, false, true).2, "still trying");
+    assert_eq!(rejoin_alert_while(0, true, true), rejoin_alert(0, true));
+}
+
 /// #172 review, finding 6: a re-attach after the first frame walks `Connecting`, `Signaling`
 /// and `WaitingForFirstFrame` before its picture is back, and core can stay in them for as long
 /// as no frame arrives. They are still the rejoin: the alert stays up and counts from when the
