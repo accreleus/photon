@@ -1820,6 +1820,10 @@ pub struct Focus {
     /// A game page (it scrolls down) and its "More like this" rail (it scrolls across).
     pub game_scroll: gpui::ScrollHandle,
     pub game_related_scroll: gpui::ScrollHandle,
+    /// The launch options' columns, and the row they were last scrolled for: `None` while the
+    /// panel is closed.
+    pub options_scroll: gpui::ScrollHandle,
+    pub options_shown: Rc<std::cell::RefCell<Option<String>>>,
     /// Account's section list on the TV layout, where its eleven rows outgrow the screen: it
     /// scrolls, keeping the focused row in view.
     pub account_nav_scroll: gpui::ScrollHandle,
@@ -1889,6 +1893,8 @@ impl Focus {
             home_rails: std::cell::RefCell::new(std::collections::HashMap::new()),
             game_scroll: gpui::ScrollHandle::new(),
             game_related_scroll: gpui::ScrollHandle::new(),
+            options_scroll: gpui::ScrollHandle::new(),
+            options_shown: Rc::default(),
             account_nav_scroll: gpui::ScrollHandle::new(),
             palette_scroll: gpui::ScrollHandle::new(),
             palette_shown: std::cell::RefCell::new(None),
