@@ -135,6 +135,7 @@ impl AppModel {
         self.account.text_size = prefs.text_size;
         self.ui_pad.swap_ab = prefs.swap_ab;
         self.launch_fullscreen = prefs.launch_fullscreen;
+        self.tcp_relays = prefs.tcp_relays;
         self.saved_window = prefs.window;
         self.set_saved_output(prefs.audio_output);
         self.set_touch_prefs(prefs.touch);
@@ -155,6 +156,7 @@ impl AppModel {
             text_size: self.account.text_size,
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays,
             window: self.saved_window,
             audio_output: self.chosen_output().cloned(),
             touch: self.touch_prefs(),
@@ -294,6 +296,7 @@ impl AppModel {
                 .map(str::to_owned),
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays_setting(),
             form: self.form(),
             couch: self.couch.on(),
             home_couch: self.home_enters_couch(),
@@ -475,6 +478,10 @@ impl AppModel {
                 self.toggle_launch_fullscreen();
                 Ok(())
             }
+            account::STREAMING_TCP_RELAYS => {
+                self.toggle_tcp_relays();
+                Ok(())
+            }
             account::INPUT_SWAP_AB => {
                 self.ui_pad.swap_ab = !self.ui_pad.swap_ab;
                 self.save_local_prefs();
@@ -634,6 +641,7 @@ impl AppModel {
             hud_notice: None,
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays_setting(),
             form: self.form(),
             couch: self.couch.on(),
             home_couch: self.home_enters_couch(),

@@ -792,6 +792,8 @@ pub(crate) struct SessionTerms {
     pub(crate) ice_servers: Vec<crate::player::IceServerConfig>,
     /// The video codecs this client offered to decode for the session.
     pub(crate) advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
+    /// The person turned relays over TCP off.
+    pub(crate) udp_relays_only: bool,
 }
 
 impl SessionTerms {
@@ -799,6 +801,7 @@ impl SessionTerms {
         Self {
             ice_servers: session.signaling.ice_servers.clone(),
             advertised_codecs: session.advertised_codecs,
+            udp_relays_only: session.udp_relays_only,
         }
     }
 }
@@ -925,6 +928,7 @@ where
         #[cfg(test)]
         probe,
     } = params;
+    let udp_relays_only = terms.udp_relays_only;
     let latency = Arc::new(Mutex::new(LatencyInstrument::new()));
     let first_frame = Arc::new(AtomicBool::new(false));
     let cpu_maps = Arc::new(AtomicU64::new(0));
@@ -1082,7 +1086,7 @@ where
                     // typically) for any later gather. `add-turn-server` adds; the running ICE
                     // session keeps the pair it already has.
                     if let Some(servers) = ice_servers {
-                        let mut plan = plan_ice_servers(&servers);
+                        let mut plan = plan_ice_servers(&servers, udp_relays_only);
                         log_ice_plan(&plan);
                         // Servers are only ever added, so the ones already there still count.
                         plan.summary = video.note_relays(plan.summary);
@@ -2970,6 +2974,7 @@ pub(crate) mod tests {
             reattach: false,
             webtransport: None,
             advertised_codecs: Default::default(),
+            udp_relays_only: false,
         })
     }
 
@@ -3231,6 +3236,7 @@ pub(crate) mod tests {
                     reattach: false,
                     webtransport: None,
                     advertised_codecs: Default::default(),
+                    udp_relays_only: false,
                 }))
                 .unwrap_or_else(|error| panic!("cycle {cycle}: attach failed: {error}"));
 
