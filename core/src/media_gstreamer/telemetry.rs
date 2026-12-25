@@ -68,6 +68,7 @@ pub(super) fn is_run_progress(event: &CandidateEvent) -> bool {
             | CandidateEvent::Recovered { .. }
             | CandidateEvent::Reattached
             | CandidateEvent::SwapContinuous
+            | CandidateEvent::IcePathObserved { .. }
     )
 }
 
@@ -83,6 +84,7 @@ fn event_name(event: &CandidateEvent) -> &'static str {
         CandidateEvent::Recovered { .. } => "Recovered",
         CandidateEvent::Reattached => "Reattached",
         CandidateEvent::SwapContinuous => "SwapContinuous",
+        CandidateEvent::IcePathObserved { .. } => "IcePathObserved",
         CandidateEvent::AttachServed { .. } => "AttachServed",
         _ => "event",
     }
