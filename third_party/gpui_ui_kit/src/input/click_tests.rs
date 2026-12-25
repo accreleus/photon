@@ -462,18 +462,22 @@ fn an_empty_field_entered_by_keyboard_loses_no_letter(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_paste_after_select_all_in_an_empty_field_stays(cx: &mut TestAppContext) {
     let mut rig = Rig::holding(cx, "");
-    let at = rig.behind(SECRET, 0.0);
-    rig.click(at);
-    rig.cx
-        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("ab".to_owned())));
-    rig.cx.simulate_keystrokes("cmd-a cmd-v");
-    rig.draw();
-    rig.type_text("c");
-    assert_eq!(rig.holds(SECRET), "abc");
-    // And after the last letter was undone.
-    rig.cx.simulate_keystrokes("cmd-z");
-    rig.draw();
-    assert_eq!(rig.holds(SECRET), "ab");
-    rig.type_text("d");
-    assert_eq!(rig.holds(SECRET), "abd");
+    for field in [PLAIN, SECRET] {
+        let at = rig.behind(field, 0.0);
+        rig.click(at);
+        rig.cx
+            .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("ab".to_owned())));
+        rig.cx.simulate_keystrokes("cmd-a cmd-v");
+        rig.draw();
+        rig.type_text("c");
+        assert_eq!(rig.holds(field), "abc", "{field}");
+        // And after an undo. An ordinary field takes its last letter back; a secure text
+        // field keeps no history (Photon delta 9) and holds what it held.
+        rig.cx.simulate_keystrokes("cmd-z");
+        rig.draw();
+        let held = if field == SECRET { "abc" } else { "ab" };
+        assert_eq!(rig.holds(field), held, "{field}");
+        rig.type_text("d");
+        assert_eq!(rig.holds(field), format!("{held}d"), "{field}");
+    }
 }

@@ -23,8 +23,8 @@ struct EditSnapshot {
     selection_anchor: Option<usize>,
 }
 
-/// Overwrite a string's whole allocation with zeros and leave it empty (Photon delta 6). The
-/// allocation is kept, so nothing is freed with text still in it.
+/// Overwrite a string's whole allocation with zeros and leave it empty (Photon deltas 6 and
+/// 9). The allocation is kept, so nothing is freed with text still in it.
 pub(super) fn wipe(text: &mut String) {
     // SAFETY: the vector is emptied first, so no byte of it is read as UTF-8 again, and every
     // byte written is inside the allocation's capacity.
@@ -62,6 +62,10 @@ pub struct EditState {
     undo_stack: Vec<EditSnapshot>,
     /// States reverted by undo that may be restored by redo.
     redo_stack: Vec<EditSnapshot>,
+    /// A secure text field's state (Photon delta 9, `secure.rs`): no edit history, and the
+    /// text buffer is overwritten when the edit ends, when the text is replaced or outgrows
+    /// the buffer, and when the state is removed (`discard`).
+    secure: bool,
 }
 
 impl std::fmt::Debug for EditState {
@@ -82,12 +86,80 @@ impl std::fmt::Debug for EditState {
 
 impl EditState {
     const MAX_UNDO_HISTORY: usize = 200;
+    /// The room a secure state's buffer starts with, so that typing a password does not
+    /// usually outgrow it.
+    const SECURE_CAPACITY: usize = 256;
+
+    /// A new edit of `value` for a field that is secure or not.
+    pub(super) fn begin(value: &str, secure: bool) -> Self {
+        let mut state = Self::new("");
+        state.secure = secure;
+        state.load_text(value);
+        state.cursor = state.text.chars().count();
+        state
+    }
+
+    /// Say whether this is a secure text field's state. Becoming one drops the history.
+    pub(super) fn set_secure(&mut self, secure: bool) {
+        if secure && !self.secure {
+            self.wipe_history();
+        }
+        self.secure = secure;
+    }
+
+    pub(super) fn is_secure(&self) -> bool {
+        self.secure
+    }
+
+    /// Replace the text with `value`. A secure state overwrites what it held first.
+    pub(super) fn load_text(&mut self, value: &str) {
+        if self.secure {
+            wipe(&mut self.text);
+            self.make_room(value.len());
+            self.text.push_str(value);
+        } else {
+            value.clone_into(&mut self.text);
+        }
+    }
+
+    /// Make room for `additional` more bytes of text. A secure state does not leave that to
+    /// `String`, which would free the old allocation with the text still in it: it moves the
+    /// text to a larger buffer itself and overwrites the one it leaves.
+    pub(super) fn make_room(&mut self, additional: usize) {
+        if !self.secure {
+            return;
+        }
+        let needed = (self.text.len() + additional).max(Self::SECURE_CAPACITY);
+        if self.text.capacity() >= needed {
+            return;
+        }
+        let capacity = needed.max(self.text.capacity() * 2);
+        let mut grown = String::with_capacity(capacity);
+        grown.push_str(&self.text);
+        wipe(&mut std::mem::replace(&mut self.text, grown));
+    }
+
+    /// Overwrite and drop every remembered text state.
+    fn wipe_history(&mut self) {
+        for snapshot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            wipe(&mut snapshot.text);
+        }
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// The field's state is being removed: end any edit, and overwrite a secure state's text.
+    pub(super) fn discard(&mut self) {
+        if self.secure {
+            self.abandon_edit();
+        }
+    }
 
     pub(super) fn sync_external_value(&mut self, previous: &str, current: &str) {
         // Preserve uncommitted edits when the parent value did not change.
         // A changed parent value can come from external undo, import, or reset.
         if previous != current && self.editing && self.text != current {
-            current.clone_into(&mut self.text);
+            self.load_text(current);
             self.cursor = self.cursor.min(self.text.chars().count());
             self.marked_range = None;
             self.clear_selection();
@@ -127,6 +199,10 @@ impl EditState {
         self.is_dragging = false;
         if self.selection_anchor == Some(self.cursor) {
             self.clear_selection();
+        }
+        // A secure text field keeps no copy of what it held before an edit.
+        if self.secure {
+            return;
         }
         if self.undo_stack.len() == Self::MAX_UNDO_HISTORY {
             // Recycle the evicted snapshot's text allocation. Once the
@@ -180,9 +256,7 @@ impl EditState {
     /// The field closed (Photon delta 6, `close.rs`): the edit ends and nothing of it is kept.
     /// Its text and every remembered state are overwritten where they are, not only dropped.
     pub(super) fn close(&mut self) {
-        for snapshot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
-            wipe(&mut snapshot.text);
-        }
+        self.wipe_history();
         wipe(&mut self.text);
         self.abandon_edit();
     }
@@ -197,7 +271,11 @@ impl EditState {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.cursor = 0;
-        self.text.clear();
+        if self.secure {
+            wipe(&mut self.text);
+        } else {
+            self.text.clear();
+        }
     }
     pub fn new(value: &str) -> Self {
         let len = value.chars().count();
@@ -211,6 +289,7 @@ impl EditState {
             clicked: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            secure: false,
         }
     }
 
@@ -591,6 +670,7 @@ impl EditState {
             .char_indices()
             .nth(self.cursor)
             .map_or(self.text.len(), |(i, _)| i);
+        self.make_room(char_text.len());
         self.text.insert_str(byte_pos, char_text);
         self.cursor += char_text.chars().count();
     }
@@ -605,6 +685,7 @@ impl EditState {
             .char_indices()
             .nth(self.cursor)
             .map_or(self.text.len(), |(i, _)| i);
+        self.make_room(ch.len_utf8());
         self.text.insert(byte_pos, ch);
         self.cursor += 1;
     }
@@ -1064,5 +1145,158 @@ mod password_history_tests {
         assert!(state.text.is_empty());
         assert!(!state.undo());
         assert!(!state.redo());
+    }
+}
+
+#[cfg(test)]
+mod secure_state_tests {
+    use super::{EditState, wipe};
+
+    /// The bytes of `text`'s whole allocation, used or not.
+    #[allow(clippy::ptr_arg)]
+    fn allocation(text: &String) -> (*const u8, usize) {
+        (text.as_ptr(), text.capacity())
+    }
+
+    /// Whether every byte of an allocation that is still owned is zero.
+    fn is_zeroed((start, len): (*const u8, usize)) -> bool {
+        // SAFETY: the caller still owns the allocation, and `wipe` wrote every byte of it.
+        unsafe { std::slice::from_raw_parts(start, len) }
+            .iter()
+            .all(|byte| *byte == 0)
+    }
+
+    #[test]
+    fn wipe_overwrites_the_whole_allocation_and_keeps_it() {
+        let mut text = String::with_capacity(64);
+        text.push_str("correct horse");
+        let held = allocation(&text);
+
+        wipe(&mut text);
+
+        assert!(text.is_empty());
+        assert_eq!(allocation(&text), held);
+        assert!(is_zeroed(held));
+    }
+
+    #[test]
+    fn a_secure_state_keeps_no_edit_history() {
+        let mut state = EditState::begin("correct", true);
+        state.clear_selection();
+        state.insert_text(" horse");
+        state.insert_char('!');
+        state.do_backspace();
+        state.kill_word_backward();
+        state.select_all();
+        state.delete_selection();
+
+        assert!(state.undo_stack.is_empty());
+        assert!(state.redo_stack.is_empty());
+        assert!(!state.undo());
+        assert!(!state.redo());
+        assert_eq!(state.text, "");
+    }
+
+    #[test]
+    fn an_ordinary_state_keeps_its_edit_history() {
+        let mut state = EditState::begin("correct", false);
+        state.clear_selection();
+        state.insert_text(" horse");
+
+        assert!(state.undo());
+        assert_eq!(state.text, "correct");
+        assert!(state.redo());
+        assert_eq!(state.text, "correct horse");
+    }
+
+    #[test]
+    fn becoming_secure_drops_the_history_there_was() {
+        let mut state = EditState::begin("correct", false);
+        state.clear_selection();
+        state.insert_text(" horse");
+
+        state.set_secure(true);
+
+        assert!(!state.undo());
+        assert_eq!(state.text, "correct horse");
+    }
+
+    #[test]
+    fn begin_places_the_caret_at_the_end_with_everything_selected() {
+        for secure in [false, true] {
+            let begun = EditState::begin("sëcret", secure);
+            let new = EditState::new("sëcret");
+            assert_eq!(begun.text, new.text);
+            assert_eq!(begun.cursor, new.cursor);
+            assert_eq!(begun.selection_anchor, new.selection_anchor);
+            assert_eq!(begun.editing, new.editing);
+            assert_eq!(begun.is_secure(), secure);
+        }
+    }
+
+    #[test]
+    fn a_secure_buffer_is_overwritten_when_the_edit_is_abandoned() {
+        let mut state = EditState::begin("correct horse", true);
+        let held = allocation(&state.text);
+
+        state.abandon_edit();
+
+        assert!(state.text.is_empty());
+        assert_eq!(allocation(&state.text), held);
+        assert!(is_zeroed(held));
+    }
+
+    #[test]
+    fn a_secure_buffer_is_overwritten_when_the_owner_replaces_the_value() {
+        let mut state = EditState::begin("correct horse", true);
+        let held = allocation(&state.text);
+
+        // The owner clears the value, as a form does once it has been sent.
+        state.sync_external_value("correct horse", "");
+
+        assert!(state.text.is_empty());
+        assert_eq!(allocation(&state.text), held);
+        assert!(is_zeroed(held));
+    }
+
+    #[test]
+    fn a_secure_buffer_is_overwritten_when_the_state_is_discarded() {
+        let mut state = EditState::begin("correct horse", true);
+        let held = allocation(&state.text);
+
+        state.discard();
+
+        assert!(!state.editing);
+        assert_eq!(allocation(&state.text), held);
+        assert!(is_zeroed(held));
+    }
+
+    #[test]
+    fn discarding_an_ordinary_state_leaves_it_as_it_was() {
+        let mut state = EditState::begin("search words", false);
+        state.discard();
+        assert!(state.editing);
+        assert_eq!(state.text, "search words");
+    }
+
+    #[test]
+    fn a_secure_state_grows_its_buffer_itself() {
+        let mut state = EditState::begin("", true);
+        state.clear_selection();
+        let room = state.text.capacity();
+        assert!(room >= EditState::SECURE_CAPACITY);
+
+        // Typing within the room there is never moves the text.
+        let held = allocation(&state.text);
+        for _ in 0..room {
+            state.insert_char('x');
+        }
+        assert_eq!(allocation(&state.text), held);
+
+        // Past it, the text moves to a larger buffer and is all still there.
+        state.insert_text("yz");
+        assert!(state.text.capacity() >= room * 2);
+        assert_eq!(state.text.len(), room + 2);
+        assert!(state.text.ends_with("xyz"));
     }
 }
