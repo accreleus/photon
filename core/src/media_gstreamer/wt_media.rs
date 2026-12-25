@@ -47,7 +47,6 @@ use crate::media_shared::present::{
     FrameTimings, NullMetalSink, PresentFrame,
 };
 use crate::media_shared::SessionObserver;
-use crate::player::WebTransportCoordinates;
 use crate::pyrowave::metal::{self as pw_metal, DecodeTarget, MetalDecoder};
 use crate::webtransport::session::{
     self, FrameSlot, WtClose, WtCommand, WtEvent, WtOptions, WtTarget,
@@ -181,18 +180,36 @@ struct GpuDone {
 
 impl WtMedia {
     /// Starts the connection and the present path on `surface`.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Everything about the session, its codecs included, is read from `session` itself.
     pub(crate) fn start(
-        coords: &WebTransportCoordinates,
-        session_id: uuid::Uuid,
-        max_pixels: u64,
+        session: &crate::player::MediaSession,
         surface: NativeSurface,
         observer: Arc<dyn SessionObserver>,
         telemetry: CandidateTelemetry,
         config: crate::media_candidate::CandidateConfig,
-        advertised: crate::advertised_codecs::AdvertisedCodecs,
+    ) -> Result<Self, crate::media_candidate::CandidateFailure> {
+        let pyrowave = crate::pyrowave::metal::decoder_available();
+        Self::start_offering(session, pyrowave, surface, observer, telemetry, config)
+    }
+
+    /// [`Self::start`], given whether the `hello` offers PyroWave.
+    fn start_offering(
+        session: &crate::player::MediaSession,
+        pyrowave: bool,
+        surface: NativeSurface,
+        observer: Arc<dyn SessionObserver>,
+        telemetry: CandidateTelemetry,
+        config: crate::media_candidate::CandidateConfig,
     ) -> Result<Self, crate::media_candidate::CandidateFailure> {
         use crate::media_candidate::CandidateFailure;
+        let coords = session
+            .webtransport
+            .as_ref()
+            .ok_or_else(|| CandidateFailure::Contract("no WebTransport coordinates".into()))?;
+        let stream = &session.stream;
+        let max_pixels =
+            (u64::from(stream.width.max(1)) * u64::from(stream.height.max(1))).max(1920 * 1080);
         let cert_hashes = crate::webtransport::trust::decode_cert_hashes(
             coords
                 .cert_hashes
@@ -203,12 +220,12 @@ impl WtMedia {
         let target = WtTarget {
             url: coords.url.clone(),
             token: coords.token.clone(),
-            session_id: session_id.to_string(),
+            session_id: session.session_id.to_string(),
             cert_hashes,
             trust: config.trust.clone(),
         };
         let options = WtOptions {
-            pyrowave: crate::pyrowave::metal::decoder_available(),
+            pyrowave,
             audio_red: true,
             fec: true,
             max_pixels,
@@ -259,7 +276,7 @@ impl WtMedia {
             max_pixels,
             fatal_rx: Some(fatal_rx),
             audio_held: audio_held.clone(),
-            advertised: advertised.for_webtransport(),
+            advertised: session.advertised_codecs.for_webtransport(),
         };
         let pump = std::thread::Builder::new()
             .name("photon-webtransport".into())
@@ -668,6 +685,8 @@ struct Branches {
     pipeline: gst::Pipeline,
     video: Option<(gst_app::AppSrc, String)>,
     audio: Option<gst_app::AppSrc>,
+    /// The current configuration's audio is what the audio branch decodes.
+    audio_is_opus: bool,
 }
 
 impl Branches {
@@ -678,6 +697,7 @@ impl Branches {
             pipeline,
             video: None,
             audio: None,
+            audio_is_opus: false,
         }
     }
 
@@ -764,7 +784,13 @@ impl Branches {
         Ok(())
     }
 
-    fn ensure_audio(&mut self, held: &Arc<AtomicBool>) -> Result<(), String> {
+    /// The Opus branch, when the stream's audio is Opus. Any other declared codec gets none, and
+    /// silences one already built: the session goes on without sound.
+    fn ensure_audio(&mut self, codec: &str, held: &Arc<AtomicBool>) -> Result<(), String> {
+        self.audio_is_opus = codec.eq_ignore_ascii_case("opus");
+        if !self.audio_is_opus {
+            return Err(crate::advertised_codecs::OfferRefused::codec("audio", codec).to_string());
+        }
         if self.audio.is_some() {
             return Ok(());
         }
@@ -964,7 +990,8 @@ fn pump(
                         WtEvent::Configured(ack) => {
                             if !announced {
                                 announced = true;
-                                announce(&ctx, ack.audio.is_some());
+                                let sound = ack.audio.as_ref().is_some_and(|audio| audio.codec.eq_ignore_ascii_case("opus"));
+                                announce(&ctx, sound);
                             }
                             ctx.telemetry.event(CandidateEvent::Diagnostic {
                                 message: format!(
@@ -995,8 +1022,8 @@ fn pump(
                                     let _ = handle.commands.send(WtCommand::Close);
                                 }
                             }
-                            if ack.audio.is_some() {
-                                if let Err(e) = branches.ensure_audio(&ctx.audio_held) {
+                            if let Some(audio) = &ack.audio {
+                                if let Err(e) = branches.ensure_audio(&audio.codec, &ctx.audio_held) {
                                     // Audio never ends the session.
                                     crate::log_line!("photon-webtransport: audio branch failed: {e}");
                                 }
@@ -1015,7 +1042,7 @@ fn pump(
                             }
                         }
                         WtEvent::Audio(packet) => {
-                            if let Some(src) = &branches.audio {
+                            if let Some(src) = branches.audio.as_ref().filter(|_| branches.audio_is_opus) {
                                 let _ = src.push_buffer(gst::Buffer::from_mut_slice(packet.opus));
                             }
                         }
@@ -1206,6 +1233,7 @@ mod tests {
     use crate::webtransport::agent::{self, AgentScript, AgentVideo};
 
     use super::*;
+    use crate::player::WebTransportCoordinates;
 
     const TOKEN: &str = "t";
 
@@ -1426,14 +1454,11 @@ mod tests {
             crate::media_gstreamer::CandidateObserver::new(telemetry.clone()),
         );
         let media = WtMedia::start(
-            &coords,
-            uuid::Uuid::nil(),
-            1920 * 1080,
+            &session(coords),
             runtime.surface,
             observer,
             telemetry,
             runtime.config.clone(),
-            Default::default(),
         )
         .unwrap();
         // Long enough for the 2 KiB window to run dry and the session to be mid-write.
@@ -1558,7 +1583,7 @@ mod tests {
             assert!(branches.video.is_none(), "{codec}");
             assert!(branches.pipeline.children().is_empty(), "{codec}");
         }
-        // The codecs it did offer get past the check. What VideoToolbox then makes of them is
+        // The codecs it did offer are not refused. What VideoToolbox then makes of them is
         // the machine's business, so only the refusal is ruled out.
         for (codec, other) in [("h264", "h265"), ("h265", "h264")] {
             let ctx = pump_context(AdvertisedCodecs {
@@ -1578,6 +1603,98 @@ mod tests {
             );
             assert_eq!(branches.pipeline.children().len(), built);
         }
+    }
+
+    /// The pump is given the session's own set, neither wider nor narrower: H.265 is played when
+    /// that is what the session offered, and refused when it is not.
+    #[test]
+    fn the_pump_is_given_the_sessions_codecs() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let refusal = OfferRefused::codec("video", "h265").to_string();
+        for offered in [true, false] {
+            let mut script = AgentScript::new(
+                TOKEN,
+                &uuid::Uuid::nil().to_string(),
+                AgentVideo::Standard {
+                    codec: "h265".into(),
+                    frames: vec![vec![0x5a; 2000]],
+                    width: 320,
+                    height: 192,
+                },
+            );
+            script.audio = false;
+            let agent = agent::start(rt.handle(), script, 0).unwrap();
+            let mut attached = session(WebTransportCoordinates {
+                url: agent.url(),
+                token: TOKEN.into(),
+                cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+            });
+            attached.advertised_codecs = AdvertisedCodecs {
+                h264: !offered,
+                hevc: offered,
+                av1: false,
+            };
+            let mut c = candidate();
+            let runtime = c.runtime.clone().unwrap();
+            let telemetry = c.telemetry(&runtime);
+            let observer: Arc<dyn SessionObserver> = Arc::new(
+                crate::media_gstreamer::CandidateObserver::new(telemetry.clone()),
+            );
+            // No PyroWave offered, so nothing here asks for a GPU.
+            let media = WtMedia::start_offering(
+                &attached,
+                false,
+                runtime.surface,
+                observer,
+                telemetry,
+                runtime.config.clone(),
+            )
+            .unwrap();
+            let cause = || match &*media.outcome.lock().unwrap() {
+                Some(WtOutcome::Fallback { cause, .. }) => Some(cause.clone()),
+                _ => None,
+            };
+            let events = drain_until(&mut c, Duration::from_secs(12), |events| {
+                cause().is_some()
+                    || events
+                        .iter()
+                        .any(|e| matches!(e, CandidateEvent::DecoderObserved { .. }))
+            });
+            let refused = cause() == Some(refusal.clone());
+            assert_eq!(
+                refused,
+                !offered,
+                "offered {offered}: {:?} {events:?}",
+                cause()
+            );
+            media.stop();
+        }
+    }
+
+    /// The audio branch is Opus or nothing, and stops being fed when the stream's audio changes.
+    #[test]
+    fn the_audio_branch_is_built_for_opus_alone() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let held = Arc::new(AtomicBool::new(false));
+        let mut branches = Branches::new();
+        for codec in ["aac", "", "opus/48000"] {
+            assert_eq!(
+                branches.ensure_audio(codec, &held),
+                Err(OfferRefused::codec("audio", codec).to_string())
+            );
+            assert!(
+                branches.audio.is_none() && !branches.audio_is_opus,
+                "{codec:?}"
+            );
+            assert!(branches.pipeline.children().is_empty(), "{codec:?}");
+        }
+        // A branch already built (stood in for here: a sound device is the machine's business).
+        branches.audio = Some(gst_app::AppSrc::builder().build());
+        branches.ensure_audio("Opus", &held).unwrap();
+        assert!(branches.audio_is_opus);
+        branches.ensure_audio("aac", &held).unwrap_err();
+        assert!(!branches.audio_is_opus, "it is fed nothing more");
     }
 
     /// The whole attach: a host that declares H.265 to a session that offered H.264 is left for

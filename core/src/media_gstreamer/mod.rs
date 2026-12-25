@@ -2131,24 +2131,15 @@ impl GstreamerCandidate {
             .runtime
             .clone()
             .ok_or_else(|| CandidateFailure::Contract("candidate was not configured".into()))?;
-        let coords = attached
-            .webtransport
-            .clone()
-            .ok_or_else(|| CandidateFailure::Contract("no WebTransport coordinates".into()))?;
         let telemetry = self.telemetry(&runtime);
         let observer = Arc::new(CandidateObserver::new(telemetry.clone()));
         let shell_observer: Arc<dyn SessionObserver> = observer.clone();
-        let max_pixels =
-            u64::from(attached.stream.width.max(1)) * u64::from(attached.stream.height.max(1));
         let media = wt_media::WtMedia::start(
-            &coords,
-            attached.session_id,
-            max_pixels.max(1920 * 1080),
+            &attached,
             runtime.surface,
             shell_observer,
             telemetry,
             runtime.config,
-            attached.advertised_codecs,
         )?;
         if let Some(paced) = self.present_paced {
             media.set_present_pacing(paced);
