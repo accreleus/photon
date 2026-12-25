@@ -20,8 +20,9 @@ machine's loopback only, so without the forward the emulator cannot reach it. Fo
 fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE_QUASAR_PORT`.
 
 `--fake-quasar` also sends the launch extra `photon.fake_engine` = `1`. **It is a debug-only test
-hook, never for a real server.** With it the app claims decoders it does not have, so that the fake
-engine is offered a Launch. The app logs
+hook, never for a real server.** With it the app claims decoders it does not have, to a
+server on this machine (a loopback address) only, so that the fake engine is offered a Launch. Debug
+test hooks are read only from the launcher or the build script. The app logs
 `fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
 `fake-engine` feature contains it. Debug builds are not for distribution.
 

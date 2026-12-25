@@ -113,6 +113,10 @@ use apple_mobile as backend;
 #[cfg(any(photon_android, test))]
 mod android_rules;
 
+/// Who a debug run on the fake engine claims decoders to, tested on every target.
+#[cfg(any(photon_android, test))]
+mod android_claims;
+
 /// Android's secure storage, less the Keystore calls themselves, tested on every target.
 #[cfg(any(photon_android, test))]
 mod android_vault;
