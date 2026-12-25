@@ -3465,7 +3465,8 @@ pub struct Player {
     /// This attach's video offer was answered and its peer connection is not up yet: ICE is trying.
     /// An attach that ends in between ended for want of a connection, which is what the relay note
     /// is about ([`crate::relay::ConnectionDetails::failed`]); one that ended before the answer, or
-    /// once connected, did not.
+    /// once connected, did not. Frames say it is connected as `PeerConnected` does: peers a
+    /// re-attach kept never say that again.
     video_ice_pending: bool,
     /// The engine has reported a decode sample (`DecodeMs` or `FrameAgeMs`) since this attach
     /// began. Cleared wherever `peers_connected` is, so a reattach never counts the previous
@@ -5919,6 +5920,7 @@ impl Player {
 
     /// The video is back, proven by frames: the session plays.
     fn play_on_frames(&mut self) {
+        self.video_ice_pending = false;
         self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = false;
         self.media_ready = true;
         self.awaiting_video_after_recovery = false;
@@ -6245,6 +6247,7 @@ impl Player {
                     return;
                 }
                 self.stall_frame_seen = true;
+                self.video_ice_pending = false;
                 // These peer connections have shown a frame: their samples are evidence now.
                 // (Playing on it is what ends the wait for the attach's report and the hold on
                 // a failover's first attach: `apply_playback_event`.)
@@ -6570,8 +6573,10 @@ impl Player {
                         .media
                         .iter()
                         .any(|media| media.kind == "video" && media.declines_media());
+                    // A picture that is there is on a connection that works.
                     self.video_ice_pending = !self.video_answer_declined
-                        && !self.peers_connected.contains(&PeerConnection::Video);
+                        && !self.peers_connected.contains(&PeerConnection::Video)
+                        && !self.is_playing();
                 }
                 self.apply_playback_event(PlaybackEvent::SignalingStarted);
                 self.check_offered_codecs(&signature);
