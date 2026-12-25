@@ -170,6 +170,17 @@ fn hud_os() -> Os {
     Os::current()
 }
 
+std::thread_local! {
+    static FINGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The press now beginning is a finger's on a touch screen, or not. For a host whose toolkit turns
+/// a finger's tap into a mouse click before the views see it (the browser's), said as each press
+/// begins; never said elsewhere, where every press is a pointer's.
+pub fn press_by_finger(finger: bool) {
+    FINGER.set(finger);
+}
+
 /// How pointer presses activate a [`pressable`] control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerPolicy {
@@ -179,6 +190,10 @@ pub enum PointerPolicy {
     /// GPUI `.on_click` with `cx.stop_propagation()` (nested overlay buttons such as a tile's
     /// heart and Play disc so clicking them does not open the tile).
     ClickStopPropagation,
+    /// [`Self::ClickStopPropagation`] for a button drawn only under a hovering pointer (a tile's
+    /// Play disc at rest): a finger cannot hover, so its tap is not this button's and goes on to
+    /// what is drawn there, the tile (#186).
+    HoverClickStopPropagation,
     /// GPUI `.on_mouse_down(MouseButton::Left, ...)` with `cx.stop_propagation()` (touch HUD
     /// toggle pills over the direct-touch layer).
     MouseDownStopPropagation,
@@ -350,6 +365,13 @@ pub fn pressable(
             item = match policy.pointer {
                 PointerPolicy::Click => item.on_click(move |_, window, cx| click(window, cx)),
                 PointerPolicy::ClickStopPropagation => item.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    click(window, cx);
+                }),
+                PointerPolicy::HoverClickStopPropagation => item.on_click(move |_, window, cx| {
+                    if FINGER.get() {
+                        return;
+                    }
                     cx.stop_propagation();
                     click(window, cx);
                 }),

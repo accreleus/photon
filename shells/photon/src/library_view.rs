@@ -440,7 +440,8 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
 /// The Play disc centred on a cover (`.lib-tile-play`; owner review 2026-11-25: hovering the art
 /// offers Play, which goes straight into the game). Shown on hover of the tile's `group` and while
 /// the tile has the focus ring; out of the Tab order (`P` or ⌘Return on the focused tile is its
-/// key). A press launches and does not open the tile.
+/// key). A press launches and does not open the tile; a finger's tap on one that is not shown (a
+/// touch screen, in the browser build) opens it (#186).
 pub(super) fn cover_play(
     id: String,
     name: &str,
@@ -477,7 +478,11 @@ pub(super) fn cover_play(
         Some(super::kit::activate_cb(id, ui)),
         super::kit::PressPolicy::default()
             .tab(super::kit::TabPolicy::None)
-            .pointer(super::kit::PointerPolicy::ClickStopPropagation),
+            .pointer(if lit {
+                super::kit::PointerPolicy::ClickStopPropagation
+            } else {
+                super::kit::PointerPolicy::HoverClickStopPropagation
+            }),
         cx,
     )
 }
