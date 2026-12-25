@@ -1,0 +1,86 @@
+POST /v1/auth/login
+Content-Type: application/json
+
+{"client_version":"{CLIENT_VERSION}","contract_version":"{CONTRACT_VERSION}","device_key":"device-1","email":"p@example.invalid","password":"pw"}
+----
+GET /v1/apps
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+POST /v1/sessions
+Content-Type: application/json
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+
+{"app_id":"22222222-2222-2222-2222-222222222222","client_type":"native","mic":true,"profile_id":"1080p60"}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+POST /v1/sessions/33333333-3333-3333-3333-333333333333/signaling-token
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+POST /v1/sessions/33333333-3333-3333-3333-333333333333/trace/events
+Content-Type: application/json
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+
+{"client":"native","events":[{"payload":{"from":"new","kind":"connection","to":"closed"},"ts_unix_ms":1780272000000,"type":"webrtc.state_changed"}]}
+----
+DELETE /v1/sessions/33333333-3333-3333-3333-333333333333
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+POST /v1/auth/logout
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}
+----
+GET /v1/me
+Authorization: Bearer token-1
+X-Quasar-Client-Version: {CLIENT_VERSION}

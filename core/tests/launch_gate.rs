@@ -1,0 +1,241 @@
+//! ADR-0007's gate, `server_driven_wait` (D9), over the real control client: what a player sends
+//! and shows with it off is what it sent and showed before the gate existed.
+//!
+//! The golden below was recorded on the commit before the gate (slice 1's last), from this same
+//! scenario, so it is the wire of 0.6.8's launch path and not a copy of whatever the code does.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use quasar_client_core::control::{
+    ApiError, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
+};
+use quasar_client_core::media_candidate::{
+    CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
+    CandidateKind, CandidateOutput, CandidateRuntime, MediaCandidate, TrustPolicy,
+};
+use quasar_client_core::player::{Player, PlayerAction};
+use quasar_client_core::server_player::{build_player, PlayerSetup};
+use serde_json::{json, Value};
+
+const APP: &str = "22222222-2222-2222-2222-222222222222";
+const SESSION: &str = "33333333-3333-3333-3333-333333333333";
+const USER: &str = "11111111-1111-1111-1111-111111111111";
+const BASE: &str = "https://quasar.invalid";
+
+// --- a server that answers from one table --------------------------------------------------
+
+/// Answers the routes a launch uses, and keeps every request as the text a socket would carry.
+#[derive(Clone, Default)]
+struct Server(Arc<Mutex<Answers>>);
+
+#[derive(Default)]
+struct Answers {
+    requests: Vec<String>,
+    /// `GET /v1/sessions/{id}` answers, in order; the last one repeats.
+    reads: VecDeque<HttpResponse>,
+}
+
+impl Server {
+    fn reading(reads: impl IntoIterator<Item = HttpResponse>) -> Server {
+        let server = Server::default();
+        server.0.lock().unwrap().reads = reads.into_iter().collect();
+        server
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.0.lock().unwrap().requests.clone()
+    }
+}
+
+/// One request as text: the method, the path, every header in order, the JSON body.
+fn wire(request: &HttpRequest) -> String {
+    let mut text = format!("{} {}", request.method.as_str(), request.path);
+    for (name, value) in &request.headers {
+        text.push_str(&format!("\n{name}: {value}"));
+    }
+    if let Some(body) = &request.body {
+        text.push_str(&format!("\n\n{body}"));
+    }
+    text
+}
+
+fn answer(status: u16, body: Value) -> HttpResponse {
+    HttpResponse::new(status, serde_json::to_vec(&body).unwrap())
+}
+
+fn session(state: &str) -> Value {
+    json!({
+        "id": SESSION, "user_id": USER, "app_id": APP, "host_id": null,
+        "state": state, "state_detail": null, "error_message": null, "failure_code": null,
+        "app_log_tail": null, "codec_decision": null, "home_seed": null,
+        "negotiated_codec": null, "stop_reason": null, "stream_profile_id": null,
+        "kind": "play", "launch_progress": null, "shared_home_app_id": null,
+        "profile_id": "1080p60",
+        "stream": { "width": 1920, "height": 1080, "fps": 60, "bitrate_kbps": 15000,
+                    "h264_profile": "main", "codec": "h264", "mic": false },
+        "created_at": "2026-06-01T00:00:00Z", "started_at": null, "ended_at": null
+    })
+}
+
+fn read(state: &str) -> HttpResponse {
+    answer(200, json!({ "session": session(state) }))
+}
+
+fn signaling() -> Value {
+    json!({ "url": "wss://quasar.invalid/v1/signal", "token": "one-shot",
+            "expires_at": "2026-06-01T00:01:00Z", "ice_servers": [] })
+}
+
+impl HttpTransport for Server {
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        let mut answers = self.0.lock().unwrap();
+        answers.requests.push(wire(&request));
+        let route = format!("{} {}", request.method.as_str(), request.path);
+        let user =
+            json!({ "id": USER, "email": "p@example.invalid", "username": "p", "role": "user" });
+        Ok(match route.as_str() {
+            "POST /v1/auth/login" => answer(
+                200,
+                json!({ "access_token": "token-1", "token_type": "Bearer",
+                        "expires_at": "2099-06-02T12:00:00Z", "user": user }),
+            ),
+            "GET /v1/me" => answer(200, json!({ "user": user })),
+            "GET /v1/apps" => answer(200, json!({ "items": [], "next_cursor": null })),
+            "GET /v1/sessions" => answer(
+                200,
+                json!({ "items": [session("running")], "next_cursor": null }),
+            ),
+            "POST /v1/sessions" => answer(
+                201,
+                json!({ "session": session("assigned"), "signaling": signaling() }),
+            ),
+            route if route == format!("POST /v1/sessions/{SESSION}/signaling-token") => {
+                answer(201, json!({ "signaling": signaling() }))
+            }
+            route if route == format!("DELETE /v1/sessions/{SESSION}") => {
+                answer(202, json!({ "session": session("stopping") }))
+            }
+            route if route == format!("GET /v1/sessions/{SESSION}") => {
+                if answers.reads.len() > 1 {
+                    answers.reads.pop_front().unwrap()
+                } else {
+                    answers.reads.front().cloned().expect("a scripted read")
+                }
+            }
+            "POST /v1/auth/logout" => HttpResponse::new(204, Vec::new()),
+            _ => HttpResponse::new(202, b"{}".to_vec()),
+        })
+    }
+}
+
+impl TransportBaseUrl for Server {
+    fn transport_base_url(&self) -> String {
+        BASE.into()
+    }
+}
+
+// --- an engine that does what it is told ----------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Engine {
+    events: Arc<Mutex<Vec<CandidateEvent>>>,
+    configured: Arc<Mutex<Vec<CandidateConfig>>>,
+}
+
+impl MediaCandidate for Engine {
+    fn identity(&self) -> CandidateIdentity {
+        CandidateIdentity::Synthetic {
+            simulated_kind: CandidateKind::Gstreamer,
+            dependency_revision: "test".into(),
+            presentation_path: "test".into(),
+        }
+    }
+
+    fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure> {
+        self.configured.lock().unwrap().push(runtime.config);
+        Ok(())
+    }
+
+    fn execute(&mut self, _command: CandidateCommand) -> Result<(), CandidateFailure> {
+        Ok(())
+    }
+
+    fn drain(&mut self) -> CandidateOutput {
+        CandidateOutput {
+            events: self.events.lock().unwrap().drain(..).collect(),
+            metrics: Vec::new(),
+        }
+    }
+}
+
+fn player(server: &Server, engine: &Engine) -> Player {
+    build_player(
+        server.clone(),
+        PlayerSetup {
+            server_url: BASE.into(),
+            device_key: Some("device-1".into()),
+            trust: TrustPolicy::system_roots_only(),
+            expect_shell_surface: false,
+        },
+        Box::new(engine.clone()),
+    )
+}
+
+fn tick(player: &mut Player, now_monotonic_ms: u64) {
+    player.dispatch(PlayerAction::Synchronize {
+        now_monotonic_ms,
+        now_unix_ms: 1_780_272_000_000,
+    });
+}
+
+/// Sign in, look at the sessions, launch, wait through the boot, lose the socket before the
+/// first frame and mint, stop, sign out, come back with the kept token.
+fn a_launch(player: &mut Player, engine: &Engine) {
+    player.dispatch(PlayerAction::SignIn {
+        email: "p@example.invalid".into(),
+        password: "pw".into(),
+    });
+    player.dispatch(PlayerAction::LoadLibrary { now_unix_ms: 0 });
+    player.dispatch(PlayerAction::DiscoverSessions);
+    player.dispatch(PlayerAction::Launch {
+        app_id: APP.parse().unwrap(),
+        profile_id: Some("1080p60".into()),
+        microphone: true,
+    });
+    tick(player, 500);
+    tick(player, 1_000);
+    engine
+        .events
+        .lock()
+        .unwrap()
+        .push(CandidateEvent::CloseObserved { code: 1006 });
+    for beat in 3..12 {
+        tick(player, beat * 500);
+    }
+    player.dispatch(PlayerAction::Stop);
+    player.dispatch(PlayerAction::SignOut);
+    player.dispatch(PlayerAction::RestoreSession {
+        access_token: "token-1".into(),
+        expires_at_unix_ms: None,
+    });
+}
+
+/// What [`a_launch`] put on the wire before the gate existed.
+fn golden() -> Vec<String> {
+    include_str!("fixtures/launch-wire-before-the-gate.txt")
+        .replace("{CLIENT_VERSION}", quasar_client_core::CLIENT_VERSION)
+        .replace("{CONTRACT_VERSION}", quasar_client_core::CONTRACT_VERSION)
+        .split("\n----\n")
+        .map(|request| request.trim_end_matches('\n').to_owned())
+        .collect()
+}
+
+#[test]
+fn the_wire_of_a_launch_is_byte_for_byte_what_it_was_before_the_gate() {
+    let server = Server::reading([read("assigned"), read("starting"), read("running")]);
+    let engine = Engine::default();
+    let mut player = player(&server, &engine);
+    a_launch(&mut player, &engine);
+    assert_eq!(server.requests(), golden());
+}
