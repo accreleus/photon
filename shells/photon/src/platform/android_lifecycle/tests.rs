@@ -10,6 +10,11 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use quasar_client_core::control_http::TransportFailure;
+use quasar_client_core::input::InputEvent;
+use quasar_client_core::input_capture::{
+    CaptureEvent, CaptureOutcome, CapturePolicy, CaptureState, HeldInput, InputFlow, InputTarget,
+    MENU_HOLD,
+};
 use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
 use quasar_client_core::player::{
     Account, AuthenticationState, HostHold, InputSink, LibraryState, PlaybackPhase, PlayerAction,
@@ -18,12 +23,16 @@ use quasar_client_core::player::{
 use quasar_client_core::storage::{Attempt, SignInPort, Storage};
 use uuid::Uuid;
 
+use super::super::android_input::{Feed, Raw};
+use super::super::android_pads::{key, tests::standard};
 use super::activity::{Activity, ActivityEvent, ActivityEvent::*, AppChange};
 use super::*;
 use crate::awake::{AssertionApi, KeepAwake};
 use crate::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
+use crate::elements;
 use crate::model::audio::NoAudio;
 use crate::model::fixture::{active_session, MemoryList, MemoryVault, TableReviewer};
+use crate::model::hud::Level;
 use crate::model::lifecycle::{State, REJOIN_GRACE_MS};
 use crate::model::platform::{Clock, Device, GameInput, Host, Job, Rect, RuntimeFactory};
 use crate::model::{AppModel, BackgroundBudget, Lifecycle, Platform, Release, VideoSurface};
@@ -569,6 +578,17 @@ impl Rig {
 
     /// The app started at `now`, with what `server` holds.
     fn started(server: Server, now: i64) -> Rig {
+        let input = Rc::new(Cell::new(true));
+        let game = Rc::new(Input(Rc::clone(&input)));
+        Rig::started_with(server, now, input, game)
+    }
+
+    fn started_with(
+        server: Server,
+        now: i64,
+        input: Rc<Cell<bool>>,
+        game: Rc<dyn GameInput>,
+    ) -> Rig {
         let clock = Arc::new(TestClock(AtomicI64::new(now)));
         let runtime = Rc::new(TestRuntime {
             player: RefCell::new(Player {
@@ -598,7 +618,6 @@ impl Rig {
             waits: RefCell::default(),
         });
         let (jobs, links) = (Rc::new(Jobs::default()), Rc::new(Cell::new(0)));
-        let input = Rc::new(Cell::new(true));
         let mut model = AppModel::new(
             Platform {
                 host: Rc::clone(&jobs) as Rc<dyn Host>,
@@ -606,7 +625,7 @@ impl Rig {
                 runtimes: Rc::new(OneRuntime(Rc::clone(&runtime))),
                 reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
                 video: Rc::new(Video(Rc::clone(&links))),
-                input: Rc::new(Input(Rc::clone(&input))),
+                input: game,
                 device: Rc::new(Phone),
                 lifecycle: LIFECYCLE,
                 dev_login: false,
@@ -1107,6 +1126,282 @@ fn known_304_leaving_during_a_rejoin_ends_the_session() {
         let ended = rig.runtime.player.borrow().server.ended_during_a_rejoin;
         assert_eq!(ended, 1, "#304 is fixed (connecting: {connecting})");
     }
+}
+
+// --- the game's input, with the real model and the real feed ------------------------------------
+
+/// Core's input gate over the made-up player's stream, its capture policy, and what the host was sent.
+struct Core {
+    runtime: Rc<TestRuntime>,
+    policy: RefCell<CapturePolicy>,
+    held: RefCell<HeldInput>,
+    releases: Cell<u64>,
+    sent: Rc<RefCell<Vec<InputEvent>>>,
+}
+
+impl Core {
+    /// The live session, and whether it plays. A gate that is closed has no capture.
+    fn gate(&self) -> (bool, Option<Uuid>) {
+        let live = self.runtime.player.borrow().live();
+        let open = live.is_some_and(|(_, phase)| phase == PlaybackPhase::Playing);
+        if !open {
+            self.policy.borrow_mut().end_playback();
+        }
+        (open, live.map(|(id, _)| id))
+    }
+}
+
+impl From<InputSink> for Core {
+    fn from(_: InputSink) -> Self {
+        unreachable!("the made-up runtime has no sink")
+    }
+}
+
+impl InputTarget for Core {
+    fn send(&self, event: &InputEvent) -> Result<(), String> {
+        self.held.borrow_mut().observe(event);
+        self.sent.borrow_mut().push(event.clone());
+        Ok(())
+    }
+
+    fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
+        let (playing, _) = self.gate();
+        let outcome = self.policy.borrow_mut().handle(event, playing);
+        if outcome.release_held {
+            let burst = self.held.borrow().release_burst();
+            for release in burst {
+                self.held.borrow_mut().forget(&release);
+                self.sent.borrow_mut().push(release);
+            }
+            self.releases.set(self.releases.get() + 1);
+        }
+        outcome
+    }
+
+    fn capture_state(&self) -> CaptureState {
+        self.gate();
+        self.policy.borrow().state()
+    }
+
+    fn flow(&self) -> InputFlow {
+        let (open, session) = self.gate();
+        InputFlow {
+            open,
+            session,
+            releases: self.releases.get(),
+        }
+    }
+
+    fn with_held<R>(&self, read: impl FnOnce(&HeldInput) -> R) -> R {
+        read(&self.held.borrow())
+    }
+}
+
+/// A phone in a session, with a hardware keyboard.
+struct Played {
+    rig: Rig,
+    feed: Rc<Feed<Core>>,
+    sent: Rc<RefCell<Vec<InputEvent>>>,
+}
+
+impl Played {
+    fn new() -> Played {
+        let feed = Rc::new(Feed::<Core>::default());
+        let rig = Rig::started_with(
+            Server::default(),
+            1_800_000_000_000,
+            Rc::new(Cell::new(true)),
+            Rc::clone(&feed) as Rc<dyn GameInput>,
+        );
+        let sent = Rc::<RefCell<Vec<InputEvent>>>::default();
+        feed.install_target(Core {
+            runtime: Rc::clone(&rig.runtime),
+            policy: RefCell::default(),
+            held: RefCell::default(),
+            releases: Cell::new(0),
+            sent: Rc::clone(&sent),
+        });
+        let mut played = Played { rig, feed, sent };
+        played.play();
+        played
+    }
+
+    fn play(&mut self) {
+        assert!(self.rig.launch());
+        self.rig.settle();
+        assert_eq!(self.rig.runtime.phase(), Some(PlaybackPhase::Playing));
+        assert!(self.game_gets_a_key(), "a session begins with the input");
+    }
+
+    /// Core publishes, and the view follows. No frame is drawn.
+    fn publish(&mut self) {
+        self.rig.runtime.publish();
+        self.rig.refresh();
+    }
+
+    /// A frame is drawn: the host's `render` opens a menu that was asked for.
+    fn frame(&mut self) {
+        self.rig.view.model.take_hud_request();
+    }
+
+    fn away_and_back(&mut self, away: &[ActivityEvent], back: &[ActivityEvent]) {
+        self.rig.android(away);
+        self.rig.settle();
+        self.rig.android(back);
+        self.rig.settle();
+    }
+
+    fn press(&mut self, id: &str) {
+        self.rig.view.model.activate(id).expect(id);
+    }
+
+    /// Whether the feed took the key.
+    fn key(&self, code: i32, pressed: bool, meta: i32) -> bool {
+        self.feed.raw(Raw::Key {
+            device: 40,
+            source: 0x101,
+            code,
+            scan: 0,
+            pressed,
+            repeat: false,
+            meta,
+        })
+    }
+
+    /// W, down and up: whether the game got it, which the screens then did not.
+    fn game_gets_a_key(&self) -> bool {
+        const KEYCODE_W: i32 = 51;
+        self.sent.borrow_mut().clear();
+        let taken = self.key(KEYCODE_W, true, 0);
+        self.key(KEYCODE_W, false, 0);
+        let w = InputEvent::Key {
+            code: 17,
+            pressed: true,
+        };
+        assert_eq!(self.sent.borrow().contains(&w), taken);
+        taken
+    }
+
+    /// Control+Alt+Shift+Z. What the feed does not take GPUI gets, whose binding presses the capture
+    /// button (`screens`).
+    fn release_chord(&mut self) {
+        for (code, meta) in [(113, 0x2000), (57, 0x2010), (59, 0x2050)] {
+            self.key(code, true, meta);
+        }
+        if !self.key(54, true, 0x2050) {
+            self.press(elements::HUD_CAPTURE);
+        }
+        for (code, meta) in [(54, 0x2050), (59, 0x2010), (57, 0x2000), (113, 0)] {
+            self.key(code, false, meta);
+        }
+    }
+
+    fn menu_is_open(&self) -> bool {
+        match self.rig.view.model.screen() {
+            Screen::Session(session) => session
+                .hud
+                .is_some_and(|hud| matches!(hud.level, Level::Bar | Level::Shelf)),
+            _ => false,
+        }
+    }
+}
+
+/// The chord is a toggle, as on the Mac: it takes the input from the game and gives it back, and from
+/// an open menu it gives it back and closes the menu.
+#[test]
+fn the_chord_with_the_menu_open_closes_it() {
+    let mut played = Played::new();
+    for _ in 0..2 {
+        played.press(elements::HUD_MENU);
+        played.press(&elements::hud_tab(crate::model::hud::HudTab::Stats));
+        assert!(played.menu_is_open());
+        played.release_chord();
+        assert!(!played.menu_is_open(), "the menu stands over the game");
+        assert!(played.game_gets_a_key());
+        played.publish();
+        assert!(played.game_gets_a_key());
+        assert!(!played.menu_is_open());
+
+        played.release_chord();
+        assert!(!played.game_gets_a_key(), "released");
+        assert!(!played.menu_is_open());
+        played.release_chord();
+        assert!(played.game_gets_a_key(), "taken back");
+    }
+}
+
+/// The menu's button opens it with no summons of core's. The menu has the keyboard all the same, and
+/// that is no release of the person's: the game has it again after the menu, and after a stop.
+#[test]
+fn a_menu_opened_by_its_button_has_the_keyboard() {
+    let mut played = Played::new();
+    played.press(elements::HUD_MENU);
+    assert!(played.menu_is_open());
+    assert!(!played.game_gets_a_key(), "typed into the game behind it");
+    played.publish();
+    assert!(!played.game_gets_a_key());
+    played.press(elements::HUD_CLOSE);
+    assert!(!played.menu_is_open());
+    assert!(played.game_gets_a_key());
+
+    played.press(elements::HUD_MENU);
+    played.away_and_back(&[FocusLost], &[FocusGained]);
+    assert!(played.menu_is_open());
+    assert!(!played.game_gets_a_key(), "after a dialog");
+    played.away_and_back(&HOME, &FRONT);
+    assert!(!played.menu_is_open(), "the stop closed it");
+    assert!(played.game_gets_a_key(), "after a stop");
+}
+
+/// Start held after a return: the input is the menu's from then on, and not the game's for a moment
+/// before the frame that opens it. Also with the focus lost and back in between.
+#[test]
+fn start_held_after_a_return_has_the_input_until_the_menu_opens() {
+    let mut played = Played::new();
+    played.feed.raw(Raw::Device(standard(11, "pad")));
+    played.away_and_back(&[FocusLost], &[FocusGained]);
+    assert!(played.game_gets_a_key());
+    played.feed.raw(Raw::Key {
+        device: 11,
+        source: 0x501,
+        code: key::BUTTON_START,
+        scan: 0,
+        pressed: true,
+        repeat: false,
+        meta: 0,
+    });
+    let now = Instant::now();
+    played.feed.poll_at(now);
+    assert!(played.game_gets_a_key(), "a press is the game's");
+    played.feed.poll_at(now + MENU_HOLD);
+    assert!(!played.game_gets_a_key());
+    played.publish();
+    assert!(!played.game_gets_a_key(), "after a publish");
+    played.rig.android(&[FocusLost, FocusGained]);
+    assert!(!played.game_gets_a_key(), "after a dialog");
+    played.publish();
+    assert!(!played.game_gets_a_key());
+    played.frame();
+    assert!(played.menu_is_open());
+    assert!(!played.game_gets_a_key());
+    played.press(elements::HUD_CLOSE);
+    assert!(played.game_gets_a_key());
+}
+
+/// A release ends with its session: the next one begins with the input, and keeps it over a return.
+#[test]
+fn a_release_is_not_the_next_sessions() {
+    let mut played = Played::new();
+    played.release_chord();
+    assert!(!played.game_gets_a_key());
+    assert!(played.rig.view.model.end_session());
+    played.rig.settle();
+    assert_eq!(played.rig.runtime.phase(), None);
+    played.play();
+    played.away_and_back(&[FocusLost], &[FocusGained]);
+    assert!(played.game_gets_a_key(), "after a dialog");
+    played.away_and_back(&HOME, &FRONT);
+    assert!(played.game_gets_a_key(), "after a stop");
 }
 
 #[test]
