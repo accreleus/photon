@@ -11,6 +11,8 @@
 //!   once at start-up ([`set_directories`]; `platform::app_dirs`): Android sets no `HOME`;
 //! - secure storage: a sealed file per item, under a key of the Android Keystore that the host
 //!   reaches ([`secure_vault`], `platform::android_vault`);
+//! - the wake assertion: `FLAG_KEEP_SCREEN_ON` through the host's switch, held while a stream
+//!   plays ([`WakeAssertion`]);
 //! - frame pacing: a timer on GPUI's executors at the requested rate ([`Video`]);
 //! - drop shadows: none ([`draws_shadows`]), the same `gpui_wgpu` as iOS and Linux.
 //!
@@ -23,7 +25,6 @@
 //! - game input: none ([`Input`]), so the on-screen pad and touch on the picture reach no game;
 //! - gamepads: none ([`Gamepads`], [`connected_gamepads`]);
 //! - audio and mic devices: no choice of either ([`audio`]);
-//! - the wake assertion: refused ([`WakeAssertion`]), so the display sleeps as usual;
 //! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
 //!   [`system_text_scale`]);
 //! - split screen, and a window that changes form: the activity is not resizable (`gradle/`'s
@@ -35,6 +36,7 @@
 use quasar_client_core::storage::VaultNaming;
 use quasar_client_core::timing::Duration;
 use std::any::Any;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -244,21 +246,58 @@ pub fn secure_vault(naming: VaultNaming) -> SecureVault {
     vault
 }
 
-// --- the rest: not yet --------------------------------------------------------------------------
+// --- the wake lock ------------------------------------------------------------------------------
 
-/// No display-sleep assertion yet: every request is refused (and logged once by `awake`).
-///
-/// TODO(Android, A3): `FLAG_KEEP_SCREEN_ON` on the activity's window.
+/// Sets or clears `FLAG_KEEP_SCREEN_ON` on the activity's window.
+type KeepScreenOn = Box<dyn Fn(bool)>;
+
+thread_local! {
+    static KEEP_SCREEN_ON: RefCell<Option<KeepScreenOn>> = const { RefCell::new(None) };
+    /// The flag's holds: set while any is out.
+    static SCREEN_HOLDS: RefCell<crate::awake::SharedSwitch> =
+        RefCell::new(crate::awake::SharedSwitch::default());
+}
+
+/// The host's switch, given once on GPUI's thread when the view is created ([`WakeAssertion`] uses
+/// it there). It must reach the window on Android's UI thread.
+pub fn set_keep_screen_on(switch: impl Fn(bool) + 'static) {
+    KEEP_SCREEN_ON.with(|slot| *slot.borrow_mut() = Some(Box::new(switch)));
+}
+
+/// The display-sleep assertion: `FLAG_KEEP_SCREEN_ON`, which holds only while the window shows. The
+/// flag is the window's, one for every holder, so the holds are counted (`awake::SharedSwitch`): it
+/// is set with the first and cleared with the last.
 #[derive(Debug, Default)]
 pub struct WakeAssertion;
 
 impl crate::awake::AssertionApi for WakeAssertion {
     fn take(&mut self, _: &str) -> Result<u32, String> {
-        Err("no display-sleep assertion on Android yet".to_owned())
+        KEEP_SCREEN_ON.with(|switch| {
+            let switch = switch.borrow();
+            let switch = switch
+                .as_ref()
+                .ok_or_else(|| "the host gave no keep-screen-on switch".to_owned())?;
+            let (id, turn_on) = SCREEN_HOLDS.with(|holds| holds.borrow_mut().take());
+            if turn_on {
+                switch(true);
+            }
+            Ok(id)
+        })
     }
 
-    fn release(&mut self, _: u32) {}
+    fn release(&mut self, id: u32) {
+        let turn_off = SCREEN_HOLDS.with(|holds| holds.borrow_mut().release(id));
+        if turn_off {
+            KEEP_SCREEN_ON.with(|switch| {
+                if let Some(switch) = switch.borrow().as_ref() {
+                    switch(false);
+                }
+            });
+        }
+    }
 }
+
+// --- the rest: not yet --------------------------------------------------------------------------
 
 /// Audio and mic devices: no choice of either yet, and no stream plays sound without an engine.
 ///

@@ -22,6 +22,7 @@
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - the system's Back: Escape to the screens, and where nothing in the app is left to go back to,
 //!   out of the app, which keeps running ([`activity::leave`]);
+//! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
 //! - controllers and touch reach the game only once the backend has game input.
 //!
 //! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
@@ -57,7 +58,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use android_activity::AndroidApp;
+use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
     prelude::*, px, App, Application, Context, Edges, Pixels, Subscription, Task, Window,
     WindowOptions,
@@ -246,7 +247,7 @@ struct AndroidView {
     keyboards: taps::Keyboards,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
-    /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
+    /// The display kept awake while a stream plays (`photon::awake`).
     awake: Rc<RefCell<KeepAwake<platform::WakeAssertion>>>,
     #[cfg(feature = "seed")]
     seed: Option<seed::Seed>,
@@ -394,6 +395,10 @@ impl AndroidView {
             }
         });
 
+        if let Some(app) = host::android_app() {
+            platform::set_keep_screen_on(move |on| keep_screen_on(&app, on));
+        }
+
         // The activity is being destroyed: end the session and drain the storage queue first.
         let quit = model.quit_handle();
         let awake = Rc::new(RefCell::new(KeepAwake::new(platform::WakeAssertion)));
@@ -426,6 +431,23 @@ impl AndroidView {
             _links: open_links(link, cx),
         }
     }
+}
+
+/// Set or clear `FLAG_KEEP_SCREEN_ON`. The native activity does it on Android's UI thread, which is
+/// the only one that may touch the window.
+fn keep_screen_on(app: &AndroidApp, on: bool) {
+    let (set, clear) = if on {
+        (
+            WindowManagerFlags::KEEP_SCREEN_ON,
+            WindowManagerFlags::empty(),
+        )
+    } else {
+        (
+            WindowManagerFlags::empty(),
+            WindowManagerFlags::KEEP_SCREEN_ON,
+        )
+    };
+    app.set_window_flags(set, clear);
 }
 
 /// The system's Back, which reaches GPUI as Escape (a keyboard's Escape is Back on Android too),
