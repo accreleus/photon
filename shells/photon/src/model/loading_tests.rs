@@ -290,6 +290,122 @@ fn cancel_from_the_palettes_play_returns_to_the_page_under_it() {
     );
 }
 
+/// A launch's loader covers the Account page while the route stays Account. Nothing typed into
+/// the page's password form is held from the model's next step on, and a launch cancelled even
+/// before that step gives the page back with the form empty.
+#[test]
+fn a_launch_over_the_account_page_ends_its_password_form() {
+    use super::super::library::PaletteCommand;
+    use crate::model::account::{self, Section};
+    use quasar_client_core::player::SessionsList;
+    type Step = fn(&mut Rig, &ScriptedRuntime);
+    type Signed = fn(&Store) -> (Rig, Rc<ScriptedRuntime>);
+    // Signed in by hand in this run; and a saved server whose sign-in was restored at start,
+    // which a link needs (it opens nothing itself).
+    let by_hand: Signed = |store| playing_home_rig(store, home_state(&NAMES));
+    let restored: Signed = |store| {
+        store.save(A, pinned(1));
+        let mut rig = Rig::assembled(
+            store,
+            TableReviewer::default().offering(A, 1).offering(B, 2),
+            Form::Mac,
+            TEST_LIFECYCLE,
+            (true, Decoders::VideoToolbox),
+        );
+        rig.background();
+        rig.worker(0);
+        let runtime = rig.runtime(0);
+        runtime.publish(PlayerState {
+            sessions_list: SessionsList::Read,
+            ..home_state(&NAMES)
+        });
+        rig.model.tick();
+        (rig, runtime)
+    };
+    let palette_play: Step = |rig, _| {
+        rig.model.palette_command(PaletteCommand::Toggle);
+        rig.model.palette_query_changed("orbit");
+        rig.model.palette_command(PaletteCommand::Play);
+    };
+    let nothing: Step = |_, _| {};
+    // A session played and ended, its stop not landed yet: the next Play waits behind it.
+    let a_session_still_ending: Step = |rig, runtime| {
+        rig.model.navigate(Route::Library);
+        rig.model
+            .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+            .unwrap();
+        rig.model.tick();
+        for phase in [PlaybackPhase::Starting, PlaybackPhase::Playing] {
+            let progress = match phase {
+                PlaybackPhase::Starting => LaunchProgress::default(),
+                _ => all_signals(),
+            };
+            runtime.publish(loading_state(1, phase, progress));
+            rig.model.tick();
+        }
+        assert!(rig.model.end_session());
+    };
+    let link: Step = |rig, _| {
+        let request = crate::launch_link::LaunchRequest {
+            app_id: uuid::Uuid::from_u128(2),
+            server: None,
+        };
+        rig.model.open_link(&request.link());
+    };
+    let ways: [(&str, Signed, Step, Step, bool); 3] = [
+        ("the palette's Play", by_hand, nothing, palette_play, true),
+        (
+            "a Play queued behind a session that is still ending",
+            by_hand,
+            a_session_still_ending,
+            palette_play,
+            false,
+        ),
+        ("a link", restored, nothing, link, true),
+    ];
+    let drafts = |rig: &Rig| {
+        let draft = &rig.model.account.password;
+        [&draft.current, &draft.new, &draft.confirm].map(|field| field.to_string())
+    };
+    for (way, signed, before, play, sent) in ways {
+        for a_step_first in [false, true] {
+            let said = format!("{way}, a step of the model first: {a_step_first}");
+            let store = Store::new();
+            let (mut rig, runtime) = signed(&store);
+            before(&mut rig, &runtime);
+            assert!(rig.model.navigate(Route::Account), "{said}");
+            rig.model.activate(&Section::Password.id()).unwrap();
+            for id in [
+                account::PASSWORD_CURRENT,
+                account::PASSWORD_NEW,
+                account::PASSWORD_CONFIRM,
+            ] {
+                rig.model.account_field_changed(id, "typed-then-covered");
+            }
+            // The page is on screen: steps of the model leave its form alone.
+            rig.model.tick();
+            assert_eq!(drafts(&rig), ["typed-then-covered"; 3], "{said}");
+            let ends = rig.model.form_ends();
+            let sent_before = launches(&runtime);
+
+            play(&mut rig, &runtime);
+            assert!(rig.model.loader_up(), "{said}");
+            assert_eq!(launches(&runtime) > sent_before, sent, "{said}");
+            // Nothing is published from here on.
+            if a_step_first {
+                rig.model.tick();
+                assert_eq!(drafts(&rig), ["", "", ""], "{said}");
+                assert!(rig.model.form_ends() > ends, "{said}");
+            }
+            assert!(rig.model.cancel_launch(), "{said}");
+            assert!(!rig.model.loader_up(), "{said}");
+            assert_eq!(rig.model.route(), Route::Account, "{said}");
+            assert_eq!(drafts(&rig), ["", "", ""], "{said}");
+            assert!(rig.model.form_ends() > ends, "{said}");
+        }
+    }
+}
+
 /// Whether `id` is drawn, enabled, on the screen now.
 fn drawn(rig: &Rig, id: &str) -> bool {
     crate::elements::elements(&rig.model.screen())

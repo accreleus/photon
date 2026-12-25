@@ -925,6 +925,11 @@ impl PasswordDraft {
         field.push_str(text);
     }
 
+    /// Whether any of the three fields holds text.
+    pub fn holds_text(&self) -> bool {
+        !(self.current.is_empty() && self.new.is_empty() && self.confirm.is_empty())
+    }
+
     /// Forget what was typed and what was said about it (entering or leaving Account).
     pub fn forget(&mut self) {
         self.clear();

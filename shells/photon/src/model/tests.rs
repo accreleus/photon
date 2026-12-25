@@ -6018,6 +6018,9 @@ mod pad_tests;
 #[path = "couch_tests.rs"]
 mod couch_tests;
 
+#[path = "sign_in_form_tests.rs"]
+mod sign_in_form_tests;
+
 #[path = "touch_model_tests.rs"]
 mod touch_model_tests;
 

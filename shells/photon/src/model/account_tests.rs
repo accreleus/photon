@@ -855,6 +855,192 @@ fn cancelling_a_resume_from_my_sessions_returns_to_its_row() {
     }
 }
 
+/// The on-screen keyboard open on one of the form's fields when the change is sent (the button
+/// behind it): the keyboard goes with the form.
+#[test]
+fn the_on_screen_keyboard_keeps_nothing_of_a_password_change_that_was_sent() {
+    use crate::model::keyboard::Input as Key;
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Password.id()).unwrap();
+    rig.model
+        .account_field_changed(account::PASSWORD_NEW, "a-brand-new-password");
+    rig.model
+        .account_field_changed(account::PASSWORD_CONFIRM, "a-brand-new-password");
+    rig.model.pad_activate(account::PASSWORD_CURRENT).unwrap();
+    for character in "not-the-password".chars() {
+        rig.model.keyboard_input(Key::Char(character));
+    }
+    assert!(
+        rig.model.keyboard_open(),
+        "the keyboard is open on the field"
+    );
+    runtime.player.borrow_mut().account.password_change = PasswordChangeState::Failed {
+        reason: PasswordChangeFailure::CurrentPasswordRejected,
+        problem: problem(ProblemKind::Authentication, "wrong"),
+    };
+    let ends = rig.model.form_ends();
+    rig.model.activate(account::PASSWORD_SUBMIT).unwrap();
+    assert!(
+        !rig.model.keyboard_open(),
+        "the keyboard outlived what was sent"
+    );
+    assert!(
+        rig.model.form_ends() > ends,
+        "the fields' own edits do not end"
+    );
+    runtime.run_jobs();
+    rig.model.drain();
+    rig.model.keyboard_input(Key::Char('x'));
+    assert!(account_of(&rig).card.blocks.iter().all(|b| match b {
+        Block::Field { field, .. } => field.secret.as_ref().unwrap().as_str().is_empty(),
+        _ => true,
+    }));
+}
+
+/// The on-screen keyboard opened on a field while a change is out, and what it typed, go when the
+/// answer is in; and a keyboard whose field left the screen (the server ended the sign-in) is
+/// dropped by the model itself.
+#[test]
+fn the_on_screen_keyboard_does_not_outlive_the_password_form() {
+    use crate::model::keyboard::Input as Key;
+    let secrets_are_empty = |rig: &Rig| {
+        account_of(rig).card.blocks.iter().all(|b| match b {
+            Block::Field { field, .. } => field.secret.as_ref().unwrap().as_str().is_empty(),
+            _ => true,
+        })
+    };
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Password.id()).unwrap();
+    for id in [
+        account::PASSWORD_CURRENT,
+        account::PASSWORD_NEW,
+        account::PASSWORD_CONFIRM,
+    ] {
+        rig.model.account_field_changed(id, "a-brand-new-password");
+    }
+    runtime.player.borrow_mut().account.password_change = PasswordChangeState::Failed {
+        reason: PasswordChangeFailure::CurrentPasswordRejected,
+        problem: problem(ProblemKind::Authentication, "wrong"),
+    };
+    rig.model.activate(account::PASSWORD_SUBMIT).unwrap();
+    // While the change is out the fields take nothing, so no keyboard opens on them.
+    assert!(rig.model.pad_activate(account::PASSWORD_NEW).is_err());
+    assert!(rig.model.keyboard.is_none());
+    runtime.run_jobs();
+    rig.model.drain();
+    rig.model.keyboard_input(Key::Char('x'));
+    assert!(secrets_are_empty(&rig));
+
+    // Another section is the form left: what was typed goes, the keyboard too.
+    rig.model
+        .account_field_changed(account::PASSWORD_CURRENT, "typed-then-left");
+    rig.model.pad_activate(account::PASSWORD_CURRENT).unwrap();
+    let ends = rig.model.form_ends();
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    assert!(
+        rig.model.keyboard.is_none(),
+        "the keyboard outlived its section"
+    );
+    assert!(rig.model.form_ends() > ends);
+    rig.model.activate(&Section::Password.id()).unwrap();
+    assert!(secrets_are_empty(&rig), "the section kept what was typed");
+
+    // The keyboard is open on a field when the server ends the sign-in: its field is gone.
+    rig.model.pad_activate(account::PASSWORD_CURRENT).unwrap();
+    rig.model.keyboard_input(Key::Char('k'));
+    let ends = rig.model.form_ends();
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert!(
+        rig.model.keyboard.is_none(),
+        "the keyboard outlived its screen"
+    );
+    assert!(rig.model.form_ends() > ends);
+}
+
+/// What Account's password fields hold, in the form's order.
+fn password_drafts(rig: &Rig) -> [String; 3] {
+    let draft = &rig.model.account.password;
+    [&draft.current, &draft.new, &draft.confirm].map(|field| field.to_string())
+}
+
+/// On a compact width the card is left for the section list: the form ends there, so the same
+/// section opened again starts empty.
+#[test]
+fn the_password_card_left_for_the_list_keeps_nothing() {
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    rig.model.set_viewport(402.0, 800.0);
+    rig.model.activate(&Section::Password.id()).unwrap();
+    assert_eq!(account_of(&rig).layout, account::AccountLayout::Card);
+    for id in [
+        account::PASSWORD_CURRENT,
+        account::PASSWORD_NEW,
+        account::PASSWORD_CONFIRM,
+    ] {
+        rig.model.account_field_changed(id, "typed-then-left");
+    }
+    rig.model.pad_activate(account::PASSWORD_NEW).unwrap();
+    assert!(rig.model.keyboard_open());
+    let ends = rig.model.form_ends();
+
+    assert!(rig.model.account_to_list(), "the card is left for the list");
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+    assert!(
+        !rig.model.keyboard_open(),
+        "the keyboard goes with the form"
+    );
+    assert!(rig.model.form_ends() > ends, "the fields' own edits end");
+
+    rig.model.activate(&Section::Password.id()).unwrap();
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+}
+
+/// The page is left for another route, or the server ends the sign-in while the page is open:
+/// the form ends each time, and nothing typed into it stays.
+#[test]
+fn the_password_form_ends_when_the_account_page_is_left() {
+    let typed = |rig: &mut Rig| {
+        rig.model.activate(&Section::Password.id()).unwrap();
+        for id in [
+            account::PASSWORD_CURRENT,
+            account::PASSWORD_NEW,
+            account::PASSWORD_CONFIRM,
+        ] {
+            rig.model.account_field_changed(id, "typed-then-left");
+        }
+        rig.model.form_ends()
+    };
+
+    // Another route.
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    let ends = typed(&mut rig);
+    assert!(rig.model.navigate(Route::Home));
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+    assert!(rig.model.form_ends() > ends, "the fields' own edits end");
+
+    // The page's address moves to another place (a browser's Back).
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    let ends = typed(&mut rig);
+    rig.model
+        .go_to_place(&crate::model::address::Place::opened(Route::Home));
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+    assert!(rig.model.form_ends() > ends, "the fields' own edits end");
+
+    // The server ends the sign-in: the frame goes, with the page on it.
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    let ends = typed(&mut rig);
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+    assert!(rig.model.form_ends() > ends, "the fields' own edits end");
+}
+
 #[test]
 fn a_wrong_current_password_is_said_and_the_fields_are_emptied() {
     let store = Store::new();
