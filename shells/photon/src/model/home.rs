@@ -7,8 +7,9 @@
 //! - **Highlights** are `GET /v1/me/highlights`, ranked and labelled by the server. They are shown
 //!   in the order given, never sorted, padded or cut ([`rail_cards`], `buildRailCards`); a highlight
 //!   for an app the library does not hold is skipped; a reason this build does not know keeps a
-//!   neutral kicker. The rail earns its space only when the library is larger than the rail, or a
-//!   card is a live session ([`show_rail`]). A failed fetch is no rail, silently.
+//!   neutral kicker. The rail earns its space when the library is larger than the rail, a card
+//!   is a live session ([`show_rail`]), or hiding it would leave a highlighted title off both the
+//!   stage and every other drawn rail. A failed fetch is no rail, silently.
 //! - **Jump back in** is the play history: the library's titles that have one, most recently played
 //!   first, ten at most, each with when it was played and for how long ([`jump_back`]). Hidden when
 //!   empty, and when the history failed.
@@ -230,8 +231,11 @@ pub fn rail_cards(
     cards
 }
 
-/// Whether the rail earns its space: the library is larger than the rail (else every card repeats
-/// a title already a press away), or a card is a live session (its one-press resume).
+/// Whether the rail earns its space unconditionally: the library is larger than the rail (else
+/// every card repeats a title already a press away), or a card is a live session (its one-press
+/// resume). When this returns `false` on a leading Highlights rail, [`home_page`] still draws the
+/// rail if hiding it would leave any highlighted title off both the stage and every other drawn
+/// rail.
 pub fn show_rail(cards: &[RailCard], apps: usize) -> bool {
     !cards.is_empty() && (apps > cards.len() || cards.iter().any(|card| card.session_id.is_some()))
 }
@@ -463,6 +467,37 @@ fn favourites_rail(
     })
 }
 
+fn place_held_highlights(
+    home: &mut Home,
+    held: Option<(usize, Rail)>,
+    live: Option<&LiveSession>,
+    by_id: &HashMap<Uuid, &LibraryItem>,
+) {
+    let Some((at, rail)) = held else {
+        return;
+    };
+    let elsewhere: HashSet<Uuid> = home
+        .rails
+        .iter()
+        .flat_map(|other| other.tiles.iter().map(|tile| tile.app_id))
+        .collect();
+    // The stage features one title: a live session's (it replaces the stage below, whatever the
+    // highlights say) or else the first tile. Every other highlighted title must be reachable
+    // from Home. A loading rail has no tiles, so it covers nothing: the rail is drawn while
+    // history loads and may go once it covers all.
+    let staged = live
+        .map(|live| live.app_id)
+        .filter(|app| by_id.contains_key(app))
+        .or_else(|| rail.tiles.first().map(|tile| tile.app_id));
+    if rail
+        .tiles
+        .iter()
+        .any(|tile| Some(tile.app_id) != staged && !elsewhere.contains(&tile.app_id))
+    {
+        home.rails.insert(at, rail);
+    }
+}
+
 fn tile(item: &LibraryItem) -> HomeTile {
     HomeTile {
         app_id: item.id,
@@ -587,10 +622,10 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                                     .map_or(HeroPanel::Welcome, HeroPanel::Featured);
                             }
                             // When highlights leads, the stage already features the first card, so
-                            // keep `show_rail`'s small-library suppression to match built-in Home,
-                            // unless that would leave a highlighted title off Home (decided below,
-                            // once the other rails exist). When highlights does not lead, the stage
-                            // is Welcome, so show the rail whenever it has at least one card.
+                            // apply the same `show_rail` + reachability rule as built-in Home
+                            // (decided below, once the other rails exist). When highlights does
+                            // not lead, the stage is Welcome, so show the rail whenever it has at
+                            // least one card.
                             let show = !highlights_leads || show_rail(&cards, items.len());
                             if let Some(rail) =
                                 highlights_rail(rail_id, &cards, &by_id, !cards.is_empty(), title)
@@ -618,29 +653,7 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                     RailKind::Related => {}
                 }
             }
-            if let Some((at, rail)) = held_highlights {
-                let elsewhere: HashSet<Uuid> = home
-                    .rails
-                    .iter()
-                    .flat_map(|other| other.tiles.iter().map(|tile| tile.app_id))
-                    .collect();
-                // The stage features one title: a live session's (it replaces the stage below,
-                // whatever the highlights say) or else the first tile. Every other highlighted
-                // title must be reachable from Home. A loading rail has no tiles, so it covers
-                // nothing: the rail is drawn while history loads and may go once it covers all.
-                let staged = input
-                    .live
-                    .map(|live| live.app_id)
-                    .filter(|app| by_id.contains_key(app))
-                    .or_else(|| rail.tiles.first().map(|tile| tile.app_id));
-                if rail
-                    .tiles
-                    .iter()
-                    .any(|tile| Some(tile.app_id) != staged && !elsewhere.contains(&tile.app_id))
-                {
-                    home.rails.insert(at, rail);
-                }
-            }
+            place_held_highlights(&mut home, held_highlights, input.live.as_ref(), &by_id);
         }
         // `Loading` (with no kept layout): draw the built-in Home rather than a two-rail skeleton,
         // while staying unsettled so `home_visible` waits for `GET /v1/me/home`.
@@ -653,6 +666,10 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
             if matches!(input.layout, HomeLayoutState::Loading) {
                 settled = false;
             }
+            // A Highlights rail that `show_rail` would hide, kept until the other rails are built:
+            // it is still drawn (first, at index 0) if any highlighted title other than the staged
+            // one has no tile anywhere else on Home.
+            let mut held_highlights: Option<(usize, Rail)> = None;
             // The hero and the rail: the server's highlights.
             match input.highlights {
                 Highlights::Loading => {
@@ -671,10 +688,14 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                         RailKind::Highlights.id_part().to_owned(),
                         &cards,
                         &by_id,
-                        show_rail(&cards, items.len()),
+                        !cards.is_empty(),
                         RailKind::Highlights.title(),
                     ) {
-                        home.rails.push(rail);
+                        if show_rail(&cards, items.len()) {
+                            home.rails.push(rail);
+                        } else {
+                            held_highlights = Some((0, rail));
+                        }
                     }
                 }
             }
@@ -700,6 +721,8 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
             ) {
                 home.rails.push(rail);
             }
+
+            place_held_highlights(&mut home, held_highlights, input.live.as_ref(), &by_id);
         }
     }
 
