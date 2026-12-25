@@ -237,7 +237,9 @@ impl<T: InputTarget> Feed<T> {
                 let captured = self.game_has_input();
                 // Android makes a Back of a mouse's side button, which the game has as a button
                 // already. A key held down opens the menu once.
-                if code == KEYCODE_BACK || (code == KEYCODE_ESCAPE && !captured) {
+                // Escape's release always goes on to core, which may still have its press on
+                // the host.
+                if code == KEYCODE_BACK || (code == KEYCODE_ESCAPE && pressed && !captured) {
                     let from_mouse = [SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE]
                         .iter()
                         .any(|mouse| source & mouse == *mouse);
@@ -286,15 +288,15 @@ impl<T: InputTarget> Feed<T> {
         }
     }
 
-    /// The picture was clicked. Whether a mouse did it, which gives the game its input again; that
-    /// click is the screens', as on a desktop. A tap that gets this far is one the touch layer left
+    /// The picture was clicked. A mouse's click gives the game its input again, and that click is
+    /// the screens', as on a desktop. Whether the game has it now: core may refuse. A tap that gets this far is one the touch layer left
     /// to the screens, and captures nothing (`AppModel::engage_hook`).
     pub fn engage_for_click(&self) -> bool {
         let mouse = self.clicking.replace(false);
         if mouse {
             self.with_input(|input| input.engage());
         }
-        mouse
+        mouse && self.game_has_input()
     }
 
     /// The on-screen pad shows or hides with the list of controllers.
@@ -455,6 +457,10 @@ mod tests {
         policy: RefCell<CapturePolicy>,
         held: RefCell<HeldInput>,
         releases: Cell<u64>,
+        /// Core turns a capture away (its gate closed meanwhile).
+        refuses: Rc<Cell<bool>>,
+        /// The release burst does not reach the host, which goes on holding what it held.
+        burst_fails: Rc<Cell<bool>>,
         sent: Rc<RefCell<Vec<InputEvent>>>,
     }
 
@@ -466,8 +472,8 @@ mod tests {
         }
 
         fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
-            let outcome = self.policy.borrow_mut().handle(event, true);
-            if outcome.release_held {
+            let outcome = self.policy.borrow_mut().handle(event, !self.refuses.get());
+            if outcome.release_held && !self.burst_fails.get() {
                 let burst = self.held.borrow().release_burst();
                 for release in burst {
                     self.held.borrow_mut().forget(&release);
@@ -498,6 +504,8 @@ mod tests {
     struct Rig {
         feed: Feed<Playing>,
         sent: Rc<RefCell<Vec<InputEvent>>>,
+        refuses: Rc<Cell<bool>>,
+        burst_fails: Rc<Cell<bool>>,
         /// What was asked of Android's pointer capture.
         asked: Rc<RefCell<Vec<bool>>>,
         redraws: Rc<Cell<usize>>,
@@ -514,11 +522,14 @@ mod tests {
             feed.set_notify(Rc::new(move || count.set(count.get() + 1)));
             let core = Playing::default();
             let sent = Rc::clone(&core.sent);
+            let (refuses, burst_fails) = (Rc::clone(&core.refuses), Rc::clone(&core.burst_fails));
             feed.install_target(core);
             assert!(feed.game_has_input());
             Rig {
                 feed,
                 sent,
+                refuses,
+                burst_fails,
                 asked,
                 redraws,
                 now: Cell::new(Instant::now()),
@@ -768,6 +779,23 @@ mod tests {
         assert_eq!(rig.sent(), []);
     }
 
+    /// The release burst failed with Escape down on the host: the key's release is the one event that
+    /// can still lift it, and it goes out though nothing is captured any more.
+    #[test]
+    fn escapes_release_reaches_a_host_that_still_holds_it() {
+        let rig = Rig::playing();
+        rig.key(KEYCODE_ESCAPE, true);
+        rig.burst_fails.set(true);
+        rig.feed.with_input(|input| input.release());
+        assert!(!rig.feed.game_has_input());
+        assert_eq!(rig.sent(), [game_key(1, true)]);
+        assert!(rig.key(KEYCODE_ESCAPE, false));
+        assert_eq!(rig.sent(), [game_key(1, false)]);
+        // Not held there any more: the screens' again.
+        assert!(!rig.key(KEYCODE_ESCAPE, false));
+        assert_eq!(rig.sent(), []);
+    }
+
     /// Android sends a Back with a mouse's side button: the game has the button, and no menu opens.
     #[test]
     fn a_mouses_side_button_is_no_back() {
@@ -870,6 +898,20 @@ mod tests {
             pressed: true,
         });
         assert!(!rig.feed.engage_for_click(), "not with the other button");
+    }
+
+    /// Core refuses: the click captured nothing, and the menu it would have closed stays.
+    #[test]
+    fn a_click_core_refuses_captures_nothing() {
+        let rig = Rig::playing();
+        rig.feed.with_input(|input| input.release());
+        rig.refuses.set(true);
+        rig.feed.raw(Raw::PointerButton {
+            button: PRIMARY_BUTTON,
+            pressed: true,
+        });
+        assert!(!rig.feed.engage_for_click());
+        assert!(!rig.feed.game_has_input());
     }
 
     #[test]

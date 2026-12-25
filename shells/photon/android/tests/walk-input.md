@@ -36,13 +36,20 @@ y, right x, right y, with y down-positive.
 | 1.1 | Screenshot | every control inside the safe area, none under the HUD's pill |
 | 1.2 | Press `session.touch.a` | sends `gp` `i` 0 with button 0 at 1, then at 0 |
 | 1.3 | Drag up from the middle of `session.touch.left-stick` | `axes[1]` goes to -1, back to 0 on the lift |
-| 1.4 | Two fingers at once, the first at the stick's top edge, the second on A: `agent-device gesture tap <stick x> <stick top y> <A x> <A y> --hold-ms 1500` (centres from the snapshot; it lifts the last one first) | a `gp` with `axes[1]` below 0 and button 0 at 1; then button 0 at 0 with the stick still held; then rest |
+| 1.4 | Two fingers at once, the first at the stick's top edge, the second on A (see below) | a `gp` with `axes[1]` below 0 and button 0 at 1; then button 0 at 0 with the stick still held; then rest |
 | 1.5 | Drag across the picture, off the controls | sends `mm`; no `mb` |
 | 1.6 | Drag from the picture on to a control | `mm` all the way; the control is not pressed |
 | 1.7 | Drag from A on to the picture | A is let go as the finger leaves it; no `mm` |
 | 1.8 | Tap the picture | sends `mb` 272 down and up |
 | 1.9 | Hold A for six seconds, `agent-device longpress <A x> <A y> 6000 &`, and meanwhile `adb shell input keyevent HOME` (the device tool is busy holding) | a `gp` at rest at once. Open the app again: nothing is held |
 | 1.10 | Press `session.touch.hud` | the HUD's bar opens; touches on the picture send nothing |
+
+**Syntax to confirm at walk time (1.4).** `agent-device` 0.22.13, as published on npm, documents
+`gesture tap <x1> <y1> <x2> <y2> --hold-ms <ms>`: 2 to 5 points held together, lifted in reverse
+order. The version `device_open` hands out may differ, so read its `help gestures` first. The stick's
+point goes first and A's second, with `--hold-ms 1500` and the centres from the snapshot. If it has no such
+gesture, `gesture pan <x> <y> <dx> <dy> <ms> --pointer-count 2` from the pad's middle at least shows two
+contacts followed apart. Failing both, record 1.4 as not run and leave it for a device.
 
 ## 2. Back and Escape
 
