@@ -786,7 +786,7 @@ fn go_to_your_session_focuses_the_live_sessions_resume() {
 /// warning with nothing to press (home_host_unavailable) stays until dismissed; an error toast
 /// goes when core's problem is resolved.
 #[test]
-fn an_info_toast_goes_after_four_seconds_and_an_error_when_resolved() {
+fn a_refusal_toast_stays_until_used_dismissed_or_resolved() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     refuse(&mut rig, &runtime, LaunchOutcomeKind::HostNotReady, "");

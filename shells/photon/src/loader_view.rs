@@ -528,8 +528,8 @@ fn announce(cx: &mut gpui::App, id: &'static str, label: String, polite: bool) {
 /// A refused launch's toast, bottom right over the frame (§3.2 Toast): level 2, at most 420 pt
 /// wide, its icon, its sentence (the title, and the web client's line under it), at most one
 /// action, a Details disclosure where the server said more (its code in mono, never body text),
-/// and its close, a × in the corner. An error or a warning stays until it is dismissed (the ×,
-/// Escape, B) or resolved; info goes after 4 s (`model::loading`).
+/// and its close, a × in the corner. A refusal stays until it is dismissed (the ×, Escape, B)
+/// or resolved; only the sound output's toast is timed (`model::audio_ui`).
 pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyElement {
     let toast = &panel.toast;
     announce(

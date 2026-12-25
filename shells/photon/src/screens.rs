@@ -916,8 +916,7 @@ pub struct Frame {
     pub page: Page,
     /// The ⌘K palette, while it is open.
     pub palette: Option<Palette>,
-    /// A refused launch, said as the web client's toast does: an error until it is dismissed or
-    /// resolved, info for 4 s.
+    /// A refused launch, said as the web client's toast does, until it is dismissed or resolved.
     pub toast: Option<ToastPanel>,
     /// The account menu (the strip's avatar): Change server and Sign out, while it is open.
     pub account_menu: bool,

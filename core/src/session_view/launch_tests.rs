@@ -1361,14 +1361,19 @@ fn every_refusal_toast_stays_until_core_clears_its_problem() {
         Some(HomeInUseReason::SteamGameRunning),
         Some(HomeInUseReason::SteamLibraryOpenInDesktop),
     ];
+    // Each case is the problem and, where it takes one to be a refusal, the session's phase.
     let mut refusals = Vec::new();
     for kind in kinds {
         for reason in reasons {
-            refusals.push(PlayerProblem {
-                launch_refusal: Some(kind),
-                home_in_use_reason: reason,
-                ..problem(ProblemKind::Control, "refused")
-            });
+            for retryable in [false, true] {
+                let refusal = PlayerProblem {
+                    launch_refusal: Some(kind),
+                    home_in_use_reason: reason,
+                    retryable,
+                    ..problem(ProblemKind::Control, "refused")
+                };
+                refusals.push((refusal, None));
+            }
         }
     }
     // Refusals with no code: an old client, and what only the problem kind marks as a refusal.
@@ -1379,16 +1384,29 @@ fn every_refusal_toast_stays_until_core_clears_its_problem() {
         ProblemKind::SessionInUse,
     ] {
         for retryable in [false, true] {
-            refusals.push(PlayerProblem {
+            let refusal = PlayerProblem {
                 retryable,
                 ..problem(kind.clone(), "refused")
-            });
+            };
+            refusals.push((refusal, None));
         }
     }
+    // A rejected session with no code: only its phase marks the problem as a refusal.
+    for retryable in [false, true] {
+        let refusal = PlayerProblem {
+            retryable,
+            ..problem(ProblemKind::Control, "refused")
+        };
+        refusals.push((refusal, Some(PlaybackPhase::Rejected)));
+    }
 
-    for refusal in refusals {
+    for (refusal, phase) in refusals {
         let state = PlayerState {
             problem: Some(refusal.clone()),
+            session: phase.map(|phase| ActiveSession {
+                phase,
+                ..pending_session(app(1))
+            }),
             ..library_state(&[(1, "Rally Forever")])
         };
         let Some(Ending::Toast(toast)) =

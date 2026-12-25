@@ -1158,11 +1158,10 @@ model's clock and holds the toast and the card; `loader_view.rs` draws them.
   tone's icon, the sentence, at most one action), in the web client's words per code
   (`launch_toast`): `home_in_use` (and its Steam reasons), `home_host_unavailable`,
   `compat_tool_missing`, `no_host_available`, `host_not_ready`, a closing wait that ran out, and the
-  server's own message for the rest (`session_quota_exceeded`, `client_too_old`, …). An error
-  toast, a warning (`home_host_unavailable`: the saves host offline, its code under Details), and
-  any toast with an action, stays until it is dismissed (its **Dismiss**, Escape, B) or resolved
-  (core no longer holds its problem, another launch, a sign-out); an info toast with nothing to
-  press goes after 4 s (no refusal is one any more). Every refusal with a recovery offers
+  server's own message for the rest (`session_quota_exceeded`, `client_too_old`, …). No refusal
+  toast is timed (only the sound output's toast is): each stays until it is dismissed (its
+  **Dismiss**, Escape, B) or resolved (core no longer holds its problem, another launch, a
+  sign-out). Every refusal with a recovery offers
   it as the toast's one action, drawn as a primary (the Play pair at the control height, as Details
   beside it, `play_view::primary_compact`):
   **Try again**, the same game launched the same way (`no_host_available`, `host_not_ready`,

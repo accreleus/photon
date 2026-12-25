@@ -513,7 +513,7 @@ fn a_booting_app_is_revealed_when_core_caps_it() {
 
 // --- toasts and cards ----------------------------------------------------------------------
 
-/// §3.2 Toast: errors stay, info goes; Try again only where the words say to try again; the
+/// §3.2 Toast: a refusal is never timed; Try again only where the words say to try again; the
 /// server's own words are Details only when they are not the body already.
 #[test]
 fn a_refusal_toast_offers_try_again_and_details_where_they_apply() {
