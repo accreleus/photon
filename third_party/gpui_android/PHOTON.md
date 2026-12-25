@@ -58,11 +58,14 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    Password field input type and accessibility on Android follow the platform's own password field,
    and every text field role is an editable text field to accessibility. Test:
    `a_password_field_is_marked_and_its_value_masked`.
-11. **Loads on Android 9** (`request_high_frame_rate`). It imported `android_get_device_api_level`,
+12. **Loads on Android 9** (`request_high_frame_rate`). It imported `android_get_device_api_level`,
    which the system's C library has from Android 10, so the library could not be loaded on 9
    (API 28). Whether the frame-rate calls are found is the version check.
-12. **Symbol fonts** (`src/android/platform.rs`). The system's two Noto Symbols files are loaded with
+13. **Symbol fonts** (`src/android/platform.rs`). The system's two Noto Symbols files are loaded with
    its text faces, which have neither ♡ nor ♥.
+14. **The unit tests build, and most run** (test code in `src/android/{keyboard,platform,window}.rs`;
+   `src/android/dispatcher.rs`). They did not compile at eb292cf. Dropping a headless dispatcher
+   passed a null looper to `ALooper_removeFd`, which crashed every headless platform test.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
@@ -72,13 +75,18 @@ which only the regular weight is drawn, so semibold body text looks regular; the
 
 ## Checking it
 
-It is compiled by `scripts/build/photon-build.sh android`. Its unit tests in `src/android/` build
-only for Android; `src/event_stages.rs` stands alone and its tests run anywhere:
+It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs` stands alone and
+its tests run anywhere:
 `rustc --edition 2024 --test third_party/gpui_android/src/event_stages.rs -o /tmp/t && /tmp/t`.
+
+The rest build only for Android. `docs/testing/android-test-plan.md` has the commands that run them
+on an emulator. Ten of them fail there, and say nothing of the delta: the clipboard and credential
+tests (`android::platform`) need an activity, and five in `android::display` expect a size that
+`AndroidDisplay::headless` ignores.
 
 ## Upstream
 
-Items 2 to 12 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 14 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
