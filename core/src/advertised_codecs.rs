@@ -113,11 +113,7 @@ impl OfferRefused {
 impl std::fmt::Display for OfferRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.offered.is_empty() {
-            return write!(
-                f,
-                "the host offered {} in a form this device could not read",
-                self.media
-            );
+            return write!(f, "the host offered {} {UNREADABLE}", self.media);
         }
         write!(
             f,
@@ -274,6 +270,23 @@ impl<'a> Section<'a> {
         }
     }
 
+    /// Formats that name no codec, for a disabled section that keeps none: an `m=` line needs one.
+    /// A payload type below 96 may name a codec without a mapping (RFC 3551), so only its dynamic
+    /// ones will do, or else one that is dynamic.
+    fn unmapped(&self) -> String {
+        let dynamic: Vec<&str> = self
+            .formats
+            .iter()
+            .copied()
+            .filter(|payload| payload.parse::<u8>().is_ok_and(|number| number >= 96))
+            .collect();
+        if dynamic.is_empty() {
+            "96".to_owned()
+        } else {
+            dynamic.join(" ")
+        }
+    }
+
     /// The name a refusal or a log line gives `payload`.
     fn label(&self, payload: &str) -> String {
         match self.encoding(payload) {
@@ -288,6 +301,9 @@ fn content(line: &str) -> &str {
     line.trim_end_matches(['\r', '\n'])
 }
 
+/// How a refusal says that the offer could not be read, as opposed to naming its codecs.
+pub(crate) const UNREADABLE: &str = "in a form this device could not read";
+
 /// Cut a host offer down to the codecs this client offered to decode, or refuse it.
 ///
 /// Every section that carries media is held to the set: `m=audio` to Opus, and `m=video` and any
@@ -297,7 +313,7 @@ fn content(line: &str) -> &str {
 /// `a=rtcp-fb:` lines stay only for the payload types that do, one well-formed mapping each. A
 /// section that names codecs and keeps none is refused, whichever offer of the session it
 /// arrives in, unless the host has turned that section off (port 0): no media can come of it, so
-/// it keeps its place in the offer and loses its mappings. Sections that carry no media, and
+/// it keeps its place in the offer and names no codec, so that it is answered as turned off too. Sections that carry no media, and
 /// offers within the set, pass unchanged.
 ///
 /// Give it the offer as the media stack writes it out again, and have the engine read the text
@@ -352,16 +368,17 @@ pub fn restrict_offer(
                 withheld.push(name);
             }
         }
-        // An `m=` line needs a format, so a disabled section that keeps none keeps its line.
-        if dropped.is_empty() || none_kept {
+        if dropped.is_empty() {
             out.push_str(lines[0]);
         } else {
-            out.push_str(&format!(
-                "m={} {} {} {}",
-                section.kind,
-                section.port,
-                section.proto,
+            let formats = if none_kept {
+                section.unmapped()
+            } else {
                 kept.join(" ")
+            };
+            out.push_str(&format!(
+                "m={} {} {} {formats}",
+                section.kind, section.port, section.proto,
             ));
             out.push_str(&lines[0][contents[0].len()..]);
         }
@@ -761,6 +778,20 @@ mod tests {
             restrict_offer(&bundled, H264_ONLY).unwrap_err(),
             OfferRefused::codec("video", "H265")
         );
+        // A payload type that names a codec by its number alone goes too.
+        for (formats, left) in [("0 8", "96"), ("26 98", "98"), ("0 98 99", "98 99")] {
+            for kind in ["audio", "video"] {
+                let section = |formats: &str| {
+                    format!("{live}m={kind} 0 UDP/TLS/RTP/SAVPF {formats}\r\na=mid:2\r\n")
+                };
+                let offer = section(formats);
+                assert_eq!(
+                    restrict_offer(&offer, H264_ONLY).unwrap().sdp,
+                    section(left),
+                    "{kind} {formats}"
+                );
+            }
+        }
         // Within the set, it is left as it came.
         let within = format!("{live}{off}{mappings}").replace("H265", "H264");
         assert_eq!(restrict_offer(&within, H264_ONLY).unwrap().sdp, within);

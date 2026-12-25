@@ -393,6 +393,47 @@ fn the_engine_reads_the_text_that_was_checked() {
     assert!(run.refusal().is_some(), "{:?}", run.events);
 }
 
+/// The capture-time extension is looked for under the id the offer gives it, whichever that is,
+/// and under none when a later offer gives it none.
+#[test]
+fn the_capture_time_extension_is_the_offers_own() {
+    skip_without_element!("the_capture_time_extension_is_the_offers_own", "webrtcbin",);
+    initialize_gstreamer().expect("GStreamer initializes");
+    let offer = negotiable_offer(&video_offer(&["H264"]));
+    let line = offer
+        .lines()
+        .find(|line| line.starts_with("a=extmap:") && line.ends_with(ABS_CAPTURE_TIME_URI))
+        .expect("the host stamps its video")
+        .to_owned();
+    for id in [Some(3), Some(11), None] {
+        let given = match id {
+            Some(id) => offer.replace(&line, &format!("a=extmap:{id} {ABS_CAPTURE_TIME_URI}")),
+            None => offer.replace(&format!("{line}\r\n"), ""),
+        };
+        let (signal_tx, _signal_rx) = mpsc::unbounded_channel();
+        let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+        let peer = PeerPipeline::base(
+            PeerConnectionId::Video,
+            signal_tx,
+            fatal_tx,
+            Arc::new(SilentObserver),
+            None,
+            crate::media_candidate::CandidateConfig::default(),
+            &SessionTerms {
+                advertised_codecs: offered_only("H264"),
+                ..SessionTerms::default()
+            },
+        )
+        .unwrap();
+        peer.accept_offer(&given, 0).unwrap();
+        assert_eq!(
+            peer.abs_capture_time_ext_id.load(Ordering::SeqCst),
+            id.unwrap_or(ABS_CAPTURE_TIME_EXT_ABSENT),
+        );
+        peer.pipeline.set_state(gst::State::Null).unwrap();
+    }
+}
+
 /// Every offer the host is known to send reads back as it was written, once GStreamer has written
 /// it: none of them is refused for its form.
 #[test]
@@ -444,8 +485,7 @@ fn the_filter_and_gstreamer_read_the_same_codec() {
         ("096 H264/90000", None),
         ("96\tH264/90000 H265/90000", None),
     ] {
-        let offer =
-            format!("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:{mapping}\r\n");
+        let offer = format!("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:{mapping}\r\n");
         let offer = gst_sdp::SDPMessage::parse_buffer(offer.as_bytes())
             .unwrap()
             .as_text()
@@ -486,6 +526,40 @@ fn an_offer_with_a_disabled_section_is_answered_for_the_live_one() {
     assert_eq!(run.answers.len(), 1, "{:?}", run.ended);
     assert!(run.answers[0].contains("H264/90000"), "{}", run.answers[0]);
     assert!(!run.answers[0].contains("H265"), "{}", run.answers[0]);
+}
+
+/// The same for a section that names a codec by its number alone: it is answered as turned off.
+#[test]
+fn a_disabled_section_with_a_numbered_codec_is_answered_as_disabled() {
+    skip_without_element!(
+        "a_disabled_section_with_a_numbered_codec_is_answered_as_disabled",
+        "webrtcbin",
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for section in [
+        "m=audio 0 UDP/TLS/RTP/SAVPF 0",
+        "m=video 0 UDP/TLS/RTP/SAVPF 26",
+    ] {
+        let offer = negotiable_offer(&format!(
+            "{}{section}\r\nc=IN IP4 192.0.2.1\r\na=mid:2\r\na=sendonly\r\na=rtcp-mux\r\n",
+            video_offer(&["H264"])
+        ));
+        let run = runtime.block_on(play_video_offers(
+            offered_only("H264"),
+            std::slice::from_ref(&offer),
+        ));
+        assert_eq!(run.answers.len(), 1, "{section}: {:?}", run.ended);
+        let sections: Vec<_> = run.answers[0]
+            .lines()
+            .filter(|line| line.starts_with("m="))
+            .collect();
+        // The live video, the data channel, and the section that is off.
+        let ports: Vec<_> = sections
+            .iter()
+            .filter_map(|line| line.split(' ').nth(1))
+            .collect();
+        assert_eq!(ports, ["9", "9", "0"], "{section}: {sections:?}");
+    }
 }
 
 /// Audio is held to Opus and never ends the session: a refused audio offer is reported, the
