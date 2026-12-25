@@ -236,6 +236,7 @@ fn one_press_is_one_press_whatever_the_pointer_does() {
     for pointer in [
         PointerPolicy::Click,
         PointerPolicy::ClickStopPropagation,
+        PointerPolicy::HoverClickStopPropagation,
         PointerPolicy::MouseDownStopPropagation,
         PointerPolicy::None,
     ] {
