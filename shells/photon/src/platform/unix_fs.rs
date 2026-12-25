@@ -1,12 +1,15 @@
-//! `platform::fs` for the Unix backends (macOS, iOS and tvOS; a Linux backend takes it too): the
+//! `platform::fs` for the Unix backends (macOS, iOS and tvOS, Linux, Android): the
 //! list file's I/O with the guarantees `storage::FileListStore` documents. A symlink at the list
 //! is never followed and a FIFO never blocks the open (`O_NOFOLLOW|O_NONBLOCK`), new files and
 //! directories are private to the user (0600, 0700), and setting a list aside never replaces
-//! anything (`renamex_np(RENAME_EXCL)` on Darwin, `renameat2(RENAME_NOREPLACE)` on Linux).
+//! anything (`renamex_np(RENAME_EXCL)` on Darwin, `renameat2(RENAME_NOREPLACE)` on Linux, a name
+//! reserved with `O_EXCL` on Android).
 
+#[cfg(not(target_os = "android"))]
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
+#[cfg(not(target_os = "android"))]
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
@@ -68,6 +71,7 @@ pub fn create_new_private(path: &Path) -> io::Result<File> {
 
 /// Rename `from` (whatever it is: a file, a symlink, a FIFO) to `to`, failing rather than
 /// replacing anything already at `to`.
+#[cfg(not(target_os = "android"))]
 pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
@@ -90,6 +94,18 @@ pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// [`rename_exclusive`](self) on Android, whose C library has `renameat2` only from API 30 (the app
+/// runs from 28): `to` is first reserved with a file of our own (`O_CREAT|O_EXCL`, so anything
+/// already there fails the call and is left alone), which the rename then replaces. The directory
+/// is the app's own and private (0700), so nothing else can take the name in between.
+#[cfg(target_os = "android")]
+pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    drop(create_new_private(to)?);
+    fs::rename(from, to).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
 }
 
 /// `storage::FileListStore` over these calls: the guarantees only Unix gives (symlinks, FIFOs,

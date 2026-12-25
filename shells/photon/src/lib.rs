@@ -83,11 +83,15 @@ pub mod view;
 pub mod wake;
 
 // The fixture capabilities (a control plane where any password signs in, a made-up certificate
-// review, an in-memory vault) must not reach a release build of the iOS/tvOS staticlib, whichever
-// feature asked for them (`apple-mobile`'s `seed`, or `photon/fixtures` named directly). On macOS
+// review, an in-memory vault) must not reach a release build of a mobile library, whichever
+// feature asked for them (`apple-mobile`'s or `android`'s `seed`, or `photon/fixtures` named directly). On macOS
 // they serve only the snapshot renderer and the tests.
-#[cfg(all(feature = "fixtures", not(debug_assertions), photon_apple_mobile))]
-compile_error!("the `fixtures` feature is for debug builds only on iOS and tvOS");
+#[cfg(all(
+    feature = "fixtures",
+    not(debug_assertions),
+    any(photon_apple_mobile, photon_android)
+))]
+compile_error!("the `fixtures` feature is for debug builds only on iOS, tvOS and Android");
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
