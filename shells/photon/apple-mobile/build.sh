@@ -156,7 +156,9 @@ fi
 (cd "$here/.." && cargo "+$toolchain" build --locked -p photon-apple-mobile --target "$target" \
   ${cargo_args[@]+"${cargo_args[@]}"} ${feature_args[@]+"${feature_args[@]}"})
 mkdir -p "$here/xcode/lib/$platform"
-cp "$here/../target/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
+# Where Cargo put it: CARGO_TARGET_DIR (absolute) when the caller set one, else the workspace's.
+target_dir="${CARGO_TARGET_DIR:-$here/../target}"
+cp "$target_dir/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
 # The bundle's versions (project.yml): CFBundleShortVersionString is core's MAJOR.MINOR.PATCH,
 # CFBundleVersion BUILD_NUM (the CI run number) else 1, and PhotonBuildVersion the full
 # version, pre-release included, which App Store Connect would refuse in either Apple key.
