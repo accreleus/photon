@@ -225,6 +225,38 @@ pub fn drain(mut poll: impl FnMut() -> bool) {
     }
 }
 
+/// The first frame on each surface, which the activity waits for before the system may
+/// take the launch screen away.
+///
+/// Surfaces are numbered by the activity: by the time a frame is heard of there, its
+/// surface may be gone and another, still empty, in its place.
+#[derive(Debug, Default)]
+pub struct FirstFrame {
+    /// The surface nothing was drawn on yet.
+    empty: Option<i32>,
+    drawn: Option<i32>,
+}
+
+impl FirstFrame {
+    /// Surface `number` came. What was drawn on the one before says nothing about it.
+    pub fn surface(&mut self, number: i32) {
+        self.empty = Some(number);
+        self.drawn = None;
+    }
+
+    /// A frame was drawn.
+    pub fn drew(&mut self) {
+        if let Some(number) = self.empty.take() {
+            self.drawn = Some(number);
+        }
+    }
+
+    /// The surface whose first frame there is to tell of, once.
+    pub fn take(&mut self) -> Option<i32> {
+        self.drawn.take()
+    }
+}
+
 /// Records a main-thread wake before its pipe notification is sent.
 pub(crate) fn mark_main_thread_wake_pending(pending: &AtomicBool) {
     pending.store(true, Ordering::Release);
@@ -247,6 +279,7 @@ pub(crate) fn restore_taken_value<T>(slot: &mut Option<T>, value: T) {
 
 #[cfg(test)]
 mod tests {
+    use super::FirstFrame;
     // Two groups, so that rustfmt's 2021 and 2024 styles agree: Photon's own
     // tests include this file.
     use super::ActivityEvent::*;
@@ -293,6 +326,28 @@ mod tests {
             true
         });
         assert_eq!(polls, super::DRAIN_AT_MOST);
+    }
+
+    #[test]
+    fn a_first_frame_is_told_once_and_for_its_own_surface() {
+        let mut frames = FirstFrame::default();
+        frames.drew();
+        assert_eq!(frames.take(), None, "no surface yet");
+        frames.surface(1);
+        assert_eq!(frames.take(), None, "nothing drawn");
+        frames.drew();
+        frames.drew();
+        assert_eq!(frames.take(), Some(1));
+        frames.drew();
+        assert_eq!(frames.take(), None, "only the first");
+
+        frames.surface(2);
+        frames.drew();
+        // Not told before the next surface came, which is still empty.
+        frames.surface(3);
+        assert_eq!(frames.take(), None);
+        frames.drew();
+        assert_eq!(frames.take(), Some(3));
     }
 
     #[test]
