@@ -8,6 +8,8 @@ export HOMEBREW_NO_INSTALL_FROM_API=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LOCK="$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json"
+# shellcheck source=scripts/lib/gstreamer-lock.sh
+source "$REPO_ROOT/scripts/lib/gstreamer-lock.sh"
 
 expected_arch="$(jq -r '.architecture' "$LOCK")"
 expected_xcode_version="$(jq -r '.xcode.version' "$LOCK")"
@@ -16,6 +18,24 @@ expected_core_commit="$(jq -r '.homebrew_core_commit' "$LOCK")"
 
 if [[ "$(uname -m)" != "$expected_arch" ]]; then
     echo "ERROR: release architecture does not match the lock" >&2
+    exit 1
+fi
+
+# The plain question first, in words: is the installed runtime the locked version? The checks below
+# compare the formula, its revision and its bottle, and say only that something differs.
+# PHOTON_ALLOW_GSTREAMER_DRIFT, the local gate's override, has no effect here.
+installed_version() { brew list --versions "$1" 2>/dev/null | awk '{ sub(/_[0-9]+$/, "", $NF); print $NF }'; }
+if ! differences="$(gstreamer_lock_compare "$LOCK" \
+    "$(installed_version gstreamer)" "$(installed_version libnice-gstreamer)")"; then
+    while IFS= read -r difference; do
+        if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+            echo "::error::$difference."
+        else
+            echo "ERROR: $difference" >&2
+        fi
+    done <<<"$differences"
+    echo "       A release bundles exactly the locked runtime. Install it from homebrew/core" \
+        "$expected_core_commit; nothing was built." >&2
     exit 1
 fi
 

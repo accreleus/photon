@@ -57,4 +57,25 @@ gstreamer_lock_compare "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.js
     "$(pin EXPECTED_GSTREAMER_VERSION)" "$(pin EXPECTED_LIBNICE_VERSION)" \
     || fail "stage-gstreamer-macos.sh pins other versions than the release lock"
 
+# The release's toolchain check refuses another version by name, before any other brew question, and
+# the local gate's override does not reach it. A stand-in `brew` answers for the installed versions.
+if [[ "$(uname -m)" == arm64 ]]; then
+    mkdir "$tmp/bin"
+    # shellcheck disable=SC2016 # expanded by the stand-in
+    printf '%s\n' '#!/bin/sh' '[ "$1 $2" = "list --versions" ] || { echo "past the version check" >&2; exit 9; }' \
+        '[ "$3" = gstreamer ] && echo "gstreamer $FAKE_GSTREAMER" || echo "$3 $FAKE_LIBNICE"' >"$tmp/bin/brew"
+    chmod +x "$tmp/bin/brew"
+    verify() {
+        PATH="$tmp/bin:$PATH" FAKE_GSTREAMER="$1" FAKE_LIBNICE="$2" PHOTON_SKIP_XCODE_CHECK=1 \
+            PHOTON_ALLOW_GSTREAMER_DRIFT=1 GITHUB_ACTIONS=true \
+            bash "$REPO_ROOT/scripts/release/verify-gstreamer-release-toolchain.sh" >"$tmp/err" 2>&1
+    }
+    verify 1.0.0_3 "$(pin EXPECTED_LIBNICE_VERSION)" && fail "the release check accepted GStreamer 1.0.0"
+    grep -q '^::error::GStreamer 1.0.0 is installed, the release lock is' "$tmp/err" \
+        || fail "the release check does not name the versions: $(cat "$tmp/err")"
+    verify "$(pin EXPECTED_GSTREAMER_VERSION)_2" "$(pin EXPECTED_LIBNICE_VERSION)" || true
+    grep -q 'past the version check' "$tmp/err" \
+        || fail "the release check stopped the locked versions: $(cat "$tmp/err")"
+fi
+
 echo "==> GStreamer lock checks PASSED"
