@@ -1,4 +1,4 @@
-//! A launch asked for from outside the window: the command line (`--launch`, `--launch-file`), a
+//! A launch asked for from outside the window: the command line (`crate::command_line`), a
 //! `photon://launch/…` link, or a launcher file holding one (`docs/design/frontend-integration.md`).
 //!
 //! Anything can hand Photon one of these, a web page included, so parsing is strict: a request is
@@ -7,7 +7,6 @@
 //! its input, so no message or log line repeats what a link carried.
 
 use std::cell::RefCell;
-use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
@@ -44,8 +43,6 @@ pub enum LinkError {
     NotALaunchLink,
     BadAppId,
     BadServerId,
-    /// A flag with no value, given twice, or that needs another one.
-    BadArguments,
 }
 
 impl LinkError {
@@ -55,9 +52,6 @@ impl LinkError {
             LinkError::NotALaunchLink => "this is not a Photon launch link",
             LinkError::BadAppId => "the app id is not valid",
             LinkError::BadServerId => "the server id is not valid",
-            LinkError::BadArguments => {
-                "use --launch <app-id> [--server <saved-server-id>], or --launch-file <path>"
-            }
         }
     }
 }
@@ -69,7 +63,7 @@ impl fmt::Display for LinkError {
 }
 
 /// `text` as an id: 36 characters, hexadecimal and hyphens in their places.
-fn id(text: &str) -> Option<Uuid> {
+pub(crate) fn id(text: &str) -> Option<Uuid> {
     // `Uuid` also reads unhyphenated, braced and `urn:` forms; their lengths differ.
     (text.len() == ID_LEN)
         .then(|| Uuid::try_parse(text).ok())
@@ -133,46 +127,6 @@ pub(crate) fn request_in(file: File) -> Option<LaunchRequest> {
     }
     let line = text.strip_suffix('\n').unwrap_or(&text);
     parse_link(line.strip_suffix('\r').unwrap_or(line)).ok()
-}
-
-/// The request the command line makes, `None` when it makes none. Arguments that are not about
-/// launching are left to whoever reads them.
-pub fn from_args(
-    args: impl IntoIterator<Item = OsString>,
-) -> Result<Option<LaunchRequest>, LinkError> {
-    const FLAGS: [&str; 3] = ["--launch", "--launch-file", "--server"];
-    let mut values: [Option<OsString>; 3] = Default::default();
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        let Some((flag, inline)) = FLAGS.iter().enumerate().find_map(|(at, flag)| {
-            if arg == OsStr::new(flag) {
-                return Some((at, None));
-            }
-            let value = arg.to_str()?.strip_prefix(flag)?.strip_prefix('=')?;
-            Some((at, Some(OsString::from(value))))
-        }) else {
-            continue;
-        };
-        let value = inline
-            .or_else(|| args.next())
-            .ok_or(LinkError::BadArguments)?;
-        if values[flag].replace(value).is_some() {
-            return Err(LinkError::BadArguments);
-        }
-    }
-    let text_id = |value: OsString| value.to_str().and_then(id);
-    match values {
-        [None, None, None] => Ok(None),
-        [Some(app), None, server] => {
-            let app_id = text_id(app).ok_or(LinkError::BadAppId)?;
-            let server = server
-                .map(|server| text_id(server).ok_or(LinkError::BadServerId))
-                .transpose()?;
-            Ok(Some(LaunchRequest { app_id, server }))
-        }
-        [None, Some(file), None] => read_launcher_file(Path::new(&file)).map(Some),
-        _ => Err(LinkError::BadArguments),
-    }
 }
 
 /// The links the system hands the app, until the view takes them. The system's callback has no
@@ -335,50 +289,6 @@ mod tests {
         }
     }
 
-    fn args(list: &[&str]) -> Result<Option<LaunchRequest>, LinkError> {
-        from_args(list.iter().map(OsString::from))
-    }
-
-    #[test]
-    fn the_command_line_asks_for_one_launch() {
-        let request = |server| {
-            Ok(Some(LaunchRequest {
-                app_id: uuid(APP),
-                server,
-            }))
-        };
-        assert_eq!(args(&[]), Ok(None));
-        assert_eq!(args(&["--automation", "/x/y", "-psn_0_1"]), Ok(None));
-        assert_eq!(args(&["--launch", APP]), request(None));
-        assert_eq!(args(&[&format!("--launch={APP}")]), request(None));
-        assert_eq!(
-            args(&["--server", SERVER, "--launch", APP]),
-            request(Some(uuid(SERVER)))
-        );
-
-        use LinkError::{BadAppId, BadArguments, BadServerId};
-        for (list, error) in [
-            (vec!["--launch"], BadArguments),
-            (vec!["--launch", APP, "--launch", APP], BadArguments),
-            (vec!["--launch", APP, "--launch-file", "x"], BadArguments),
-            (vec!["--server", SERVER], BadArguments),
-            (vec!["--launch-file", "x", "--server", SERVER], BadArguments),
-            (vec!["--launch", ""], BadAppId),
-            (vec!["--launch", "--server"], BadAppId),
-            (vec!["--launch", "photon://launch/x"], BadAppId),
-            (
-                vec!["--launch", APP, "--server", "a.example:8443"],
-                BadServerId,
-            ),
-            (
-                vec!["--launch-file", "/nonexistent/x.photon"],
-                LinkError::NotALaunchLink,
-            ),
-        ] {
-            assert_eq!(args(&list), Err(error), "{list:?}");
-        }
-    }
-
     #[test]
     fn a_launcher_file_is_one_link_and_nothing_else() {
         let dir = std::env::temp_dir().join(format!("photon-link-{}", Uuid::new_v4()));
@@ -393,13 +303,6 @@ mod tests {
             let request = read(format!("{link}{ending}").as_bytes()).unwrap();
             assert_eq!(request.app_id, uuid(APP));
         }
-        assert_eq!(
-            args(&["--launch-file", path.to_str().unwrap()])
-                .unwrap()
-                .unwrap()
-                .app_id,
-            uuid(APP)
-        );
         // One answer, whatever is wrong with it.
         let mut long = link.clone().into_bytes();
         long.resize(usize::try_from(MAX_FILE).unwrap() + 1, b'\n');

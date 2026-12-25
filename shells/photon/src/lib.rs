@@ -26,6 +26,7 @@
 //! - `frames`: when a host may draw (not in the background).
 //! - `dev_login` (debug builds): the `PHOTON_DEV_*` sign-in.
 //!
+//! - `command_line`: the binary's arguments, read once.
 //! - `launch_link`: a launch asked for by the command line, a `photon://` link or a launcher file.
 //! - `launcher_files`: one such file per game, written for a frontend to list.
 //! - `game_input`: core's input router plus the pointer lock and redraws (platform-free, so the
@@ -56,6 +57,7 @@ const _: () = assert!(
 );
 
 pub mod awake;
+pub mod command_line;
 pub mod design;
 #[cfg(debug_assertions)]
 pub mod dev_login;
