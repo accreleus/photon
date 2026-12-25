@@ -578,7 +578,12 @@ packaging/flatpak/photon-flatpak.sh build     # flatpak-builder --user, cargo at
 packaging/flatpak/photon-flatpak.sh install   # this user, from the local repo
 packaging/flatpak/photon-flatpak.sh run       # preflight (vah264dec, webrtcbin, …), then the app
 packaging/flatpak/photon-flatpak.sh bundle    # one photon.flatpak file
+packaging/flatpak/photon-flatpak.sh runtime   # proof that only the bundled GStreamer is loaded
+packaging/flatpak/photon-flatpak.sh size      # installed size, with and without the bundled media
 ```
+
+It bundles its own GStreamer and libnice (`docs/licenses/gstreamer-linux.md`) and does not use the
+runtime's. `photon-portable.yml` builds it on a hosted runner with the `flatpak` input.
 
 The preflight lists the sandbox's VA decoders with their render nodes, and any NVIDIA ones, which
 the Wayland video surface never uses (nvcodec cannot export dmabufs; core picks the VA decoder on

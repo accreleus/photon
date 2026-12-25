@@ -2045,10 +2045,10 @@ pub(crate) fn audio_device_uid(properties: &gst::Structure) -> Option<String> {
 
 // --- runtime ---------------------------------------------------------------------------------
 
-/// Nothing to publish: a Linux build uses the GStreamer the container or the distribution
-/// installed, discovered through the normal system plugin path. Photon does not ship a curated
-/// plugin bundle here, so there is no path to override and no scanner to point at — and setting
-/// `GST_PLUGIN_*` from inside the process would only be able to *break* a working installation.
+/// Nothing to publish: a Linux build uses the GStreamer its environment gives it. The Flatpak
+/// bundles a curated one and points `GST_PLUGIN_*` at it from its manifest; any other build uses the
+/// distribution's, through the normal system plugin path. Setting those variables from inside the
+/// process would only be able to *break* either.
 pub(crate) fn configure_plugin_environment() {}
 
 /// Describe the GStreamer runtime that actually loaded, for the evidence record (MED-23).

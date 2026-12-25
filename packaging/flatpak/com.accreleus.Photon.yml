@@ -3,17 +3,16 @@
 # Build, install, run and bundle with the script beside this file (from anywhere):
 #   packaging/flatpak/photon-flatpak.sh build | install | run | bundle
 #
-# GPUI needs no GTK, so the plain freedesktop runtime is enough: 26.08 carries GStreamer 1.28
-# with webrtcbin, nice, dtls, srtp, sctp, opus, pulse, pipewire and va (vah264dec, vah265dec).
-# The app bundles no GStreamer, so its version is the runtime's, not the macOS release lock's, and
-# `flatpak update` moves it with no new Photon build. `photon-flatpak.sh preflight` prints it.
-# Hardware decode comes from the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed
+# GPUI needs no GTK, so the plain freedesktop runtime is enough. GStreamer and libnice are built here
+# into /app (the first two modules), so their versions are Photon's and not the runtime's; what they
+# use below them (glib, libva, libpulse, OpenSSL, libsrtp2, Opus, SVT-AV1) is the runtime's. What is
+# bundled and under which licences: docs/licenses/gstreamer-linux.md. Hardware decode comes from the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed
 # automatically to match the host), and nvcodec from GL.nvidia-* when the host has the NVIDIA
 # driver. The GPUI shell's Wayland present tail takes only VA, on the compositor's GPU (core's
 # `media_gstreamer::linux::choose_decoder_with`).
 #
 # Not yet for a published build: the photon module fetches crates and the GPUI fork from git at
-# build time (`--share=network` in its build-args). Flathub needs vendored sources
+# build time (`--share=network` in its build-args), and so does gst-plugin-rtp. Flathub needs vendored sources
 # (flatpak-cargo-generator) instead.
 app-id: com.accreleus.Photon
 runtime: org.freedesktop.Platform
@@ -45,11 +44,112 @@ finish-args:
   # Keeps the display awake while a stream plays (ScreenSaver.Inhibit; the portal's idle inhibit
   # is the fallback and needs no permission).
   - --talk-name=org.freedesktop.ScreenSaver
+  # Only the plugins built below. The runtime has its own, older GStreamer plugins and points
+  # GST_PLUGIN_SYSTEM_PATH at them; GStreamer reads the `_1_0` name first and then never looks at the
+  # other, for each of the two variables. Both are set here, the second to nothing, so neither the
+  # runtime's setting nor one from the user's session adds a directory. The libraries follow without
+  # help: the sandbox's linker cache lists /app/lib before /usr/lib.
+  # `photon-flatpak.sh runtime` proves both on an installed build.
+  - --env=GST_PLUGIN_SYSTEM_PATH_1_0=/app/lib/gstreamer-1.0
+  - --env=GST_PLUGIN_PATH_1_0=
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
 
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/aclocal
+  - /share/gdb
+  - /share/gstreamer-1.0
+  - /share/man
+  - '*.a'
+  - '*.la'
+
 modules:
+  # GStreamer (core, base, good, bad) from its release tag, with libnice as the subproject upstream
+  # builds it as: libnice's plugin needs GStreamer, and webrtcbin needs libnice.
+  #
+  # Every plugin is off unless named, and a named one that cannot be built fails the build. They are
+  # what Photon's Linux pipeline creates (core/src/media_gstreamer) and nothing else;
+  # scripts/release/check-flatpak-runtime.sh holds the same list and compares. Three are there for
+  # the decode probe (`probe_decode`), which encodes a few frames and decodes them: videotestsrc,
+  # videoconvertscale, and svtav1 for the GPUs that decode AV1 and cannot encode it. Sound goes through
+  # the PulseAudio API both ways: the runtime's PipeWire plugin belongs to its GStreamer.
+  - name: gstreamer
+    buildsystem: meson
+    builddir: true
+    config-opts:
+      - --wrap-mode=nodownload
+      - -Dauto_features=disabled
+      - -Dugly=disabled
+      - -Dlibnice=enabled
+      - -Dwebrtc=enabled
+      - -Dorc=enabled
+      - -Dorc-source=system
+      - -Dtools=enabled
+      - -Dpackage-origin=https://github.com/accreleus/photon
+      - -Dgst-plugins-base:app=enabled
+      - -Dgst-plugins-base:audioconvert=enabled
+      - -Dgst-plugins-base:audioresample=enabled
+      - -Dgst-plugins-base:opus=enabled
+      - -Dgst-plugins-base:videoconvertscale=enabled
+      - -Dgst-plugins-base:videotestsrc=enabled
+      - -Dgst-plugins-good:pulse=enabled
+      - -Dgst-plugins-good:rtp=enabled
+      - -Dgst-plugins-good:rtpmanager=enabled
+      - -Dgst-plugins-bad:drm=enabled
+      - -Dgst-plugins-bad:dtls=enabled
+      - -Dgst-plugins-bad:sctp=enabled
+      - -Dgst-plugins-bad:srtp=enabled
+      - -Dgst-plugins-bad:svtav1=enabled
+      - -Dgst-plugins-bad:udev=enabled
+      - -Dgst-plugins-bad:va=enabled
+      - -Dgst-plugins-bad:videoparsers=enabled
+    post-install:
+      # gst-inspect-1.0 is what the preflight asks; the other tools are not shipped.
+      - find /app/bin -name 'gst-*' ! -name gst-inspect-1.0 -delete
+      - |
+        set -e
+        cd "$FLATPAK_BUILDER_BUILDDIR"
+        dest=/app/share/licenses/com.accreleus.Photon/gstreamer
+        for part in gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad; do
+          install -Dm644 "subprojects/$part/COPYING" "$dest/$part-COPYING"
+        done
+        install -Dm644 subprojects/gst-plugins-bad/ext/sctp/usrsctp/LICENSE.md "$dest/usrsctp-LICENSE.md"
+        for text in COPYING COPYING.LGPL COPYING.MPL; do
+          install -Dm644 "subprojects/libnice-0.1.24/$text" "$dest/libnice-$text"
+        done
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.10/gstreamer-1.28.10.tar.bz2
+        sha256: f641245d0227deaf1ca4f257f53084e05a78ba5dce2b460dde7d6eb8a9c2ede2
+      # The directory GStreamer's libnice.wrap names, so meson uses it and fetches nothing.
+      - type: archive
+        url: https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz
+        sha256: cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
+        dest: subprojects/libnice-0.1.24
+
+  # rtpav1depay, the only AV1 RTP depayloader GStreamer has, is in the Rust plugins. A plain cargo
+  # build of that one crate: its library is the plugin (cargo-c only adds the install step).
+  - name: gst-plugin-rtp
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /tmp/photon-cargo
+        CARGO_BUILD_JOBS: "4"
+    build-commands:
+      - cargo build --release --locked -p gst-plugin-rtp --lib
+      - install -Dm755 target/release/libgstrsrtp.so /app/lib/gstreamer-1.0/libgstrsrtp.so
+      - install -Dm644 LICENSE-MPL-2.0
+        /app/share/licenses/com.accreleus.Photon/gstreamer/gst-plugin-rtp-LICENSE-MPL-2.0
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2
+        sha256: 117927484ab7531073276b374d0269c1ed7e2d3ccbd461dfcdcf9f64001a8833
+
   - name: photon
     buildsystem: simple
     build-options:

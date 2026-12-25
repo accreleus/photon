@@ -1,0 +1,4 @@
+# package	version	SPDX license	source archive	SHA256
+gstreamer	1.28.10	LGPL-2.1-or-later AND LGPL-2.0-or-later AND MIT AND BSD-3-Clause	https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.10/gstreamer-1.28.10.tar.bz2	f641245d0227deaf1ca4f257f53084e05a78ba5dce2b460dde7d6eb8a9c2ede2
+libnice	0.1.24	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz	cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
+gst-plugin-rtp	0.15.4	MPL-2.0	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2	117927484ab7531073276b374d0269c1ed7e2d3ccbd461dfcdcf9f64001a8833
