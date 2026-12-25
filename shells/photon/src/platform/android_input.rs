@@ -7,10 +7,15 @@
 //!   after the connected ones, and direct touch on the picture a trackpad.
 //! - **Controllers**: `android_pads` keeps their state, [`Feed::poll_gamepads`] gives core all of
 //!   them at the rate core asks for, and core numbers them.
-//! - **A keyboard** (`android_keys`) reaches the game while input is captured. Back and Escape never
-//!   do: in a session both are the way to its menu, as Escape is on iOS, and the host opens it.
+//! - **A keyboard** (`android_keys`) is the game's while input is captured, Escape too, as on a
+//!   desktop. Three things of it are not: Back, which the host opens the session's menu with; the
+//!   system's keys (volume, power, media), which never get here; and the last key of core's chords,
+//!   Z to release and Q for the menu with Control, Alt and Shift held. A captured key with no place
+//!   on a keyboard goes nowhere, so that a remote's centre key does not press Enter in the screens.
+//!   Released, everything is the screens', and Escape is as Back.
 //! - **A mouse**: Android's pointer capture is core's pointer lock ([`PointerCapture`]). Captured,
-//!   the mouse sends relative motion and no cursor shows.
+//!   the mouse sends relative motion and no cursor shows. A click on the picture captures again
+//!   after a release ([`Feed::engage_for_click`]).
 //! - [`GameInput::captured`] stays false, as on iOS: a phone or a tablet shows its HUD over a
 //!   captured picture, and no hint of a chord to release it.
 
@@ -22,7 +27,7 @@ use quasar_client_core::input_capture::{CaptureState, Disposition, InputTarget};
 use quasar_client_core::player::InputSink;
 use quasar_client_core::timing::{Duration, Instant};
 
-use super::android_keys::{mouse_button, Modifiers, KEYCODE_BACK, KEYCODE_ESCAPE};
+use super::android_keys::{mouse_button, position, Modifiers, KEYCODE_BACK, KEYCODE_ESCAPE};
 use super::android_pads::{connected_gamepads, with_pads, DeviceDescription, Gamepads};
 use crate::game_input::{GameInput as RoutedInput, InputSlot, PointerLock};
 use crate::input_trace::Traced;
@@ -31,6 +36,9 @@ use crate::model::{GameInput, Rect};
 /// `InputDevice.SOURCE_MOUSE` and `SOURCE_MOUSE_RELATIVE`.
 const SOURCE_MOUSE: u32 = 0x2002;
 const SOURCE_MOUSE_RELATIVE: u32 = 0x2_0004;
+
+/// `MotionEvent.BUTTON_PRIMARY`.
+const PRIMARY_BUTTON: u32 = 1;
 
 /// One event as the activity read it: Android's codes, and lengths in physical pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,10 +49,14 @@ pub enum Raw<'a> {
     DeviceGone(i32),
     /// A joystick motion event: the newest value of each axis.
     PadMotion { device: i32, axes: &'a [(i32, f32)] },
+    /// Android took a controller's motion away.
+    PadCancel(i32),
     Key {
         device: i32,
         source: u32,
         code: i32,
+        /// Its place on the keyboard, or 0 (`android_keys::position`).
+        scan: i32,
         pressed: bool,
         repeat: bool,
         meta: i32,
@@ -126,6 +138,8 @@ pub struct Feed<T: InputTarget> {
     touch_pad: Cell<Option<GamepadSnapshot>>,
     keyboard: RefCell<Modifiers>,
     capture: Rc<PointerCapture>,
+    /// A mouse's primary button is down, and the press was the screens'.
+    clicking: Cell<bool>,
     /// Redraw the view (the capture state changed, the HUD was asked for, a controller came).
     notify: RefCell<Option<Rc<dyn Fn()>>>,
     /// Start the model's controller poll once game input is built.
@@ -141,6 +155,7 @@ impl<T: InputTarget> Default for Feed<T> {
             touch_pad: Cell::new(None),
             keyboard: RefCell::default(),
             capture: Rc::default(),
+            clicking: Cell::new(false),
             notify: RefCell::default(),
             attached: RefCell::default(),
         }
@@ -205,14 +220,13 @@ impl<T: InputTarget> Feed<T> {
             Raw::DeviceGone(device) => {
                 self.controllers_changed(with_pads(|pads| pads.remove(device)))
             }
-            Raw::PadMotion { device, axes } => {
-                with_pads(|pads| pads.motion(device, axes));
-                true
-            }
+            Raw::PadMotion { device, axes } => with_pads(|pads| pads.motion(device, axes)),
+            Raw::PadCancel(device) => with_pads(|pads| pads.cancel(device)),
             Raw::Key {
                 device,
                 source,
                 code,
+                scan,
                 pressed,
                 repeat,
                 meta,
@@ -220,17 +234,18 @@ impl<T: InputTarget> Feed<T> {
                 if with_pads(|pads| pads.key(device, code, pressed)) {
                     return true;
                 }
-                if matches!(code, KEYCODE_BACK | KEYCODE_ESCAPE) {
-                    // Android makes a Back of a mouse's side button, which the game has as a
-                    // button already. A key held down opens the menu once.
+                let captured = self.game_has_input();
+                // Android makes a Back of a mouse's side button, which the game has as a button
+                // already. A key held down opens the menu once.
+                if code == KEYCODE_BACK || (code == KEYCODE_ESCAPE && !captured) {
                     let from_mouse = [SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE]
                         .iter()
                         .any(|mouse| source & mouse == *mouse);
-                    return (from_mouse && self.game_has_input())
-                        || (repeat && self.slot.is_attached());
+                    return (from_mouse && captured) || (repeat && self.slot.is_attached());
                 }
-                let raw = self.keyboard.borrow_mut().key(code, pressed, repeat, meta);
-                raw.is_some_and(|raw| self.route(raw))
+                let raw = position(code, scan)
+                    .and_then(|key| self.keyboard.borrow_mut().key(key, pressed, repeat, meta));
+                raw.map_or(captured, |raw| self.route(raw))
             }
             Raw::PointerDelta { dx, dy } => {
                 let scale = self
@@ -244,13 +259,19 @@ impl<T: InputTarget> Feed<T> {
             }
             // The cursor still shows for the moment between core's lock and Android's capture.
             Raw::PointerMoved => self.game_has_input(),
-            Raw::PointerButton { button, pressed } => mouse_button(button).is_some_and(|button| {
-                self.route(RawInput::Button {
-                    platform: InputPlatform::Linux,
-                    button,
-                    pressed,
-                })
-            }),
+            Raw::PointerButton { button, pressed } => {
+                let taken = mouse_button(button).is_some_and(|button| {
+                    self.route(RawInput::Button {
+                        platform: InputPlatform::Linux,
+                        button,
+                        pressed,
+                    })
+                });
+                if button == PRIMARY_BUTTON {
+                    self.clicking.set(pressed && !taken);
+                }
+                taken
+            }
             // Core takes Linux's sense, down-positive.
             Raw::Scroll { right, up } => self.route(RawInput::Scroll {
                 platform: InputPlatform::Linux,
@@ -263,6 +284,17 @@ impl<T: InputTarget> Feed<T> {
                 true
             }
         }
+    }
+
+    /// The picture was clicked. Whether a mouse did it, which gives the game its input again; that
+    /// click is the screens', as on a desktop. A tap that gets this far is one the touch layer left
+    /// to the screens, and captures nothing (`AppModel::engage_hook`).
+    pub fn engage_for_click(&self) -> bool {
+        let mouse = self.clicking.replace(false);
+        if mouse {
+            self.with_input(|input| input.engage());
+        }
+        mouse
     }
 
     /// The on-screen pad shows or hides with the list of controllers.
@@ -528,6 +560,7 @@ mod tests {
                 device,
                 source: 0x501,
                 code,
+                scan: 304,
                 pressed,
                 repeat: false,
                 meta: 0,
@@ -540,6 +573,7 @@ mod tests {
             device: 40,
             source: 0x101,
             code,
+            scan: 0,
             pressed,
             repeat: false,
             meta,
@@ -626,9 +660,35 @@ mod tests {
         assert!(rig.key(51, true)); // W
         assert!(rig.key(51, false));
         assert_eq!(rig.sent(), [game_key(17, true), game_key(17, false)]);
-        // The system's keys are nobody's here.
-        assert!(!rig.key(24, true));
+    }
+
+    /// A French keyboard's A is where a US one has its Q, and that is the key the game gets.
+    #[test]
+    fn a_captured_key_is_its_place_on_the_keyboard() {
+        let rig = Rig::playing();
+        assert!(rig.feed.raw(Raw::Key {
+            device: 40,
+            source: 0x101,
+            code: 29,
+            scan: 16,
+            pressed: true,
+            repeat: false,
+            meta: 0,
+        }));
+        assert_eq!(rig.sent(), [game_key(16, true)]);
+    }
+
+    /// A remote's centre key would press Enter in the screens behind the game.
+    #[test]
+    fn a_captured_key_with_no_place_goes_nowhere() {
+        const DPAD_CENTER: i32 = 23;
+        let rig = Rig::playing();
+        assert!(rig.key(DPAD_CENTER, true));
+        assert!(rig.key(DPAD_CENTER, false));
         assert_eq!(rig.sent(), []);
+        rig.feed.with_input(|input| input.summon_hud());
+        assert!(!rig.key(DPAD_CENTER, true));
+        assert!(!Feed::<Playing>::default().raw(keyboard(DPAD_CENTER, true, 0)));
     }
 
     /// Without a session, and with its menu open, the keys are the screens'.
@@ -661,23 +721,26 @@ mod tests {
         assert_eq!(*rig.asked.borrow(), [true, false]);
     }
 
-    /// Back and Escape are left to the host, which opens the menu, and never reach the game.
-    #[test]
-    fn back_and_escape_are_not_the_games() {
-        let rig = Rig::playing();
-        for code in [KEYCODE_BACK, KEYCODE_ESCAPE] {
-            assert!(!rig.key(code, true));
-            assert!(!rig.key(code, false));
-            // Held down it opens the menu once, not over and over.
-            assert!(rig.feed.raw(Raw::Key {
-                device: 40,
-                source: 0x101,
-                code,
-                pressed: true,
-                repeat: true,
-                meta: 0,
-            }));
+    fn held(code: i32) -> Raw<'static> {
+        Raw::Key {
+            device: 40,
+            source: 0x101,
+            code,
+            scan: 0,
+            pressed: true,
+            repeat: true,
+            meta: 0,
         }
+    }
+
+    /// Back is left to the host, which opens the menu, and never reaches the game.
+    #[test]
+    fn back_is_not_the_games() {
+        let rig = Rig::playing();
+        assert!(!rig.key(KEYCODE_BACK, true));
+        assert!(!rig.key(KEYCODE_BACK, false));
+        // Held down it opens the menu once, not over and over.
+        assert!(rig.feed.raw(held(KEYCODE_BACK)));
         assert_eq!(rig.sent(), []);
         // What the host does with it: core's summon.
         rig.feed.with_input(|input| input.summon_hud());
@@ -688,6 +751,23 @@ mod tests {
         );
     }
 
+    /// Escape is the game's while it has the keyboard, as on a desktop, and as Back otherwise.
+    #[test]
+    fn escape_is_the_games_while_it_has_the_keyboard() {
+        let rig = Rig::playing();
+        assert!(rig.key(KEYCODE_ESCAPE, true));
+        assert!(rig.feed.raw(held(KEYCODE_ESCAPE)));
+        assert!(rig.key(KEYCODE_ESCAPE, false));
+        assert_eq!(rig.sent(), [game_key(1, true), game_key(1, false)]);
+        assert!(rig.feed.game_has_input());
+
+        rig.feed.with_input(|input| input.release());
+        assert!(!rig.key(KEYCODE_ESCAPE, true));
+        assert!(rig.feed.raw(held(KEYCODE_ESCAPE)), "one press, one menu");
+        assert!(!rig.key(KEYCODE_ESCAPE, false));
+        assert_eq!(rig.sent(), []);
+    }
+
     /// Android sends a Back with a mouse's side button: the game has the button, and no menu opens.
     #[test]
     fn a_mouses_side_button_is_no_back() {
@@ -696,6 +776,7 @@ mod tests {
             device: 40,
             source,
             code: KEYCODE_BACK,
+            scan: 158,
             pressed: true,
             repeat: false,
             meta: 0,
@@ -752,6 +833,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// After the release chord, or a return to the app, a click on the picture captures again. The
+    /// click is the screens'; the next is the game's.
+    #[test]
+    fn a_mouse_click_on_the_picture_captures_again() {
+        let rig = Rig::playing();
+        let click = |pressed| {
+            rig.feed.raw(Raw::PointerButton {
+                button: PRIMARY_BUTTON,
+                pressed,
+            })
+        };
+        rig.feed.window_key(false);
+        rig.feed.window_key(true);
+        assert!(!rig.feed.engage_for_click(), "a tap captures nothing");
+        assert!(!rig.feed.game_has_input());
+
+        assert!(!click(true));
+        assert!(rig.feed.engage_for_click());
+        assert!(rig.feed.game_has_input());
+        assert!(!click(false));
+        assert_eq!(rig.sent(), []);
+        assert!(click(true));
+        assert!(!rig.feed.engage_for_click(), "that one was the game's");
+        assert_eq!(rig.sent().len(), 1);
+
+        // A click elsewhere, finished, is not what a later tap on the picture is.
+        rig.feed.with_input(|input| input.release());
+        click(true);
+        click(false);
+        assert!(!rig.feed.engage_for_click());
+        rig.feed.raw(Raw::PointerButton {
+            button: 2,
+            pressed: true,
+        });
+        assert!(!rig.feed.engage_for_click(), "not with the other button");
     }
 
     #[test]
@@ -827,9 +945,13 @@ mod tests {
             rig.sent().as_slice(),
             [InputEvent::Gamepad { index: 0, buttons, .. }] if buttons.iter().all(|v| *v == 0.0)
         ));
+        // Android's cancel comes after, with the stick where it was.
+        assert!(rig.feed.raw(Raw::PadCancel(11)));
         rig.feed.window_key(true);
         assert_eq!(rig.poll(), []);
         assert_eq!(Gamepads.poll()[0].left_x, 0.0);
+        rig.pad_key(11, key::BUTTON_B, true);
+        assert_eq!(rig.poll(), [(0, vec![1])], "the pad plays on at once");
     }
 
     /// Direct touch on the picture is a trackpad through the same router, as on iOS: a drag moves

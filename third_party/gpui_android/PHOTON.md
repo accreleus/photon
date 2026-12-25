@@ -126,13 +126,15 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    was a touch: a controller's stick, centred at 0,0, tapped the window's corner. Only fingers and
    styluses are touches now. A mouse has its own path: its cursor, three buttons and wheel reach
    GPUI as mouse events (`AndroidWindow::{handle_mouse, on_mouse}`), where a click used to be a tap
-   and the wheel and hover were dropped.
+   and the wheel and hover were dropped. A gesture of a mouse's source that began with no button
+   down (a touchpad's two-finger scroll, `adb shell input mouse tap`) stays a touch (`Mouse::touches`).
 22. **Keys are handled only when somebody took them** (`is_system_key`, `gpui_takes_key`). Every key
    was reported handled, so the volume keys did nothing. The system's keys go back to Android at
    once; so does any key GPUI has no name or character for. Back is still Escape.
 23. **Raw input for a host** (`raw_input::{set_consumer, offer, RawInput}`): controllers' axes, every
    key, a mouse's steps and the input devices themselves are offered to the host before GPUI, and
-   what it takes goes no further. With no consumer, a controller's keys and sticks are unhandled and
+   what it takes goes no further. A key carries its scan code, and a cancelled controller motion is
+   told apart from a move, since it repeats the last position. With no consumer, a controller's keys and sticks are unhandled and
    Android makes arrow keys of them, as it does for any app that ignores them.
 24. **What the native queue does not say** (`GpuiActivity.java`: `followInputDevices`,
    `describeInputDevice`, `gpuiSetPointerCapture`, `onPointerCaptureChanged`;

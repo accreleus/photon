@@ -27,7 +27,9 @@
 //! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
 //! - game input: controllers, a hardware keyboard and a mouse, offered to the backend before GPUI
 //!   sees them ([`raw_input`]), and the pointer capture it asks for;
-//! - Back and a keyboard's Escape in a session, which open its menu ([`step_on_back`]).
+//! - Back in a session, which opens its menu ([`step_on_back`]), as a keyboard's Escape does while
+//!   the game does not have the keyboard; and a mouse's click on the picture, which gives the game
+//!   its input again ([`engage_on_click`]).
 //!
 //! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
 //! a session (the model is told that the window stopped being active, but not that the app is in the
@@ -286,10 +288,12 @@ fn raw_input(input: &platform::Input, event: RawInput) -> bool {
                 axes: &axes,
             })
         }
+        RawInput::PadCancel(device) => platform::Raw::PadCancel(device),
         RawInput::Key {
             device,
             source,
             code,
+            scan,
             pressed,
             repeat,
             meta,
@@ -297,6 +301,7 @@ fn raw_input(input: &platform::Input, event: RawInput) -> bool {
             device,
             source,
             code,
+            scan,
             pressed,
             repeat,
             meta,
@@ -337,7 +342,8 @@ fn game_input(cx: &mut Context<AndroidView>) -> Rc<platform::Input> {
 
 /// The one observer of an Escape that no control used: the system's Back or a keyboard's Escape, both
 /// Escape to GPUI. In a session it closes the session's menu a step, or opens it, as a remote's Menu
-/// does on tvOS. `keys::session_menu_keys` binds none of this on Android, which it takes for Linux.
+/// does on tvOS; a keyboard's Escape gets here then only while the game does not have the keyboard.
+/// `keys::session_menu_keys` binds none of this on Android, which it takes for Linux.
 /// Anywhere else it is one step back in the app, as `view::install_unclaimed_escape` does it, with
 /// the same guards. That one is not installed beside this: GPUI calls every observer, and one press
 /// would be two steps.
@@ -369,10 +375,25 @@ fn step_on_back(
     })
 }
 
+/// A press on the session's picture that nothing over it took. A mouse's gives the game its input
+/// again, and closes the session's menu first if it is open, as on a desktop. The shared action does
+/// nothing on a phone or a tablet, since a tap that gets here was left to the screens.
+fn engage_on_click(cx: &mut Context<AndroidView>) -> photon::screens::Cb {
+    let clicked = cx.listener(|view: &mut AndroidView, _: &(), _, cx| {
+        if view.input.engage_for_click() {
+            while view.model.hud_escape() {}
+            cx.notify();
+        }
+    });
+    Rc::new(move |window, cx| clicked(&(), window, cx))
+}
+
 // --- the view ------------------------------------------------------------------------------------
 
 struct AndroidView {
     model: AppModel,
+    /// The backend's game input, which the model has too.
+    input: Rc<platform::Input>,
     focus: Focus,
     safe_area: Edges<Pixels>,
     /// The software keyboard: raised for the focused text field, dismissed when none has focus.
@@ -465,7 +486,7 @@ impl AndroidView {
             runtimes: Rc::new(PlayerRuntimes),
             reviewer: Arc::new(CoreReviewer),
             video: Rc::new(platform::Video::new(cx)),
-            input,
+            input: Rc::clone(&input) as Rc<dyn photon::model::GameInput>,
             device: Rc::new(device),
             lifecycle: Lifecycle::MOBILE,
             dev_login: false,
@@ -550,6 +571,7 @@ impl AndroidView {
 
         AndroidView {
             model,
+            input,
             focus,
             safe_area: safe_area(),
             keyboards: taps::Keyboards::default(),
@@ -730,8 +752,10 @@ impl Render for AndroidView {
             ring.focused.as_deref(),
         );
         view::report_art_paints(self, window, cx);
+        let mut actions = view::actions(&self.model, &screen, cx);
+        actions.engage = engage_on_click(cx);
         let ui = Ui {
-            actions: view::actions(&self.model, &screen, cx),
+            actions,
             focus: self.focus.clone(),
             chrome: Chrome {
                 // The strip's leading edge lines up with the page's (the form's page padding).

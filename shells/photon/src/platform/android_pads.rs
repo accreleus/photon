@@ -278,6 +278,8 @@ pub struct Pads {
     /// What devices nobody has described yet hold: a controller's first press can arrive before
     /// its description, which comes over another thread.
     undescribed: BTreeMap<i32, Held>,
+    /// The devices described as something else: a keyboard, a remote, a touch screen.
+    others: BTreeSet<i32>,
 }
 
 /// The most devices whose input is kept before they are described.
@@ -287,9 +289,11 @@ impl Pads {
     /// A device appeared or changed. Whether the list of controllers did.
     pub fn describe(&mut self, device: DeviceDescription) -> bool {
         if !device.is_pad() {
-            self.undescribed.remove(&device.device);
-            return self.remove(device.device);
+            let was_pad = self.remove(device.device);
+            self.others.insert(device.device);
+            return was_pad;
         }
+        self.others.remove(&device.device);
         if let Some(pad) = self.connected.get_mut(&device.device) {
             if pad.descriptor == device.descriptor {
                 pad.ranges = device.axes;
@@ -323,6 +327,7 @@ impl Pads {
     /// A device is gone, with whatever it held. Whether it was a controller.
     pub fn remove(&mut self, device: i32) -> bool {
         self.undescribed.remove(&device);
+        self.others.remove(&device);
         self.connected.remove(&device).is_some()
     }
 
@@ -338,8 +343,12 @@ impl Pads {
     }
 
     /// A key of `device` went down or up. Whether it is a controller's: any `BUTTON_*`, and from a
-    /// connected controller the d-pad's keys, Back and Menu.
+    /// connected controller the d-pad's keys, Back and Menu. Nothing of a device known to be
+    /// something else is: a remote with a gamepad's buttons keeps what Android makes of them.
     pub fn key(&mut self, device: i32, code: i32, pressed: bool) -> bool {
+        if self.others.contains(&device) {
+            return false;
+        }
         let known = BUTTONS.iter().any(|(_, codes)| codes.contains(&code));
         let pads = is_gamepad_button(code) || (known && self.connected.contains_key(&device));
         if !pads {
@@ -355,11 +364,31 @@ impl Pads {
         true
     }
 
-    /// A joystick motion event of `device`: the newest value of each axis.
-    pub fn motion(&mut self, device: i32, axes: &[(i32, f32)]) {
+    /// A joystick motion event of `device`: the newest value of each axis. Whether it may be a
+    /// controller's.
+    pub fn motion(&mut self, device: i32, axes: &[(i32, f32)]) -> bool {
+        if self.others.contains(&device) {
+            return false;
+        }
         if let Some(held) = self.held(device) {
             held.axes.extend(axes.iter().copied());
         }
+        true
+    }
+
+    /// Android took `device`'s motion away: its sticks, triggers and hat are at rest until it moves
+    /// again. Its buttons come up by events of their own. Whether it may be a controller's.
+    pub fn cancel(&mut self, device: i32) -> bool {
+        if self.others.contains(&device) {
+            return false;
+        }
+        if let Some(pad) = self.connected.get_mut(&device) {
+            pad.held.axes.clear();
+        }
+        if let Some(held) = self.undescribed.get_mut(&device) {
+            held.axes.clear();
+        }
+        true
     }
 
     /// Everything let go: the window lost the input focus, and what the controllers do from here is
@@ -782,6 +811,59 @@ pub(super) mod tests {
         assert!(pads.describe(pad));
         assert!(pads.describe(keyboard));
         assert_eq!(pads.len(), 0);
+    }
+
+    /// A remote that has an A and a joystick source, and no sticks: described, none of it is a
+    /// controller's, and its keys are left for the screens and for Android.
+    #[test]
+    fn a_remotes_keys_are_left_alone() {
+        let remote = DeviceDescription {
+            sources: 0x301 | SOURCE_JOYSTICK,
+            axes: Vec::new(),
+            ..standard(4, "remote")
+        };
+        let mut pads = Pads::default();
+        assert!(pads.key(4, key::BUTTON_A, true), "not described yet");
+        assert!(!pads.describe(remote.clone()));
+        for code in [key::BUTTON_A, key::DPAD_UP, key::BACK, key::MENU] {
+            assert!(!pads.key(4, code, true), "{code}");
+        }
+        assert!(!pads.motion(4, &[(axis::X, 1.0)]));
+        assert!(!pads.cancel(4));
+        assert!(pads.undescribed.is_empty());
+        assert_eq!(pads.len(), 0);
+        // The id goes to a controller later.
+        pads.remove(4);
+        assert!(pads.key(4, key::BUTTON_A, true));
+        pads.describe(remote);
+        pads.describe(standard(4, "pad"));
+        assert!(pads.key(4, key::BUTTON_B, true));
+        assert_eq!(pressed(&one(&pads)), [1]);
+    }
+
+    /// The cancel that comes with a lost focus carries the last position, and may come after
+    /// everything was let go.
+    #[test]
+    fn a_cancelled_motion_is_rest() {
+        let mut pads = Pads::default();
+        pads.describe(standard(1, "pad"));
+        pads.describe(standard(2, "other"));
+        pads.key(1, key::BUTTON_A, true);
+        for device in [1, 2] {
+            assert!(pads.motion(
+                device,
+                &[(axis::X, 1.0), (axis::LTRIGGER, 1.0), (axis::HAT_X, 1.0)]
+            ));
+        }
+        assert!(pads.cancel(1));
+        let read = pads.snapshots();
+        assert_eq!((read[0].left_x, pressed(&read[0])), (0.0, vec![0]));
+        assert_eq!((read[1].left_x, pressed(&read[1])), (1.0, vec![6, 15]));
+        // Before its description too.
+        pads.motion(7, &[(axis::X, 1.0)]);
+        pads.cancel(7);
+        pads.describe(standard(7, "late"));
+        assert_eq!(pads.snapshots()[2].left_x, 0.0);
     }
 
     #[test]
