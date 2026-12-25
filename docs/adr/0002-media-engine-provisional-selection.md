@@ -194,7 +194,7 @@ selection does not foreclose that path on Linux or any later platform.
 
 ## Dependency provenance and license posture
 
-- **GStreamer 1.28.6** / **libnice 0.1.23**, staged as an audited Homebrew-derived bundle under
+- **GStreamer 1.28.10** / **libnice 0.1.24**, staged as an audited Homebrew-derived bundle under
   `Photon.app/Contents/{Frameworks,PlugIns/gstreamer,Helpers}`. License families in the runtime
   closure: LGPL-2.0/2.1-or-later and MIT (GStreamer core), LGPL-2.1-or-later/MPL-1.1
   (libnice-gstreamer), MPL-2.0 (`rsrtp`/`gst-plugin-rtp`, staged only for its AV1 RTP
