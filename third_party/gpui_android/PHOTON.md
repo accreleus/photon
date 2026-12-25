@@ -53,7 +53,7 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    `GpuiPlatformView`, a class the crate does not ship, and logged a Java exception. It is asked for
    only when a platform view is registered. `event_loop_poll_timeout` is compiled for tests only.
 10. **URLs are logged as scheme and host** (`event_stages::url_for_log`, tested): a deep link, a
-   dropped one and `open_url` were logged whole, path and query included.
+   dropped one (`src/packages.rs`) and `open_url` were logged whole, path and query included.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs

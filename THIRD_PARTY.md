@@ -99,7 +99,40 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
   Zed, copied with the snapshot.
 - **Source:** `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`
   (`gpui/crates/gpui_web`, `gpui/crates/gpui_wgpu`), a fork of Zed's GPUI.
-- **Licence:** Apache-2.0 (`LICENSE-APACHE` in each directory).
+- **Licence:** Apache-2.0, Copyright 2022 - 2025 Zed Industries, Inc. (`LICENSE-APACHE` in each
+  directory).
+- **Inside it:** the text contrast and gamma correction in `gpui_wgpu/src/shaders.wgsl` is adapted
+  from `microsoft/terminal` at `1283c0f5b99a2961673249fa77c6b986efb5086c`: MIT, Copyright (c)
+  Microsoft Corporation (`packaging/licenses/vendor/microsoft-terminal-1283c0f5/LICENSE`). `gpui`
+  itself, which is not vendored, has code from there too (`src/platform.rs`).
+
+## GPUI macOS backend
+
+- **What:** `third_party/gpui_macos/`, with the local changes its `PHOTON.md` lists; used by
+  `shells/photon`. `VENDORED.md` and `PATCHES.md` are the upstream fork's own history against Zed.
+- **Source:** `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`
+  (`gpui/crates/gpui_macos`), a fork of Zed's GPUI.
+- **Licence:** Apache-2.0, Copyright 2022 - 2025 Zed Industries, Inc. (`LICENSE-APACHE` in the
+  directory).
+- **Inside it:** the bindings in the module `sys` of `src/display_link.rs` derive from
+  `BrainiumLLC/display-link` at `32780138c65ee3981d0fa44f321bb9946146a580`: MIT, without a copyright
+  line (`packaging/licenses/vendor/display-link-0.2.0/LICENSE-MIT`).
+
+## GPUI toolkit controls
+
+- **What:** `third_party/gpui_ui_kit/` (the controls, on every platform), with the local changes its
+  `PHOTON.md` lists.
+- **Source:** `pierreaubert/gpui-toolkit` at `eb292cf5b114b190cd0bd053203d8fa9b44e75c6`
+  (`crates/gpui-ui-kit`).
+- **Licence:** ISC, Copyright 2025-2025 Pierre F. Aubert (`LICENSE` in the directory).
+- **Inside it:** `src/thinking_orb/` is a Rust port of `thinking-orbs` 0.3.1: MIT, Copyright (c) 2026
+  Jakub Antalik (`LICENSE` in that directory).
+
+## Fonts
+
+[docs/licenses/fonts.md](docs/licenses/fonts.md) lists every bundled font file with its source,
+version and SHA-256: Sora, Geist Mono and Michroma, and IBM Plex Sans for the browser build. All are
+under the SIL Open Font License 1.1.
 
 ## IBM Plex Sans (browser build)
 
@@ -113,4 +146,5 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 - **What:** `third_party/wasm_thread/`, with the local changes its `PHOTON.md` lists; used only by
   `shells/photon-web`.
 - **Source:** crates.io `wasm_thread` 0.3.3 (`chemicstry/wasm_thread`).
-- **Licence:** Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT` in the directory).
+- **Licence:** Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT` in the directory). Upstream ships
+  no copyright line; the author named in the published manifest is Jurgis Balciunas.
