@@ -1049,11 +1049,7 @@ fn pump(
                         // The HUD's latency and bitrate, as the WebRTC engine reports them: the
                         // control stream's ping round trip, and the receive rate from the bytes
                         // counter differenced between two stats.
-                        WtEvent::Pong { rtt, .. } => {
-                            ctx.telemetry.metric(MetricName::InputRttMs, MeasurementSource::CandidateInternal, rtt.as_secs_f64() * 1000.0);
-                            // A reply on the control stream: the session's transport was heard.
-                            ctx.telemetry.metric(MetricName::VideoPeerHeard, MeasurementSource::CandidateInternal, 1.0);
-                        }
+                        WtEvent::Pong { rtt, .. } => report_pong(&ctx.telemetry, rtt),
                         WtEvent::Stats(stats) => {
                             let now = Instant::now();
                             if let Some((at, bytes)) = last_bytes {
@@ -1219,6 +1215,21 @@ mod health_tests {
     }
 }
 
+/// A reply on the control stream: the HUD's round trip, and the session's transport heard
+/// (`MetricName::VideoPeerHeard`, what policy's `Playing` stall clock reads).
+fn report_pong(telemetry: &CandidateTelemetry, rtt: Duration) {
+    telemetry.metric(
+        MetricName::InputRttMs,
+        MeasurementSource::CandidateInternal,
+        rtt.as_secs_f64() * 1000.0,
+    );
+    telemetry.metric(
+        MetricName::VideoPeerHeard,
+        MeasurementSource::CandidateInternal,
+        1.0,
+    );
+}
+
 /// The candidate end to end against the scripted agent (feature `webtransport-agent`): a
 /// headless attach over WebTransport plays PyroWave, and a connection that cannot be trusted
 /// falls back to WebRTC with the contract's reason.
@@ -1371,6 +1382,92 @@ mod tests {
         assert_eq!(agent.log().byes, vec!["client_closed".to_owned()]);
     }
 
+    /// #213 review, the WebTransport engine's side of policy's stall clocks, against the
+    /// scripted agent:
+    /// - its first attach reports no `AttachServed` (policy holds a first attach unproven until
+    ///   its `FirstFrame` anyway);
+    /// - a reply on the control stream is reported as the transport heard (`VideoPeerHeard`);
+    /// - a `Reattach` while WebTransport is live replaces the run with WebRTC: it reports new
+    ///   peer connections, and the WebTransport run is retired, so nothing it still reports
+    ///   reaches policy as the new run heard.
+    #[test]
+    fn a_reattach_over_live_webtransport_retires_its_run_and_reports_new_peer_connections() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut script = AgentScript::new(TOKEN, &uuid::Uuid::nil().to_string(), agent_video());
+        script.audio = false;
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let mut c = candidate();
+        c.execute(CandidateCommand::Attach(session(WebTransportCoordinates {
+            url: agent.url(),
+            token: TOKEN.into(),
+            cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+        })))
+        .unwrap();
+        let served = |events: &[CandidateEvent]| -> Vec<bool> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let heard = |metrics: &[crate::media_candidate::MetricSample]| {
+            metrics
+                .iter()
+                .any(|sample| sample.name == MetricName::VideoPeerHeard)
+        };
+        let mut events = Vec::new();
+        let mut was_heard = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline
+            && !(was_heard
+                && events
+                    .iter()
+                    .any(|e| matches!(e, CandidateEvent::FirstFrame)))
+        {
+            let output = c.drain();
+            was_heard |= heard(&output.metrics);
+            events.extend(output.events);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CandidateEvent::FirstFrame)),
+            "{events:?}"
+        );
+        assert!(was_heard, "a control-stream reply is the transport heard");
+        assert_eq!(served(&events), Vec::<bool>::new(), "{events:?}");
+
+        let webtransport_run = c.observer.clone().expect("the WebTransport run's observer");
+        c.execute(CandidateCommand::Reattach {
+            signaling: SignalingCoordinates {
+                url: "ws://127.0.0.1:9/signal".into(),
+                token: "fresh".into(),
+                ice_servers: vec![],
+            },
+            mode: crate::media_candidate::ReattachMode::REQUEST_ALL,
+        })
+        .unwrap();
+        assert!(c.wt.is_none(), "WebTransport is left");
+        assert!(c.session.is_some(), "WebRTC started on the fresh token");
+        assert_eq!(served(&c.drain().events), vec![true]);
+        // What the replaced run still reports is not the WebRTC run's.
+        webtransport_run.telemetry.metric(
+            MetricName::VideoPeerHeard,
+            MeasurementSource::CandidateInternal,
+            1.0,
+        );
+        assert!(
+            !heard(&c.drain().metrics),
+            "the retired run's reply reached policy"
+        );
+        c.execute(CandidateCommand::Stop).unwrap();
+    }
+
     /// A fallback past the launch token's TTL does not attach the dead token: it asks policy for
     /// fresh signaling and keeps the session, and the `Reattach` that brings it starts WebRTC.
     #[test]
@@ -1407,6 +1504,10 @@ mod tests {
         .unwrap();
         assert!(c.session.is_some(), "WebRTC started on the fresh token");
         assert_eq!(c.attached.as_ref().unwrap().signaling.token, "fresh");
+        // WebRTC after WebTransport is new peer connections, and the engine says so (#213).
+        assert!(c.drain().events.contains(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
         c.execute(CandidateCommand::Stop).unwrap();
     }
 
@@ -1432,6 +1533,9 @@ mod tests {
             "{events:?}"
         );
         assert!(c.session.is_some());
+        assert!(c.drain().events.contains(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
         c.execute(CandidateCommand::Stop).unwrap();
     }
 

@@ -375,7 +375,18 @@ pub struct BrowserCandidate {
     /// An attach policy has not been told about yet (`CandidateEvent::AttachServed`): whether
     /// it is served on new peer connections.
     served: Option<bool>,
+    /// The page left WebTransport and waits for fresh signaling
+    /// (`TransportFallback { needs_signaling: true }`): the `Reattach` that brings it starts
+    /// WebRTC on new peer connections, whatever its mode says.
+    fallback_awaiting_signaling: bool,
+    /// The longest interval one of the page's stats reports has covered: how far before its
+    /// stamp a frame it describes may lie (`MediaCandidate::frame_sample_span_ns`).
+    frame_sample_span: Duration,
 }
+
+/// The page reads `getStats` this often (`media.js`, `setInterval(..., 500)`): the least a
+/// report's figures span.
+const STATS_INTERVAL: Duration = Duration::from_millis(500);
 
 impl BrowserCandidate {
     pub fn new() -> Self {
@@ -437,6 +448,8 @@ impl MediaCandidate for BrowserCandidate {
                 self.stall.reset();
                 self.media_count = None;
                 self.served = Some(true);
+                self.fallback_awaiting_signaling = false;
+                self.frame_sample_span = Duration::ZERO;
                 let attach = json!({
                     "gen": generation,
                     "url": url,
@@ -474,12 +487,16 @@ impl MediaCandidate for BrowserCandidate {
                     .on_reattach_started(rebuild, [video_offer, audio_offer]);
                 self.stall
                     .reattach_started(rebuild, video_offer, Instant::now());
-                if rebuild {
+                // The page replaces its peer connections when told to rebuild, and when this
+                // re-attach brings the signaling a WebTransport fallback was waiting for: that
+                // one starts WebRTC, on peer connections the session never had.
+                let new_peer_connections =
+                    rebuild || std::mem::take(&mut self.fallback_awaiting_signaling);
+                if new_peer_connections {
                     // New peer connections count from zero: the old peer's count is not theirs.
                     self.media_count = None;
                 }
-                // The page replaces its peer connections only when told to rebuild.
-                self.served = Some(rebuild);
+                self.served = Some(new_peer_connections);
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
@@ -562,6 +579,7 @@ impl MediaCandidate for BrowserCandidate {
                     self.ladder.reset();
                     self.stall.reset();
                     self.media_count = None;
+                    self.fallback_awaiting_signaling = false;
                     queue(PageCommand::Stop(generation));
                     // A new generation, so nothing the stopped session still reports (a late
                     // negotiation failure, a last stats sample) reaches the player after this.
@@ -616,6 +634,19 @@ impl MediaCandidate for BrowserCandidate {
                 BridgeEvent::Candidate(event) => {
                     if matches!(event, CandidateEvent::CloseObserved { .. }) {
                         self.ladder.on_signaling_closed();
+                    }
+                    // The page left WebTransport: what replaces it is WebRTC on peer
+                    // connections the session never had, now (the page attaches the launch's
+                    // signaling itself) or at the `Reattach` that brings fresh signaling.
+                    if let CandidateEvent::TransportFallback {
+                        needs_signaling, ..
+                    } = &event
+                    {
+                        self.media_count = None;
+                        self.fallback_awaiting_signaling = *needs_signaling;
+                        if !*needs_signaling {
+                            self.served = Some(true);
+                        }
                     }
                     events.push(event);
                 }
@@ -689,6 +720,11 @@ impl MediaCandidate for BrowserCandidate {
             let actions = self.stall.tick(&mut self.ladder, ticked, now, self.watched);
             self.apply_ladder_actions(actions, &mut events);
         }
+        // A report's per-frame samples are spread over the interval it covers, the oldest a
+        // whole interval before it: that is the report's span.
+        if let Some(span) = raw_metrics.iter().map(|(.., before)| *before).max() {
+            self.frame_sample_span = self.frame_sample_span.max(span);
+        }
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
         let mut metrics: Vec<MetricSample> = raw_metrics
             .into_iter()
@@ -711,5 +747,12 @@ impl MediaCandidate for BrowserCandidate {
             });
         }
         CandidateOutput { events, metrics }
+    }
+
+    /// `DecodeMs` and the present interval are figures over a whole stats interval, stamped
+    /// when the report arrived: the frames behind them can be that much older.
+    fn frame_sample_span_ns(&self) -> u64 {
+        let span = self.frame_sample_span.max(STATS_INTERVAL);
+        u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
     }
 }
