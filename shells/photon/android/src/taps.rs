@@ -28,8 +28,9 @@ impl Keyboards {
         self.closed = closed(self.asked);
     }
 
-    /// The keyboard went with the window. The first frame that is back asks for it again, unless the
-    /// person had closed it: then a tap on the field brings it back, or another field's focus.
+    /// The app is in front again, and the keyboard may have gone with it. The first frame asks for it
+    /// again, unless the person had closed it: then a tap on the field brings it back, or another
+    /// field's focus.
     pub fn forget(&mut self) {
         self.pressed = false;
         if !self.closed {

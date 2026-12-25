@@ -65,8 +65,9 @@ pub trait App {
     /// The app left the front: see now whether the person had closed the software keyboard
     /// ([`keyboard_was_closed`]), since from here on it goes with the app.
     fn see_keyboard(&mut self);
-    /// The software keyboard went with the window: ask for it again if a field has the focus when
-    /// the app is back, unless the person had closed it.
+    /// The app is in front again, and the software keyboard may have gone with it: ask for it if a
+    /// field has the focus, unless the person had closed it. Android asks for none by itself
+    /// (`GpuiActivity.appAsksForKeyboard`).
     fn forget_keyboard(&mut self);
 }
 
@@ -143,6 +144,8 @@ impl Foreground {
     pub fn activated(&self, app: Option<&mut impl App>) {
         self.active.set(true);
         if let Some(app) = app {
+            // On any return, also one without a stop: Home and the app again within a moment.
+            app.forget_keyboard();
             let model = app.model();
             model.window_key_changed(true);
             model.entering_foreground();
@@ -174,7 +177,6 @@ impl Foreground {
     /// What the app does about being off screen. Wait for what this returns, then call
     /// [`Foreground::left`].
     pub fn leave(&self, app: &mut impl App) -> Leaving {
-        app.forget_keyboard();
         let model = app.model().entered_background();
         let (over, leaving) = mpsc::channel();
         self.leaving.replace(Some(leaving));
