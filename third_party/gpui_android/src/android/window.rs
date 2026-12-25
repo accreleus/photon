@@ -54,14 +54,16 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, LazyLock, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
 use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
 use crate::lifecycle::{active_state_changed, restore_taken_value};
 use crate::momentum::{MomentumScroller, VelocityTracker};
-use crate::text_input::{FieldEdit, field_edits};
+use crate::text_input::{
+    self, FieldEdit, FieldState, ImeEvent, Key, Target, TextInput, field_edits,
+};
 
 /// Lightweight, owned window handle for wgpu surface creation.
 /// Stores the raw ANativeWindow pointer and implements the traits
@@ -1458,6 +1460,104 @@ struct MainThreadInputHandler(Option<PlatformInputHandler>);
 // callback registry uses a Send bound for all callbacks.
 unsafe impl Send for MainThreadInputHandler {}
 
+type HandlerSlot = Arc<Mutex<MainThreadInputHandler>>;
+
+/// The window as `text_input::deliver` needs it. Only on GPUI's thread.
+struct TextTarget<'a> {
+    slot: &'a HandlerSlot,
+    dispatch: &'a mut dyn FnMut(gpui::PlatformInput),
+}
+
+impl TextTarget<'_> {
+    /// Out of its slot while `f` runs, as elsewhere in GPUI: an edit may come
+    /// back to the window for it.
+    fn with_handler<R>(&self, f: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {
+        let mut handler = self.slot.lock().0.take()?;
+        let result = f(&mut handler);
+        let mut slot = self.slot.lock();
+        if slot.0.is_none() {
+            slot.0 = Some(handler);
+        }
+        Some(result)
+    }
+}
+
+impl Target for TextTarget<'_> {
+    type Field = Option<gpui::FocusId>;
+
+    fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<Self::Field>) -> R) -> R {
+        f(&mut crate::TEXT_INPUT.lock())
+    }
+
+    fn field(&mut self) -> Option<(Self::Field, FieldState)> {
+        self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
+    }
+
+    fn edit(&mut self, event: ImeEvent) {
+        self.with_handler(|handler| {
+            let marked = handler.marked_text_range();
+            let selection = handler
+                .selected_text_range(true)
+                .map(|selection| selection.range);
+            for edit in field_edits(event, marked, selection) {
+                apply_field_edit(handler, edit);
+            }
+        });
+    }
+
+    fn key(&mut self, key: Key) {
+        dispatch_key(key, self.dispatch);
+    }
+}
+
+fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
+    use std::hash::BuildHasher as _;
+    // With a key of this process's own: the text may be a password's.
+    static HASHER: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
+    let text = handler.text_for_range(0..usize::MAX, &mut None);
+    FieldState {
+        text: HASHER.hash_one(text.as_deref().unwrap_or_default()),
+        selection: handler
+            .selected_text_range(true)
+            .map(|selection| selection.range),
+    }
+}
+
+fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
+    use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, android_key_to_keystroke};
+
+    let unicode =
+        crate::android::jni::unicode_char_for_key_event(key.code, AKEY_EVENT_ACTION_DOWN, key.meta);
+
+    // On KeyDown, dispatch text through the global callback so
+    // custom TextInput components (PENDING_TEXT) receive it.
+    if key.down {
+        match key.code {
+            67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
+            21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
+            22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
+            122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
+            123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
+            _ => char::from_u32(unicode)
+                .filter(|character| *character != '\0')
+                .is_some_and(|character| crate::dispatch_text_input(&character.to_string())),
+        };
+    }
+
+    // None: a modifier alone, or a key without a name.
+    if let Some(keystroke) = android_key_to_keystroke(key.code, key.meta, unicode) {
+        dispatch(if key.down {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: unicode != 0,
+            })
+        } else {
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+        });
+    }
+}
+
 fn apply_field_edit(handler: &mut PlatformInputHandler, edit: FieldEdit) {
     match edit {
         FieldEdit::Replace(range, text) => {
@@ -1798,22 +1898,14 @@ impl PlatformWindow for AndroidPlatformWindow {
         let render_all = Arc::clone(&self.window.render_all);
 
         self.window.on_request_frame(move || {
-            {
-                let events = crate::TEXT_INPUT.lock().take();
-                if !events.is_empty()
-                    && let Some(handler) = input_handler.lock().0.as_mut()
-                {
-                    for event in events {
-                        let marked = handler.marked_text_range();
-                        let selection = handler
-                            .selected_text_range(true)
-                            .map(|selection| selection.range);
-                        for edit in field_edits(event, marked, selection) {
-                            apply_field_edit(handler, edit);
-                        }
-                    }
-                }
-            }
+            let mut dispatch = |input| {
+                let _ = (*input_cb.lock())(input);
+            };
+            let mut text = TextTarget {
+                slot: &input_handler,
+                dispatch: &mut dispatch,
+            };
+            text_input::deliver(&mut text);
 
             // ── Drain coalesced touch-scroll deltas ──────────────────
             // The touch callback accumulates scroll deltas into
@@ -1931,6 +2023,20 @@ impl PlatformWindow for AndroidPlatformWindow {
                 signal_at: None,
                 signal_source: gpui::FrameRequestSource::LocalSchedule,
             });
+            drop(cb);
+
+            let mut dispatch = |_| {};
+            let mut text = TextTarget {
+                slot: &input_handler,
+                dispatch: &mut dispatch,
+            };
+            let after = text_input::frame_drawn(&mut text);
+            if after.restart {
+                crate::android::jni::restart_text_input();
+            }
+            if after.again {
+                crate::android::jni::wake_for_text();
+            }
         });
     }
 
@@ -1967,7 +2073,19 @@ impl PlatformWindow for AndroidPlatformWindow {
             let touch_state = Mutex::new(AndroidTouchState::default());
             let claimed_contacts = Arc::clone(&self.window.direct_contact_claims);
 
+            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_touch(move |touch| {
+                // A tap may move the cursor, or take the field's focus.
+                if crate::TEXT_INPUT.lock().is_waiting() {
+                    let mut dispatch = |input| {
+                        let _ = (*cb.lock())(input);
+                    };
+                    let mut text = TextTarget {
+                        slot: &input_handler,
+                        dispatch: &mut dispatch,
+                    };
+                    text_input::deliver(&mut text);
+                }
                 let logical_x = touch.x / scale_factor;
                 let logical_y = touch.y / scale_factor;
                 let modifiers = gpui::Modifiers::default();
@@ -2268,55 +2386,28 @@ impl PlatformWindow for AndroidPlatformWindow {
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
+            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_key_event(move |key_event| {
-                use crate::android::keyboard::{
-                    AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP, android_key_to_keystroke,
+                use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP};
+
+                let down = match key_event.action {
+                    AKEY_EVENT_ACTION_DOWN => true,
+                    AKEY_EVENT_ACTION_UP => false,
+                    _ => return, // ACTION_MULTIPLE or unknown
                 };
-
-                // On KeyDown, dispatch text through the global callback so
-                // custom TextInput components (PENDING_TEXT) receive it.
-                if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    match key_event.key_code {
-                        67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
-                        21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
-                        22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
-                        122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
-                        123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
-                        _ => {
-                            if key_event.unicode_char != 0 {
-                                if let Some(c) = char::from_u32(key_event.unicode_char) {
-                                    let s = c.to_string();
-                                    crate::dispatch_text_input(&s);
-                                }
-                            }
-                            false
-                        }
-                    };
-                }
-
-                let keystroke = match android_key_to_keystroke(
-                    key_event.key_code,
-                    key_event.meta_state,
-                    key_event.unicode_char,
-                ) {
-                    Some(ks) => ks,
-                    None => return, // Modifier-only or unmapped key
+                let mut dispatch = |input| {
+                    let _ = (*cb.lock())(input);
                 };
-
-                let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke,
-                        is_held: false,
-                        prefer_character_input: key_event.unicode_char != 0,
-                    })
-                } else if key_event.action == AKEY_EVENT_ACTION_UP {
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
-                } else {
-                    return; // ACTION_MULTIPLE or unknown
+                let mut text = TextTarget {
+                    slot: &input_handler,
+                    dispatch: &mut dispatch,
                 };
-
-                let mut guard = cb.lock();
-                let _ = guard(event);
+                let key = Key {
+                    code: key_event.key_code,
+                    down,
+                    meta: key_event.meta_state,
+                };
+                text_input::deliver_key(&mut text, key);
             });
         }
     }

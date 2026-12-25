@@ -78,8 +78,8 @@ public class GpuiActivity extends NativeActivity {
     private static native boolean nativeReplaceText(
             long connection, int start, int end, String text, int cursor);
     private static native boolean nativeSetSelection(long connection, int start, int end);
-    private static native boolean nativeIsTextKey(int keyCode, int unicode, boolean shortcut);
-    private static native boolean nativeTextKey(long connection, int keyCode, int unicode);
+    private static native boolean nativeSendKey(
+            long connection, int keyCode, boolean down, int metaState, int unicode);
     private static native String nativeTextBeforeCursor(long connection, int length);
     private static native String nativeTextAfterCursor(long connection, int length);
     private static native String nativeSelectedText(long connection);
@@ -171,6 +171,14 @@ public class GpuiActivity extends NativeActivity {
                 manager.showSoftInput(inputView, InputMethodManager.SHOW_IMPLICIT);
             }
         });
+    }
+
+    /**
+     * Called by Rust when something other than the input method changed the
+     * field: it gets a new connection, and the keyboard stays as it is.
+     */
+    public void gpuiRestartInput() {
+        runOnUiThread(() -> inputView.restartInput());
     }
 
     /** Called by Rust; safely hides the software keyboard on the UI thread. */
@@ -423,18 +431,15 @@ public class GpuiActivity extends NativeActivity {
             return nativeSetSelection(connection, start, end);
         }
 
-        /** A key that edits text goes the way of the other edits, in their order. */
+        /** Keys go the way of the edits, in their order and from an open connection only. */
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
-            int keyCode = event.getKeyCode();
-            int unicode = event.getUnicodeChar();
-            boolean shortcut =
-                    event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed();
-            if (!nativeIsTextKey(keyCode, unicode, shortcut)) {
-                return super.sendKeyEvent(event);
+            int action = event.getAction();
+            if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+                return false;
             }
-            return event.getAction() != KeyEvent.ACTION_DOWN
-                    || nativeTextKey(connection, keyCode, unicode);
+            return nativeSendKey(connection, event.getKeyCode(), action == KeyEvent.ACTION_DOWN,
+                    event.getMetaState(), event.getUnicodeChar());
         }
 
         @Override
