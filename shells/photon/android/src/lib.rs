@@ -446,7 +446,7 @@ impl Render for AndroidView {
             window,
             cx,
         );
-        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        photon::theme::set_viewport(viewport, cx);
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         self.model.take_hud_request();
