@@ -19,6 +19,7 @@
 //!   content rectangle;
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
+//! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - controllers and touch reach the game only once the backend has game input.
 //!
 //! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
@@ -44,6 +45,7 @@ mod seed;
 
 mod activity;
 mod keystore;
+mod links;
 mod taps;
 
 use std::borrow::Cow;
@@ -63,6 +65,7 @@ use gpui_android::KeyboardType;
 use photon::awake::KeepAwake;
 use photon::device::{DeviceFacts, Form};
 use photon::elements::Keyboard;
+use photon::launch_link::LaunchRequest;
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
 use photon::model::spatial::FocusMap;
 use photon::model::{AppModel, Lifecycle, Platform};
@@ -112,6 +115,7 @@ fn fake_engine_opted_in() -> bool {
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     host::install_panic_hook();
+    links::follow_activity();
     host::init_platform(&app);
     // After `init_platform`, which is what makes the activity reachable through JNI.
     name_directories(&app);
@@ -254,6 +258,8 @@ struct AndroidView {
     /// Escape (the system's Back) with nothing focused closes a visible palette.
     _palette_escape: Subscription,
     _keys_without_focus: Subscription,
+    /// Opens each `photon://` link as it arrives.
+    _links: Task<()>,
 }
 
 impl ModelView for AndroidView {
@@ -324,6 +330,10 @@ impl AndroidView {
             present: Default::default(),
         };
 
+        // The link that started the app opens the saved server it names. A seed has no saved server
+        // to open first, and takes it as one that came later.
+        let (request, link) = links::startup(seeded);
+
         #[cfg(feature = "seed")]
         let mut model = match &seed {
             Some(seed) => {
@@ -340,10 +350,10 @@ impl AndroidView {
                     Ok(seed.storage()),
                 )
             }
-            None => kept_model(platform),
+            None => kept_model(platform, request),
         };
         #[cfg(not(feature = "seed"))]
-        let mut model = kept_model(platform);
+        let mut model = kept_model(platform, request);
 
         // A seed advances on a timer of its own, as iOS's does.
         #[cfg(feature = "seed")]
@@ -407,14 +417,34 @@ impl AndroidView {
             _appearance: appearance,
             _palette_escape: palette_escape,
             _keys_without_focus: keys_without_focus,
+            _links: open_links(link, cx),
         }
     }
 }
 
-/// The model over the app's own storage, with this device's preferences.
-fn kept_model(mut platform: Platform) -> AppModel {
+/// Open `first`, then every `photon://` link that arrives while the app runs.
+fn open_links(first: Option<String>, cx: &mut Context<AndroidView>) -> Task<()> {
+    let mut next = first;
+    cx.spawn(async move |this, cx| loop {
+        let Some(link) = next.take().or_else(links::take) else {
+            links::arrived().await;
+            continue;
+        };
+        let alive = this.update(cx, |view, cx| {
+            view.model.open_link(&link);
+            cx.notify();
+        });
+        if alive.is_err() {
+            return;
+        }
+    })
+}
+
+/// The model over the app's own storage, with this device's preferences, started for `request` when
+/// a link asked for a game.
+fn kept_model(mut platform: Platform, request: Option<LaunchRequest>) -> AppModel {
     platform.artwork = Some(view::artwork(photon::storage::artwork_cache_dir()));
-    let mut model = AppModel::new(platform, photon::storage::open());
+    let mut model = AppModel::new_launching(platform, photon::storage::open(), request);
     match photon::storage::preferences_store() {
         Ok(store) => model.set_preferences_store(Box::new(store)),
         Err(error) => photon::log_line!("photon-android: preferences not kept: {error}"),
