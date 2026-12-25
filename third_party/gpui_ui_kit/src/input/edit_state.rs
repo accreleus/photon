@@ -54,9 +54,6 @@ pub struct EditState {
     pub(super) marked_range: Option<(usize, usize)>,
     /// Whether currently dragging to select
     pub(super) is_dragging: bool,
-    /// Whether a click placed the caret in this edit. `editing` does not tell: an edit also
-    /// begins with a key, or when the platform asks the focused field for its selection.
-    pub(super) clicked: bool,
     /// Previous text states, not exposed through Debug. A secure text field keeps none
     /// (`begin_text_edit`).
     undo_stack: Vec<EditSnapshot>,
@@ -244,7 +241,6 @@ impl EditState {
     /// thread-local widget state after focus leaves the field.
     pub(super) fn finish_edit(&mut self) -> String {
         self.editing = false;
-        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -265,7 +261,6 @@ impl EditState {
     /// Discard an uncommitted edit without retaining its raw text or history.
     pub(super) fn abandon_edit(&mut self) {
         self.editing = false;
-        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -287,7 +282,6 @@ impl EditState {
             selection_anchor: Some(0), // Select all by default
             marked_range: None,
             is_dragging: false,
-            clicked: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             secure: false,
@@ -699,7 +693,6 @@ impl EditState {
         self.cursor = pos;
         self.selection_anchor = Some(pos);
         self.is_dragging = true;
-        self.clicked = true;
     }
 
     /// Select word at the given position

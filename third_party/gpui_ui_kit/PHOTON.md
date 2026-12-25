@@ -92,25 +92,18 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    and a browser make them. Since item 10 the two calls are rules of their own in
    `src/input/platform_edit.rs`.
 
-8. **`Input`: a click uses no outdated guess of the text's place, and no typed letter is lost
-   to an empty selection (2026-12-26, issues #326 and #341).** A
+8. **`Input`: a click in a password field goes to the end, and no typed letter is lost to an
+   empty selection (2026-12-26, issues #326 and #341).** Upstream, a
    single-line field takes a letter as 8 px wide and works out the text's left edge from a
-   click and the number of letters. That edge was kept for good, so one taken from the empty
-   field, from another text or in an earlier edit could send a click behind the text to its
-   start or middle. Now (`src/input.rs`, `src/input/edit_state.rs`):
+   click and the number of letters, and keeps that edge for good. Item 11 replaced that guess
+   for every field; what stays of this item (`src/input.rs`, `src/input/edit_state.rs`):
    - in a password field every click puts the caret at the end, and a drag selects from there;
-   - in an ordinary field the edge is used only within the edit it was taken in
-     (`EditState::clicked`) and while the text is as long (`kept_text_origin`);
    - an edit of the text ends a drag, and a selection with nothing in it ends with the edit
      too (`EditState::begin_text_edit`). A press leaves such a selection, and so do "select
      all" and a double click in an empty field; it grew over what was typed or pasted next, and
      the letter after that replaced it. A selection with letters in it is replaced as before.
 
-   Still a guess: a first click in an ordinary field whose text reaches further right than
-   8 px a letter from the window's edge, a click in the middle of a text, and, while an
-   unchanged text is being edited, a second click further left than the one before, also when
-   it is behind the text. Measuring the drawn text is the rest of #326. Multi-line fields use
-   the laid-out text, as before. Tests: `src/input/click_tests.rs`.
+   Multi-line fields use the laid-out text, as before. Tests: `src/input/click_tests.rs`.
 
 9. **`Input`: a password field is a secure text field (2026-12-25).** `src/input/secure.rs`
    holds the rule in one place, for the kit and for every platform backend, under the name
@@ -181,6 +174,44 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    is only deactivated keeps its focused field's flag; the handler's own calls with a range,
    a selection and a marked selection; the overwritten buffer). The check script runs the
    tests.
+
+11. **`Input`: a click, a tap or a drag goes to the letter it is on
+   (`src/input/text_place.rs`, new; 2026-12-26, issue #326).** Upstream, a single-line field
+   never knows where its text is. It takes every letter as 8 px wide and works the text's
+   left edge out from the click itself, counted from the window's edge. So a click further
+   than 8 px a letter from the window's left edge went to the end of the text, wherever in
+   the text it was, and one nearer went to the letter "x divided by 8": in a wide window
+   nearly every click went to the end, and on a phone, where a field begins near the edge and
+   a search or an address is long, the caret followed the finger's place in the window
+   instead of the text. Now the field records, each time it is painted, where every character
+   boundary of its text is on screen, from the same text layouts that draw the letters
+   (`TextPlace`), and a click, a tap, a drag and the two questions a platform's text input
+   asks (`bounds_for_range`, `character_index_for_point`) go by that record: the boundary
+   painted nearest to the pointer. So it follows the font, the field's size, the text size
+   setting, and wherever the field is when it is painted.
+   - The record is of one text (`TextPlace::is_of`, a fingerprint): with nothing painted yet,
+     or a text that changed since the last paint (typing, a value the app or an assistive app
+     set), a click goes to the end and a drag leaves the selection as it is, until the field
+     is painted again.
+   - Only whole characters have boundaries (grapheme clusters): none inside a letter with a
+     combining mark or an emoji made of several code points.
+   - A password field is as in item 8: every click goes to the end. Its drag follows the
+     painted mask.
+   - The 8 px guess, the kept edge (`TEXT_ORIGINS`, `kept_text_origin`) and
+     `EditState::clicked` are gone; `input_state_count` counts the two maps that are left.
+   - The single-line text is drawn through `StyledText`, piece by piece as before (before the
+     caret, behind it; or before, in and behind the selection), so that each piece's layout
+     can be asked at paint. The drawing is the same.
+
+   Not solved here: text drawn from right to left takes the boundary painted nearest to the
+   pointer, which is right for a click on a letter, but a drag across a change of direction
+   selects by the text's order and not by the screen's; and a text longer than its field
+   still runs past the field's edge, as upstream (a single-line field does not scroll its
+   text). Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
+   `src/input.rs`, `src/input/edit_state.rs`, `src/input/misc.rs`; tests in a test window:
+   `src/input/place_tests.rs` (they find the letters on screen from the drawn caret, click on
+   them with a mouse and a finger, and check the caret and the typed text; the test platform
+   has no real fonts). Meant for upstream.
 
 ## Dropping it
 
