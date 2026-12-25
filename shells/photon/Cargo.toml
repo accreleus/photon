@@ -108,7 +108,7 @@ path = "tests/capture.rs"
 harness = false
 required-features = ["snapshots"]
 
-# A press on a card or the on-screen keyboard never reaches the page behind it.
+# A press on a card, the strip or the on-screen keyboard never reaches the page behind it.
 [[test]]
 name = "overlay_press"
 path = "tests/overlay_press.rs"
