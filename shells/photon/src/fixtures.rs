@@ -2259,6 +2259,8 @@ fn base_fixtures() -> Vec<Fixture> {
 const FORM_VARIANTS: &[(&str, &[&str])] = &[
     // The launch options are lowest on a phone held landscape (#252 review).
     ("options-default", &["-phone-w852-h393"]),
+    // The last row focused, on the lowest phone: the list ends under it, and it stays in view.
+    ("options-focus", &["-phone-w667-h375"]),
     ("hud-pill-bottom", SESSION_FORMS),
     ("hud-bar", SESSION_FORMS),
     ("hud-shelf-games", SESSION_FORMS),

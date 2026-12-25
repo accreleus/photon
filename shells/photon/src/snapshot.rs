@@ -719,6 +719,10 @@ fn capture(
     }
     if let Some(target) = target {
         cx.update_window(any, |_, window, app| window.focus(&target, app))?;
+        // A list scrolls to the row focused in it on the frame after (`game_view::option_reveal`).
+        cx.update_window(any, |_, window, app| {
+            let _ = window.draw(app);
+        })?;
     }
     // The pointer over an element: its hover styles show on the next draw.
     if let Some((x, y)) = fixtures::hover(fixture.name) {
