@@ -16,7 +16,8 @@ Both entry points read the clock: the admission deadline and the no-record ceili
 `clock` is `{ awake_ms, wall_ms }`. Deadlines use `awake_ms` (Q1, Q2). `wall_ms` is the client's
 own wall clock and is read for one thing, a token's age (D2). `step` does no IO.
 
-`step` applies, in order: the contact update and the `Stale` mapping; the global rule for this
+`step` applies, in order: the contact update and the `Stale` mapping (a media event from a closed
+epoch, and a mint's `409` that names another session); the global rule for this
 event in this state, if any; else the state's rule; else the state's default; then `StopEngine`
 if the launch has just entered C, or E other than Playing.
 
@@ -63,7 +64,7 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 | launch | `LaunchCreated`, `LaunchRetryable`, `LaunchFinal`, `LaunchUnknown`, `LaunchNotSent` | record and both tokens; `Retry-After`; the refusal; none; the cause | `POST /v1/sessions` (C3) |
 | any route | `Unauthorized` (`401`), `UpdateRequired` (`426`) | versions, for `426` | every control answer |
 | session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | the record; `Retry-After` on `Stateless`; `Unanswered` carries when the request was sent (awake) and the cause (certificate, unreachable, timeout) | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
-| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the token and its kind; the error and `Retry-After`. `MintNotReconnectable` is any `409` from the signaling-token route, whatever its code, and `409 session_not_reconnectable` from the transport-token route | the two token routes |
+| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the token and its kind; the error and `Retry-After`. `MintNotReconnectable` is any `409` from the signaling-token route, whatever its code, and `409 session_not_reconnectable` from the transport-token route; it carries its route and the session id the mint was for, and one for another session becomes `Stale` | the two token routes |
 | discovery | `Found`, `NotFound`, `DiscoveryFailed` | `Found`: the record and `exact` (matched by key). A guess that fails G2's test is `NotFound`. `DiscoveryFailed`: when no status came, when the request was sent and the cause, as `Unanswered`; nothing when the server answered | `GET /v1/sessions`, in P2 and K only |
 | driver | `Attached`, `AttachFailed` | whether a live video peer was kept, and whether a live audio peer was (D8 asks each `pc` that has none) | the engine accepted or refused the attach command |
 | media | `SocketOpen`, `OfferSeen` (the first host video offer of an epoch), `VideoConnected` (video peer connected, or `hello_ack`), `Decoded`, `FirstFrame`, `PeersLost` (recovery spent, disconnected), `Unplayable` | epoch, queue time | the engine |
@@ -90,6 +91,7 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 | X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
 | X11 | `End` | every live state | K or E | as X10, but with an id it always releases: End session is explicit |
 | X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now |
+| X13 | `MintNotReconnectable` | H, R, W, A, C | C or same | a signaling-token `409` means the session has ended, whichever mint it answers, a late answer of a mint the launch has left included. H, R, W, A: C, as M.4. C: the reason becomes this one. From the transport-token route: ignored. (M has M.4 for the mint it waits on) |
 
 ## State rules
 
@@ -333,7 +335,7 @@ Points the tables above left open, as slice 1 implements them.
 | H.7 | the no-record ceiling ends as G5's lost-contact row (Check again, Back; state unknown) with the last answer, since G5 has no row for it |
 | M.1 | the token is kept under its own kind and R reads the wanted one, so a token for a transport no longer wanted leaves R for M at R.14 |
 | M.3 | every `Unanswered` in M, a poll's included |
-| M.4 | `MintNotReconnectable` has no rule outside M. A late answer of a mint the launch has left is ignored by the state's default; the next read, or the attach's own close, says the same |
+| M.4, X13 | M.4 takes the answer of the mint M waits on, from either token route. X13 takes a late one in every other state that has a session, from the signaling-token route only. K never holds a session id (a session it learns of ends it in the same step), and P0, P1 and P2 have none yet, so there the event falls to the default |
 | C.1 to C.5 | every reason reads for the whole window. A read that fails after a live one does not undo it: "the last read" is the last that returned a record. X5 still ends C at once with the server's reason |
 | D6, R.14 | a transport token with under 5 s of its 55 s left is not usable: a fresh one is minted, so no attach goes out with less than 5 s to connect |
 | W.17 | the Signaling rung in W runs from the attach, whatever milestones W.11 and W.12 kept. W.1 enters A on the rung those milestones name |
@@ -362,7 +364,7 @@ Each cell names the one rule that matches the pair. A dot is the state's default
 | `Unanswered` | · | · | · | H.3 | M.3 | R.6 | W.16 | A.18 | C.4 | · | · |
 | `MintToken` | · | · | · | · | M.1 | · | · | · | · | · | · |
 | `MintRetry` | · | · | · | · | M.2 | · | · | · | · | · | · |
-| `MintNotReconnectable` | · | · | · | · | M.4 | · | · | · | · | · | · |
+| `MintNotReconnectable` | · | · | · | X13 | M.4 | X13 | X13 | X13 | X13 | · | · |
 | `MintTransportUnavailable` | · | · | · | · | M.5 | · | · | · | · | · | · |
 | `Found` | · | · | P2.1 | · | · | · | · | · | · | K.6 | · |
 | `NotFound` | · | · | P2.2 | · | · | · | · | · | · | K.7 | · |
@@ -399,8 +401,8 @@ Each cell names the one rule that matches the pair. A dot is the state's default
 Checked on every test run since slice 1, by the matrix and structure tests in
 `core/src/launch_wait/tests/`, which parse this file. They read the first bullet's numbers.
 
-- 11 states by 47 events is 517 pairs. 197 explicit, 320 default, 0 double.
-  12 global rules, 100 state rules. 18 cycle edges, 0 unpaced.
+- 11 states by 47 events is 517 pairs. 202 explicit, 315 default, 0 double.
+  13 global rules, 100 state rules. 18 cycle edges, 0 unpaced.
 - Every live state has a `Tick` rule, and every one except P0 can leave its state from it. P0 is
   bounded by the driver's request limit (P0.6).
 - No edge on a cycle is free, and cycles paced only by time stay inside P0, P1, P2 or H, M, R.

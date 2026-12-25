@@ -1891,9 +1891,7 @@ fn a_signaling_mint_409_means_the_session_ended_whatever_a_lagging_read_says() {
     // must not offer Rejoin on a session the server has ended.
     for code in ["session_not_reconnectable", "conflict"] {
         let mut run = Run::reach(StateKind::M);
-        let done = run.ev(Event::MintNotReconnectable {
-            error: answer(409, code),
-        });
+        let done = run.ev(not_reconnectable(code));
         assert_eq!((done.rule, run.kind()), (Rule::M4, StateKind::C));
         run.running();
         run.waiting(RecordState::Starting);
@@ -1909,20 +1907,113 @@ fn a_signaling_mint_409_means_the_session_ended_whatever_a_lagging_read_says() {
     }
     // The record's own end is better still: its reason is shown.
     let mut run = Run::reach(StateKind::M);
-    run.ev(Event::MintNotReconnectable {
-        error: answer(409, "conflict"),
-    });
+    run.ev(not_reconnectable("conflict"));
     run.ev(Event::RecordEnded {
         record: record(RecordState::Stopped),
     });
     assert_eq!(run.ended().outcome, Outcome::ServerEnd);
-    // A late answer of a mint the launch has left is not a rule of that state: ignored, and the
-    // next read or the attach's close says the same.
+}
+
+#[test]
+fn a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session() {
+    // The amendment 111 erratum, C14b: any `409` on the signaling-token mint means the session
+    // ended, whichever mint it answers, a late answer of an abandoned mint included. So it is a
+    // global rule, X13, and no state's default swallows it.
+    let late = || not_reconnectable("conflict");
     for kind in [StateKind::H, StateKind::R, StateKind::W, StateKind::A] {
         let mut run = Run::reach(kind);
+        let done = run.ev(late());
+        assert_eq!(
+            (done.rule, run.kind()),
+            (Rule::X13, StateKind::C),
+            "{}",
+            kind.name()
+        );
+        // C reads the record, the engine is stopped, and nothing is released.
+        assert_eq!(
+            done.list,
+            [Action::Poll { id: ID.to_owned() }, Action::StopEngine]
+        );
+        // A lagging `running` read does not bring Rejoin back.
+        run.running();
+        run.tick_until_moved(500, 10_000);
+        gave_up(&run, Cause::ReconnectRefused);
+        assert_eq!(run.card().actions, [CardAction::TryAgain]);
+        assert_eq!(run.ended().answer, Some(answer(409, "conflict")));
+    }
+    // In A with the video connected and decoding, no frame shown yet: the same, and a frame the
+    // stopped engine had queued does not play a session the server has ended.
+    let mut run = Run::reach(StateKind::A);
+    connected(&mut run);
+    decoded(&mut run);
+    let stamp = run.stamp();
+    assert_eq!(run.ev(late()).rule, Rule::X13);
+    let frame = run.ev(Event::FirstFrame { stamp });
+    assert_eq!((frame.rule, run.kind()), (Rule::X1, StateKind::C));
+    run.tick_until_moved(500, 10_000);
+    gave_up(&run, Cause::ReconnectRefused);
+    // A rejoin too.
+    let mut run = Run::reach_rejoined(StateKind::W);
+    assert_eq!(run.ev(late()).rule, Rule::X13);
+    assert_eq!(run.kind(), StateKind::C);
+    // Already in C for a host `bye`, with a live read in hand: the 409 is the better fact.
+    let mut run = Run::reach(StateKind::A);
+    run.ev(Event::HostBye { code: Some(1000) });
+    run.running();
+    let done = run.ev(late());
+    assert_eq!(
+        (done.rule, run.kind(), done.list.len()),
+        (Rule::X13, StateKind::C, 0)
+    );
+    run.tick_until_moved(500, 10_000);
+    gave_up(&run, Cause::ReconnectRefused);
+    // M keeps its own rule for the mint it waits on.
+    let mut run = Run::reach(StateKind::M);
+    assert_eq!(run.ev(late()).rule, Rule::M4);
+
+    // A late `409` from the transport-token route is not this fact: ignored.
+    for kind in [
+        StateKind::H,
+        StateKind::R,
+        StateKind::W,
+        StateKind::A,
+        StateKind::C,
+    ] {
+        let mut run = Run::reach(kind);
+        let state = run.launch.state().clone();
+        let done = run.ev(Event::MintNotReconnectable {
+            error: answer(409, "session_not_reconnectable"),
+            route: TokenKind::Transport,
+            id: ID.to_owned(),
+        });
+        assert_eq!(done.rule, Rule::X13);
+        assert!(done.list.is_empty());
+        assert_eq!(run.launch.state(), &state, "{}", kind.name());
+    }
+    // A `409` for another session's mint is not this launch's: `Stale`, in every state, M
+    // included.
+    for kind in [
+        StateKind::H,
+        StateKind::M,
+        StateKind::R,
+        StateKind::W,
+        StateKind::A,
+        StateKind::C,
+    ] {
+        let mut run = Run::reach(kind);
+        let state = run.launch.state().clone();
         let done = run.ev(Event::MintNotReconnectable {
             error: answer(409, "conflict"),
+            route: TokenKind::Signaling,
+            id: "another-session".to_owned(),
         });
+        assert_eq!(done.rule, Rule::X1, "{}", kind.name());
+        assert_eq!(run.launch.state(), &state);
+    }
+    // Before a session exists there is no mint to answer: the state's default.
+    for kind in [StateKind::P0, StateKind::P1, StateKind::P2, StateKind::K] {
+        let mut run = Run::reach(kind);
+        let done = run.ev(late());
         assert_eq!((done.rule, run.kind()), (Rule::Default(kind), kind));
     }
 }
@@ -2578,6 +2669,7 @@ pub(super) fn every_scenario() {
     peers_reported_lost_in_w_are_dead();
     the_follow_starts_from_the_last_read();
     failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout();
+    a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session();
     probes();
 }
 

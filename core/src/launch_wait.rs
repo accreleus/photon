@@ -31,8 +31,9 @@
 //! - A record is an event only if its id is the launch's id (Q6). The machine does not check.
 //! - Media events carry the epoch the engine tagged them with; [`Launch::epoch`] is the open one.
 //!
-//! A late answer of a mint the launch has left behind is ignored by the state's default, a
-//! signaling-token `409` included: the next read, or the attach's own close, says the same.
+//! A signaling-token `409` means the session has ended whichever mint it answers, so it is a
+//! global rule (`X13`), not only `M.4`: a late answer of a mint the launch has left still takes
+//! it to C. The event names its route and its session; one for another session is `Stale`.
 //!
 //! Not wired: nothing in `player.rs` calls this module until slice 7.
 
@@ -208,7 +209,7 @@ macro_rules! rules {
         }
 
         impl Rule {
-            /// The 12 global and 100 state rules.
+            /// The 13 global and 100 state rules.
             pub const EXPLICIT: &'static [Rule] = &[$(Rule::$variant,)+];
 
             /// The appendix's id (`H.2`, `X10`), or `·` for a default, as the grid writes it.
@@ -224,7 +225,7 @@ macro_rules! rules {
 
 rules! {
     X1 = "X1", X2 = "X2", X3 = "X3", X4 = "X4", X5 = "X5", X6 = "X6", X7 = "X7", X8 = "X8",
-    X9 = "X9", X10 = "X10", X11 = "X11", X12 = "X12",
+    X9 = "X9", X10 = "X10", X11 = "X11", X12 = "X12", X13 = "X13",
     P0_1 = "P0.1", P0_2 = "P0.2", P0_3 = "P0.3", P0_4 = "P0.4", P0_5 = "P0.5", P0_6 = "P0.6",
     P1_1 = "P1.1",
     P2_1 = "P2.1", P2_2 = "P2.2", P2_3 = "P2.3", P2_4 = "P2.4",
@@ -266,6 +267,8 @@ fn global_rule(state: StateKind, event: EventKind) -> Option<Rule> {
         Ev::Cancel if live => Some(Rule::X10),
         Ev::End if live => Some(Rule::X11),
         Ev::Resumed if live => Some(Rule::X12),
+        // M has its own rule for the answer of the mint it is waiting on (M.4).
+        Ev::MintNotReconnectable if has_id && state != S::M => Some(Rule::X13),
         _ => None,
     }
 }
@@ -735,8 +738,14 @@ pub enum Event {
         error: Answer,
         retry_after_ms: Option<Ms>,
     },
+    /// Any `409` from the signaling-token route, whatever its code, and
+    /// `409 session_not_reconnectable` from the transport-token route.
     MintNotReconnectable {
         error: Answer,
+        /// The route that answered.
+        route: TokenKind,
+        /// The session the mint was for. An answer for another session is not this launch's.
+        id: String,
     },
     MintTransportUnavailable {
         error: Answer,
@@ -1478,13 +1487,19 @@ pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
             list,
         };
     }
-    // 1. Contact, and a media event from a closed epoch becomes `Stale`.
+    // 1. Contact. A media event from a closed epoch becomes `Stale`, and so does a mint's `409`
+    // that names another session than this launch's.
     let mut stale_epoch = None;
+    let foreign = match (&event, &launch.id) {
+        (Event::MintNotReconnectable { id, .. }, Some(own)) => id != own,
+        _ => false,
+    };
     let event = match event.stamp() {
         Some(stamp) if stamp.epoch != launch.epoch => {
             stale_epoch = Some(stamp.epoch);
             Event::Stale
         }
+        _ if foreign => Event::Stale,
         _ => event,
     };
     launch.note_contact(&event, clock.awake_ms);
@@ -2257,6 +2272,25 @@ impl Launch {
             Rule::X11 => self.leave(rule, true, now, out),
             // X12.
             Rule::X12 => self.resume(now, out),
+            // X13: a signaling-token `409` means the session has ended, whichever mint it
+            // answers, a late answer of a mint the launch has left included. H, R, W, A: C, as
+            // M.4. C: the reason becomes this one. The transport-token route's `409` says nothing
+            // the launch still needs once it has left M: ignored.
+            Rule::X13 => {
+                let Event::MintNotReconnectable {
+                    error,
+                    route: TokenKind::Signaling,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                self.mint_error = Some(error);
+                match &mut self.state {
+                    State::C { why, .. } => *why = Confirming::NotReconnectable,
+                    _ => self.confirm(Confirming::NotReconnectable, now, out),
+                }
+            }
 
             // P0.1: origin `Launch`; the answer names the session.
             Rule::P0_1 => {
@@ -2482,7 +2516,7 @@ impl Launch {
             }
             // M.4: the session has ended; read the record (C says which end).
             Rule::M4 => {
-                if let Event::MintNotReconnectable { error } = event {
+                if let Event::MintNotReconnectable { error, .. } = event {
                     self.mint_error = Some(error);
                 }
                 self.confirm(Confirming::NotReconnectable, now, out);
