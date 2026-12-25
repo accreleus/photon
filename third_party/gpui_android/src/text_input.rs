@@ -322,6 +322,14 @@ pub enum Place {
 pub struct Reach {
     units: usize,
     code_points: usize,
+    asked: Asked,
+}
+
+/// What the input method asked to have deleted, whatever its view held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Units(usize),
+    CodePoints(usize),
 }
 
 impl Reach {
@@ -329,6 +337,24 @@ impl Reach {
         Reach {
             units,
             code_points: 0,
+            asked: Asked::Units(units),
+        }
+    }
+
+    /// So many code points, none of which the view has.
+    fn code_points(code_points: usize) -> Self {
+        Reach {
+            units: 0,
+            code_points,
+            asked: Asked::CodePoints(code_points),
+        }
+    }
+
+    /// The same deletion without the view, which no longer holds.
+    fn unseen(self) -> Self {
+        match self.asked {
+            Asked::Units(units) => Reach::units(units),
+            Asked::CodePoints(code_points) => Reach::code_points(code_points),
         }
     }
 
@@ -366,6 +392,16 @@ impl Reach {
     }
 }
 
+/// What a deletion on both sides leaves alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// The selection, and so many units before it and after it.
+    Beside { left: usize, right: usize },
+    /// The selection and the field's composing text, from an input method whose
+    /// positions no longer hold.
+    Marked,
+}
+
 /// Reads a range of the field's text.
 pub type Text<'a> = &'a mut dyn FnMut(Range<usize>) -> Option<String>;
 
@@ -379,13 +415,10 @@ pub enum ImeEvent {
         composing: bool,
     },
     FinishComposing,
-    /// Delete `before`, which ends `left` units before the selection, and
-    /// `after`, which starts `right` units after it. What lies between, the
-    /// selection included, stays.
+    /// Delete `before` and `after` around what stays.
     DeleteAround {
         before: Reach,
-        left: usize,
-        right: usize,
+        kept: Kept,
         after: Reach,
     },
     Select(Near),
@@ -667,6 +700,21 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 *place = Place::Loose;
                 true
             }
+            // Measured in a view that is not the field's text.
+            ImeEvent::DeleteKey { reach, .. } => {
+                *reach = reach.unseen();
+                true
+            }
+            ImeEvent::DeleteAround {
+                before,
+                kept,
+                after,
+            } => {
+                *before = before.unseen();
+                *kept = Kept::Marked;
+                *after = after.unseen();
+                true
+            }
             _ => true,
         });
         if self.live && !self.blind {
@@ -790,25 +838,19 @@ impl<F: Copy + PartialEq> TextInput<F> {
             Request::Delete { before, after } => {
                 self.push_delete(
                     Reach::units(count(before)),
-                    0..0,
+                    Kept::Marked,
                     Reach::units(count(after)),
                 );
                 return;
             }
             Request::DeleteCodePoints { before, after } => {
-                let unseen = |asked| Reach {
-                    units: 0,
-                    code_points: count(asked),
-                };
-                self.push_delete(unseen(before), 0..0, unseen(after));
+                let unseen = |asked| Reach::code_points(count(asked));
+                self.push_delete(unseen(before), Kept::Marked, unseen(after));
                 return;
             }
             Request::DeleteKey { forward } => ImeEvent::DeleteKey {
                 forward,
-                reach: Reach {
-                    units: 0,
-                    code_points: 1,
-                },
+                reach: Reach::code_points(1),
             },
             Request::Key(key) => ImeEvent::Key(key),
             Request::ComposeRegion { .. } | Request::Replace { .. } | Request::Select { .. } => {
@@ -900,6 +942,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
                     units: range.len(),
                     // The field may hold text that was there before the view.
                     code_points: usize::from(range.is_empty()),
+                    asked: Asked::CodePoints(1),
                 };
                 self.remove(range);
                 self.push(ImeEvent::DeleteKey { forward, reach });
@@ -1006,19 +1049,20 @@ impl<F: Copy + PartialEq> TextInput<F> {
             units: after.units.max(last - kept.end),
             ..after
         };
-        let kept_beside = self.selection.start - kept.start..kept.end - self.selection.end;
+        let beside = Kept::Beside {
+            left: self.selection.start - kept.start,
+            right: kept.end - self.selection.end,
+        };
         self.remove(kept.end..last);
         self.remove(first..kept.start);
-        self.push_delete(before, kept_beside, after);
+        self.push_delete(before, beside, after);
     }
 
-    /// `kept` is how much stays before the selection and how much after it.
-    fn push_delete(&mut self, before: Reach, kept: Range<usize>, after: Reach) {
+    fn push_delete(&mut self, before: Reach, kept: Kept, after: Reach) {
         if !before.is_none() || !after.is_none() {
             self.push(ImeEvent::DeleteAround {
                 before,
-                left: kept.start,
-                right: kept.end,
+                kept,
                 after,
             });
         }
@@ -1059,6 +1103,7 @@ fn count(asked: i32) -> usize {
 /// How far the first `count` code points of `units` go, read in either
 /// direction, and how many are not there.
 fn reach_of<'a>(units: impl Iterator<Item = &'a u16>, count: usize) -> Reach {
+    let asked = Asked::CodePoints(count);
     let mut units = units.peekable();
     let mut taken = 0;
     for done in 0..count {
@@ -1066,6 +1111,7 @@ fn reach_of<'a>(units: impl Iterator<Item = &'a u16>, count: usize) -> Reach {
             return Reach {
                 units: taken,
                 code_points: count - done,
+                asked,
             };
         };
         taken += 1;
@@ -1075,7 +1121,11 @@ fn reach_of<'a>(units: impl Iterator<Item = &'a u16>, count: usize) -> Reach {
             taken += 1;
         }
     }
-    Reach::units(taken)
+    Reach {
+        units: taken,
+        code_points: 0,
+        asked,
+    }
 }
 
 /// An edit in the field's terms. No range is the field's selection. Every edit
@@ -1130,24 +1180,32 @@ pub fn field_edits(
         ImeEvent::FinishComposing => vec![FieldEdit::Unmark],
         ImeEvent::DeleteAround {
             before,
-            left,
-            right,
+            kept,
             after,
         } => {
+            let kept = match (kept, marked) {
+                (Kept::Beside { left, right }, _) => {
+                    selection.start.saturating_sub(left)..selection.end.saturating_add(right)
+                }
+                (Kept::Marked, Some(marked)) => {
+                    selection.start.min(marked.start)..selection.end.max(marked.end)
+                }
+                (Kept::Marked, None) => selection.clone(),
+            };
             let mut edits = Vec::new();
             // The far side first: it moves nothing on the near one.
-            let start = selection.end.saturating_add(right);
+            let start = kept.end;
             if !after.is_none() {
                 let end = after.after(start, text_at);
                 edits.push(FieldEdit::Replace(Some(start..end), nothing()));
             }
-            let end = selection.start.saturating_sub(left);
+            let end = kept.start;
             let start = before.before(end, text_at);
             if start < end {
                 edits.push(FieldEdit::Replace(Some(start..end), nothing()));
             }
             // The deletions left the cursor where they were.
-            if !selection.is_empty() || left > 0 || right > 0 {
+            if !kept.is_empty() {
                 let removed = end - start;
                 edits.push(FieldEdit::Select(
                     selection.start - removed..selection.end - removed,
@@ -2500,6 +2558,53 @@ mod tests {
             session.ask(Request::DeleteKey { forward: false });
             assert_eq!(session.field.text(), "\u{1f511}");
         }
+    }
+
+    #[test]
+    fn a_deletion_asked_before_an_outside_change_showed_is_measured_in_the_field() {
+        const KEY: &str = "\u{1f511}";
+        let back = Request::DeleteKey { forward: false };
+        let on = Request::DeleteKey { forward: true };
+        let points = |before, after| Request::DeleteCodePoints { before, after };
+        let units = |before, after| Request::Delete { before, after };
+        for keyboard in [KeyboardType::Default, KeyboardType::Password] {
+            for (typed, moved, request, left) in [
+                // An arrow of a hardware keyboard, and then the on-screen
+                // Backspace or Delete before a frame showed the arrow.
+                ("ab\u{1f511}", 2, back.clone(), "a\u{1f511}"),
+                ("a\u{1f511}b", 3, back.clone(), "ab"),
+                ("ab\u{1f511}c", 1, on.clone(), "a\u{1f511}c"),
+                ("ab\u{1f511}", 2, points(1, 0), "a\u{1f511}"),
+                ("a\u{1f511}bc", 3, points(2, 1), "c"),
+                // Units are units, whatever character ended the text.
+                ("abc\u{1f511}", 3, units(1, 0), "ab\u{1f511}"),
+            ] {
+                let mut session = Session::on(keyboard, Field::default());
+                session.commit(typed);
+                session.field.selection = moved..moved;
+                assert_eq!(session.send(request.clone()), Outcome::Queued);
+                deliver(&mut session);
+                assert_eq!(session.field.text(), left, "{typed} {request:?}");
+                assert!(session.draw().restart);
+            }
+        }
+        // Behind the cursor.
+        let mut session = Session::new();
+        session.commit("a\u{1f511}bc");
+        session.ask(Request::Select { start: 1, end: 1 });
+        session.field.selection = 3..3;
+        let _ = session.send(points(0, 1));
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "a\u{1f511}c");
+        // What was composed stays, as in Android's own fields.
+        let mut session = Session::on(KeyboardType::Default, Field::default());
+        session.commit(&format!("a{KEY}b"));
+        session.compose("xy");
+        session.field.selection = 5..5;
+        let _ = session.send(points(2, 0));
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "axy");
+        assert_eq!(session.field.selection, 2..2);
     }
 
     /// Whatever an input method asks, in whatever order, its view of the text
