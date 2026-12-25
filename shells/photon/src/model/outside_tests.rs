@@ -493,6 +493,50 @@ fn nothing_but_its_own_answer_lets_a_second_launch_go() {
     }
 }
 
+/// A press takes its place from what has been sent, not from what has been answered: with an
+/// earlier start still out (the debug launch, which no guard follows), that one's refusal does not
+/// answer it, and that one's session is not its own.
+#[test]
+fn a_press_takes_its_place_behind_every_start_sent() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let refused = PlayerState {
+        problem: Some(problem("no")),
+        ..loaded()
+    };
+    for resume in [false, true] {
+        for earlier in ["refused", "started"] {
+            let (mut rig, runtime) = ready(&store);
+            crate::model::launch(runtime.as_ref(), app(RALLY), false);
+            if resume {
+                rig.model.resume_session(app(0x11fe), app(RALLY)).unwrap();
+            } else {
+                rig.model.tile_play(app(RALLY)).unwrap();
+            }
+            rig.model.tick();
+            let mut up = with_session(session(RALLY, 1, PlaybackPhase::Launching));
+            up.session.as_mut().unwrap().progress.start = 1;
+            if earlier == "refused" {
+                runtime.publish_finished(refused.clone(), 1);
+                rig.model.tick();
+                assert!(rig.model.loader_up(), "resume: {resume}");
+                assert!(rig.model.launch_refused().is_some(), "resume: {resume}");
+                runtime.publish_finished(refused.clone(), 2);
+            } else {
+                // Its own was refused: one stream at a time.
+                up.problem = refused.problem.clone();
+                runtime.publish_finished(up, 2);
+            }
+            rig.model.tick();
+            assert!(
+                rig.model.loading.launches.following().is_none(),
+                "answered; resume: {resume}, the earlier one {earlier}"
+            );
+            assert!(rig.model.live.launching.get().is_none());
+        }
+    }
+}
+
 /// The library's heartbeat waits for the launch's own answer too.
 #[test]
 fn the_library_heartbeat_waits_for_the_launchs_own_answer() {

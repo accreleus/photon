@@ -208,6 +208,31 @@ fn launch_answered_only_once_its_own_action_has_finished() {
     }
 }
 
+/// The session of an earlier start is never a later press's, though the press did not see it: that
+/// press was refused because of it.
+#[test]
+fn a_session_of_an_earlier_start_is_not_this_presss() {
+    let up = |start: u64| PlayerState {
+        session: Some(session_for(
+            app(1),
+            None,
+            PlaybackPhase::Launching,
+            1,
+            LaunchProgress {
+                start,
+                ..LaunchProgress::default()
+            },
+        )),
+        ..PlayerState::default()
+    };
+    // Five sent before it, its own the sixth.
+    let follow = press_follow(app(1), "game:1", false, 5, None);
+    for (start, own) in [(4, false), (5, false), (6, true), (0, true)] {
+        assert_eq!(follow.owns(&up(start), 6).is_some(), own, "{start}");
+        assert_eq!(follow.answered(&up(start), 6), !own, "{start}");
+    }
+}
+
 /// Two rejoins in a row refused in the same words, the ended session still on record: each is
 /// answered by its own action (#304).
 #[test]

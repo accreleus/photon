@@ -474,6 +474,12 @@ impl ScriptedRuntime {
         published.publishes += 1;
     }
 
+    /// The worker publishes `state` with the first `finished` session starts done, more being sent.
+    fn publish_finished(&self, state: PlayerState, finished: u64) {
+        self.publish_meanwhile(state);
+        self.published.borrow_mut().starts_finished = finished;
+    }
+
     fn sign_in_state(&self) {
         self.publish(signed_in());
     }

@@ -510,6 +510,9 @@ struct Harness {
     log: Arc<Mutex<ControlLog>>,
     app: Uuid,
     clock: u64,
+    /// Session starts dispatched, and the highest of them a session was seen to come of.
+    starts: u64,
+    built: u64,
     /// How each session ended, recorded as it happens: once a terminal session is replaced by the
     /// next launch there is nothing left to read it from.
     outcomes: BTreeMap<Uuid, PlaybackPhase>,
@@ -553,6 +556,8 @@ impl Harness {
             log,
             app: Uuid::from_u128(0xA001),
             clock: 0,
+            starts: 0,
+            built: 0,
             outcomes: BTreeMap::new(),
             visited: BTreeSet::new(),
             max_outstanding: 0,
@@ -564,6 +569,7 @@ impl Harness {
         use quasar_client_core::input::InputEvent;
         match step {
             Step::Launch => {
+                self.starts += 1;
                 self.player.dispatch(PlayerAction::Launch {
                     app_id: self.app,
                     profile_id: None,
@@ -726,6 +732,26 @@ impl Harness {
             self.visited.insert(HELD_OUTSIDE_PLAYBACK);
         }
         let state = self.player.state();
+
+        // Every start is answered once, whatever else happens, and a session came of one that was
+        // sent, never of an earlier one than the last did.
+        let finished = self.player.starts_finished();
+        if finished != self.starts {
+            violations.push(format!(
+                "{finished} session starts finished of {} sent",
+                self.starts
+            ));
+        }
+        if let Some(session) = state.session.as_ref() {
+            let start = session.progress.start;
+            if start == 0 || start < self.built || start > self.starts {
+                violations.push(format!(
+                    "a session of start {start}: {} sent, one of start {} seen",
+                    self.starts, self.built
+                ));
+            }
+            self.built = start;
+        }
 
         if let Some(message) = state.problem.as_ref().map(|problem| &problem.message) {
             let launched = self.log.lock().expect("log").launched.clone();
