@@ -1,10 +1,11 @@
 name: alpha-release
 
 # Photon pre-releases (the GPUI app, shells/photon): an ad-hoc-signed macOS .dmg (Apple Silicon)
-# and a Linux Flatpak bundle (x86_64), published as a GitHub pre-release.
+# and a Linux Flatpak bundle (x86_64). This release publishes the macOS app only; the Linux build
+# follows in a release of its own.
 #
-#   push a tag v0.6.0-alpha.1      build both, then publish the pre-release (tag must equal
-#                                  core/Cargo.toml's version)
+#   push a tag v0.6.0-alpha.3      build the macOS app, then publish the pre-release (tag must
+#                                  equal core/Cargo.toml's version)
 #   run it from the Actions tab    build both and keep them as workflow artifacts; no release
 #
 # This runs on the public repository (accreleus/photon). It needs no access to the private
@@ -238,6 +239,7 @@ jobs:
 
   linux:
     name: Linux Flatpak (x86_64)
+    if: github.ref_type != 'tag'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -312,7 +314,7 @@ jobs:
   publish:
     name: publish the pre-release
     if: github.ref_type == 'tag'
-    needs: [version, macos, linux]
+    needs: [version, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -341,7 +343,9 @@ jobs:
             echo "| Platform | File |"
             echo "|---|---|"
             echo "| macOS 26+, Apple Silicon | \`Photon-$VERSION-macos-arm64.dmg\` |"
-            echo "| Linux x86_64 (Flatpak, Wayland) | \`Photon-$VERSION-linux-x86_64.flatpak\` |"
+            echo
+            echo "This alpha is for macOS only. On Linux, 0.6.0-alpha.2 is still the latest build; a new"
+            echo "one follows separately."
             echo
             echo "### macOS"
             echo
@@ -350,21 +354,16 @@ jobs:
             echo "\`xattr -dr com.apple.quarantine /Applications/Photon.app\`). Each alpha is signed"
             echo "ad hoc, so after updating you sign in again."
             echo
-            echo "### Linux"
+            echo "### For server operators"
             echo
-            echo '```sh'
-            echo "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
-            echo "flatpak install --user Photon-$VERSION-linux-x86_64.flatpak"
-            echo "flatpak run com.accreleus.Photon"
-            echo '```'
-            echo
-            echo "Needs a Wayland session and VA-API H.264 decode (Intel, or AMD through Mesa)."
+            echo "This build reports client version 0.6.1. Do not set the minimum client version to 0.6.1"
+            echo "yet: that would also refuse 0.6.0-alpha.2 on Linux, and any \`/play\` bundle that has not"
+            echo "been rebuilt since."
             echo
             echo "## Licences and source"
             echo
-            echo "Photon is MIT. Each download carries \`THIRD-PARTY-NOTICES.txt\` (the Rust crates it"
-            echo "is built from) and the font licences (SIL OFL 1.1). The Linux build uses the"
-            echo "freedesktop runtime's GStreamer and redistributes none of it."
+            echo "Photon is MIT. The download carries \`THIRD-PARTY-NOTICES.txt\` (the Rust crates it"
+            echo "is built from) and the font licences (SIL OFL 1.1)."
             echo
             echo "The macOS app bundles a GStreamer runtime as replaceable dynamic libraries"
             echo "(\`Photon.app/Contents/Frameworks\`, \`PlugIns/gstreamer\`), mostly LGPL, with an SPDX"
