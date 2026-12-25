@@ -62,10 +62,31 @@ class RustStdTest(unittest.TestCase):
     def test_a_form_of_path_that_is_not_known_fails_beside_one_that_is(self) -> None:
         known = ("/rust/deps/gimli-0.34.0/src/lib.rs", "/x/registry/src/index.crates.io-1/evil-0.1.0/src/lib.rs")
         self.assertEqual(self.problems(binary(self.commit, *known)), "")
-        for path in ("/rust/vendor/gimli-0.99.0/src/lib.rs", "/rust/vendor/gimli-0.99.0/"):
+        for path in (
+            "/rust/vendor/gimli-0.99.0/src/lib.rs",
+            # Below such a root any file counts, and beside a crate's source any root.
+            "/rust/vendor/ring-0.99.0/crypto/x.rs",
+            "/x/registry/new/index/ring-0.99.0/crypto/x.rs",
+            "/rust/new-root/gimli-0.99.0/src/lib.rs",
+            "/rust/new-root/gimli-0.99.0/build.rs",
+        ):
             with self.subTest(path):
                 found = self.problems(binary(self.commit, *known, path))
                 self.assertIn(f"in a form that this check does not know: {path}", found)
+                self.assertIn("in a folder without a version in its name", found)
+
+    def test_a_source_tree_in_a_folder_with_a_version_is_no_crate(self) -> None:
+        std = "/rust/deps/gimli-0.34.0/src/lib.rs"
+        for path in (
+            "/Users/dev/photon-0.6.10/core/src/lib.rs",
+            "/Users/dev/photon-0.6.10/shells/photon/src/main.rs",
+            "/private/tmp/x/gstreamer-1.28.10/subprojects/gst-plugins-rs/net/rtp/src/lib.rs",
+        ):
+            with self.subTest(path):
+                self.assertEqual(self.problems(binary(self.commit, std, path)), "")
+                # A crate below it is still one.
+                below = path.replace("/src/", "/vendor/gimli-0.99.0/src/")
+                self.assertIn(below[-40:], self.problems(binary(self.commit, std, below)))
 
     def test_a_version_line_that_the_record_does_not_have_fails(self) -> None:
         good = binary(self.commit, "/rust/deps/gimli-0.34.0/src/lib.rs")
@@ -101,6 +122,8 @@ class RustStdTest(unittest.TestCase):
                     ('[build]\njobs = 4\nrustc = "/other/rustc"\n', True),
                     ('build.rustc = "/other/rustc"\n', True),
                     ('build = { jobs = 4, rustc = "/other/rustc" }\n', True),
+                    ('build = { "rustc" = "/other/rustc" }\n', True),
+                    ('build = { rustflags = ["--cfg", "rustc=1"] }\n', False),
                     ('[ "build" ] # x\n"rustc"="/other/rustc"\n', True),
                 ):
                     with self.subTest(file=file.relative_to(root), text=text):
