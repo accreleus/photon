@@ -74,8 +74,9 @@ checked this way and what still needs a real server or a device.
 - **When the activity is destroyed** the session is ended, storage is drained, and the process exits:
   gpui-android's handles are set once per process. The manifest lists every configuration change the
   activity takes in place, so a rotation or a font-size change does not get there.
-- **Back** is Escape: it closes what is open or goes back a screen. At the first screen it does
-  nothing yet.
+- **Back** is Escape: it closes what is open or goes back a screen. At the first screen, or at Home
+  with nothing to go back to, it leaves the app, which stays in Recents and keeps running. In a
+  session it does neither yet (A2): the game is not left by a stray Back.
 - **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
   by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).
   Reopening the app from Recents does not open its link again. The log shows a link's scheme and host

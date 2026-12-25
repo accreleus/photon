@@ -1,10 +1,11 @@
-//! What the host asks of the activity itself, through JNI. An exception is cleared here
+//! The two things the host asks of the activity itself, through JNI. An exception is cleared here
 //! and becomes a line in the log.
 
 use std::path::PathBuf;
 
 use gpui_android::android::jni as host;
 use host::jni_crate as jni;
+use jni::objects::JValue;
 use jni::Env;
 
 /// Where the app keeps what no backup and no transfer to another device takes:
@@ -41,6 +42,26 @@ pub fn no_backup_directory() -> Option<PathBuf> {
         })
         .ok()
         .filter(|path| path.is_absolute())
+}
+
+/// Leave the app as the system's Back does at an app's first screen: its task goes behind the home
+/// screen, and the activity, the process and what they hold stay. (Unhandled, the system would
+/// finish the activity on Android 11 and earlier, which ends the process.)
+pub fn leave() {
+    let moved = host::with_env(|env| {
+        let activity = host::activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!(jni = host::jni_crate, "moveTaskToBack"),
+            jni::jni_sig!(jni = host::jni_crate, "(Z)Z"),
+            &[JValue::Bool(true)],
+        )
+        .and_then(|moved| moved.z())
+        .map_err(|error| cleared(env, error))
+    });
+    if moved != Ok(true) {
+        photon::log_line!("photon-android: Back could not leave the app: {moved:?}");
+    }
 }
 
 fn cleared(env: &mut Env<'_>, error: jni::errors::Error) -> String {

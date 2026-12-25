@@ -20,6 +20,8 @@
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
+//! - the system's Back: Escape to the screens, and where nothing in the app is left to go back to,
+//!   out of the app, which keeps running ([`activity::leave`]);
 //! - controllers and touch reach the game only once the backend has game input.
 //!
 //! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
@@ -258,6 +260,8 @@ struct AndroidView {
     /// Escape (the system's Back) with nothing focused closes a visible palette.
     _palette_escape: Subscription,
     _keys_without_focus: Subscription,
+    /// The system's Back where it leaves the app.
+    _back: Subscription,
     /// Opens each `photon://` link as it arrives.
     _links: Task<()>,
 }
@@ -283,6 +287,7 @@ impl AndroidView {
         let focus = Focus::new(cx);
         let palette_escape = view::install_palette_escape(window, cx);
         let keys_without_focus = view::install_keys_without_focus(window, cx);
+        let back = leave_on_back(cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let active = window.is_window_active();
@@ -417,9 +422,29 @@ impl AndroidView {
             _appearance: appearance,
             _palette_escape: palette_escape,
             _keys_without_focus: keys_without_focus,
+            _back: back,
             _links: open_links(link, cx),
         }
     }
+}
+
+/// The system's Back, which reaches GPUI as Escape (a keyboard's Escape is Back on Android too),
+/// before anything on screen sees it: where the app has nothing left to go back to
+/// (`AppModel::back_leaves_app`: never in a session, nor with anything open) it leaves the app.
+fn leave_on_back(cx: &mut Context<AndroidView>) -> Subscription {
+    let view = cx.weak_entity();
+    cx.intercept_keystrokes(move |event, _, cx| {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if matches!(
+            view.update(cx, |view, _| view.model.back_leaves_app()),
+            Ok(true)
+        ) {
+            cx.stop_propagation();
+            activity::leave();
+        }
+    })
 }
 
 /// Open `first`, then every `photon://` link that arrives while the app runs.
