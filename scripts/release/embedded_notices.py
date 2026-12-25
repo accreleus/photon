@@ -83,18 +83,62 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit_consumer": (CHROMIUM_LINE,),
     "accesskit_macos": (CHROMIUM_LINE,),
     "accesskit_unix": ("Copyright 2024 Zeeshan Ali Khan.",),
+    "arrayvec": ("Copyright 2012-2016 The Rust Project Developers.",),
     "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
-    "chrono": ("Portions copyright (c) 2015, John Nagle.",),
+    "bumpalo": (
+        "Copyright 2015 The Rust Project Developers.",
+        "Copyright 2014 The Rust Project Developers.",
+        "Copyright 2012-2014 The Rust Project Developers.",
+        "Copyright 2012-2017 The Rust Project Developers.",
+        "Copyright 2018 The Rust Project Developers.",
+    ),
+    "chrono": (
+        "Portions copyright (c) 2015, John Nagle.",
+        "Copyright 2012-2014 The Rust Project Developers.",
+    ),
+    "cocoa": (
+        "Copyright 2013 The Servo Project Developers.",
+        "Copyright 2018 The Servo Project Developers.",
+    ),
+    "cocoa-foundation": ("Copyright 2013 The Servo Project Developers.",),
     "color_quant": (
         "Copyright (c) 1994 Anthony Dekker",
         "Copyright (c) 2014 The Piston Developers",
     ),
+    "core-foundation": (
+        "Copyright 2013 The Servo Project Developers.",
+        "Copyright 2016 The Servo Project Developers.",
+        "Copyright 2019 The Servo Project Developers.",
+    ),
+    "core-foundation-sys": (
+        "Copyright 2013-2015 The Servo Project Developers.",
+        "Copyright 2013 The Servo Project Developers.",
+        "Copyright 2016 The Servo Project Developers.",
+        "Copyright 2019 The Servo Project Developers.",
+        "Copyright 2023 The Servo Project Developers.",
+    ),
+    "core-graphics": (
+        "Copyright 2013 The Servo Project Developers.",
+        "Copyright 2015 The Servo Project Developers.",
+        "Copyright 2017 The Servo Project Developers.",
+        "Copyright 2018 The Servo Project Developers.",
+    ),
+    "core-graphics-types": ("Copyright 2013 The Servo Project Developers.",),
+    "core-text": ("Copyright 2013 The Servo Project Developers.",),
     "cpubits": ("Copyright (c) 2014 Alex Crichton.",),
     "document-features": ("Copyright © SixtyFPS GmbH <info@sixtyfps.io>",),
+    "errno": ("Copyright 2015 The Rust Project Developers.",),
+    "euclid": (
+        "Copyright 2013 The Servo Project Developers.",
+        "Copyright 2014 The Servo Project Developers.",
+        "Copyright 2018 The Servo Project Developers.",
+    ),
+    "flate2": ("Copyright 2013 The Rust Project Developers.",),
     "fontdue": (
         SUN_LINE,
         "Copyright (c) 2018 Jorge Aparicio",
         "Copyright line, from src/unicode/mod.rs: Copyright 2016 The xi-editor Authors",
+        "Copyright 2015 The Rust Project Developers.",
     ),
     "futures-channel": ("Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.",),
     "gethostname": ("Copyright Sebastian Wiesner <sebastian@swsnr.de>",),
@@ -119,6 +163,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     ),
     "gpui-ui-kit": (ORBS_LINE,),
     "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
+    "harfrust": ("© 2025 Unicode®, Inc.",),
+    "icu_provider": ("Copyright 2015 The Rust Project Developers.",),
     "image": ("This software is based in part on the work of the Independent JPEG Group.",),
     "image-webp": ("Copyright (c) 2010, Google Inc. All rights reserved.",),
     "is-wsl": ("Copyright (c) 2015 Siyu Wang",),
@@ -130,8 +176,9 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Developed at SunPro, a Sun Microsystems, Inc. business.",
         "Developed at SunSoft, a Sun Microsystems, Inc. business.",
         "Copyright (c) 2021-2022 Alexei Sibidanov.",
+        "Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.",
     ),
-    "lock_api 0.4.14": ("Copyright 2018 Amanieu d'Antras",),
+    "lock_api 0.4.14": ("Copyright 2018 Amanieu d'Antras", "Copyright 2016 Amanieu d'Antras"),
     "lyon_geom": ("Copyright (c) 2011 - 2016, Juerg Lehni & Jonathan Puckey",),
     "math-delaunay": (OBSERVABLE_LINE,),
     "metal": ("Copyright 2016 GFX developers",),
@@ -145,7 +192,10 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "pathfinder_geometry": ("Copyright © 2019 The Pathfinder Project Developers.",),
     "pathfinder_simd": ("Copyright © 2019 The Pathfinder Project Developers.",),
     "polycool": ("Copyright 2025 the Kurbo Authors",),
-    "pulldown-cmark": ("Copyright 2018 Google LLC",),
+    "pulldown-cmark": (
+        "Copyright 2018 Google LLC",
+        "Copyright 2017 Google Inc. All rights reserved.",
+    ),
     "quasar-client-core": ("Copyright (c) 2025 Hans-Kristian Arntzen",),
     "rand_chacha": ("Copyright 2019 The CryptoCorrosion Contributors",),
     "rand_pcg": ("Copyright 2017 Paul Dicker.",),
@@ -166,21 +216,32 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2015, CloudFlare Ltd.",
         "Copyright (c) 2015 CloudFlare, Inc.",
         "Copyright (c) 2022, ARM Inc.",
+        "Copyright (c) 2014, Intel Corporation. All Rights Reserved.",
     ),
-    "rust-std": (RUST_LINE, "Copyright © 1991-2024 Unicode, Inc."),
+    "rust-std": (
+        RUST_LINE,
+        "Copyright © 1991-2024 Unicode, Inc.",
+        "The compiler-builtins crate is available for use under both the MIT license",
+        "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",
+    ),
     "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
     "rustc-hash 1.1.0": ("Copyright 2015 The Rust Project Developers.",),
     "rustls-webpki": (
         "Copyright 2023 Daniel McCarney.",
         "Copyright 2022 Rafael Fernández López.",
+        "Copyright 2015-2016 Brian Smith.",
+        "Copyright 2015-2020 Brian Smith.",
+        "Copyright 2015-2021 Brian Smith.",
     ),
     "ryu": ("Copyright 2018 Ulf Adams",),
+    "scoped-tls": ("Copyright 2014-2015 The Rust Project Developers.",),
     "security-framework": ("Copyright (c) 2015 Data Theorem, Inc.",),
     "serde_json": ("copyright Alexander Huszagh.",),
     "sha2": ("Copyright The Mbed TLS Contributors",),
     "simdutf8": ("Copyright 2018-2019 The simdjson authors",),
     "simplecss": ("Copyright 2016 the SimpleCSS Authors",),
     "skrifa": ("This software is based in part of the work of the FreeType Team.",),
+    "socket2": ("Copyright 2015 The Rust Project Developers.",),
     "sotf-gpui-toolkit-gpui": (MICROSOFT_LINE, "Copyright 2026 Longbridge."),
     "sotf-gpui-toolkit-gpui-apple": (
         CHROMIUM_LINE,
@@ -201,12 +262,22 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "subtle": ("Copyright (c) 2016-2018 isis lovecruft, Henry de Valence",),
     "svgtypes": ("Copyright 2018 the SVG Types Authors",),
     "sync_wrapper": ("Copyright 2020 Actyx AG",),
+    "tempfile": ("Copyright 2015 The Rust Project Developers.",),
     "tiny-skia": ("Copyright 2006 The Android Open Source Project",),
     "tiny-skia-path": ("Copyright 2008 The Android Open Source Project",),
     "toml": ("Copyright 2017 Serde Developers",),
     "tower": ("Copyright 2017, Twitter Inc.",),
-    "unicode-bidi": ("Copyright 2023 The Mozilla Foundation.",),
-    "uuid": ("Copyright 2018 The Uuid Project Developers.",),
+    "unicode-bidi": (
+        "Copyright 2023 The Mozilla Foundation.",
+        "Copyright 2015 The Servo Project Developers.",
+        "Copyright 2017 The Servo Project Developers.",
+    ),
+    "unicode-script": ("Copyright 2012-2018 The Rust Project Developers.",),
+    "untrusted": ("Copyright 2015-2021 Brian Smith.",),
+    "uuid": (
+        "Copyright 2018 The Uuid Project Developers.",
+        "Copyright (c) 2018-2024 The rust-random Project Developers",
+    ),
     "wasm_thread": (RUST_LINE,),
     "x11rb": ("Copyright © 2013 Michael Stapelberg", "Copyright © 2002 Keith Packard"),
     "xkbcommon": ("Copyright 1987, 1994, 1998  The Open Group",),
@@ -235,6 +306,7 @@ class Row:
     covers: str
     source: str
     preface: str = ""  # stands above the text instead of the "Notice from" line
+    lineno: int = 0
 
 
 @dataclass
@@ -308,11 +380,11 @@ def load_rows(path: Path) -> list[Row]:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
         seen.add(key)
         if kind == "holder":  # <covers> is the line itself; there is no file
-            rows.append(Row(kind, crate, version, spdx_id, "", covers, source))
+            rows.append(Row(kind, crate, version, spdx_id, "", covers, source, "", lineno))
             continue
         text = _read_vendored(path, lineno, rel_path, expected_sha)
         preface = _read_vendored(path, lineno, *parts[8:]) if len(parts) == 10 else ""
-        rows.append(Row(kind, crate, version, spdx_id, text, covers, source, preface))
+        rows.append(Row(kind, crate, version, spdx_id, text, covers, source, preface, lineno))
     return rows
 
 
@@ -417,8 +489,46 @@ def apply_rows(text: str, rows: list[Row], also: frozenset[tuple[str, str]] = fr
     return SECTION_SEP.join([head, *parts])
 
 
-def find_missing(text: str, also: frozenset[tuple[str, str]] = frozenset()) -> list[str]:
-    """Return one error for each crate in `text`, and each name in `also`, whose notice is missing."""
+def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:
+    """Name the row of another version that has `line`, and the source file to look at."""
+    has = [
+        r
+        for r in rows
+        if r.crate == crate
+        and r.kind != "licence"
+        and any(
+            have.strip().startswith(line)
+            for have in [
+                r.covers.partition(": ")[2],
+                f"Notice from: {r.source}",
+                *r.text.splitlines(),
+                *r.preface.splitlines(),
+            ]
+        )
+    ]
+    if not has:
+        return "\n    No row has it. See EMBEDDED_LINES in embedded_notices.py and add a row."
+    row = has[-1]
+    if row.version in (version, "*"):
+        return f"\n    Line {row.lineno} of embedded-notices.tsv has it: apply the rows again."
+    where = row.covers.partition(": ")[0] if row.kind == "holder" else row.covers
+    return (
+        f"\n    Line {row.lineno} of embedded-notices.tsv has it for {crate} {row.version}: {where}"
+        f"\n    Look at that code in {crate} {version}. Still there: compare the notice with its source "
+        f"({row.source}) and set the row's version to {version}. Gone: remove the row and the line in "
+        "EMBEDDED_LINES."
+    )
+
+
+def find_missing(
+    text: str,
+    also: frozenset[tuple[str, str]] = frozenset(),
+    rows: list[Row] | None = None,
+) -> list[str]:
+    """Return one error for each crate in `text`, and each name in `also`, whose notice is missing.
+
+    `rows` only makes the errors say which row and which source file to look at.
+    """
     errors: list[str] = []
     listed: list[tuple[str, str]] = sorted(also)
     # Copyright lines of the embedded sections, per `(crate, version)` they name.
@@ -462,6 +572,7 @@ def find_missing(text: str, also: frozenset[tuple[str, str]] = frozenset()) -> l
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "
                     f"('{line}') is missing"
+                    + (_what_to_do(crate, version, line, rows) if rows is not None else "")
                 )
     return errors
 
@@ -482,13 +593,15 @@ def main(argv: list[str] | None = None) -> int:
     if not all(name and version for name, version in also):
         parser.error("--also takes NAME=VERSION")
 
+    rows: list[Row] | None = None
     try:
         # Bytes, not text mode: some upstream texts have CRLF line endings, which stay as they are.
         text = args.notices_file.read_bytes().decode("utf-8")
         if args.apply is not None:
-            text = apply_rows(text, load_rows(args.apply), also)
+            rows = load_rows(args.apply)
+            text = apply_rows(text, rows, also)
             args.notices_file.write_bytes(text.encode("utf-8"))
-        errors = find_missing(text, also)
+        errors = find_missing(text, also, rows)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -496,8 +609,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {err}", file=sys.stderr)
     if errors:
         print(
-            "       After a version change, compare the code with its source again and update "
-            "packaging/licenses/embedded-notices.tsv.",
+            "       The rows are in packaging/licenses/embedded-notices.tsv, which describes them. If the "
+            "lock file has the old version too, keep its row and add one.",
             file=sys.stderr,
         )
     return 1 if errors else 0
