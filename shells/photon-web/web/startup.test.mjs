@@ -1,6 +1,7 @@
 // node --test shells/photon-web/web/startup.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   WORKER_ERROR_CHANNEL,
   BUILD_FAILURE_MS,
@@ -13,6 +14,7 @@ import {
   probeRenderer,
   buildDeviceFacts,
   fallbackStickyForError,
+  loadAnewOnReturn,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -341,4 +343,133 @@ test("fallbackStickyForError pins deterministic wasm compile/link/runtime errors
   assert.equal(fallbackStickyForError(new WebAssembly.RuntimeError("unreachable")), "build");
   assert.equal(fallbackStickyForError(new TypeError("HTTP 503")), false);
   assert.equal(fallbackStickyForError(new Error("transient")), false);
+});
+
+/** A page as [loadAnewOnReturn] sees it: what was done, in order, with the listeners the module
+ *  adds later (its record for a reload), and whether the page is drawn. */
+function page({ hideThrows = false } = {}) {
+  const target = new EventTarget();
+  const seen = { done: [], drawn: true };
+  loadAnewOnReturn(target, {
+    hide: () => {
+      seen.done.push("hide");
+      if (hideThrows) throw new Error("made-up failure");
+      seen.drawn = false;
+    },
+    reload: () => seen.done.push("reload"),
+  });
+  target.addEventListener("pagehide", () => seen.done.push("module: record"));
+  target.addEventListener("pageshow", () => seen.done.push("module: shown"));
+  const send = (type, persisted) =>
+    target.dispatchEvent(Object.assign(new Event(type), { persisted }));
+  return { seen, send };
+}
+
+test("a page shown for the first time is as it was, and does not load itself again", () => {
+  for (const persisted of [false, undefined]) {
+    const { seen, send } = page();
+    send("pageshow", persisted);
+    assert.deepEqual(seen, { done: ["module: shown"], drawn: true });
+  }
+});
+
+test("a page that goes away is taken off the screen, and the module still writes its record", () => {
+  for (const persisted of [false, true]) {
+    const { seen, send } = page();
+    send("pageshow", false);
+    send("pagehide", persisted);
+    assert.deepEqual(seen, { done: ["module: shown", "hide", "module: record"], drawn: false });
+  }
+});
+
+test("a page the browser returns to loads anew, once, and is not drawn before that", () => {
+  // Whatever the event says: the page was hidden as it went, so it may not stay.
+  for (const persisted of [true, false, undefined]) {
+    const { seen, send } = page();
+    send("pagehide", persisted);
+    seen.done.length = 0;
+    send("pageshow", persisted);
+    assert.deepEqual(seen, { done: ["hide", "reload"], drawn: false });
+  }
+});
+
+test("a page the browser says it kept loads anew, also when nothing said it went away", () => {
+  const { seen, send } = page();
+  send("pageshow", true);
+  assert.deepEqual(seen, { done: ["hide", "reload"], drawn: false });
+});
+
+test("the load of a return leaves the module's record as it was when the page was left", () => {
+  const { seen, send } = page();
+  send("pagehide", true);
+  send("pageshow", true);
+  seen.done.length = 0;
+  send("pagehide", false);
+  assert.deepEqual(seen.done, [], "not written afresh");
+});
+
+test("a page that cannot be hidden still loads anew", () => {
+  const { seen, send } = page({ hideThrows: true });
+  send("pagehide", true);
+  send("pageshow", true);
+  assert.deepEqual(seen.done, ["hide", "module: record", "hide", "reload"]);
+});
+
+test("the bootstrap listens for a return before anything can leave the page or start the module", () => {
+  const text = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const at = (part) => {
+    const index = text.indexOf(part);
+    assert.ok(index >= 0, part);
+    return index;
+  };
+  const listens = at("loadAnewOnReturn(globalThis, {");
+  assert.ok(listens < at("if (checkClassicFlag("));
+  assert.ok(listens < at("if (!leaving && !fixture && !webToken("));
+  assert.ok(listens < at("await glue.default("));
+  assert.ok(listens < at("if (!leaving) boot();"));
+  assert.equal(text.match(/addEventListener\("page(?:hide|show)"/g), null);
+});
+
+test("a page that went away does nothing else: no sign-in page, no classic view, no store touched", () => {
+  const text = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const body = (start, end) => {
+    const from = text.indexOf(start);
+    assert.ok(from >= 0, start);
+    return text.slice(from, text.indexOf(end, from));
+  };
+  // The bootstrap's own functions, run on a made-up page.
+  const run = new Function("env", `
+    const { document, localStorage, sessionStorage, location, loadAnewOnReturn, globalThis } = env;
+    const TOKEN_KEY = "t", EXPIRES_KEY = "e", USER_KEY = "u", fixture = false, stay = false;
+    const here = "/play", classic = "/app", loginPath = () => "/login", console = { warn() {} };
+    const setClassic = () => env.did.push("classic view kept");
+    let leaving = false, cancelWatchdog = () => {}, stopWatchingWorkers = () => {};
+    ${body("function fallBack(", "\n}\n")}\n}
+    ${body("function signIn(", "\n}\n")}\n}
+    ${body("loadAnewOnReturn(globalThis, {", "\n});")}\n});
+    return { fallBack, signIn };
+  `);
+  const page = () => {
+    const did = [];
+    const target = new EventTarget();
+    const store = { removeItem: (key) => did.push(`removed ${key}`) };
+    const env = {
+      did, loadAnewOnReturn, globalThis: target, localStorage: store, sessionStorage: store,
+      document: { documentElement: { style: {}, dataset: {} } },
+      location: { replace: (to) => did.push(`to ${to}`), reload: () => did.push("reload") },
+    };
+    return { did, target, env, ...run(env) };
+  };
+  // The page as it runs: a refused sign-in goes to the sign-in page.
+  const running = page();
+  running.signIn(true);
+  assert.equal(running.did.at(-1), "to /login");
+  // The same after it went away and is shown again.
+  const returned = page();
+  returned.target.dispatchEvent(new Event("pagehide"));
+  returned.target.dispatchEvent(new Event("pageshow"));
+  returned.signIn(true);
+  returned.fallBack("graphics device lost", "build");
+  assert.deepEqual(returned.did, ["reload"]);
+  assert.equal(returned.env.document.documentElement.style.visibility, "hidden");
 });
