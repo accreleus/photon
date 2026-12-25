@@ -602,6 +602,39 @@ impl Capabilities {
         }
     }
 
+    /// The report for the GStreamer engine this build links, with nothing on screen: what a
+    /// command-line client posts. On Linux it claims what the engine's own decode probe found;
+    /// everywhere else it is [`Self::macos_videotoolbox`].
+    pub fn headless(client_name: impl Into<String>, os_version: impl Into<String>) -> Self {
+        let os = |name: &str| OsInfo {
+            name: name.to_owned(),
+            version: os_version.into(),
+            arch: std::env::consts::ARCH.to_owned(),
+        };
+        #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
+        {
+            Self::linux_gstreamer(
+                client_name,
+                os("Linux"),
+                None,
+                Measurements::unmeasured(),
+                Vec::new(),
+                crate::media_gstreamer::linux::hardware_decode_support(2160),
+            )
+        }
+        #[cfg(not(all(target_os = "linux", feature = "gstreamer-linux")))]
+        {
+            Self::macos_videotoolbox(
+                client_name,
+                os("macOS"),
+                None,
+                Measurements::unmeasured(),
+                Vec::new(),
+            )
+            .with_render_path("gstreamer+videotoolbox+headless-null-sink")
+        }
+    }
+
     pub fn macos_videotoolbox(
         client_name: impl Into<String>,
         os: OsInfo,
@@ -1031,6 +1064,25 @@ mod tests {
     use super::*;
     use crate::sync::Mutex;
     use std::cell::Cell;
+
+    /// A command-line client describes the system it was built for: the Linux engine's own probe
+    /// on Linux, VideoToolbox elsewhere, and never a display.
+    #[test]
+    fn the_headless_report_is_this_systems_own() {
+        let report = Capabilities::headless("harness", "1.0");
+        let linux = cfg!(all(target_os = "linux", feature = "gstreamer-linux"));
+        assert_eq!(report.os.name, if linux { "Linux" } else { "macOS" });
+        assert_eq!(report.os.version, "1.0");
+        assert!(report.display.is_none());
+        #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
+        {
+            let probed = crate::media_gstreamer::linux::hardware_decode_support(2160);
+            assert_eq!(
+                (report.codecs.h264, report.codecs.hevc, report.codecs.av1),
+                (probed.h264, probed.hevc, probed.av1)
+            );
+        }
+    }
 
     #[test]
     fn an_empty_probe_is_retried_rather_than_cached() {

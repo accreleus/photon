@@ -35,7 +35,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use quasar_client_core::advertised_codecs::AdvertisedCodecs;
-use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
+use quasar_client_core::capability::Capabilities;
 
 use crate::evidence::{DiscoveryRecord, EffectiveEncoder};
 use crate::runner::{HarnessFailure, ScenarioControl};
@@ -525,20 +525,12 @@ impl LiveControl {
         // asked for, and why ADR-0002 still lists H.265 and AV1 as unexercised. The shipped shell
         // posts this on sign-in; a harness that did not was measuring a differently tiered client
         // than the product.
-        let report = Capabilities::macos_videotoolbox(
+        // Headless: there is no display to describe, and inventing one would tier the run against a
+        // screen it does not have.
+        let report = Capabilities::headless(
             "quasar-harness-live",
-            OsInfo {
-                name: "macOS".into(),
-                version: env::var("QUASAR_HARNESS_OS_VERSION").unwrap_or_else(|_| "26.6".into()),
-                arch: std::env::consts::ARCH.into(),
-            },
-            // Headless: there is no display to describe, and inventing one would tier the run
-            // against a screen it does not have.
-            None,
-            Measurements::unmeasured(),
-            Vec::new(),
-        )
-        .with_render_path("gstreamer+videotoolbox+headless-null-sink");
+            env::var("QUASAR_HARNESS_OS_VERSION").unwrap_or_else(|_| "26.6".into()),
+        );
         // What this run offered to decode: the engine holds the session's offers to it.
         let advertised_codecs = AdvertisedCodecs::from_report(Some(report.codecs()));
         match client.post_device_capabilities(&report.into_device_report("photon-harness-live")) {
