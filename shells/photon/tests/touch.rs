@@ -772,7 +772,37 @@ fn no_tap_in_a_session_asks_android_for_the_keyboard() {
     }
 }
 
+/// A session keeps the input method out from its loader to its end, so none of its screens may have a
+/// text field: nothing could be typed in it.
+fn a_session_keeps_the_input_method_out_and_has_no_field() {
+    let mut input_method = taps::InputMethod::default();
+    let mut follow = |screen: &Screen| {
+        let mut set = Vec::new();
+        input_method.follow(screen, |keep_out| set.push(keep_out));
+        set
+    };
+    let mut sessions = 0;
+    for fixture in photon::fixtures::all() {
+        let screen = &fixture.screen;
+        if matches!(screen, Screen::Session(_)) {
+            sessions += 1;
+            let fields = photon::elements::text_fields(screen);
+            assert!(fields.is_empty(), "{}: {fields:?}", fixture.name);
+            assert_eq!(follow(screen), [true], "{}", fixture.name);
+            assert!(follow(screen).is_empty(), "once");
+            assert_eq!(follow(&self::fixture("sign-in-empty")), [false]);
+        } else {
+            assert!(follow(screen).is_empty(), "{}", fixture.name);
+        }
+    }
+    assert!(sessions > 0);
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_session_keeps_the_input_method_out_and_has_no_field",
+        a_session_keeps_the_input_method_out_and_has_no_field,
+    ),
     (
         "only_a_tap_on_its_field_asks_android_for_the_keyboard",
         only_a_tap_on_its_field_asks_android_for_the_keyboard,

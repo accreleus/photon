@@ -398,6 +398,8 @@ struct AndroidView {
     safe_area: Edges<Pixels>,
     /// The software keyboard: raised for the focused text field, dismissed when none has focus.
     keyboards: taps::Keyboards,
+    /// Kept out of a session.
+    input_method: taps::InputMethod,
     /// The screen last drawn is a session's picture: past the loader, and with no failure card.
     playing: bool,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
@@ -575,6 +577,7 @@ impl AndroidView {
             focus,
             safe_area: safe_area(),
             keyboards: taps::Keyboards::default(),
+            input_method: taps::InputMethod::default(),
             playing: false,
             drawn_map: Arc::default(),
             awake,
@@ -594,20 +597,22 @@ impl AndroidView {
     }
 }
 
-/// Set or clear `FLAG_KEEP_SCREEN_ON`. The native activity does it on Android's UI thread, which is
-/// the only one that may touch the window.
+/// Set or clear `FLAG_KEEP_SCREEN_ON`.
 fn keep_screen_on(app: &AndroidApp, on: bool) {
-    let (set, clear) = if on {
-        (
-            WindowManagerFlags::KEEP_SCREEN_ON,
-            WindowManagerFlags::empty(),
-        )
-    } else {
-        (
-            WindowManagerFlags::empty(),
-            WindowManagerFlags::KEEP_SCREEN_ON,
-        )
-    };
+    window_flag(app, WindowManagerFlags::KEEP_SCREEN_ON, on);
+}
+
+/// Set or clear `FLAG_ALT_FOCUSABLE_IM`: a window that has the focus and is no input method's. Its
+/// keys come straight to the app, and no on-screen keyboard shows for it.
+fn keep_input_method_out(app: &AndroidApp, on: bool) {
+    window_flag(app, WindowManagerFlags::ALT_FOCUSABLE_IM, on);
+}
+
+/// The native activity does it on Android's UI thread, which is the only one that may touch the
+/// window.
+fn window_flag(app: &AndroidApp, flag: WindowManagerFlags, on: bool) {
+    let none = WindowManagerFlags::empty();
+    let (set, clear) = if on { (flag, none) } else { (none, flag) };
     app.set_window_flags(set, clear);
 }
 
@@ -723,6 +728,11 @@ impl Render for AndroidView {
             }
         }
         self.awake.borrow_mut().follow(self.model.stream_playing());
+        self.input_method.follow(&screen, |keep_out| {
+            if let Some(app) = host::android_app() {
+                keep_input_method_out(&app, keep_out);
+            }
+        });
         // What this frame draws in: the person's theme against the system's appearance on browse
         // surfaces, dark on session surfaces. Before anything reads a colour.
         photon::theme::set_preference(cx, self.model.theme_choice());

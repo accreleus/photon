@@ -83,6 +83,8 @@ The activity's events reach the backend (`../src/platform/android_input.rs`, `an
 Android's and are tested on any host. **No Android has run any of it yet**: the steps are in
 [`tests/walk-input.md`](tests/walk-input.md).
 
+- In a session the window is none of the input method's (`FLAG_ALT_FOCUSABLE_IM`): Android offers it every
+  hardware key first, and it could keep one. A session's screens have no text field.
 - A keyboard's keys reach the game by their place on it (the scan code), whatever the layout types,
   as games expect. What a game still cannot have: Back; the system's keys (volume, power, media,
   brightness and the like); and Q or Z with Control, Alt and Shift held, which open the menu and give

@@ -132,6 +132,9 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | 3a.2 | the same with the mouse plugged in before Play; and unplugged and plugged in again in the session | no cursor either |
 | 3a.3 | in 3a.1, `adb shell dumpsys input` | `Pointer Capture Requested: true` and our window as the one that has it, now and ten seconds later: the capture is given up and taken once for each mouse, not over and over |
 | 3a.4 | open the HUD with Back, move the mouse | the cursor is there and moves |
+| 3a.5 | the first key: with 4.11's keyboard plugged in before Play, start a session by a tap on Play, wait for the picture, `ev 1,17,1`, `ev 1,17,0`. Ten sessions; then five with a controller plugged in and Start held, and five with Home and back to Photon by its icon | `k` 17 down and up every time, and no on-screen keyboard. `adb shell dumpsys window` has `ALT_FOCUSABLE_IM` in our window's `fl=` in the session and not after it |
+| 3a.6 | after 3a.5 end the session and tap the search field; again right after the session's page has gone | the keyboard comes up and types |
+| 3a.7 | only if 3a.5 fails: `adb logcat -s ImeTracker` across the key, and the same step with the extra `photon.input_trace` | the `reason` of the line `onRequestShow` says who asked for the keyboard, and a missing `raw` line that the press was kept before it got to the app |
 
 ## 4. A keyboard and a mouse
 
