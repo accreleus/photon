@@ -118,7 +118,9 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    `src/input.rs` (the builder, the handler, the paint that sets the flag),
    `src/input/edit_state.rs` (a secure state: no history, its buffer overwritten),
    `src/input/cleanup.rs` and `src/input/misc.rs` (a removed field's state is overwritten and
-   its flag cleared), `src/input/tests.rs` (tests) and `src/lib.rs` (the exports). For a
+   its flag cleared), `src/input/close.rs` (a secure field that no frame draws any more is not
+   the window's secure text input, wherever focus is), `src/input/tests.rs` (tests) and
+   `src/lib.rs` (the exports). For a
    `password(true)` field:
    - its input handler answers `text_for_range` with `None` and answers positions (the selected
      and marked ranges, the bounds of a range, the index at a point), so the caret, deletion and

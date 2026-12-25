@@ -481,3 +481,37 @@ fn a_paste_after_select_all_in_an_empty_field_stays(cx: &mut TestAppContext) {
         assert_eq!(rig.holds(field), format!("{held}d"), "{field}");
     }
 }
+
+/// What the clipboard holds as text.
+fn clipboard(rig: &mut Rig<'_>) -> Option<String> {
+    rig.cx
+        .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[gpui::test]
+fn copy_and_cut_take_nothing_from_a_secure_text_field(cx: &mut TestAppContext) {
+    // An ordinary field's selection goes to the clipboard, and Cut removes it. A secure text
+    // field's does neither (Photon delta 9): the clipboard and the field stay as they were.
+    let mut rig = Rig::holding(cx, "");
+    for field in [PLAIN, SECRET] {
+        let secure = field == SECRET;
+        rig.focus(field);
+        rig.type_text("abc");
+
+        for (keys, left) in [("cmd-a cmd-c", "abc"), ("cmd-a cmd-x", "")] {
+            rig.cx.update(|_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+            });
+            rig.cx.simulate_keystrokes(keys);
+            rig.draw();
+            let taken = if secure { "before" } else { "abc" };
+            assert_eq!(
+                clipboard(&mut rig).as_deref(),
+                Some(taken),
+                "{field}, {keys}"
+            );
+            let held = if secure { "abc" } else { left };
+            assert_eq!(rig.holds(field), held, "{field}, {keys}");
+        }
+    }
+}
