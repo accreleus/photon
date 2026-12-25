@@ -59,7 +59,7 @@ impl AppModel {
     /// card and holds no Play.
     pub(super) fn leave_running(&mut self, session_id: Uuid, app_id: Uuid) {
         self.loading.launches.leave_running();
-        self.live.launching.set(None);
+        self.live.launch_over();
         self.live.video.set_visible(false);
         self.life
             .leave_running(session_id, app_id, self.clock.unix_ms());
@@ -227,10 +227,7 @@ impl AppModel {
         self.live.presses.set(self.live.presses.get() + 1);
         self.live.launch_held.set(true);
         let snapshot = runtime.snapshot();
-        self.live.launching.set(Some((
-            snapshot.publishes,
-            quasar_client_core::timing::Instant::now(),
-        )));
+        self.live.launch_sent(&snapshot);
         let actions = self.live.pending.borrow_mut().press_resume(
             session_id,
             app_id,

@@ -608,9 +608,11 @@ impl AppModel {
             }
         }
         self.expire_favourites(publishes);
-        if state.session.is_some() || state.problem.is_some() {
+        // A session or a problem from before the launch is no answer to it.
+        if (state.session.is_some() || state.problem.is_some())
+            && !self.live.launch_out(state, publishes)
+        {
             self.library.launching_since_ms = None;
-            self.live.launching.set(None);
         }
     }
 

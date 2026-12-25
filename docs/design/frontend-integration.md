@@ -37,8 +37,10 @@ Any web page or program can open a link, so a link may do only what a click on a
    certificate, or signs in with anything but the stored sign-in.
 4. It launches as a tile's Play does (`AppModel::tile_launch`): the launch guard, then core's
    `Press`. The loader shows at once and Cancel works.
-5. It is weaker than a press. It is refused while a launch is out, a session is on screen, a
-   session is still closing, or the person's own Play is waiting. It never joins or takes over a
+5. It is weaker than a press. It is refused while a launch is out or its loader is up, a session
+   is on screen, a session is still closing, or the person's own Play is waiting. A launch is out
+   until core answers that press: a session or a problem from before it, published again, is no
+   answer. It never joins or takes over a
    running session, here or on another device: Photon goes to that game's page and says it is
    already running, and Continue playing is the person's to press.
    Refusals show a message and change nothing.

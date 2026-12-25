@@ -156,13 +156,12 @@ impl AppModel {
                 return Some("the last game is still closing; try again in a moment");
             }
         }
-        self.launch_refused().map(|refused| {
-            if refused == SESSION_ON_SCREEN {
-                "a game is already playing; end it first"
-            } else {
-                ALREADY_STARTING
-            }
-        })
+        match self.launch_refused() {
+            Some(SESSION_ON_SCREEN) => Some("a game is already playing; end it first"),
+            Some(_) => Some(ALREADY_STARTING),
+            // Its loader is still up: whoever asked for that launch is still waiting for it.
+            None => self.launch_covered().then_some(ALREADY_STARTING),
+        }
     }
 
     fn server_open_or_opening(&self) -> Option<ServerId> {

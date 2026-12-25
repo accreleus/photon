@@ -595,7 +595,7 @@ impl AppModel {
         }
         // Play is no longer held by this launch; one pressed before its session has gone waits
         // for it (`queued`).
-        self.live.launching.set(None);
+        self.live.launch_over();
         self.live.pending.borrow_mut().begin_wind_down();
         self.live.video.set_visible(false);
         self.return_to_origin(app_id, origin);
@@ -618,7 +618,7 @@ impl AppModel {
         if !self.loading.launches.end_session(shown) {
             return true;
         }
-        self.live.launching.set(None);
+        self.live.launch_over();
         self.live.pending.borrow_mut().begin_wind_down();
         self.live.video.set_visible(false);
         self.follow_frame();
