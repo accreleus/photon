@@ -9,6 +9,7 @@
 //! The delay decision itself is no longer here: [`crate::delay_budget`] owns it, and this
 //! module is the GStreamer plumbing that programs the answer onto real elements (#217).
 
+use super::device_watch::DeviceWatch;
 use super::*;
 
 use crate::delay_budget::{AudioDepths, AudioOverrides, AudioPathMeasurement, DelayBudget};
@@ -905,27 +906,21 @@ pub fn list_audio_devices(direction: AudioDirection) -> anyhow::Result<Vec<Audio
 /// device provider the picker enumerates from, and when the selected device goes away it returns
 /// to the system default and *says so*, unprompted, because the shell needs to correct its own
 /// display without having asked a question.
-pub(super) struct AudioOutputWatch {
-    monitor: gst::DeviceMonitor,
-    bus: gst::Bus,
-}
+pub(super) struct AudioOutputWatch(DeviceWatch);
 
 impl AudioOutputWatch {
     pub(super) fn start() -> Option<Self> {
-        let monitor = gst::DeviceMonitor::new();
-        monitor.add_filter(Some("Audio/Sink"), None)?;
-        let bus = monitor.bus();
-        if monitor.start().is_err() {
+        let watch = DeviceWatch::start("Audio/Sink");
+        if watch.is_none() {
             crate::log_line!("photon-gstreamer: audio output device monitor unavailable");
-            return None;
         }
-        Some(Self { monitor, bus })
+        watch.map(Self)
     }
 
     /// UIDs removed since the last call. Non-blocking; drains what the provider has posted.
     pub(super) fn removed_uids(&self) -> Vec<String> {
         let mut removed = Vec::new();
-        while let Some(message) = self.bus.timed_pop(gst::ClockTime::ZERO) {
+        while let Some(message) = self.0.next_message() {
             if let gst::MessageView::DeviceRemoved(event) = message.view() {
                 if let Some(device) = audio_device_from(&event.device()) {
                     removed.push(device.uid);
@@ -933,12 +928,6 @@ impl AudioOutputWatch {
             }
         }
         removed
-    }
-}
-
-impl Drop for AudioOutputWatch {
-    fn drop(&mut self) {
-        self.monitor.stop();
     }
 }
 
