@@ -15,8 +15,12 @@
 //!   before anything opens storage;
 //! - the bundled faces, compiled in ([`FACES`]): a package's files are not on a file system;
 //! - device facts: Android's version and the display;
-//! - the safe area: what the system's bars and the display's cutout cover, from the activity's
-//!   content rectangle;
+//! - the safe area: what the system's bars, the display's cutout, the home gesture and the software
+//!   keyboard cover of a window that is drawn from edge to edge (`gpui_android::insets`);
+//! - the system's bars: dark icons over a light screen, and hidden in a session
+//!   (`platform::system_bars`);
+//! - the accessibility settings: the font scale, "Remove animations" and "High contrast text", at
+//!   start-up and as they change ([`settings_changed`]);
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
 //! - the video views behind the window (`video.rs`), and a debug-only probe of them
@@ -34,8 +38,6 @@
 //!   its input again ([`engage_on_click`]);
 //! - the activity's life: what it means is `platform::Foreground`'s, and [`app_changed`] hands it
 //!   over and carries out what comes of it.
-//!
-//! Not here yet: the accessibility settings.
 //!
 //! Debug builds with the `seed` feature read the launch intent's `photon.seed` extra
 //! (`am start … --es photon.seed library`): the model is then built over fixture capabilities and
@@ -83,7 +85,7 @@ use gpui_android::lifecycle::AppChange;
 use gpui_android::raw_input::{self as raw, MouseStep, RawInput};
 use gpui_android::KeyboardType;
 use photon::awake::KeepAwake;
-use photon::device::{DeviceFacts, Form};
+use photon::device::DeviceFacts;
 use photon::elements::Keyboard;
 use photon::launch_link::LaunchRequest;
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
@@ -154,6 +156,11 @@ fn android_main(app: AndroidApp) {
     host::install_panic_hook();
     links::follow_activity();
     host::observe_app(app_changed);
+    host::observe_system_settings(settings_changed);
+    // The activity reports them before it starts this thread.
+    if let Some(settings) = host::system_settings() {
+        platform::set_accessibility(accessibility(settings));
+    }
     host::init_platform(&app);
     trace_input_if_asked();
     // After `init_platform`, which is what makes the activity reachable through JNI.
@@ -264,7 +271,7 @@ fn device(window: &Window) -> platform::DeviceInfo {
     platform::DeviceInfo::new(facts, platform::form_for(width, height))
 }
 
-/// What the system's bars and the display's cutout cover, in GPUI points.
+/// What the system's bars, the display's cutout and the software keyboard cover, in GPUI points.
 fn safe_area() -> Edges<Pixels> {
     let Some(window) = host::platform().and_then(|platform| platform.primary_window()) else {
         return Edges::default();
@@ -296,6 +303,33 @@ fn show_behind(window: &Window, show: bool) {
         WindowBackgroundAppearance::Transparent
     } else {
         WindowBackgroundAppearance::Opaque
+    });
+}
+
+// --- the person's settings -------------------------------------------------------------------------
+
+fn accessibility(settings: host::SystemSettings) -> platform::Accessibility {
+    platform::Accessibility::read(
+        settings.font_scale,
+        settings.animator_scale,
+        settings.high_contrast_text,
+    )
+}
+
+/// The person changed one of the settings the screens follow: they are drawn again by it. Called by
+/// the event loop, outside any update of the view.
+fn settings_changed(settings: host::SystemSettings) {
+    if !platform::set_accessibility(accessibility(settings)) {
+        return;
+    }
+    let Some((_, app)) = VIEW.with(|slot| slot.borrow().clone()) else {
+        // The view reads them as it is made.
+        return;
+    };
+    app.update(|cx| {
+        cx.set_reduce_motion(platform::reduce_motion());
+        cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
+        cx.refresh_windows();
     });
 }
 
@@ -507,6 +541,8 @@ struct AndroidView {
     input: Rc<platform::Input>,
     focus: Focus,
     safe_area: Edges<Pixels>,
+    /// The system's bars as last asked for.
+    system_bars: Option<platform::SystemBars>,
     /// The software keyboard: raised for the focused text field, dismissed when none has focus.
     keyboards: taps::Keyboards,
     /// Kept out of a session.
@@ -682,6 +718,7 @@ impl AndroidView {
             input,
             focus,
             safe_area: safe_area(),
+            system_bars: None,
             keyboards: taps::Keyboards::default(),
             input_method: taps::InputMethod::default(),
             drawn_map: Arc::default(),
@@ -697,6 +734,14 @@ impl AndroidView {
             _keys_without_focus: keys_without_focus,
             _back: back,
             _links: open_links(link, cx),
+        }
+    }
+
+    /// Have the system's bars look as this frame needs them. Asked of the activity only when it
+    /// changes.
+    fn follow_system_bars(&mut self, wanted: platform::SystemBars) {
+        if self.system_bars.replace(wanted) != Some(wanted) {
+            host::set_system_bars(wanted.dark_icons, wanted.hidden);
         }
     }
 }
@@ -769,7 +814,7 @@ fn kept_model(mut platform: Platform, request: Option<LaunchRequest>) -> AppMode
 }
 
 /// The view's refresh, as `view::refresh`, which also follows the safe area: gpui-android updates
-/// it (the system's bars showing or hiding) without telling the window. It stops while the app is off
+/// it (the bars showing or hiding, the keyboard) without telling the window. It stops while the app is off
 /// screen.
 fn refresh(cx: &mut Context<AndroidView>) -> Task<()> {
     let every = std::time::Duration::from_millis(photon::design::tokens::VIEW_REFRESH);
@@ -792,17 +837,13 @@ fn refresh(cx: &mut Context<AndroidView>) -> Task<()> {
 
 impl Render for AndroidView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // How this frame is laid out, as on iOS: a tablet at the pad form's scale, a phone with
-        // every token at its own size, and the person's text size on top. Before anything reads a
+        // With the window's size as it is now: both change as the device is turned.
+        self.safe_area = safe_area();
+        // How this frame is laid out, with the person's text size on top. Before anything reads a
         // length.
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let form = self.model.layout_form();
-        let layout = if form == Form::Pad {
-            photon::theme::Layout::of(form, width, height)
-        } else {
-            photon::theme::Layout::DESKTOP
-        };
+        let layout = platform::layout_for(self.model.layout_form(), width, height);
         photon::theme::sync_layout(
             layout.with_text(self.model.text_scale(photon::theme::system_text_scale())),
             window,
@@ -841,11 +882,12 @@ impl Render for AndroidView {
         // What this frame draws in: the person's theme against the system's appearance on browse
         // surfaces, dark on session surfaces. Before anything reads a colour.
         photon::theme::set_preference(cx, self.model.theme_choice());
-        photon::theme::sync(
+        let appearance = photon::theme::sync(
             cx,
             photon::theme::system_appearance(window),
             screen.is_session(),
         );
+        self.follow_system_bars(platform::system_bars(&screen, appearance));
         view::apply_scroll(&mut self.model, &screen, &self.focus);
         view::reveal_hud(&self.focus, window);
         if let Some(text) = self.model.take_clipboard() {

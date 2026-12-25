@@ -7,6 +7,9 @@
 //! - the form: a phone or a tablet, by the display's smallest width ([`form_for`]), in the
 //!   device's own words ("this phone", "this tablet", "Android": `device::Form`);
 //! - device facts: Android's version and the display, read by the host ([`DeviceInfo::new`]);
+//! - accessibility: the font scale, "Remove animations" and "High contrast text", pushed by the host
+//!   at start-up and on every change ([`set_accessibility`]);
+//! - the system's bars: their icons' contrast, and hidden in a session ([`system_bars`]);
 //! - list file I/O: `platform::unix_fs`, in the app's private directories, which the host names
 //!   once at start-up ([`set_directories`]; `platform::app_dirs`): Android sets no `HOME`;
 //! - secure storage: a sealed file per item, under a key of the Android Keystore that the host
@@ -33,16 +36,16 @@
 //!   whose session has a black picture;
 //! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
-//! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
-//!   [`system_text_scale`]);
-//! - split screen, and a window that changes form: the activity is not resizable (`gradle/`'s
-//!   manifest), so the display and the form are read once, when the window opens;
+//! - split screen, and a window that changes form (a foldable opened or closed while the app runs,
+//!   another "Display size"): the activity is not resizable (`gradle/`'s manifest), and the model
+//!   takes the display and the form once, when the window opens. The layout follows the window's size
+//!   in every frame ([`layout_for`]);
 //! - menus: none ([`install_menus`]);
 //! - glass: no blur, so every surface is `glass-fallback`, the plain tint ([`blur_available`]);
 //! - the PyroWave decoder: none, so WebRTC only ([`pyrowave_decoder`]).
 
 use quasar_client_core::storage::VaultNaming;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -123,7 +126,10 @@ pub fn foreground() -> &'static Foreground {
 // --- device facts --------------------------------------------------------------------------------
 
 pub use super::android_claims::Claims;
-pub use super::android_rules::{form_for, reads_test_hooks, shows_video, LaunchIntent};
+pub use super::android_rules::{
+    form_for, layout_for, reads_test_hooks, shows_video, system_bars, Accessibility, LaunchIntent,
+    SystemBars,
+};
 
 /// What the host read of the device, and what the screens call it.
 pub struct DeviceInfo {
@@ -261,6 +267,32 @@ impl crate::awake::AssertionApi for WakeAssertion {
     }
 }
 
+// --- the person's settings ------------------------------------------------------------------------
+
+thread_local! {
+    static ACCESSIBILITY: Cell<Accessibility> = Cell::new(Accessibility::default());
+}
+
+/// What the host read of the person's settings. Returns whether anything changed. GPUI's thread only.
+pub fn set_accessibility(settings: Accessibility) -> bool {
+    ACCESSIBILITY.with(|cell| cell.replace(settings)) != settings
+}
+
+/// "Remove animations" (`Settings.Global.ANIMATOR_DURATION_SCALE` at 0), as the host last said.
+pub fn reduce_motion() -> bool {
+    ACCESSIBILITY.with(Cell::get).reduce_motion
+}
+
+/// "High contrast text", as the host last said.
+pub fn high_contrast() -> crate::design::Contrast {
+    ACCESSIBILITY.with(Cell::get).contrast
+}
+
+/// The system's font size (`Configuration.fontScale`), as the host last said.
+pub fn system_text_scale() -> f32 {
+    ACCESSIBILITY.with(Cell::get).text_scale
+}
+
 // --- the rest: not yet --------------------------------------------------------------------------
 
 /// Audio and mic devices: no choice of either yet, and no stream plays sound without an engine.
@@ -272,27 +304,6 @@ pub fn audio() -> Arc<dyn crate::model::audio::Audio> {
 
 /// Menus: none; every action is reached in the window.
 pub fn install_menus(_: &mut gpui::App, _: Vec<gpui::Menu>) {}
-
-/// Reduced motion: not read yet (`Settings.Global.ANIMATOR_DURATION_SCALE`).
-///
-/// TODO(Android).
-pub fn reduce_motion() -> bool {
-    false
-}
-
-/// High contrast: not read yet.
-///
-/// TODO(Android).
-pub fn high_contrast() -> crate::design::Contrast {
-    crate::design::Contrast::default()
-}
-
-/// The system's font scale: not read yet (`Configuration.fontScale`).
-///
-/// TODO(Android).
-pub fn system_text_scale() -> f32 {
-    1.0
-}
 
 /// No drop shadows: gpui-android renders through the pinned `gpui_wgpu`, whose shadow pipeline
 /// draws them wrong (`apple_mobile::draws_shadows` says how).
