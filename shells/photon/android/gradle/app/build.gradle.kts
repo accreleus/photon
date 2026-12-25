@@ -33,11 +33,16 @@ android {
         }
 
         manifestPlaceholders["nativeLibraryName"] = "photon_android"
+
+        // The Keystore checks (src/androidTest): an Instrumentation of its own, no test library.
+        testInstrumentationRunner = "dev.accreleus.photon.KeystoreChecks"
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            // PHOTON_ANDROID_ID_SUFFIX (".two") installs a build beside another, with storage of
+            // its own.
+            applicationIdSuffix = ".debug" + (System.getenv("PHOTON_ANDROID_ID_SUFFIX") ?: "")
         }
     }
 
