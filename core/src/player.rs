@@ -10482,6 +10482,12 @@ mod wire_projection_tests {
             assert!(!queue.is_empty(), "no scripted response left");
             Ok(queue.remove(0))
         }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
+        }
     }
 
     fn launch_through_control_client(transport: Option<&str>, with_options: bool) -> LaunchResult {

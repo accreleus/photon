@@ -366,6 +366,44 @@ pub(crate) fn server_verifier(
     }))
 }
 
+/// A failed connection as one line, its causes included, and whether a refused certificate is
+/// among them: the fix for that is a trust decision, for everything else a retry.
+///
+/// The rustls error is looked for in the cause chain first; the text is the fallback, because
+/// hyper sometimes flattens it. Shared by every HTTP client built on [`client_config`].
+pub fn read_failure(error: &(dyn std::error::Error + 'static)) -> (String, bool) {
+    let mut rendered = error.to_string();
+    let mut certificate = false;
+    let mut source = error.source();
+    while let Some(cause) = source {
+        rendered.push_str(": ");
+        rendered.push_str(&cause.to_string());
+        let tls = cause.downcast_ref::<rustls::Error>().or_else(|| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        });
+        certificate |= tls.is_some_and(is_certificate_error);
+        source = cause.source();
+    }
+    let lowered = rendered.to_lowercase();
+    certificate |= lowered.contains("server certificate rejected")
+        || lowered.contains("invalid peer certificate")
+        || lowered.contains("unknownissuer");
+    (rendered, certificate)
+}
+
+fn is_certificate_error(error: &rustls::Error) -> bool {
+    match error {
+        rustls::Error::InvalidCertificate(_) => true,
+        // This module's verifier reports a refused pin as
+        // `General("server certificate rejected…")`.
+        rustls::Error::General(message) => message.starts_with("server certificate rejected"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

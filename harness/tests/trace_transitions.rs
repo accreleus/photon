@@ -198,6 +198,12 @@ impl HttpTransport for ScriptedTransport {
             )),
         }
     }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 /// Serializes access to the process environment: both tests in this file set overlapping
@@ -328,6 +334,12 @@ fn a_control_plane_failure_names_which_transition_it_was_waiting_for() {
     impl HttpTransport for AlwaysFails {
         fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ApiError> {
             Err(ApiError::Transport("connection refused (fixture)".into()))
+        }
+        fn exchange(
+            &self,
+            request: quasar_client_core::control::HttpRequest,
+        ) -> quasar_client_core::control::exchange::Exchange {
+            quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
         }
     }
 
