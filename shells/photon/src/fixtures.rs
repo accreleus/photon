@@ -1114,6 +1114,19 @@ fn base_fixtures() -> Vec<Fixture> {
             }),
             Focused::Nothing,
         ),
+        // Started by a link for a game on another saved server (#279).
+        fixture(
+            "launch-other-server",
+            Screen::AddServer(AddServer {
+                address: String::new(),
+                step: AddStep::OtherServer {
+                    name: "Living room".to_owned(),
+                    last: Some("Study".to_owned()),
+                },
+                has_saved_servers: false,
+            }),
+            Focused::Nothing,
+        ),
         fixture("add-server-empty", entry("", None), Focused::Address),
         fixture(
             "add-server-with-saved",

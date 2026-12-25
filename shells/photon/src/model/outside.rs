@@ -108,7 +108,7 @@ impl AppModel {
 
     /// Whether `request` may wait for its game at all. Changes nothing.
     fn accept_request(&self, request: LaunchRequest) -> Result<Held, Cow<'static, str>> {
-        if self.outside.held.is_some() {
+        if self.outside.held.is_some() || self.asks_which_server() {
             return Err(ALREADY_STARTING.into());
         }
         if let Some(busy) = self.launch_busy() {
@@ -137,10 +137,49 @@ impl AppModel {
         })
     }
 
-    /// The saved server to open at start-up for `request`, in place of the one used last.
-    pub(super) fn server_to_start(&self, request: Option<LaunchRequest>) -> Option<ServerId> {
-        let named = request?.server?;
-        self.storage.as_ref()?.server(named).map(|server| server.id)
+    /// The saved server `request` names, when it is not the one used last. An id in a link is no
+    /// one's consent to open another server at start-up and make it the one used last.
+    pub(super) fn other_server(&self, request: LaunchRequest) -> Option<ServerId> {
+        let storage = self.storage.as_ref()?;
+        let named = storage.server(request.server?)?.id;
+        let last = storage.last_used().map(|server| server.id);
+        (last != Some(named)).then_some(named)
+    }
+
+    /// At start-up, for `request` on `server`: open nothing, and ask. Focus is on the answer that
+    /// changes nothing.
+    pub(super) fn ask_which_server(&mut self, server: ServerId, request: LaunchRequest) {
+        self.setup = Setup::OtherServer { server, request };
+        self.want_focus = Some(FocusTarget::Element(
+            elements::ADD_SERVER_CANCEL_LAUNCH.to_owned(),
+        ));
+        self.ensure_ui_pad_poll();
+    }
+
+    fn asks_which_server(&self) -> bool {
+        matches!(self.setup, Setup::OtherServer { .. })
+    }
+
+    /// The names the question shows: `server`'s, and that of the one used last.
+    pub(super) fn server_choice(&self, server: ServerId) -> (String, Option<String>) {
+        let storage = self.storage.as_ref();
+        let name = storage.and_then(|storage| storage.server(server));
+        let last = storage.and_then(|storage| storage.last_used());
+        (
+            name.map_or_else(|| "another server".to_owned(), |server| server.name),
+            last.map(|server| server.name),
+        )
+    }
+
+    /// "Switch server": open the one the launch names, and hold the launch for it from now.
+    pub(super) fn switch_for_launch(&mut self) {
+        let Setup::OtherServer { server, request } = self.setup else {
+            return;
+        };
+        self.setup = Setup::entry(None);
+        self.edits += 1;
+        self.open_saved(server);
+        self.request_launch(request);
     }
 
     /// Why nothing may start from outside now, whatever was asked for. Stricter than a press: a
@@ -195,8 +234,19 @@ impl AppModel {
         }
     }
 
-    /// The notice's Cancel. Returns whether there was a launch to cancel.
+    /// The notice's Cancel, or the question's: the server used last opens then, as in a start
+    /// without a launch. Returns whether there was a launch to cancel.
     pub(super) fn cancel_held_launch(&mut self) -> bool {
+        if let Setup::OtherServer { request, .. } = self.setup {
+            self.setup = Setup::entry(None);
+            self.edits += 1;
+            self.log_outside(format_args!(
+                "app {} not launched: cancelled",
+                request.app_id
+            ));
+            self.start_from_storage();
+            return true;
+        }
         let held = self.outside.held.is_some();
         self.drop_held_launch("cancelled");
         held

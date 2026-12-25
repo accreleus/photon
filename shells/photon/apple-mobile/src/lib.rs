@@ -320,6 +320,7 @@ fn screen_key(screen: &Screen) -> u8 {
             AddStep::Checking { .. } => 4,
             AddStep::Review(_) => 5,
             AddStep::LanWarning { .. } => 6,
+            AddStep::OtherServer { .. } => 18,
         },
         Screen::SignIn(_) => 7,
         Screen::Frame(frame) => match &frame.page {

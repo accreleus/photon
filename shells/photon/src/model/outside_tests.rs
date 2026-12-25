@@ -310,33 +310,104 @@ fn a_request_for_another_server_is_refused_and_never_switches() {
     assert_eq!(rig.runtime_count(), 0);
 }
 
-/// Started for a launch: the server it names opens in place of the one used last.
-#[test]
-fn started_for_a_launch_the_named_server_opens_first() {
-    let store = Store::new();
-    let (_, other) = two_servers(&store);
-    let started = |request| {
-        let mut rig = Rig::launching(&store, request);
-        rig.background();
-        rig.worker(0);
-        rig.runtime(0).publish(loaded());
-        rig.model.tick();
-        let open = match rig.model.current {
-            Some(crate::model::Current::Saved(id)) => id,
-            _ => panic!("no saved server open"),
-        };
-        (open, rig.runtime_count(), launches(&rig.runtime(0)).len())
-    };
-    assert_eq!(started(Some(named(other))), (other, 1, 1));
-    assert_eq!(started(None).2, 0);
-    // One that is not saved leaves the start as it is.
-    let store = Store::new();
-    let (default, _) = two_servers(&store);
-    let mut rig = Rig::launching(&store, Some(named(app(0xbad))));
-    assert!(rig.model.notes.launch_refused().is_some());
+/// The names in the question a start for another server asks, if it does.
+fn question(rig: &Rig) -> Option<(String, Option<String>)> {
+    match rig.screen() {
+        Screen::AddServer(crate::screens::AddServer {
+            step: AddStep::OtherServer { name, last },
+            ..
+        }) => Some((name, last)),
+        _ => None,
+    }
+}
+
+/// Everything the start waits for is there: which server is open, and what was launched.
+fn opened(rig: &mut Rig) -> (uuid::Uuid, usize) {
     rig.background();
     rig.worker(0);
-    assert!(matches!(rig.model.current, Some(crate::model::Current::Saved(id)) if id == default));
+    rig.runtime(0).publish(loaded());
+    rig.model.tick();
+    let open = match rig.model.current {
+        Some(crate::model::Current::Saved(id)) => id,
+        _ => panic!("no saved server open"),
+    };
+    assert_eq!(rig.runtime_count(), 1);
+    (open, launches(&rig.runtime(0)).len())
+}
+
+/// #279: started for a launch on a server other than the one used last, Photon opens neither
+/// until the person says which. Only "Switch server" opens the other one and makes it the last.
+#[test]
+fn started_for_a_launch_on_another_server_it_asks_first() {
+    let last_used = |store: &Store| store.open().last_used().unwrap().id;
+    let start = || {
+        let store = Store::new();
+        let (last, other) = two_servers(&store);
+        let mut rig = Rig::launching(&store, Some(named(other)));
+        let name = |id| store.open().server(id).unwrap().name;
+        assert_eq!(question(&rig), Some((name(other), Some(name(last)))));
+        // However long the answer takes, and whatever else is asked for meanwhile.
+        rig.clock.advance(Duration::from_millis(HOLD_MS * 4));
+        rig.model.open_link(&link(2));
+        rig.background();
+        rig.model.tick();
+        assert!(question(&rig).is_some());
+        assert_eq!(rig.runtime_count(), 0);
+        assert_eq!(last_used(&store), last);
+        // Focus is on the answer that changes nothing.
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(
+                elements::ADD_SERVER_CANCEL_LAUNCH.to_owned()
+            ))
+        );
+        (store, rig, last, other)
+    };
+
+    let (store, mut rig, _, other) = start();
+    rig.model.activate(elements::ADD_SERVER_SWITCH).unwrap();
+    assert_eq!(question(&rig), None);
+    assert!(rig.model.launch_held(), "its time starts at the answer");
+    assert_eq!(opened(&mut rig), (other, 1));
+    assert_eq!(last_used(&store), other);
+
+    for back in [false, true] {
+        let (store, mut rig, last, _) = start();
+        if back {
+            rig.model.form_back();
+        } else {
+            rig.model
+                .activate(elements::ADD_SERVER_CANCEL_LAUNCH)
+                .unwrap();
+        }
+        assert_eq!(question(&rig), None);
+        assert!(!rig.model.launch_held());
+        assert_eq!(opened(&mut rig), (last, 0), "as in any start");
+        assert_eq!(last_used(&store), last);
+    }
+}
+
+/// Nothing to ask: no launch, one for the server used last, one that names no server, or one for
+/// a server that is not saved.
+#[test]
+fn a_start_that_changes_no_server_does_not_ask() {
+    for (names, launched) in [(None, 0), (Some(true), 1), (Some(false), 1)] {
+        let store = Store::new();
+        let (last, _) = two_servers(&store);
+        let request = names.map(|named| LaunchRequest {
+            app_id: app(RALLY),
+            server: named.then_some(last),
+        });
+        let mut rig = Rig::launching(&store, request);
+        assert_eq!(question(&rig), None);
+        assert_eq!(opened(&mut rig), (last, launched));
+    }
+    let store = Store::new();
+    let (last, _) = two_servers(&store);
+    let mut rig = Rig::launching(&store, Some(named(app(0xbad))));
+    assert_eq!(question(&rig), None);
+    assert!(rig.model.notes.launch_refused().is_some());
+    assert_eq!(opened(&mut rig), (last, 0));
 }
 
 /// `app(n)`'s session, core's launch number `launch`, stopped or playing.
