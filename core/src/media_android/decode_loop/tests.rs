@@ -984,6 +984,25 @@ fn a_decoder_that_takes_nothing_while_units_come_is_mute_too() {
 }
 
 #[test]
+fn time_between_two_refusals_does_not_count_while_hidden() {
+    // Refused, given up, hidden with nothing left to offer, and refused again when seen: that is
+    // twenty moments without room, not twenty minutes and not twenty seconds.
+    let mut rig = Rig::playing();
+    rig.frame();
+    rig.codec.as_mut().unwrap().free = 0;
+    for _ in 0..20 {
+        assert_eq!(rig.key(), Fed::Held);
+        rig.lost_then().delta();
+        rig.facts.visible = false;
+        rig.step();
+        rig.after(60_000).step();
+        rig.facts.visible = true;
+        let step = rig.after(20).step();
+        assert!(matches!(step, Action::Wait { .. }), "{step:?}");
+    }
+}
+
+#[test]
 fn a_static_screen_with_a_frame_kept_is_healthy() {
     // The most a decoder may keep, on a screen where nothing moves: the answers push it out.
     let mut rig = Rig::playing();
