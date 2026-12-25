@@ -57,6 +57,8 @@ producer still on it`, and no black window for longer than a second after a retu
 | 1.8 | Home, and wait 60 s with nothing touched. `adb shell top -b -n 3 -d 5 -p $(adb shell pidof $P)` | near 0 % CPU in all three. The figures decide: the loop logs its `heartbeat` at most once in 5 s however fast it spins, so those lines say nothing | the three CPU figures |
 | 1.9 | `adb shell am force-stop $P`, start it from its icon and press Home at once, before anything is drawn; 5 s; back. Ten times, a little later each time. The same with the lock in place of Home | the app each time, never a window that stays blank | recording; the log of any blank one |
 | 1.10 | In the library, scroll with a fling, Home at once, 10 s, back | the library where it stopped, no jump | recording |
+| 1.11 | The on-screen pad, with the menu's pill at the top, where the fake account has it: in the session after a first Play, 1.1, 2.1, Launch again (1.4), a link, and 4.1. No rotation before the screenshot | LT, LB, RB and RT stand below the pill, wholly clear of it, each time. The pill may be at the bottom for a frame first, until the account's settings are there | a screenshot of each; a recording of 1.1 |
+| 1.12 | In a session: End session, Play on another game at once, Home before its loader ends (#361); 30 s; back. Five times, a little later each time | `asked` has no `POST /v1/sessions` after Home. Back: the page Play was pressed on, no session, and the next Play works | `asked`, log |
 
 ## 2. Lock, dialogs, the notification shade
 
@@ -89,13 +91,22 @@ adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.categor
 | 3.6 | A change the manifest lists, in the session: dark theme (`adb shell cmd uimode night yes`, then `no`), font size (`adb shell settings put system font_scale 1.3`, then `1.0`) | taken in place: no `Destroyed`, the session goes on | log |
 | 3.7 | A change nobody can list: another system font or icon shape (Settings, or `adb shell cmd overlay enable-exclusive --category <package>` with one of `adb shell cmd overlay list`) in the session | the activity may be made again, which ends the process (`the activity is gone`). Then as 4.1: `asked` has **no** `DELETE` | log, `asked` |
 
+In 3.8 to 3.10 the search field has the focus and the log is kept: the time between `activity: the keyboard
+shows: false` and `activity: Paused` says whether a second is enough (`KEYBOARD_GOES_WITH_APP`).
+
+| # | Do | Expect | Record |
+|---|---|---|---|
+| 3.8 | Close the keyboard with Back, wait 2 s, Home, 5 s, back; then tap the field | the field has the focus and the keyboard **stays away**; the tap brings it. The same with the keyboard's own close button, and with the display off and on in place of Home | recording, both log lines |
+| 3.9 | Keyboard up, then leave and come back: by `adb shell input keyevent HOME`, by a quick swipe up, by a slow one held for 2 s before the app is let go, by the display off and on | the keyboard is back each time. The slow swipe is the doubtful one | recording, both log lines of each |
+| 3.10 | 3.8 and 3.9 with a floating keyboard | 3.9 as there. If Android does not report it as shown, 3.8 brings it back, as before | recording, log |
+
 ## 4. The process goes
 
 | # | Do | Expect | Record |
 |---|---|---|---|
 | 4.1 | Session, Home, 5 s, `adb shell am kill $P` (as Android does when it needs the memory), then the start line below | the start, Home signed in, and **Continue playing** on the stage, as on iOS after a kill: nothing rejoins by itself. Pressing it plays | screenshot, `asked` |
 | 4.2 | Session, `adb shell am force-stop $P` with the app in front, then the start line below | as 4.1 | |
-| 4.3 | Session, the recent apps, swipe Photon away **at once** | the log ends with `left the foreground: the session was left running`, then `the activity is gone`. No `DELETE`: the session is the server's until its grace ends | log, `asked` |
+| 4.3 | Session, the recent apps, swipe Photon away **at once** | the log ends with `left the foreground: the session was left running`, then `the activity is gone`. No `DELETE`: the session is the server's until its grace ends. Twenty times, half of them from the library: `adb logcat -b crash -d` stays empty | log, `asked`, the crash buffer |
 | 4.4 | `adb shell am send-trim-memory $P RUNNING_CRITICAL` in the session; `COMPLETE` from the home screen | nothing changes, no crash | log |
 | 4.5 | Developer options, "Don't keep activities"; session, Home, 10 s, then the start line below. Put it back | as 4.1: Android destroys the activity as it stops | log, `asked` |
 
