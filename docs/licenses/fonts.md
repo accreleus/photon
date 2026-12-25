@@ -22,3 +22,19 @@ Only the weights Photon uses are bundled (400 / 500 / 600; no italics). Sora has
 Sora is used at 600 (headings, kickers) and 400. To update a face, download it from the upstream
 above, replace the file, and update its version and sha256 here; `cargo test` (`theme` font
 check) fails when a file named in `design/photon.tokens.json` `font-files` is missing.
+
+## Browser build only (`shells/photon-web/assets/fonts`)
+
+A canvas cannot use the platform UI face, so `/play` also ships IBM Plex Sans for body text
+(`scripts/web/build-play.sh`), under the SIL Open Font License 1.1. The files were taken from the
+GPUI fork, `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`,
+`gpui/assets/fonts/ibm-plex-sans/`, and are byte-identical to IBM's release below.
+
+| File | Face | Upstream | Version | sha256 |
+|---|---|---|---|---|
+| `IBMPlexSans-Regular.ttf` | IBM Plex Sans 400 | `IBM/plex` release `v6.4.2`, `IBM-Plex-Sans/fonts/complete/ttf/` | 3.005 | `975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5` |
+| `IBMPlexSans-SemiBold.ttf` | IBM Plex Sans 600 | same | 3.005 | `a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1` |
+
+Licence text: `shells/photon-web/assets/fonts/IBMPlexSans-LICENSE.txt` (sha256
+`91c25c350d3cac39da2736d74f7ba37ef648f5237a4e330a240615bc8d8c4360`), shipped as
+`IBMPlexSans-OFL.txt`.
