@@ -190,13 +190,8 @@ time = { version = "0.3", optional = true }
 # --- gstreamer-macos / gstreamer-linux optional deps ------------------------------------
 # All optional and only activated by a `gstreamer-*` feature; absent from the default build.
 tokio = { version = "1", features = ["full"], optional = true }
-tokio-tungstenite = { version = "0.24", features = [
-    "native-tls",
-    # `Connector::Rustls`, so the signaling socket can be handed the per-server trust policy
-    # (#102) instead of the system store alone.
-    "rustls-tls-webpki-roots",
-], optional = true }
-native-tls = { version = "0.2", optional = true }
+# `tokio-tungstenite` and `native-tls` are in the target tables below (Android goes without the
+# second).
 futures-util = { version = "0.3", optional = true }
 anyhow = { version = "1", optional = true }
 # URL parsing for the signaling endpoint. Deliberately NOT optional: `authenticated_websocket_url`
@@ -295,6 +290,23 @@ objc2-io-surface = { version = "0.3", optional = true, default-features = false,
     "IOSurfaceRef",
     "objc2-core-foundation",
 ] }
+
+# --- the signaling socket's TLS features, by target (ADR-0008 §3) -----------------------------
+# On Android `native-tls` means `openssl-sys`, and the NDK has no OpenSSL to link. Signaling uses
+# the rustls connector on every platform, so Android leaves `native-tls` out: there the engine
+# features' `dep:native-tls` names nothing. Every other target keeps the features it had. Keep the
+# two `tokio-tungstenite` versions equal.
+[target.'cfg(target_os = "android")'.dependencies]
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tokio-tungstenite = { version = "0.24", features = [
+    "native-tls",
+    # `Connector::Rustls`, so the signaling socket can be handed the per-server trust policy
+    # (#102) instead of the system store alone.
+    "rustls-tls-webpki-roots",
+], optional = true }
+native-tls = { version = "0.2", optional = true }
 
 # --- gstreamer-linux: the Wayland present tail (`media_gstreamer::wayland_present`) ----------
 # Linux only, and optional (on with `gstreamer-linux`). A second wayland-client handle on the
