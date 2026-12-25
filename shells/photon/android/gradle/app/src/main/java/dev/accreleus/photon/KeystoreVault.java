@@ -4,6 +4,7 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.StrongBoxUnavailableException;
 import android.util.Log;
 
 import java.io.IOException;
@@ -173,8 +174,8 @@ public final class KeystoreVault {
     private static SecretKey create(String alias) throws GeneralSecurityException {
         try {
             return generate(alias, true);
-        } catch (ProviderException noStrongBox) {
-            // StrongBoxUnavailableException, or what some devices throw for it.
+        } catch (StrongBoxUnavailableException none) {
+            Log.i(TAG, "the key is not in a StrongBox: " + none.getClass().getName());
             return generate(alias, false);
         }
     }
