@@ -542,7 +542,7 @@ fn a_hold_without_its_keyframe_is_weighed_whole() {
     rig.free = 1;
     rig.key();
     rig.opening();
-    let mut offer = |rig: &mut Rig, bytes: usize| {
+    let offer = |rig: &mut Rig, bytes: usize| {
         let data = vec![0; bytes];
         let read = AccessUnit {
             picture: Picture::Other,
