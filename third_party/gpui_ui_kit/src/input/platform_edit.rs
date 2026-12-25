@@ -8,7 +8,10 @@
 //! - marking text replaces the same, and the selection that comes with it is counted from the
 //!   start of the new marked text, not of the document;
 //! - a range that ends inside a character covers that character;
-//! - the platform may move the selection (`set_selected_text_range`).
+//! - the platform may move the selection (`set_selected_text_range`);
+//! - an edit that does not come through these calls (a key, a paste) ends the composition:
+//!   what was marked stays as text (`EditState::begin_text_edit`);
+//! - the marked text is exactly what the platform marked, a combining mark alone too.
 //!
 //! These are the rules, apart from the window, so that they can be tested as they are.
 
@@ -199,6 +202,85 @@ mod tests {
         assert_eq!(state.text, "ab");
         assert_eq!(state.marked_range, None);
         assert_eq!(selection(&state), 2..2);
+    }
+
+    #[test]
+    fn a_key_that_edits_ends_the_composition() {
+        // "n" is being composed before "abc"; Backspace (a key) deletes it; "k" is composed.
+        let mut state = field("abc", 0, false);
+        InputEntity::mark_platform_text(&mut state, None, "n", Some(1..1));
+        assert_eq!(state.text, "nabc");
+        state.do_backspace();
+        assert_eq!(state.text, "abc");
+        assert_eq!(state.marked_range, None);
+
+        InputEntity::mark_platform_text(&mut state, None, "k", Some(1..1));
+        assert_eq!(state.text, "kabc", "nothing after the caret is replaced");
+        assert_eq!(state.marked_range, Some((0, 1)));
+    }
+
+    #[test]
+    fn every_edit_that_is_not_the_platforms_ends_the_composition() {
+        let edits: [fn(&mut EditState); 7] = [
+            |state| state.do_backspace(),
+            |state| state.do_delete(),
+            |state| state.insert_text("zz"),
+            |state| state.insert_char('z'),
+            |state| state.kill_to_end(),
+            |state| state.kill_word_backward(),
+            |state| {
+                state.select_all();
+                state.delete_selection();
+            },
+        ];
+        for edit in edits {
+            let mut state = field("ab cd", 2, false);
+            InputEntity::mark_platform_text(&mut state, None, "´", Some(1..1));
+            state.cursor = 1;
+            edit(&mut state);
+            assert_eq!(state.marked_range, None);
+        }
+    }
+
+    #[test]
+    fn a_paste_after_a_click_while_composing_loses_no_character() {
+        // "abc", a dead key's accent is marked at the end; a click at the start; a paste;
+        // then the letter the dead key was waiting for.
+        let mut state = field("abc", 3, false);
+        InputEntity::mark_platform_text(&mut state, None, "´", Some(1..1));
+        state.start_selection(0);
+        state.end_selection();
+        assert_eq!(
+            state.marked_range,
+            Some((3, 4)),
+            "a click alone ends nothing"
+        );
+        state.insert_text("zz");
+        assert_eq!(state.text, "zzabc´");
+        assert_eq!(state.marked_range, None);
+
+        InputEntity::replace_platform_text(&mut state, None, "e");
+        assert_eq!(
+            state.text, "zzeabc´",
+            "typed at the caret, and a, b and c are all there"
+        );
+    }
+
+    #[test]
+    fn a_combining_mark_is_composed_without_the_character_before_it() {
+        // "e", then a combining acute is marked: it joins the "e" in one cluster, and the
+        // marked text is still the mark alone, so committing it leaves the "e".
+        let mut state = field("e", 1, false);
+        InputEntity::mark_platform_text(&mut state, None, "\u{301}", Some(1..1));
+        assert_eq!(state.text, "e\u{301}");
+        assert_eq!(state.marked_range, Some((1, 2)));
+        InputEntity::replace_platform_text(&mut state, None, "\u{301}");
+        assert_eq!(state.text, "e\u{301}");
+
+        // The same when the composition is given up.
+        InputEntity::mark_platform_text(&mut state, None, "\u{308}", Some(1..1));
+        InputEntity::mark_platform_text(&mut state, None, "", None);
+        assert_eq!(state.text, "e\u{301}");
     }
 
     #[test]

@@ -706,7 +706,13 @@ impl InputEntity {
             // The value is the owner's from here.
             handler(Some(text), window, cx);
         } else if secure {
+            // Nobody took the text: it is overwritten. The emptied buffer goes back to the
+            // state for the next edit, unless a handler began one meanwhile.
             edit_state::wipe(&mut text);
+            let mut state = self.edit_state.borrow_mut();
+            if !state.editing && state.text.capacity() == 0 {
+                state.text = text;
+            }
         }
         window.refresh();
     }
