@@ -2421,6 +2421,7 @@ fn text_input(
 /// The window: the title bar, then the screen. The area below the bar is opaque except where the
 /// session leaves its video region unpainted.
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
+    kit::set_behind_keyboard(ui.keyboard.is_some());
     let drawn = render_screen(screen, ui, cx);
     // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
     match &ui.keyboard {
@@ -3269,11 +3270,18 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
             ))
             .child({
                 let changed = Rc::clone(&actions.remember_changed);
+                // The toolkit's own control, which answers a screen reader's press itself: not
+                // behind the on-screen keyboard, as `kit::pressable`.
+                let behind_keyboard = ui.keyboard.is_some();
                 Checkbox::new(elements::SIGN_IN_REMEMBER)
                     .focus_handle(ui.focus.remember.clone())
                     .checked(screen.remember_password)
                     .label(format!("Remember password on {}", ui.form.noun()))
-                    .on_change(move |checked, window, cx| changed(checked, window, cx))
+                    .on_change(move |checked, window, cx| {
+                        if !behind_keyboard {
+                            changed(checked, window, cx);
+                        }
+                    })
             })
             .children(screen.problems.iter().enumerate().map(|(index, message)| {
                 problem(format!("sign-in-problem-{index}"), message.clone())

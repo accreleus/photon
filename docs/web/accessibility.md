@@ -109,9 +109,10 @@ AccessKit's on Linux when a client asks for an action the control does not list
 
 A modal covers the page for the pointer, not for a screen reader, which can still press what is
 behind it. The model's `activate` refuses such a press. Every page, dialog and strip control goes
-through it; the strip and the account menu did not before. One exception: it does not refuse what is
-behind the on-screen keyboard, which `go_back` treats as modal (`model/frame.rs:140`); a mouse can
-press there too.
+through it; the strip and the account menu did not before. It does not refuse what is behind the
+on-screen keyboard, which the views keep from the pointer (`keyboard_view.rs`, `osk`). There
+`kit::pressable` does not answer a press itself: core's faked mouse click stands for it, and the keyboard
+stops that click as it stops a mouse. "Remember password", which is no `pressable`, does nothing there.
 
 Three controls still do not go through `activate`. The HUD's End session is never drawn under
 anything modal. The touch pad's two pills can be, in one corner: the HUD summoned in the middle of a

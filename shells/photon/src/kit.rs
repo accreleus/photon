@@ -172,6 +172,7 @@ fn hud_os() -> Os {
 
 std::thread_local! {
     static FINGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BEHIND_KEYBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The press now beginning is a finger's or a pen's on a touch screen, or not. For a host whose
@@ -179,6 +180,12 @@ std::thread_local! {
 /// begins; never said elsewhere, where every press is a pointer's.
 pub fn press_by_finger(finger: bool) {
     FINGER.set(finger);
+}
+
+/// Whether the frame now being built has the on-screen keyboard over the whole screen: the screens
+/// say it as each frame begins, for [`pressable`].
+pub(super) fn set_behind_keyboard(behind: bool) {
+    BEHIND_KEYBOARD.set(behind);
 }
 
 /// How pointer presses activate a [`pressable`] control.
@@ -402,7 +409,11 @@ pub fn pressable(
         // may be drawn: a tile's Play, so a press on the tile launched the game (#274). It moves the
         // focus to a control that is a tab stop, as `PointerPolicy::Click` does; one that is not
         // leaves the focus alone. A disabled control offers no press.
-        if let Some(press) = press.as_ref().map(Rc::clone) {
+        //
+        // Not while the on-screen keyboard is over the screen: gpui's mouse click then stands for
+        // the press, and the keyboard stops it as it stops a mouse.
+        let own = press.as_ref().filter(|_| !BEHIND_KEYBOARD.get());
+        if let Some(press) = own.map(Rc::clone) {
             let handle = handle.clone();
             item = item.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
                 if let Some(handle) = &handle {
