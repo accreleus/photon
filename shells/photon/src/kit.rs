@@ -2173,7 +2173,7 @@ pub use gpui_ui_kit::InputKind as FieldKind;
 
 /// How Tab / Shift-Tab behaves when a [`Field`] has focus.
 ///
-/// Every field is focusable (`tab_stop(true)` on its focus handle). This controls only whether
+/// Every enabled field is a Tab stop (`tab_stop(enabled)`; a disabled one is skipped). This controls only whether
 /// the field's own wrapper intercepts Tab to advance focus:
 /// - [`FieldTab::PassThrough`]: do not handle Tab on the field wrapper (used when an enclosing
 ///   `FocusTrap` or `PhotonPalette` owns Tab).
@@ -2290,9 +2290,9 @@ impl Field {
     pub fn build(self, cx: &mut App) -> gpui::Div {
         use gpui_ui_kit::{Button, Input};
 
-        let handle = self
-            .focus_handle
-            .unwrap_or_else(|| Button::focus_handle_for(self.id.clone(), cx).tab_stop(true));
+        let handle = self.focus_handle.unwrap_or_else(|| {
+            Button::focus_handle_for(self.id.clone(), cx).tab_stop(self.enabled)
+        });
         let aria_label = self
             .label
             .clone()
