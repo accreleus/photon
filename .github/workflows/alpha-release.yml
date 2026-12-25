@@ -382,6 +382,11 @@ jobs:
             echo "\`xattr -dr com.apple.quarantine /Applications/Photon.app\`). Each alpha is signed"
             echo "ad hoc, so after updating you sign in again."
             echo
+            echo "### Known issue"
+            echo
+            echo "A press on the card at the end of a session, or on a message in the corner, also reaches"
+            echo "what lies behind it: \"Dismiss\" can open a game's page or start the game. A fix follows."
+            echo
             echo "### For server operators"
             echo
             echo "This build reports client version 0.6.1. Do not set the minimum client version"
