@@ -16,12 +16,17 @@
 //!   video is back on it. It was measured from the end of an episode, and a rung of the stall
 //!   ladder ends one: a socket that then stayed up for over a minute counted for nothing, and
 //!   its loss ended the session as the thirteenth of a row it was not part of.
-//! - **Across a full drop** (a rung's re-attach, a rebuild, an escalation), which replaces the
-//!   socket and is no in-place episode: the time the old one was up is kept, and the time
-//!   without one is not counted.
-//! - **Not over time policy did not observe** (the gap rule of `recovery_budget`: the machine
-//!   slept). It is no proof that the socket held. Nor is the loss found after it proof of a
-//!   control plane that drops every attach, so that episode is not counted either.
+//! - **Across a socket policy replaced itself** (a rung's re-attach, a rebuild): that one did
+//!   not fail, so the time it was up is kept. The time without a socket is not counted. A
+//!   socket that closed by itself starts the minute over, whether its loss is an in-place
+//!   episode or a full drop (a `4401`, or a `1006` or `4409` before a frame).
+//! - **Not over time policy did not observe** (the gap rule of `recovery_budget`: the process
+//!   was suspended, or the machine slept on a system whose clock counts that). It is no proof
+//!   that the socket held. Nor is the loss of a socket such a gap passed over proof of a
+//!   control plane that drops every attach: that socket's loss is not counted as an episode,
+//!   at the wake or later, unless the socket was up for a stable minute of observed time.
+//!   On macOS a sleep leaves no gap: the monotonic clock stands still, so the time asleep is
+//!   not seen at all, and a loss found at the wake is counted like any other.
 
 /// Episodes allowed without [`STABLE_MS`] of stable signaling between them. The web client's
 /// bound: `MAX_SIGNALING_EPISODES` in quasar `web/src/pages/app/sessionRuntime.ts`.
@@ -40,7 +45,8 @@ pub(crate) struct SignalingEpisodes {
     up_since_ms: Option<u64>,
     /// How long signaling had been up when policy replaced the last socket.
     up_before_ms: u64,
-    /// Time went by unobserved while the socket was up.
+    /// Time went by unobserved while this socket was up: its loss, whenever it comes, is not
+    /// counted.
     unseen: bool,
 }
 
@@ -57,25 +63,33 @@ impl SignalingEpisodes {
         }
     }
 
-    /// Policy took the session off its socket: a rung, a rebuild, a full drop, a stop.
+    /// Policy took the session off its socket: a rung, a rebuild, a stop. After the socket's
+    /// own loss this changes nothing.
     pub(crate) fn socket_replaced(&mut self, now_ms: u64) {
         if let Some(since) = self.up_since_ms.take() {
             self.up_before_ms = now_ms.saturating_sub(since);
+            self.forgive_if_stable();
         }
         self.unseen = false;
     }
 
-    /// The socket dropped. If signaling had been stable, the count starts again **here**: before
-    /// this loss is counted, so that the cap is never tested on episodes that are forgiven.
-    pub(crate) fn socket_lost(&mut self, now_ms: u64) {
-        let up_ms = self
-            .up_since_ms
-            .take()
-            .map_or(0, |since| now_ms.saturating_sub(since));
-        self.up_before_ms = 0;
-        if up_ms >= STABLE_MS {
+    /// Stable is stable, whatever becomes of the next socket.
+    fn forgive_if_stable(&mut self) {
+        if self.up_before_ms >= STABLE_MS {
             self.count = 0;
+            self.up_before_ms = 0;
         }
+    }
+
+    /// The socket closed by itself. If signaling had been stable, the count starts again
+    /// **here**: before this loss is counted, so that the cap is never tested on episodes that
+    /// are forgiven. Either way the minute starts over.
+    pub(crate) fn socket_lost(&mut self, now_ms: u64) {
+        if let Some(since) = self.up_since_ms.take() {
+            self.up_before_ms = now_ms.saturating_sub(since);
+            self.forgive_if_stable();
+        }
+        self.up_before_ms = 0;
     }
 
     /// The loss just reported ([`Self::socket_lost`]) begins an episode. `false`: it is one too
@@ -202,6 +216,30 @@ mod tests {
         episodes.socket_up(now + 52_000);
         episodes.socket_lost(now + 72_000);
         assert!(!episodes.episode_began(), "the fifty seconds were lost");
+        // Replaced after a stable minute: forgiven there, so losing the replacement before it
+        // opened takes nothing back.
+        let (mut episodes, now) = after(MAX_EPISODES);
+        episodes.socket_replaced(now + STABLE_MS);
+        episodes.socket_lost(now + STABLE_MS + 1_000);
+        assert!(episodes.episode_began());
+        assert_eq!(episodes.count, 1);
+    }
+
+    /// The loss of a socket that time went by unobserved over is free, at the wake or a while
+    /// after it; the loss of the one that replaces it is not.
+    #[test]
+    fn a_socket_a_gap_passed_over_is_lost_for_nothing_however_much_later() {
+        let (mut episodes, now) = after(MAX_EPISODES);
+        episodes.unobserved(600_000);
+        let now = now + 600_000;
+        episodes.socket_lost(now + 40_000);
+        assert!(episodes.episode_began());
+        assert_eq!(episodes.count, MAX_EPISODES);
+        episodes.socket_up(now + 41_000);
+        episodes.socket_replaced(now + 42_000);
+        episodes.socket_up(now + 43_000);
+        episodes.socket_lost(now + 44_000);
+        assert!(!episodes.episode_began());
     }
 
     /// Unobserved time neither forgives nor counts, and only for the socket it passed over.

@@ -7211,6 +7211,8 @@ impl Player {
 
     fn apply_close_code(&mut self, code: CloseCode) {
         self.last_close_code = Some(code);
+        // Whatever is made of it below, in place or a full drop: the socket went by itself.
+        self.signaling.socket_lost(self.policy_now_ms());
         match code {
             // Terminal, and explicitly not recoverable: another client owns this session now.
             CloseCode::TakenOver => {
@@ -7625,7 +7627,6 @@ impl Player {
     /// media is flowing all the while. Episodes are bounded in number, and forgiven once
     /// signaling has been stable ([`signaling_episodes`]).
     fn begin_signaling_reattach(&mut self, code: CloseCode) {
-        self.signaling.socket_lost(self.policy_now_ms());
         if !self.signaling_episode_open {
             if !self.signaling.episode_began() {
                 return self.fail_active_stream(format!(
