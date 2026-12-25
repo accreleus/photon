@@ -100,6 +100,10 @@ pub use video::{
     PxBox, Video, VideoView,
 };
 
+/// What the host's debug-only video probe feeds and paints (`android/src/video_probe.rs`).
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+pub use super::android_probe as probe;
+
 // --- device facts --------------------------------------------------------------------------------
 
 pub use super::android_rules::form_for;

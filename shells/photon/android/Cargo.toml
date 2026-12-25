@@ -34,7 +34,9 @@ seed = ["photon/fixtures"]
 # Debug builds only (`photon` refuses it otherwise): every player is built with core's fake engine,
 # so a Launch goes loader -> session with synthetic frame metrics and no network (with the `launch`
 # seed). Android has no other engine yet (ADR-0008 §2).
-fake-engine = ["photon/fake-engine"]
+# With it comes the video-surface probe (`src/video_probe.rs`, the `photon.video_probe` launch extra),
+# which needs the NDK's MediaCodec.
+fake-engine = ["photon/fake-engine", "dep:ndk"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 photon = { path = "..", default-features = false }
@@ -49,3 +51,5 @@ gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb
 android-activity = { version = "0.6", features = ["native-activity"] }
 # Android's version, from its system property. Already in the graph; no new crate is compiled.
 libc = "0.2"
+# MediaCodec for the video probe: gpui-android's own `ndk`, with its `media` module.
+ndk = { version = "0.9", features = ["media"], optional = true }

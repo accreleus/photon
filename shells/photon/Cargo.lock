@@ -4595,6 +4595,7 @@ dependencies = [
  "android-activity",
  "gpui-android",
  "libc",
+ "ndk",
  "photon",
  "quasar-client-core",
  "sotf-gpui-toolkit-gpui",
