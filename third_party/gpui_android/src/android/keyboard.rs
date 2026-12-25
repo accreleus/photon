@@ -530,20 +530,24 @@ mod tests {
 
     #[test]
     fn keystroke_goes_by_the_layout() {
-        // Ctrl-Z on the key a German layout has it on, whatever its code.
-        let ks = android_key_to_keystroke(Key {
-            device: -1,
-            code: AKEYCODE_Y,
-            down: true,
-            repeat: false,
-            meta: AMETA_CTRL_ON,
-            unicode: 0,
-            accent: 0,
-            plain: 'z' as u32,
-        })
-        .unwrap();
-        assert_eq!(ks.key, "z");
-        assert_eq!(ks.key_char, None);
+        // By AOSP's layouts, which leave these keys the code they have on an
+        // American one: the German # is on the backslash's, and the A of
+        // Turkish F on the F's.
+        for (code, plain) in [(AKEYCODE_BACKSLASH, '#'), (AKEYCODE_F, 'a')] {
+            let ks = android_key_to_keystroke(Key {
+                device: 5,
+                code,
+                down: true,
+                repeat: false,
+                meta: AMETA_CTRL_ON,
+                unicode: 0,
+                accent: 0,
+                plain: plain as u32,
+            })
+            .unwrap();
+            assert_eq!(ks.key, plain.to_string());
+            assert_eq!(ks.key_char, None);
+        }
     }
 
     #[test]

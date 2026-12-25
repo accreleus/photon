@@ -365,7 +365,8 @@ pub fn plain_character(unicode: i32) -> u32 {
 
 /// The accent of a dead key typed by itself, with Space or the same key again.
 /// Android has letters that look like three of them in the place of the ASCII
-/// signs; a password's `^` is the sign, and so it is on macOS and Linux.
+/// signs; a password's `^` is the sign, and so it is on macOS and Linux. An
+/// acute or a diaeresis stays what it is, as in Android's own fields.
 fn accent_alone(accent: u32) -> Option<char> {
     match char::from_u32(accent)? {
         '\u{2cb}' => Some('`'),
@@ -2635,6 +2636,7 @@ mod tests {
         German,
         French,
         Russian,
+        TurkishF,
     }
 
     const SHIFT: i32 = 0x41;
@@ -2643,9 +2645,10 @@ mod tests {
     const CAPS_LOCK: i32 = 0x10_0000;
     const NUM_LOCK: i32 = 0x20_0000;
 
-    /// Some keys of a layout, in the form `KeyCharacterMap.get` answers: key
-    /// code, alone, with Shift, with AltGr. A layout says which key has which
-    /// code too: the one right of the T is a Z in German.
+    /// Some keys of a layout, as AOSP's `keyboard_layout_*.kcm` have them, in
+    /// the form `KeyCharacterMap.get` answers: key code, alone, with Shift, with
+    /// AltGr. Most layouts say which key has which code too, so that a letter has
+    /// its own: the key right of the T is a Z in German. Turkish F does not.
     fn keys_of(layout: Layout) -> Vec<(i32, i32, i32, i32)> {
         fn dead(accent: char) -> i32 {
             i32::MIN | accent as i32
@@ -2668,10 +2671,11 @@ mod tests {
                 (54, c('z'), c('Z'), 0),
                 (9, c('2'), c('"'), c('\u{b2}')),
                 (74, c('\u{f6}'), c('\u{d6}'), 0),
-                (76, c('-'), c('_'), 0),
+                (76, c('\u{df}'), c('?'), c('\\')),
+                (69, c('-'), c('_'), 0),
+                (73, c('#'), c('\''), 0),
                 (68, dead(CIRCUMFLEX), c('\u{b0}'), 0),
                 (70, dead(ACUTE), dead(GRAVE), 0),
-                (73, dead(CIRCUMFLEX), 0, 0),
             ],
             Layout::French => vec![
                 (29, c('a'), c('A'), 0),
@@ -2679,9 +2683,15 @@ mod tests {
                 (42, c('n'), c('N'), 0),
                 (9, c('\u{e9}'), c('2'), dead(TILDE)),
                 (71, dead(CIRCUMFLEX), dead(UMLAUT), 0),
-                (68, c('*'), c('\u{b5}'), 0),
+                (73, c('*'), c('\u{b5}'), 0),
             ],
-            Layout::Russian => vec![(31, c('\u{441}'), c('\u{421}'), 0)],
+            Layout::Russian => vec![(31, c('\u{441}'), c('\u{421}'), c('c'))],
+            Layout::TurkishF => vec![
+                (34, c('a'), c('A'), c('\u{aa}')),
+                (50, c('c'), c('C'), 0),
+                (55, c('x'), c('X'), c('`')),
+                (56, c(','), c(';'), 0),
+            ],
         }
     }
 
@@ -2691,10 +2701,14 @@ mod tests {
             .iter()
             .find(|key| key.0 == code)
             .unwrap_or(&(code, 0, 0, 0));
-        // Caps Lock is for letters only.
-        let letter =
-            |raw: i32| char::from_u32(raw.cast_unsigned()).is_some_and(char::is_alphabetic);
-        let capital = (meta & SHIFT != 0) != (meta & CAPS_LOCK != 0 && letter(plain));
+        // Caps Lock is as Shift in these layouts, but for a few keys.
+        let locks = match layout {
+            Layout::Us => code != 9 && code != 74 && code != 71,
+            Layout::German => !matches!(code, 68..=70),
+            Layout::French | Layout::Russian => true,
+            Layout::TurkishF => !matches!(code, 55 | 56),
+        };
+        let capital = (meta & SHIFT != 0) != (meta & CAPS_LOCK != 0 && locks);
         let raw = match meta & (0x32 | CTRL) {
             0 if capital => shifted,
             0 => plain,
@@ -2762,15 +2776,18 @@ mod tests {
             (German, 74, SHIFT, Some('\u{d6}')),
             (German, 74, CAPS_LOCK, Some('\u{d6}')),
             (German, 74, CAPS_LOCK | SHIFT, Some('\u{f6}')),
+            (German, 9, CAPS_LOCK, Some('"')),
+            (German, 69, CAPS_LOCK, Some('-')),
+            (German, 73, 0, Some('#')),
+            (TurkishF, 34, 0, Some('a')),
             (German, 45, ALT_GR, Some('@')),
             (German, 33, ALT_GR, Some('\u{20ac}')),
             (Russian, 31, 0, Some('\u{441}')),
             // No character on that level, and Ctrl.
             (German, 29, ALT_GR, None),
             (German, 45, CTRL, None),
-            // A dead key by itself, and with Shift, which makes it nothing here.
+            // A dead key by itself.
             (German, 68, 0, None),
-            (German, 73, SHIFT, None),
             (French, 9, ALT_GR, None),
         ] {
             let key = on(layout, code, meta);
@@ -2778,6 +2795,12 @@ mod tests {
             let text = character.map(String::from);
             assert_eq!(key.key_char("x"), text, "{layout:?}: never by its name");
         }
+        // A key that is dead alone and nothing with Shift.
+        let nothing = Key {
+            plain: plain_character(i32::MIN | CIRCUMFLEX as i32),
+            ..press(68, SHIFT, '\0')
+        };
+        assert_eq!(nothing.key_char("`"), None);
     }
 
     #[test]
@@ -2787,12 +2810,19 @@ mod tests {
             (Us, 29, Some("a")),
             (Us, 74, Some(";")),
             (German, 54, Some("z")),
-            (German, 76, Some("-")),
+            (German, 69, Some("-")),
             (French, 29, Some("a")),
-            (French, 68, Some("*")),
+            // The key code says a backslash; an F, a V, a comma, a full stop.
+            (German, 73, Some("#")),
+            (French, 73, Some("*")),
+            (TurkishF, 34, Some("a")),
+            (TurkishF, 50, Some("c")),
+            (TurkishF, 55, Some("x")),
+            (TurkishF, 56, Some(",")),
             // By the key code: no ASCII, a dead key, a digit, nothing known.
             (Russian, 31, None),
             (German, 74, None),
+            (German, 76, None),
             (French, 71, None),
             (French, 9, None),
             (Us, 9, None),
