@@ -2,10 +2,14 @@
 //! (`InputPlatform::Linux`): evdev codes, `keymap`'s `LINUX_FLAG_*` and `BTN_*`. Nothing here is
 //! Android's, so it is tested on any host.
 //!
-//! A hardware keyboard's `KEYCODE_*` names a position, as evdev's codes do: Android makes one from
-//! the other through its key layout file (`Generic.kl`), and the character comes from another table.
-//! [`evdev_key`] is that file read backwards. Not in it, and so never the game's: the system's keys
-//! (volume, power, media), Back, and the keys only a phone's keypad has.
+//! A game goes by a key's place on the keyboard, which `KEYCODE_*` does not say: a French or German
+//! layout gives the A where a US keyboard has its Q the code of an A, and the extra key of an ISO
+//! keyboard the code of its neighbour. The event's scan code is the place, and it is evdev's own
+//! code, so [`position`] takes that. A key no hardware sent (another app's, `adb shell input`) has
+//! none, and its place is its key code's on a US keyboard ([`evdev_key`]: Android's `Generic.kl`
+//! read backwards).
+//!
+//! What a key means to Photon (Back, the system's keys) goes by its key code.
 
 use quasar_client_core::input::{InputPlatform, RawInput};
 use quasar_client_core::keymap;
@@ -122,6 +126,20 @@ pub fn evdev_key(code: i32) -> Option<u32> {
     })
 }
 
+/// The last scan code that is a keyboard's. From `BTN_MISC` (`0x100`) on they are buttons, and past
+/// those the keys of remotes and phones.
+const LAST_KEYBOARD_SCAN: i32 = 0xff;
+
+/// The evdev code of a key by its place: its scan code, or without a keyboard's its key code's
+/// ([`evdev_key`]).
+pub fn position(code: i32, scan: i32) -> Option<u32> {
+    if (1..=LAST_KEYBOARD_SCAN).contains(&scan) {
+        Some(scan as u32)
+    } else {
+        evdev_key(code)
+    }
+}
+
 /// `KeyEvent.META_*_LEFT_ON` and `_RIGHT_ON`, with core's flag for each.
 const META: [(i32, u64); 8] = [
     (0x10, keymap::LINUX_FLAG_LEFT_ALT),
@@ -144,11 +162,16 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
-    /// One key as core's raw input, from its Android code and `getMetaState()`. `None` when it is
-    /// no key of a keyboard's ([`evdev_key`]), or nothing for core (Caps Lock's release).
-    pub fn key(&mut self, code: i32, pressed: bool, repeat: bool, meta: i32) -> Option<RawInput> {
+    /// The key at `keycode` ([`position`]) as core's raw input, with the event's `getMetaState()`.
+    /// `None` when it is nothing for core (Caps Lock's release).
+    pub fn key(
+        &mut self,
+        keycode: u32,
+        pressed: bool,
+        repeat: bool,
+        meta: i32,
+    ) -> Option<RawInput> {
         let platform = InputPlatform::Linux;
-        let keycode = evdev_key(code)?;
         let mut flags = META
             .iter()
             .filter(|(bit, _)| meta & bit != 0)
@@ -329,7 +352,7 @@ mod tests {
         let mut keyboard = Modifiers::default();
         // Control+Shift+A, each side its own bit.
         assert_eq!(
-            keyboard.key(29, true, false, 0x2000 | 0x80 | 0x1001),
+            keyboard.key(30, true, false, 0x2000 | 0x80 | 0x1001),
             Some(RawInput::Key {
                 platform: InputPlatform::Linux,
                 keycode: 30,
@@ -339,7 +362,7 @@ mod tests {
             })
         );
         // Shift was let go in another window: the next key says so.
-        assert_eq!(flags(keyboard.key(29, true, false, 0)), 0);
+        assert_eq!(flags(keyboard.key(30, true, false, 0)), 0);
     }
 
     /// The modifier's own bit is the key's, on a version whose event leaves it out or keeps it.
@@ -348,18 +371,18 @@ mod tests {
         let mut keyboard = Modifiers::default();
         for meta in [0, 0x41] {
             assert_eq!(
-                keyboard.key(59, true, false, meta),
+                keyboard.key(42, true, false, meta),
                 Some(RawInput::ModifierKey {
                     platform: InputPlatform::Linux,
                     keycode: 42,
                     flags: LINUX_FLAG_LEFT_SHIFT,
                 })
             );
-            assert_eq!(flags(keyboard.key(59, false, false, meta)), 0);
+            assert_eq!(flags(keyboard.key(42, false, false, meta)), 0);
         }
         // Held down, it repeats: a repeat, which core drops, and no second press.
         assert!(matches!(
-            keyboard.key(59, true, true, 0x41),
+            keyboard.key(42, true, true, 0x41),
             Some(RawInput::Key { repeat: true, .. })
         ));
     }
@@ -368,26 +391,43 @@ mod tests {
     fn caps_lock_changes_once_per_press() {
         let mut keyboard = Modifiers::default();
         assert_eq!(
-            keyboard.key(115, true, false, 0),
+            keyboard.key(58, true, false, 0),
             Some(RawInput::ModifierKey {
                 platform: InputPlatform::Linux,
                 keycode: 58,
                 flags: LINUX_FLAG_CAPS_LOCK,
             })
         );
-        assert_eq!(keyboard.key(115, true, true, 0), None, "a repeat");
-        assert_eq!(keyboard.key(115, false, false, 0x10_0000), None);
+        assert_eq!(keyboard.key(58, true, true, 0), None, "a repeat");
+        assert_eq!(keyboard.key(58, false, false, 0x10_0000), None);
         assert_eq!(
-            flags(keyboard.key(29, true, false, 0)),
+            flags(keyboard.key(30, true, false, 0)),
             LINUX_FLAG_CAPS_LOCK
         );
-        assert_eq!(flags(keyboard.key(115, true, false, 0x10_0000)), 0);
+        assert_eq!(flags(keyboard.key(58, true, false, 0x10_0000)), 0);
+    }
+
+    /// AOSP's French layout: where a US keyboard has Q, A, W and Z the letters are A, Q, Z and W.
+    #[test]
+    fn a_key_is_where_it_is_and_not_what_it_types() {
+        for (types, code, scan) in [("A", 29, 16), ("Q", 45, 30), ("Z", 54, 17), ("W", 51, 44)] {
+            assert_eq!(position(code, scan), Some(scan as u32), "{types}");
+            assert_ne!(evdev_key(code), Some(scan as u32), "{types}");
+        }
+        // The key beside an ISO keyboard's left Shift (KEY_102ND), which Android calls a backslash.
+        assert_eq!(position(73, 86), Some(86));
+        assert_eq!(position(73, 43), Some(43));
+        // F13 has a place and no key code.
+        assert_eq!(position(0, 183), Some(183));
     }
 
     #[test]
-    fn a_key_of_no_keyboard_is_nothing_to_core() {
-        assert_eq!(Modifiers::default().key(24, true, false, 0), None);
-        assert_eq!(Modifiers::default().key(KEYCODE_BACK, true, false, 0), None);
+    fn a_key_without_a_scan_code_is_its_key_codes() {
+        assert_eq!(position(29, 0), Some(30));
+        assert_eq!(position(29, -1), Some(30));
+        // A gamepad's A and a remote's centre are no places on a keyboard.
+        assert_eq!((position(96, 304), position(23, 353)), (None, None));
+        assert_eq!(position(24, 0), None);
     }
 
     #[test]

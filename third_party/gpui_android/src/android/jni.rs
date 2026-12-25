@@ -513,7 +513,9 @@ fn dispatch_motion_beside_touch(
     event: &android_activity::input::MotionEvent<'_>,
     route: crate::raw_input::MotionRoute,
 ) -> android_activity::InputStatus {
-    use crate::raw_input::{MotionRoute, MouseAction, MouseSample, PAD_AXES, RawInput, offer};
+    use crate::raw_input::{
+        MotionRoute, MouseAction, MouseSample, PAD_AXES, RawInput, offer, pad_input,
+    };
     use android_activity::input::{Axis, MotionAction};
 
     if event.pointer_count() == 0 {
@@ -532,10 +534,8 @@ fn dispatch_motion_beside_touch(
         MotionRoute::Pad => {
             // The newest sample alone: a stick is where it is now.
             let axes = PAD_AXES.map(|axis| (axis, pointer.axis_value(Axis::from(axis as u32))));
-            return input_status(offer(RawInput::PadMotion {
-                device: event.device_id(),
-                axes,
-            }));
+            let cancelled = action == MotionAction::Cancel;
+            return input_status(offer(pad_input(event.device_id(), cancelled, axes)));
         }
         MotionRoute::Mouse => (false, (pointer.x(), pointer.y())),
         MotionRoute::MouseRelative => (true, moved(Axis::X, Axis::Y)),
@@ -583,6 +583,28 @@ fn dispatch_motion_beside_touch(
     android_activity::InputStatus::Handled
 }
 
+/// Where a motion event goes: by its source, but for a gesture of a mouse's
+/// source that no button makes, which is a touch (`raw_input::Mouse::touches`).
+fn route_motion(event: &android_activity::input::MotionEvent<'_>) -> crate::raw_input::MotionRoute {
+    use crate::raw_input::{GesturePhase, MotionRoute, motion_route};
+    use android_activity::input::MotionAction;
+
+    let route = motion_route(event.source().into());
+    if route != MotionRoute::Mouse {
+        return route;
+    }
+    let phase = match event.action() {
+        MotionAction::Down => GesturePhase::Start,
+        MotionAction::Up | MotionAction::Cancel => GesturePhase::End,
+        _ => GesturePhase::Other,
+    };
+    if MOUSE.with(|mouse| mouse.borrow_mut().touches(phase, event.button_state().0)) {
+        MotionRoute::Touch
+    } else {
+        MotionRoute::Mouse
+    }
+}
+
 /// Process input events from the `AndroidApp` and dispatch them to the window.
 fn process_input_events(app: &AndroidApp) {
     let platform = match PLATFORM.get() {
@@ -614,8 +636,7 @@ fn process_input_events(app: &AndroidApp) {
                     match event {
                         InputEvent::MotionEvent(motion_event) => {
                             // Only a finger or a stylus is a touch.
-                            let route =
-                                crate::raw_input::motion_route(motion_event.source().into());
+                            let route = route_motion(motion_event);
                             if route != crate::raw_input::MotionRoute::Touch {
                                 return dispatch_motion_beside_touch(&win, motion_event, route);
                             }
@@ -758,6 +779,7 @@ fn process_input_events(app: &AndroidApp) {
                                 device: key_event.device_id(),
                                 source: key_event.source().into(),
                                 code: key_code as i32,
+                                scan: key_event.scan_code(),
                                 pressed: direction == KeyDirection::Press,
                                 repeat: key_event.repeat_count() > 0,
                                 meta: meta_state as i32,
