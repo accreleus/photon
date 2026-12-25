@@ -600,6 +600,9 @@ impl AndroidPlatform {
                 "/system/fonts/NotoSansArabic-Regular.ttf",
                 "/system/fonts/NotoSansHebrew-Regular.ttf",
                 "/system/fonts/NotoSansThai-Regular.ttf",
+                // Symbols a text face lacks (♡ is in the first, ♥ in the second)
+                "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+                "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
                 // Emoji fonts — loaded so glyphs like 🦀 ✅ ❤️ render.
                 // NOTE: On Android 13+ (API 33+) the system NotoColorEmoji.ttf
                 // uses COLR v1 color outlines which swash cannot render.  We
