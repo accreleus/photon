@@ -57,8 +57,8 @@ pub struct EditState {
     /// Whether a click placed the caret in this edit. `editing` does not tell: an edit also
     /// begins with a key, or when the platform asks the focused field for its selection.
     pub(super) clicked: bool,
-    /// Previous text states. This is intentionally not exposed through Debug:
-    /// password inputs may retain their own undo history here.
+    /// Previous text states, not exposed through Debug. A secure text field keeps none
+    /// (`begin_text_edit`).
     undo_stack: Vec<EditSnapshot>,
     /// States reverted by undo that may be restored by redo.
     redo_stack: Vec<EditSnapshot>,
@@ -190,8 +190,9 @@ impl EditState {
     /// call this, so undo returns to the previous text edit rather than a
     /// navigation position.
     pub(super) fn begin_text_edit(&mut self) {
-        // Photon delta 7 (#283): an edit ends the composition, so that the platform's next
-        // replacement goes to the selection and not to where the marked text used to be.
+        // Photon deltas 7 and 10: an edit ends the composition. What was marked is text like
+        // any other from here, so the platform's next replacement goes to the selection and
+        // not to where the marked text used to be. (The platform's own edits mark again after.)
         self.marked_range = None;
         // An edit ends a drag, and an anchor at the caret (a press; "select all" or a double
         // click in an empty field) goes with it: left there, it would select what is inserted,
@@ -360,12 +361,14 @@ impl EditState {
         self.grapheme_around(char_idx).0
     }
 
-    /// Set the IME marked (composition) range, clamped and grapheme-snapped.
+    /// Set the IME marked (composition) range, clamped to the text. Photon delta 10: it is not
+    /// moved to cluster boundaries: what is being composed may be a combining mark, and the
+    /// character it will join is not part of it.
     pub(super) fn set_marked_range(&mut self, range: Option<(usize, usize)>) {
+        let length = self.text.chars().count();
         self.marked_range = range.map(|(start, end)| {
-            let start = self.snap_to_grapheme(start);
-            let end = self.snap_to_grapheme(end).max(start);
-            (start, end)
+            let start = start.min(length);
+            (start, end.min(length).max(start))
         });
     }
 
@@ -855,9 +858,9 @@ mod tests {
         let mut state = EditState::new("ae\u{301}b");
         state.set_marked_range(Some((1, 3)));
         assert_eq!(state.marked_range, Some((1, 3)));
-        // Mid-cluster ends snap to the cluster start.
+        // Clamped to the text; a start inside a cluster stays where it is (Photon delta 10).
         state.set_marked_range(Some((2, 99)));
-        assert_eq!(state.marked_range, Some((1, 4)));
+        assert_eq!(state.marked_range, Some((2, 4)));
         state.finish_edit();
         assert_eq!(state.marked_range, None);
     }

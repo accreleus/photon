@@ -154,14 +154,25 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
      composition;
    - a range that ends inside a character covers that character;
    - new `set_selected_text_range`: the platform may move the caret and the selection, on
-     grapheme boundaries.
+     grapheme boundaries;
+   - an edit that does not come through these calls (a key, a paste) ends the composition:
+     `EditState::begin_text_edit` clears the marked range, so what was marked stays as text
+     and the platform's next replacement goes to the selection. A click alone ends nothing;
+   - the marked range is exactly what the platform marked: `EditState::set_marked_range`
+     clamps it to the text and no longer moves it to cluster boundaries, so a combining mark
+     is composed without the character before it.
 
    When a platform marks a dead key, it and its letter give one character; a composition is
    refined in place, and a
    caret the platform moves is where the next character goes. Files:
    `src/input/platform_edit.rs` (new: the rules and their tests), `src/input.rs` (the handler
-   calls them, and has `set_selected_text_range`) and `src/input/window_tests.rs` (new: a
-   window that is only deactivated keeps its focused field's flag). The check script runs the
+   calls them, and has `set_selected_text_range`; a secure field's text that nobody takes at
+   the end of an edit is overwritten and its emptied buffer kept in the field's state),
+   `src/input/edit_state.rs` (`begin_text_edit` and `set_marked_range` as above; the upstream
+   test `marked_range_is_retained_clamped_and_cleared` now expects the clamp alone; one
+   comment on the edit history corrected) and `src/input/window_tests.rs` (new: a window that
+   is only deactivated keeps its focused field's flag; the handler's own calls with a range,
+   a selection and a marked selection; the overwritten buffer). The check script runs the
    tests.
 
 ## Dropping it
