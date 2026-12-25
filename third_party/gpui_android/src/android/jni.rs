@@ -153,7 +153,7 @@ use crate::lifecycle::{
 };
 use crate::raw_input::KeyRoute;
 use crate::text_input::{
-    Key, Outcome, Query, Request, dead_accent, plain_character, typed_character,
+    Joined, Key, Outcome, Query, Request, dead_accent, plain_character, typed_character,
 };
 
 use jni::JavaVM;
@@ -2429,17 +2429,16 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     let accent = {
         let input = crate::TEXT_INPUT.lock();
         if input.is_open(connection) {
-            input.accent()
+            input.accent(device)
         } else {
             return KEY_REFUSED;
         }
     };
     // Asked for outside the lock, and only for the letter after a dead key.
-    let joined = if accent != 0 && key.down && key.character().is_some() {
-        join_accent(accent, key.unicode)
-    } else {
-        0
-    };
+    let joined = (accent != 0 && key.down && key.character().is_some()).then(|| Joined {
+        accent,
+        character: join_accent(accent, key.unicode),
+    });
     let outcome = crate::TEXT_INPUT
         .lock()
         .request_key(connection, key, joined);

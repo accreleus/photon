@@ -375,6 +375,15 @@ fn accent_alone(accent: u32) -> Option<char> {
     }
 }
 
+/// The character that a waiting accent and a key's own make. Android is asked
+/// for it outside the lock, so it says for which accent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Joined {
+    pub accent: u32,
+    /// 0 when they make none.
+    pub character: u32,
+}
+
 /// What a press comes to once the accent of a dead key before it is counted in.
 struct Pressed {
     /// Typed before the key.
@@ -656,8 +665,10 @@ pub struct TextInput<F> {
     changing: Option<Changing>,
     /// A key was pressed: what follows waits for what the key does to be drawn.
     held: bool,
-    /// The accent of a dead key, which waits for the next character; or 0.
+    /// The accent of a dead key, which waits for the next character of the
+    /// same keyboard; or 0.
     accent: u32,
+    accent_of: i32,
     /// The key that typed last, by keyboard and code, as long as it is held.
     typing: Option<(i32, i32)>,
     restart: bool,
@@ -695,6 +706,7 @@ impl<F> TextInput<F> {
             changing: None,
             held: false,
             accent: 0,
+            accent_of: VIRTUAL_KEYBOARD,
             typing: None,
             restart: false,
         }
@@ -742,6 +754,9 @@ impl<F: Copy + PartialEq> TextInput<F> {
     pub fn device_gone(&mut self, device: i32) {
         if self.typing.is_some_and(|(of, _)| of == device) {
             self.typing = None;
+        }
+        if self.accent_of == device {
+            self.accent = 0;
         }
     }
 
@@ -950,7 +965,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             request,
             Request::FinishComposing | Request::ComposeRegion { .. } | Request::Select { .. }
         ) {
-            // An accent is for what the same keyboard types next.
+            // An accent is for what its own keyboard types next.
             self.accent = 0;
         }
         let queued = self.queue.len();
@@ -970,14 +985,18 @@ impl<F: Copy + PartialEq> TextInput<F> {
         }
     }
 
-    /// The accent that waits for the next character; or 0.
-    pub fn accent(&self) -> u32 {
-        self.accent
+    /// The accent that waits for the next character of keyboard `device`; or 0.
+    pub fn accent(&self, device: i32) -> u32 {
+        if device == self.accent_of {
+            self.accent
+        } else {
+            0
+        }
     }
 
-    /// Take a key event sent through connection `connection`. `joined` is the
-    /// character that the waiting accent and the key's own make, or 0.
-    pub fn request_key(&mut self, connection: i64, key: Key, joined: u32) -> Outcome {
+    /// Take a key event sent through connection `connection`. `joined` is what
+    /// the key makes with the accent that waited ([`TextInput::accent`]).
+    pub fn request_key(&mut self, connection: i64, key: Key, joined: Option<Joined>) -> Outcome {
         if !self.is_open(connection) {
             return Outcome::Refused;
         }
@@ -1023,7 +1042,8 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// Count the accent of a dead key in. As on macOS and Linux: it joins the
     /// next character; Space or the same key again types it alone; and before a
     /// character it does not join, or a key that types none, it is typed first.
-    fn press(&mut self, key: Key, joined: u32) -> Pressed {
+    /// Another keyboard's key drops it.
+    fn press(&mut self, key: Key, joined: Option<Joined>) -> Pressed {
         let nothing = Pressed {
             first: None,
             key: None,
@@ -1035,14 +1055,20 @@ impl<F: Copy + PartialEq> TextInput<F> {
         if !key.down || key.is_modifier() {
             return only(key);
         }
-        let waiting = std::mem::take(&mut self.accent);
+        let waiting = self.accent(key.device);
+        self.accent = 0;
         if key.is_dead() && key.accent != waiting {
             self.accent = key.accent;
+            self.accent_of = key.device;
         }
         if waiting == 0 {
             return if key.is_dead() { nothing } else { only(key) };
         }
-        let joined = char::from_u32(joined).filter(|joined| !joined.is_control());
+        // Of another accent than waits now, it is not what was typed.
+        let joined = joined
+            .filter(|joined| joined.accent == waiting)
+            .and_then(|joined| char::from_u32(joined.character))
+            .filter(|joined| !joined.is_control());
         match (key.character(), joined) {
             (Some(' '), _) => Pressed {
                 first: accent_alone(waiting),
@@ -1609,7 +1635,7 @@ fn record(target: &mut impl Target, edited: bool) {
 pub fn deliver_key(target: &mut impl Target, key: Key) {
     deliver(target);
     let key = key.on_the_keypad();
-    let waiting = target.input(|input| input.accent());
+    let waiting = target.input(|input| input.accent(key.device));
     let types = key.character().is_some();
     let depends = key.down && (types || key.repeat || key.accent != 0 || waiting != 0);
     let in_field = depends && target.field().is_some();
@@ -1617,18 +1643,17 @@ pub fn deliver_key(target: &mut impl Target, key: Key) {
         return;
     }
     if !in_field {
-        if depends {
-            // Nothing for an accent to go on.
+        if key.down && !key.is_modifier() {
+            // Nothing for an accent to go on, whichever keyboard's it is.
             target.input(|input| input.accent = 0);
         }
         target.key(key);
         return;
     }
-    let joined = if waiting != 0 && key.character().is_some() {
-        target.join(waiting, key.unicode)
-    } else {
-        0
-    };
+    let joined = (waiting != 0 && types).then(|| Joined {
+        accent: waiting,
+        character: target.join(waiting, key.unicode),
+    });
     let Pressed { first, key } = target.input(|input| input.press(key, joined));
     if let Some(character) = first {
         for down in [true, false] {
@@ -2706,11 +2731,14 @@ mod tests {
             if native {
                 deliver_key(session, key);
             } else {
-                let waiting = session.input.accent();
-                let joined = match key.character() {
-                    Some(character) if waiting != 0 => join(waiting, u32::from(character)),
-                    _ => 0,
-                };
+                let waiting = session.input.accent(key.device);
+                let joined = key
+                    .character()
+                    .filter(|_| waiting != 0)
+                    .map(|character| Joined {
+                        accent: waiting,
+                        character: join(waiting, u32::from(character)),
+                    });
                 let taken = session.input.request_key(session.connection, key, joined);
                 assert_ne!(taken, Outcome::Refused);
                 deliver(session);
@@ -2836,7 +2864,7 @@ mod tests {
                         type_key(&mut session, native, *key);
                     }
                     assert_eq!(session.field.text(), text, "{native} {keys:?}");
-                    assert_eq!(session.input.accent(), 0);
+                    assert_eq!(session.input.accent(0), 0);
                 }
             }
         }
@@ -2874,7 +2902,7 @@ mod tests {
                 if native {
                     deliver_key(&mut session, key);
                 } else {
-                    let _ = session.input.request_key(session.connection, key, 0);
+                    let _ = session.input.request_key(session.connection, key, None);
                 }
             }
             // And the letter, held, is itself again.
@@ -2884,8 +2912,12 @@ mod tests {
                 if native {
                     deliver_key(&mut session, key);
                 } else {
-                    let joined = u32::from(if repeat { '\0' } else { '\u{ea}' });
-                    assert_eq!(session.input.accent(), u32::from(waiting));
+                    let accent = session.input.accent(0);
+                    assert_eq!(accent, u32::from(waiting));
+                    let joined = (!repeat).then_some(Joined {
+                        accent,
+                        character: u32::from('\u{ea}'),
+                    });
                     let _ = session.input.request_key(session.connection, key, joined);
                 }
             }
@@ -2943,8 +2975,71 @@ mod tests {
         deliver_key(&mut session, acute);
         let old = session.connection - 1;
         assert_eq!(session.input.request(old, typed("x")), Outcome::Refused);
-        assert_eq!(session.input.request_key(old, e, 0), Outcome::Refused);
-        assert_eq!(session.input.accent(), u32::from(ACUTE));
+        assert_eq!(session.input.request_key(old, e, None), Outcome::Refused);
+        assert_eq!(session.input.accent(0), u32::from(ACUTE));
+    }
+
+    #[test]
+    fn an_accent_is_its_own_keyboards() {
+        let acute = on(Layout::German, 70, 0);
+        let e = on(Layout::German, 33, 0);
+        let other = |key| Key { device: 1, ..key };
+        for native in [true, false] {
+            let typed = |keys: &[Key]| {
+                let mut session = Session::new();
+                for key in keys {
+                    type_key(&mut session, native, *key);
+                }
+                for device in [0, 1] {
+                    assert_eq!(session.input.accent(device), 0);
+                }
+                session.field.text()
+            };
+            assert_eq!(typed(&[other(acute), other(e)]), "\u{e9}");
+            // Another keyboard's letter goes without it, and it is over.
+            assert_eq!(typed(&[acute, other(e), e]), "ee");
+            assert_eq!(typed(&[acute, other(press(21, 0, '\0')), e]), "e");
+            // Its accent takes the place of the first one.
+            assert_eq!(typed(&[acute, other(acute), other(e)]), "\u{e9}");
+            // Unplugged and back.
+            let mut session = Session::new();
+            type_key(&mut session, native, acute);
+            session.input.device_gone(1);
+            assert_eq!(session.input.accent(0), u32::from(ACUTE));
+            session.input.device_gone(0);
+            assert_eq!(session.input.accent(0), 0);
+            // Its Shift is no character.
+            let shift = other(press(59, SHIFT, '\0'));
+            assert_eq!(typed(&[acute, shift, e]), "\u{e9}");
+        }
+    }
+
+    #[test]
+    fn a_letter_joined_to_an_accent_that_changed_meanwhile_is_dropped() {
+        let e = on(Layout::German, 33, 0);
+        let joined = Some(Joined {
+            accent: u32::from(ACUTE),
+            character: u32::from('\u{e9}'),
+        });
+        // Between the two looks at the field's state the other thread pressed
+        // another dead key, or typed; or did nothing.
+        for (meanwhile, text) in [
+            (Some(on(Layout::German, 68, 0)), "\u{b4}^e"),
+            (Some(on(Layout::German, 45, 0)), "\u{b4}qe"),
+            (None, "\u{e9}"),
+        ] {
+            let mut session = Session::new();
+            deliver_key(&mut session, on(Layout::German, 70, 0));
+            if let Some(key) = meanwhile {
+                deliver_key(&mut session, key);
+                session.draw();
+                session.reopen();
+            }
+            let taken = session.input.request_key(session.connection, e, joined);
+            assert_eq!(taken, Outcome::Queued);
+            deliver(&mut session);
+            assert_eq!(session.field.text(), text);
+        }
     }
 
     #[test]
@@ -2956,7 +3051,7 @@ mod tests {
         deliver_key(&mut session, on(Layout::German, 33, 0));
         let codes: Vec<i32> = session.keys.iter().map(|key| key.0).collect();
         assert_eq!(codes, [68, 33]);
-        assert_eq!(session.input.accent(), 0);
+        assert_eq!(session.input.accent(0), 0);
         // Nor does one wait until there is a field again.
         session.fieldless = false;
         deliver_key(&mut session, circumflex);
@@ -2972,7 +3067,7 @@ mod tests {
         };
         deliver_key(&mut session, shortcut);
         assert_eq!(session.keys.last().unwrap().0, 68);
-        assert_eq!(session.input.accent(), 0);
+        assert_eq!(session.input.accent(0), 0);
     }
 
     #[test]
@@ -3051,7 +3146,7 @@ mod tests {
                 if native {
                     deliver_key(&mut session, key);
                 } else {
-                    let taken = session.input.request_key(session.connection, key, 0);
+                    let taken = session.input.request_key(session.connection, key, None);
                     assert_ne!(taken, Outcome::Refused, "taken, and nothing done");
                     deliver(&mut session);
                 }
@@ -3127,7 +3222,7 @@ mod tests {
         deliver_key(&mut session, held(press(50, 0, 'v')));
         assert_eq!(session.field.text(), "");
         for key in [press(50, CTRL, '\0'), held(press(50, 0, 'v'))] {
-            let _ = session.input.request_key(session.connection, key, 0);
+            let _ = session.input.request_key(session.connection, key, None);
         }
         deliver(&mut session);
         session.draw();
