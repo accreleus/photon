@@ -66,8 +66,7 @@ public class GpuiActivity extends NativeActivity {
     private static native void nativeOnDeepLink(String url);
     // Text input: text_input.rs keeps the input method's view of the field, by
     // connection number. Nothing of it is held here.
-    private static native long nativeOpenConnection();
-    private static native long nativeEditorOptions();
+    private static native long nativeOpenConnection(int[] options);
     private static native void nativeSuspendTextInput();
     private static native boolean nativeCommitText(long connection, String text, int cursor);
     private static native boolean nativeSetComposingText(long connection, String text, int cursor);
@@ -83,8 +82,8 @@ public class GpuiActivity extends NativeActivity {
     private static native String nativeTextBeforeCursor(long connection, int length);
     private static native String nativeTextAfterCursor(long connection, int length);
     private static native String nativeSelectedText(long connection);
-    private static native String nativeText(long connection);
-    private static native long nativeSelection(long connection);
+    private static native String nativeSurroundingText(
+            long connection, int before, int after, int[] ranges);
     private static native String nativeAccessibilitySnapshot();
     private static native boolean nativeAccessibilityAction(long nodeId, int action);
 
@@ -351,15 +350,15 @@ public class GpuiActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo attributes) {
-            long connection = nativeOpenConnection();
-            long options = nativeEditorOptions();
-            if (connection == 0 || options == 0) {
+            int[] options = new int[2];
+            long connection = nativeOpenConnection(options);
+            if (connection == 0) {
                 // No text field has focus.
                 attributes.inputType = EditorInfo.TYPE_NULL;
                 return null;
             }
-            attributes.inputType = (int) (options >>> 32);
-            attributes.imeOptions = (int) options;
+            attributes.inputType = options[0];
+            attributes.imeOptions = options[1];
             attributes.initialSelStart = 0;
             attributes.initialSelEnd = 0;
             return new GpuiInputConnection(this, connection);
@@ -434,6 +433,9 @@ public class GpuiActivity extends NativeActivity {
         /** Keys go the way of the edits, in their order and from an open connection only. */
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
+            if (event == null) {
+                return false;
+            }
             int action = event.getAction();
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
                 return false;
@@ -460,31 +462,28 @@ public class GpuiActivity extends NativeActivity {
 
         @Override
         public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
-            String before = nativeTextBeforeCursor(connection, beforeLength);
-            String selected = nativeSelectedText(connection);
-            String after = nativeTextAfterCursor(connection, afterLength);
-            long selection = nativeSelection(connection);
-            if (before == null || selected == null || after == null || selection < 0) {
-                return null;
-            }
-            int end = before.length() + selected.length();
-            return new SurroundingText(before + selected + after, before.length(), end,
-                    (int) (selection >>> 32) - before.length());
+            int[] ranges = new int[3];
+            String text = nativeSurroundingText(connection, beforeLength, afterLength, ranges);
+            return text == null
+                    ? null
+                    : new SurroundingText(text, ranges[0], ranges[1], ranges[2]);
         }
 
         @Override
         public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
-            String text = nativeText(connection);
-            long selection = nativeSelection(connection);
-            if (text == null || selection < 0) {
+            int[] ranges = new int[3];
+            String text = nativeSurroundingText(
+                    connection, Integer.MAX_VALUE, Integer.MAX_VALUE, ranges);
+            if (text == null) {
                 return null;
             }
             ExtractedText extracted = new ExtractedText();
             extracted.text = text;
             extracted.partialStartOffset = -1;
             extracted.partialEndOffset = -1;
-            extracted.selectionStart = (int) (selection >>> 32);
-            extracted.selectionEnd = (int) selection;
+            extracted.startOffset = ranges[2];
+            extracted.selectionStart = ranges[0];
+            extracted.selectionEnd = ranges[1];
             return extracted;
         }
 
