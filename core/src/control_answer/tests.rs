@@ -180,19 +180,44 @@ fn adr_table() -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The part of a cell that speaks of an answer with an `error.code`, or of one without: what
+/// follows "; no code", where a cell tells them apart.
+fn part(cell: &str, coded: bool) -> &str {
+    match cell.split_once("; no code") {
+        Some((with, _)) if coded => with,
+        Some((_, without)) => without,
+        None => cell,
+    }
+}
+
+/// The ways an answer comes without a code: no body, a proxy's page, a blank code, an error that
+/// is no object, a body lost after the status line.
+fn without_a_code(status: u16) -> Vec<Exchange> {
+    vec![
+        answered_with(status, &[], b""),
+        answered_with(status, &[], b"<html>404 page not found</html>"),
+        error(status, ""),
+        error(status, "  "),
+        json_answer(status, json!({ "error": "not_found" })),
+        json_answer(status, json!({ "error": { "message": "x" } })),
+        Exchange::body_lost(status, Vec::new(), "reset"),
+    ]
+}
+
 /// Every route and every kind of answer gives the event the ADR's cell names, so the code and
 /// the document cannot disagree.
 #[test]
 fn every_answer_on_every_route_is_the_event_the_adrs_table_names() {
     let table = adr_table();
     assert_eq!(table.len(), Route::ALL.len(), "{table:?}");
-    let maybe = silent(Sent::Maybe, SilenceCause::Timeout);
     for (route, row) in Route::ALL.into_iter().zip(&table) {
         assert_eq!(row.len(), 8, "{route:?}: {row:?}");
-        let mut columns = vec![
-            (1, vec![route.readable()]),
+        // (the column, whether the answers have a code, the answers)
+        let columns = [
+            (1, true, vec![route.readable()]),
             (
                 2,
+                true,
                 vec![
                     answered_with(200, &[], b"{\"session\":{\"id\":"),
                     answered_with(200, &[], b""),
@@ -200,49 +225,119 @@ fn every_answer_on_every_route_is_the_event_the_adrs_table_names() {
                     Exchange::body_lost(200, Vec::new(), "reset"),
                 ],
             ),
+            (3, true, vec![error(403, "forbidden"), error(403, "x")]),
+            (3, false, without_a_code(403)),
+            (4, true, vec![error(404, "not_found"), error(404, "x")]),
+            (4, false, without_a_code(404)),
+            (5, true, vec![error(409, "conflict")]),
+            (5, false, without_a_code(409)),
             (
-                3,
-                vec![error(403, "forbidden"), answered_with(403, &[], b"")],
-            ),
-            (
-                4,
-                vec![error(404, "not_found"), answered_with(404, &[], b"")],
-            ),
-            (7, vec![maybe.clone()]),
-        ];
-        // The `POST` splits its last two columns by code; they have tests of their own.
-        if route != Route::Post {
-            columns.push((
-                5,
-                vec![error(409, "conflict"), answered_with(409, &[], b"")],
-            ));
-            columns.push((
                 6,
+                true,
                 vec![
                     error(429, "rate_limited"),
                     error(503, "agent_not_connected"),
-                    answered_with(502, &[], b"<html>"),
                     error(500, "internal"),
                     error(400, "validation_failed"),
-                    Exchange::body_lost(503, Vec::new(), "reset"),
                 ],
-            ));
-        }
-        for (column, exchanges) in columns {
+            ),
+            (6, false, without_a_code(502)),
+            (6, false, without_a_code(503)),
+            (7, true, vec![silent(Sent::Maybe, SilenceCause::Timeout)]),
+        ];
+        for (column, coded, exchanges) in columns {
+            let cell = part(&row[column], coded);
             for exchange in exchanges {
                 let event = route.event(&exchange);
                 assert!(
-                    row[column].contains(&format!("`{event}`")),
-                    "{route:?}, {exchange:?}: {event}, but the ADR says {}",
-                    row[column]
+                    cell.contains(&format!("`{event}`")),
+                    "{route:?}, {exchange:?}: {event}, but the ADR says {cell}"
                 );
             }
         }
-        // "On every route `401` is `Unauthorized` and `426` is `UpdateRequired`."
+        // `401` and `426` mean the same on every route.
         assert_eq!(route.event(&error(401, "unauthorized")), "Unauthorized");
         assert_eq!(route.event(&error(426, "client_too_old")), "UpdateRequired");
-        assert_eq!(route.event(&answered_with(426, &[], b"")), "UpdateRequired");
+        for uncoded in without_a_code(426) {
+            assert_eq!(route.event(&uncoded), "UpdateRequired", "{uncoded:?}");
+        }
     }
+}
+
+/// A proxy's `404`, `403` or `409` while the control plane restarts ends no wait: the launch
+/// polls on, and mints again. The control plane's own, with a code, still ends it.
+#[test]
+fn an_error_without_a_code_ends_no_launch() {
+    let clock = |awake_ms| Clock {
+        awake_ms,
+        wall_ms: awake_ms,
+    };
+    let held = || lw::start_rejoin(SESSION, clock(0)).0;
+    for status in [403, 404, 409] {
+        for uncoded in without_a_code(status) {
+            let mut machine = held();
+            lw::step(&mut machine, polled(&uncoded).event, clock(100));
+            assert_eq!(machine.kind(), StateKind::H, "{uncoded:?}");
+        }
+    }
+    for (status, code) in [(403, "forbidden"), (404, "not_found")] {
+        let mut machine = held();
+        lw::step(&mut machine, polled(&error(status, code)).event, clock(100));
+        assert_eq!(machine.kind(), StateKind::E, "{status}");
+    }
+
+    let minting = || {
+        let mut machine = held();
+        let running = polled(&Route::Read.readable()).event;
+        lw::step(&mut machine, running, clock(100));
+        lw::step(&mut machine, Event::Tick, clock(200));
+        assert_eq!(machine.kind(), StateKind::M);
+        machine
+    };
+    for status in [400, 403, 404, 409] {
+        for uncoded in without_a_code(status) {
+            let mut machine = minting();
+            let event = minted(TokenKind::Signaling, &uncoded).event;
+            lw::step(&mut machine, event, clock(300));
+            assert_eq!(machine.kind(), StateKind::M, "{uncoded:?}");
+            let again = lw::step(&mut machine, Event::Tick, clock(2_000));
+            assert!(
+                again
+                    .list
+                    .iter()
+                    .any(|action| matches!(action, lw::Action::Mint { .. })),
+                "{uncoded:?}: {:?}",
+                again.list
+            );
+        }
+    }
+    for (status, code, end) in [
+        (403, "forbidden", StateKind::E),
+        (404, "not_found", StateKind::E),
+        (409, "conflict", StateKind::C),
+    ] {
+        let mut machine = minting();
+        let event = minted(TokenKind::Signaling, &error(status, code)).event;
+        lw::step(&mut machine, event, clock(300));
+        assert_eq!(machine.kind(), end, "{status}");
+    }
+}
+
+/// Only a `2xx` carries a record: an error page that quotes one says nothing.
+#[test]
+fn a_record_in_an_error_is_no_record() {
+    let quoted = json_answer(500, json!({ "session": session_body("failed") }));
+    assert!(matches!(polled(&quoted).event, Event::Stateless { .. }));
+}
+
+/// The list is whole or it is nothing: the row that cannot be read may be the one looked for.
+#[test]
+fn a_list_with_an_unreadable_row_is_no_list() {
+    let rows = json!({ "items": [session_body("running"), { "id": SESSION }] });
+    assert_eq!(
+        Route::List.event(&json_answer(200, rows)),
+        "DiscoveryFailed"
+    );
 }
 
 /// C1 and C3 for the `POST`: only a request that certainly never left may be sent again as if
@@ -550,7 +645,6 @@ fn a_typed_refusal_is_retried_where_launch_outcome_retries_it() {
         (400, "validation_failed", None),
         (403, "forbidden", None),
         (404, "not_found", None),
-        (500, "internal", None),
     ] {
         match posted(&refusal(status, code, reason)).event {
             Event::LaunchFinal { refusal } => {
@@ -561,15 +655,20 @@ fn a_typed_refusal_is_retried_where_launch_outcome_retries_it() {
     }
 }
 
-/// C3: a `5xx` that the control plane did not write may have passed the request on, so it is
-/// never a refusal. `503` and `500` from a proxy are the same case as `502` and `504`.
+/// C3: a `5xx` is a refusal only where the control plane says it is one of its launch refusals. A
+/// proxy may have passed the request on, and a fault, `internal` or one this build has never
+/// heard of, may have come after the session was made.
 #[test]
-fn an_untyped_5xx_on_the_launch_is_no_refusal() {
+fn a_5xx_that_is_no_known_refusal_may_have_launched() {
     for status in [500, 502, 503, 504, 520] {
         for exchange in [
             answered_with(status, &[("Retry-After", "7")], b"<html>bad gateway</html>"),
             answered_with(status, &[], b""),
             Exchange::body_lost(status, Vec::new(), "reset"),
+            error(status, "internal"),
+            error(status, "agent_not_connected"),
+            error(status, "solar_flare"),
+            error(status, ""),
         ] {
             assert_eq!(
                 posted(&exchange).event,
@@ -628,7 +727,7 @@ fn waits(exchange: &Exchange, ending: &EndingSessions) -> Result<Answer, Answer>
 #[test]
 fn the_home_held_by_this_devices_ended_session_is_waited_for() {
     let mut ending = EndingSessions::default();
-    ending.own(id());
+    ending.own_ended(id(), WALL_MS);
     for reason in [None, Some("steam_game_running")] {
         let waited = waits(&home_in_use(Some(SESSION), reason, None), &ending)
             .expect("a session this client saw end is on its way out");
@@ -642,7 +741,7 @@ fn the_home_held_by_this_devices_ended_session_is_waited_for() {
         );
     }
     // A later read of it says no more than that it is ending: it is still this device's.
-    ending.seen(id());
+    ending.seen(id(), WALL_MS);
     let waited = waits(&home_in_use(Some(SESSION), None, Some("2")), &ending).unwrap();
     assert_eq!(waited.message.as_deref(), Some(PREVIOUS_SESSION_CLOSING));
 }
@@ -652,7 +751,7 @@ fn the_home_held_by_this_devices_ended_session_is_waited_for() {
 #[test]
 fn a_holder_that_is_ending_is_waited_for_in_the_servers_words() {
     let mut ending = EndingSessions::default();
-    ending.seen(id());
+    ending.seen(id(), WALL_MS);
     let waited = waits(&home_in_use(Some(SESSION), None, None), &ending).unwrap();
     assert_eq!(waited.message.as_deref(), Some("Game is already running"));
     // Amendment 123: `Retry-After` says the holder is `stopping`, named or not.
@@ -669,7 +768,7 @@ fn a_holder_that_is_ending_is_waited_for_in_the_servers_words() {
 #[test]
 fn a_live_holder_is_a_refusal() {
     let mut other = EndingSessions::default();
-    other.own(OTHER.parse().unwrap());
+    other.own_ended(OTHER.parse().unwrap(), WALL_MS);
     for (holder, reason, retry_after) in [
         (Some(SESSION), None, None),
         (None, None, None),
@@ -683,7 +782,7 @@ fn a_live_holder_is_a_refusal() {
     }
     // It was left to the idle reap, and another device attached first.
     let mut rejoined = EndingSessions::default();
-    rejoined.own(id());
+    rejoined.own_left(id(), WALL_MS);
     rejoined.live(id());
     assert!(waits(&home_in_use(Some(SESSION), None, None), &rejoined).is_err());
 }
@@ -738,6 +837,62 @@ fn a_closing_holders_retry_after_is_kept_as_served() {
     }
 }
 
+/// A `reason` this build does not know is no reason, as everywhere: with the server's own
+/// `Retry-After` the holder is closing.
+#[test]
+fn an_unknown_reason_does_not_make_a_closing_holder_live() {
+    let nothing_known = EndingSessions::default();
+    for reason in ["solar_flare", ""] {
+        assert!(waits(
+            &home_in_use(Some(SESSION), Some(reason), Some("2")),
+            &nothing_known
+        )
+        .is_ok());
+        assert!(waits(
+            &home_in_use(Some(SESSION), Some(reason), None),
+            &nothing_known
+        )
+        .is_err());
+    }
+}
+
+/// What this client knows about an ending holds for as long as an ending can take. After that a
+/// session that still holds the home is live, whatever this client thought, and the refusal is
+/// the server's at once.
+#[test]
+fn what_is_known_about_an_ending_runs_out() {
+    type Note = fn(&mut EndingSessions, Uuid, Ms);
+    let notes: [(Note, Ms); 3] = [
+        (EndingSessions::own_ended, TEARDOWN_MS),
+        (EndingSessions::own_left, IDLE_REAP_MS + TEARDOWN_MS),
+        (EndingSessions::seen, TEARDOWN_MS),
+    ];
+    let noted_at = 1_000_000;
+    let held = home_in_use(Some(SESSION), None, None);
+    let retried = |ending: &EndingSessions, at: Ms| match launch(&held, ending, true, at).event {
+        Event::LaunchRetryable { .. } => true,
+        Event::LaunchFinal { refusal } => {
+            assert_eq!(refusal.message.as_deref(), Some("Game is already running"));
+            false
+        }
+        other => panic!("{other:?}"),
+    };
+    for (note, lasts) in notes {
+        let mut ending = EndingSessions::default();
+        note(&mut ending, id(), noted_at);
+        assert!(retried(&ending, noted_at));
+        assert!(retried(&ending, noted_at + lasts - 1));
+        assert!(!retried(&ending, noted_at + lasts));
+        // A clock set back says nothing about how old the entry is.
+        assert!(!retried(&ending, noted_at - 1));
+        // Later evidence starts the time again, and an old entry does not stay.
+        note(&mut ending, OTHER.parse().unwrap(), noted_at + lasts);
+        assert_eq!(ending.0.len(), 1);
+        note(&mut ending, id(), noted_at + lasts);
+        assert!(retried(&ending, noted_at + lasts + 1));
+    }
+}
+
 /// The answer drives the machine: the launch waits in P1 and posts again.
 #[test]
 fn the_machine_waits_out_a_closing_holder_and_posts_again() {
@@ -753,7 +908,7 @@ fn the_machine_waits_out_a_closing_holder_and_posts_again() {
     };
     let (mut machine, _) = lw::start_launch(press, clock(0));
     let mut ending = EndingSessions::default();
-    ending.own(id());
+    ending.own_ended(id(), WALL_MS);
     let reply = launch(
         &home_in_use(Some(SESSION), None, None),
         &ending,
@@ -817,9 +972,23 @@ fn an_absent_assign_timeout_is_not_a_null_one() {
 #[test]
 fn an_attachment_is_read_when_it_is_served() {
     let read = |value: Value| served(json!({ "attachment": value })).record(true).attached;
+    // Not there: a server from before the amendment. The follow keeps what it had.
     assert_eq!(served(json!({})).attachment, None);
-    for unknown in [json!(null), json!(true), json!("x")] {
-        assert_eq!(read(unknown.clone()), None, "{unknown}");
+    // There, and saying nothing: the server cannot tell now, so nothing older may stand.
+    let cannot_tell = Some(Attachment {
+        attached: None,
+        this_device: None,
+    });
+    for unknown in [
+        json!(null),
+        json!(true),
+        json!("x"),
+        json!({}),
+        json!({ "this_device": false }),
+        json!({ "attached": null, "this_device": false }),
+        json!({ "attached": "yes" }),
+    ] {
+        assert_eq!(read(unknown.clone()), cannot_tell, "{unknown}");
     }
     for (attached, this_device) in [
         (Some(true), Some(true)),
@@ -836,13 +1005,6 @@ fn an_attachment_is_read_when_it_is_served() {
             })
         );
     }
-    assert_eq!(
-        read(json!({ "attached": "yes" })),
-        Some(Attachment {
-            attached: None,
-            this_device: None
-        })
-    );
 }
 
 #[test]
@@ -924,6 +1086,15 @@ fn a_record_is_waiting_running_or_ended() {
         );
         assert_eq!(ends(cut_off), stopping);
     }
+    // A blank code is none.
+    let blank = with(session_body("failed"), json!({ "failure_code": " " }));
+    assert_eq!(ends(blank).failure_code, None);
+    // A server that has the lifecycle fields says why in `end_reason` or not at all.
+    let silent = with(
+        session_body("stopped"),
+        json!({ "end_reason": null, "stop_reason": "entitlement_revoked" }),
+    );
+    assert_eq!(ends(silent).end_reason, None);
     // A reason this build does not know is kept as it was served.
     let unknown = ends(with(
         session_body("stopped"),

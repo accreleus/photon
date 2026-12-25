@@ -16,6 +16,19 @@
 //! Beside the event an answer keeps what the driver needs and the machine does not read: the
 //! response's `Date` (the server's clock), the whole session, and a mint's coordinates.
 //!
+//! The contract puts an `error.code` in every error body, so an error without one is somebody
+//! else's word: a proxy's page while the control plane restarts, a captive portal's. It ends
+//! nothing. A `404`, a `403` on a read and a `409` on the signaling route say something about the
+//! session only with a code, whichever it is; a `5xx` on the launch refuses it only with a code
+//! this build knows. A blank code is none.
+//!
+//! What carries no fence, and so is the driver's to drop when it is late (slice 7): every answer
+//! to the `POST` ([`launch`]), every answer to the list ([`list`]), and [`Event::UpdateRequired`]
+//! on any route, name no launch; [`Event::Unauthorized`] names a session only on a read or a
+//! mint. The machine takes each of them for its own. The driver has one `POST` and one list out
+//! at a time: it gives a launch only the answers to requests that this launch made, over the
+//! control client and the token it made them with, and drops the others unread.
+//!
 //! Not wired: nothing calls this until the driver does (slice 7).
 
 use std::collections::BTreeMap;
@@ -28,7 +41,7 @@ use crate::api::{
 };
 use crate::control::exchange::{Answered, Exchange, Sent, Unanswered};
 use crate::control::{ApiError, ErrorDetails, LaunchError};
-use crate::launch_outcome::{launch_outcome, LaunchRetry};
+use crate::launch_outcome::{launch_outcome, HomeInUseReason, LaunchRetry};
 use crate::launch_wait::{
     Answer, Asked, Attachment, Event, Ms, Record, RecordState, Served, ServerEnd, Silence, Token,
     TokenKind, Versions,
@@ -94,7 +107,7 @@ pub struct ServedSession {
     /// The `Idempotency-Key` of the launch that made this session (amendment 120). `None` when
     /// that launch sent none, or the server is from before the amendment.
     pub idempotency_key: Option<String>,
-    /// Amendment 121. `None` when the server does not say.
+    /// Amendment 121. `None` when the field is not there: a server from before the amendment.
     pub attachment: Option<Attachment>,
 }
 
@@ -130,14 +143,16 @@ impl AssignTimeout {
     }
 }
 
-/// Amendment 121's `attachment`, or `None` when it is absent, `null` or not an object. A member
-/// that is no boolean is one the server cannot tell.
+/// Amendment 121's `attachment`, or `None` when the field is absent. A field that says nothing
+/// (`null`, no object, no boolean `attached`) is one the server cannot tell now, and whose device
+/// it is means something only while a client is attached.
 fn attachment(session: &Value) -> Option<Attachment> {
-    let served = session.get("attachment")?.as_object()?;
+    let served = session.get("attachment")?;
     let flag = |name: &str| served.get(name).and_then(Value::as_bool);
+    let attached = flag("attached");
     Some(Attachment {
-        attached: flag("attached"),
-        this_device: flag("this_device"),
+        attached,
+        this_device: flag("this_device").filter(|_| attached == Some(true)),
     })
 }
 
@@ -223,8 +238,25 @@ fn record_event(record: Record) -> Event {
 /// The sessions this client knows are on their way out. A `409 home_in_use` that names one is
 /// waited out, not shown as a refusal (G5): while an older host tears down a session nobody
 /// connected to, its row still reads `running`, so the server cannot say it is closing.
+///
+/// What this client knows can be wrong: a session it gave up may live on under another device.
+/// So an entry holds only as long as an ending can take, and [`Self::live`] drops it sooner. Times
+/// are the client's wall clock, as [`launch`]'s is, so a sleep counts; an entry from a clock that
+/// has since been set back is not used.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EndingSessions(BTreeMap<Uuid, Whose>);
+pub struct EndingSessions(BTreeMap<Uuid, Ending>);
+
+/// A session reads `stopping` for this long at most (amendment 124).
+pub const TEARDOWN_MS: Ms = 125_000;
+/// The server's idle reap of a session nobody is attached to (amendment 117).
+pub const IDLE_REAP_MS: Ms = 120_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ending {
+    whose: Whose,
+    since_wall_ms: Ms,
+    lasts_ms: Ms,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Whose {
@@ -236,19 +268,52 @@ enum Whose {
 }
 
 impl EndingSessions {
-    /// This device's own session has ended, was released, or was left to the idle reap.
-    pub fn own(&mut self, id: Uuid) {
-        self.0.insert(id, Whose::Own);
+    /// This device's own session has ended, or its release was asked for.
+    pub fn own_ended(&mut self, id: Uuid, now_wall_ms: Ms) {
+        self.note(id, Whose::Own, now_wall_ms, TEARDOWN_MS);
+    }
+
+    /// This device gave its session up and left it to the idle reap, which comes first.
+    pub fn own_left(&mut self, id: Uuid, now_wall_ms: Ms) {
+        self.note(id, Whose::Own, now_wall_ms, IDLE_REAP_MS + TEARDOWN_MS);
     }
 
     /// A read of this session said it is ending. One already known as this device's stays so.
-    pub fn seen(&mut self, id: Uuid) {
-        self.0.entry(id).or_insert(Whose::Seen);
+    pub fn seen(&mut self, id: Uuid, now_wall_ms: Ms) {
+        let whose = self.0.get(&id).map_or(Whose::Seen, |ending| ending.whose);
+        self.note(id, whose, now_wall_ms, TEARDOWN_MS);
     }
 
-    /// It is live after all: another device attached before the reap.
+    /// It is live after all: a read shows a client attached to it, or this device rejoined it.
+    /// A read that says no more than `running` is no such evidence: so does the row of a session
+    /// that an older host is tearing down.
     pub fn live(&mut self, id: Uuid) {
         self.0.remove(&id);
+    }
+
+    fn note(&mut self, id: Uuid, whose: Whose, now_wall_ms: Ms, lasts_ms: Ms) {
+        self.0.retain(|_, ending| ending.holds(now_wall_ms));
+        let ending = Ending {
+            whose,
+            since_wall_ms: now_wall_ms,
+            lasts_ms,
+        };
+        self.0.insert(id, ending);
+    }
+
+    fn holder(&self, id: Uuid, now_wall_ms: Ms) -> Option<Whose> {
+        self.0
+            .get(&id)
+            .filter(|ending| ending.holds(now_wall_ms))
+            .map(|ending| ending.whose)
+    }
+}
+
+impl Ending {
+    fn holds(&self, now_wall_ms: Ms) -> bool {
+        now_wall_ms
+            .checked_sub(self.since_wall_ms)
+            .is_some_and(|age| age < self.lasts_ms)
     }
 }
 
@@ -257,7 +322,7 @@ impl EndingSessions {
 /// `POST /v1/sessions`.
 ///
 /// `received_wall_ms` is the client's wall clock when the answer was read; a token's age counts
-/// from it (D2).
+/// from it (D2), and so does what `ending` still knows.
 pub fn launch(
     exchange: &Exchange,
     ending: &EndingSessions,
@@ -286,22 +351,28 @@ pub fn launch(
     let mut refusal = refusal(status, &details);
     let retryable = match (status, details.code.as_deref()) {
         (409, Some("home_in_use")) => {
-            let holder = details.session_id.and_then(|id| ending.0.get(&id).copied());
+            let holder = details
+                .session_id
+                .and_then(|id| ending.holder(id, received_wall_ms));
             if holder == Some(Whose::Own) {
                 refusal.message = Some(PREVIOUS_SESSION_CLOSING.to_owned());
             }
             // Amendment 123: the server sends `Retry-After` here only while the holder is
-            // `stopping`. A `reason` names a live Steam-family session, unless this client
-            // knows that the session it names is over.
-            holder.is_some() || (details.retry_after_secs.is_some() && details.reason.is_none())
+            // `stopping`. A `reason` this build knows names a live Steam-family session, unless
+            // this client knows that the session it names is over; an unknown one is no reason.
+            let live = HomeInUseReason::from_wire(details.reason.as_deref()).is_some();
+            holder.is_some() || (details.retry_after_secs.is_some() && !live)
         }
         // Amendment 124: the home's last session is over and its host has not finished closing
         // it. No session is named, and it clears by itself. Any other `home_conflict` does not.
         (409, Some("home_conflict")) => details.reason.as_deref() == Some("teardown_pending"),
         (429, _) => true,
-        // No code: a proxy's answer, not the control plane's. It may have passed the request on,
-        // so it is no refusal (C3).
-        (500..=599, None) => return Reply::to(answered, Event::LaunchUnknown),
+        // Not one of the control plane's launch refusals: a proxy's answer, or a fault that may
+        // have come after the session was made (amendment 120, "When a key is bound"). It does
+        // not say that nothing was launched, so it is looked for (C3).
+        (500..=599, _) if LaunchError::from_response(status, &details.code).is_none() => {
+            return Reply::to(answered, Event::LaunchUnknown)
+        }
         _ => paced(status, &details),
     };
     let event = if retryable {
@@ -376,9 +447,9 @@ pub fn read(exchange: &Exchange, id: Uuid, sent_awake_ms: Ms, plays_webtransport
     }
     let asked = id.to_string();
     let status = answered.response.status;
-    match status {
-        403 => return Reply::to(answered, Event::PollForbidden { id: asked }),
-        404 => return Reply::to(answered, Event::Gone { id: asked }),
+    match (status, &details.code) {
+        (403, Some(_)) => return Reply::to(answered, Event::PollForbidden { id: asked }),
+        (404, Some(_)) => return Reply::to(answered, Event::Gone { id: asked }),
         _ => {}
     }
     let served = is_success(status)
@@ -445,9 +516,9 @@ pub fn mint(
     }
     let error = refusal(status, &details);
     let event = match (status, route, details.code.as_deref()) {
-        (404, ..) => Event::Gone { id: asked },
+        (404, _, Some(_)) => Event::Gone { id: asked },
         // Whatever its code: an older control plane sends `conflict` (amendment 111 erratum).
-        (409, TokenKind::Signaling, _)
+        (409, TokenKind::Signaling, Some(_))
         | (409, TokenKind::Transport, Some("session_not_reconnectable")) => {
             Event::MintNotReconnectable {
                 error,
@@ -458,7 +529,8 @@ pub fn mint(
         (409, TokenKind::Transport, Some("transport_unavailable")) => {
             Event::MintTransportUnavailable { id: asked, error }
         }
-        // Everything else, unreadable included. Which of these is retried is the machine's (M.2).
+        // Everything else, unreadable included: a `2xx` without its token, an error without a
+        // code. Which of these is retried is the machine's (M.2).
         _ => Event::MintRetry {
             id: asked,
             error,
@@ -537,9 +609,12 @@ fn member<D: serde::de::DeserializeOwned>(body: &Option<Value>, name: &str) -> O
     serde_json::from_value(body.as_ref()?.get(name)?.clone()).ok()
 }
 
+/// The error's fields. A blank code is none: it names nothing.
 fn details(answered: &Answered) -> ErrorDetails {
-    ErrorDetails::from_body(body(answered).as_ref())
-        .with_retry_after(answered.response.retry_after_secs())
+    let mut details = ErrorDetails::from_body(body(answered).as_ref())
+        .with_retry_after(answered.response.retry_after_secs());
+    details.code = details.code.filter(|code| !code.trim().is_empty());
+    details
 }
 
 fn refusal(status: u16, details: &ErrorDetails) -> Answer {
