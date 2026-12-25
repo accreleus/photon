@@ -130,7 +130,7 @@ pub struct RestrictedOffer<'a> {
 
 /// Formats that carry or protect another format's packets and select no decoder of their own.
 /// Retransmission is kept only with the format it repeats (`Section::keeps`).
-fn is_protection(encoding: &str) -> bool {
+pub(crate) fn is_protection(encoding: &str) -> bool {
     matches!(encoding, "RED" | "ULPFEC" | "FLEXFEC-03")
 }
 
@@ -161,9 +161,9 @@ fn is_payload_type(payload: &str) -> bool {
 }
 
 /// The encoding an `a=rtpmap:` value names, upper-cased, when it is written as
-/// `<encoding>/<clock rate>[/<channels>]` and nothing else.
+/// `<encoding>/<clock rate>[/<channels>]` and nothing else but spaces around it.
 fn mapped_encoding(value: &str) -> Option<String> {
-    let mut parts = value.split('/');
+    let mut parts = value.trim_matches(' ').split('/');
     let (encoding, clock) = (parts.next()?, parts.next()?);
     let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let named = !encoding.is_empty()
@@ -177,9 +177,10 @@ fn mapped_encoding(value: &str) -> Option<String> {
 
 /// One `m=` section of an offer, as the restriction reads it.
 struct Section<'a> {
-    /// `video` or `audio`.
+    /// The rule it is held to: `audio`, or `video` for every other section on an RTP transport.
     media: &'static str,
-    /// Port and transport, kept as written.
+    /// The kind, port and transport, kept as written.
+    kind: &'a str,
     port: &'a str,
     proto: &'a str,
     formats: Vec<&'a str>,
@@ -187,18 +188,26 @@ struct Section<'a> {
     encodings: Vec<(&'a str, String)>,
     /// Payload type to the payload type it retransmits, from `a=fmtp:… apt=`.
     retransmits: Vec<(&'a str, &'a str)>,
+    /// Turned off by the host (port 0, and not merely bundled with another section).
+    disabled: bool,
 }
 
 impl<'a> Section<'a> {
-    /// The section, when it is a video or an audio one.
+    /// The section, when it carries media: a video or an audio one, or any on an RTP transport.
     fn parse(lines: &[&'a str]) -> Option<Self> {
         let mut fields = lines.first()?.strip_prefix("m=")?.split_whitespace();
-        let (media, port, proto) = (fields.next()?, fields.next()?, fields.next()?);
-        let media = ["video", "audio"]
-            .into_iter()
-            .find(|kind| media.eq_ignore_ascii_case(kind))?;
+        let (kind, port, proto) = (fields.next()?, fields.next()?, fields.next()?);
+        let media = if kind.eq_ignore_ascii_case("audio") {
+            "audio"
+        } else if kind.eq_ignore_ascii_case("video") || proto.to_ascii_uppercase().contains("RTP") {
+            "video"
+        } else {
+            return None;
+        };
         let mut section = Section {
             media,
+            disabled: port == "0" && !lines.contains(&"a=bundle-only"),
+            kind,
             port,
             proto,
             formats: fields.collect(),
@@ -270,15 +279,18 @@ fn content(line: &str) -> &str {
 
 /// Cut a host offer down to the codecs this client offered to decode, or refuse it.
 ///
-/// Every `m=video` and `m=audio` section is held to the set. A payload type for another codec
+/// Every section that carries media is held to the set: `m=audio` to Opus, and `m=video` and any
+/// other section on an RTP transport to the video codecs. A payload type for another codec
 /// leaves the `m=` line, with any retransmission format that repeats it, so the peer connection
 /// never learns of it and cannot answer it. The section's `a=rtpmap:`, `a=fmtp:` and
 /// `a=rtcp-fb:` lines stay only for the payload types that do, one well-formed mapping each. A
 /// section that names codecs and keeps none is refused, whichever offer of the session it
-/// arrives in. Sections of other kinds, and offers within the set, pass unchanged.
+/// arrives in, unless the host has turned that section off (port 0): no media can come of it, so
+/// it keeps its place in the offer and loses its mappings. Sections that carry no media, and
+/// offers within the set, pass unchanged.
 ///
-/// Give it the offer as the media stack read it (parsed and written out again), not the text off
-/// the wire: the two can disagree about where a line starts.
+/// Give it the offer as the media stack writes it out again, and have the engine read the text
+/// it returns.
 pub fn restrict_offer(
     sdp: &str,
     advertised: AdvertisedCodecs,
@@ -316,7 +328,8 @@ pub fn restrict_offer(
             }
             names
         };
-        if codecs(&kept).is_empty() && !section.formats.is_empty() {
+        let none_kept = codecs(&kept).is_empty();
+        if none_kept && !section.disabled && !section.formats.is_empty() {
             return Err(OfferRefused {
                 media: section.media,
                 offered: codecs(&dropped),
@@ -328,12 +341,13 @@ pub fn restrict_offer(
                 withheld.push(name);
             }
         }
-        if dropped.is_empty() {
+        // An `m=` line needs a format, so a disabled section that keeps none keeps its line.
+        if dropped.is_empty() || none_kept {
             out.push_str(lines[0]);
         } else {
             out.push_str(&format!(
                 "m={} {} {} {}",
-                section.media,
+                section.kind,
                 section.port,
                 section.proto,
                 kept.join(" ")
@@ -646,10 +660,31 @@ mod tests {
             "a=rtpmap:96 H264",
             "a=rtpmap:96 H264/90000 H265/90000",
             "a=rtpmap:96 H264/90000/1/2",
-            "a=rtpmap:96  H264/90000",
+            "a=rtpmap:96 H264 /90000",
+            "a=rtpmap:96 H264/90000 x",
         ] {
             assert!(
                 restrict_offer(&format!("{head}{mapping}\r\n"), H264_ONLY).is_err(),
+                "{mapping:?}"
+            );
+        }
+        // Spaces around the mapping change nothing.
+        for (mapping, codec) in [
+            ("a=rtpmap:96  H264/90000", "H264"),
+            ("a=rtpmap:96 H264/90000 ", "H264"),
+            ("a=rtpmap:96   H264/90000/1  ", "H264"),
+            ("a=rtpmap:96  H265/90000 ", "H265"),
+        ] {
+            let offer = format!("{head}{mapping}\r\n");
+            assert_eq!(
+                restrict_offer(&offer, only(codec)).unwrap().sdp,
+                offer,
+                "{mapping:?}"
+            );
+            let other = if codec == "H264" { "H265" } else { "H264" };
+            assert_eq!(
+                restrict_offer(&offer, only(other)).unwrap_err(),
+                OfferRefused::codec("video", codec),
                 "{mapping:?}"
             );
         }
@@ -667,6 +702,57 @@ mod tests {
             let offer = format!("v=0\r\n{line}\r\na=rtpmap:96 H265/90000\r\n");
             assert!(restrict_offer(&offer, H264_ONLY).is_err(), "{line}");
         }
+    }
+
+    /// Any section on an RTP transport is held to the video codecs, whatever it calls itself.
+    #[test]
+    fn an_rtp_section_of_another_kind_is_held_to_the_video_codecs() {
+        for kind in ["text", "image", "application"] {
+            let section = |codec: &str| {
+                format!(
+                    "{}m={kind} 9 UDP/TLS/RTP/SAVPF 98 99\r\na=mid:2\r\n\
+                     a=rtpmap:98 {codec}/90000\r\na=rtpmap:99 H264/90000\r\n",
+                    video_offer(&["H264"])
+                )
+            };
+            let restricted = restrict_offer(&section("H265"), H264_ONLY)
+                .unwrap()
+                .sdp
+                .into_owned();
+            assert!(!restricted.contains("H265"), "{kind}:\n{restricted}");
+            assert!(
+                restricted.contains(&format!("m={kind} 9 UDP/TLS/RTP/SAVPF 99\r\n")),
+                "{kind}:\n{restricted}"
+            );
+            let refused = section("H265").replace(" 98 99\r\n", " 98\r\n");
+            assert_eq!(
+                restrict_offer(&refused, H264_ONLY).unwrap_err(),
+                OfferRefused::codec("video", "H265"),
+                "{kind}"
+            );
+        }
+    }
+
+    /// A section the host turned off refuses nothing and maps nothing this client did not offer.
+    /// One that is only bundled with another (`a=bundle-only`) is as live as that one.
+    #[test]
+    fn a_disabled_section_refuses_nothing_and_loses_its_mappings() {
+        let off = "m=video 0 UDP/TLS/RTP/SAVPF 98 99\r\na=mid:2\r\na=inactive\r\n";
+        let mappings = "a=rtpmap:98 H265/90000\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=98\r\n";
+        let live = video_offer(&["H264"]);
+        let restricted = restrict_offer(&format!("{live}{off}{mappings}"), H264_ONLY)
+            .unwrap()
+            .sdp
+            .into_owned();
+        assert_eq!(restricted, format!("{live}{off}"));
+        let bundled = format!("{live}{off}a=bundle-only\r\n{mappings}");
+        assert_eq!(
+            restrict_offer(&bundled, H264_ONLY).unwrap_err(),
+            OfferRefused::codec("video", "H265")
+        );
+        // Within the set, it is left as it came.
+        let within = format!("{live}{off}{mappings}").replace("H265", "H264");
+        assert_eq!(restrict_offer(&within, H264_ONLY).unwrap().sdp, within);
     }
 
     #[test]
