@@ -632,7 +632,7 @@ pub(crate) fn hardware_decode_available() -> bool {
         }
         match preferred_decoder(VideoCodec::H264).filter(|_| probe_decode(VideoCodec::H264)) {
             Some(factory) => {
-                crate::log_line!("photon-gstreamer: hardware H.264 decode probed OK via {factory}");
+                crate::log_line!("photon-gstreamer: hardware H.264 decode available via {factory}");
                 true
             }
             None => {
@@ -650,8 +650,8 @@ pub(crate) fn hardware_decode_available() -> bool {
 /// Encoders the decode probe may use to produce a sample, most preferred first.
 ///
 /// A *software* encoder is perfectly acceptable here and several are listed: the probe is proving
-/// that the **decoder** decodes, and where the bitstream came from does not bear on that. What is
-/// not acceptable is having no encoder at all and reporting the codec supported anyway.
+/// that the **decoder** decodes, and where the bitstream came from does not bear on that. With none
+/// of them installed nothing can be decoded, and [`driver_declares_decode`] answers instead.
 fn probe_encoders(codec: VideoCodec) -> &'static [&'static str] {
     match codec {
         VideoCodec::H264 => &["nvh264enc", "vah264enc", "x264enc", "openh264enc"],
@@ -688,6 +688,43 @@ fn probe_decode(codec: VideoCodec) -> bool {
     probe_decode_through(codec, decoder_name)
 }
 
+/// The bitstream a decoder for `codec` takes.
+fn stream_media_type(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "video/x-h264",
+        VideoCodec::H265 => "video/x-h265",
+        VideoCodec::Av1 => "video/x-av1",
+    }
+}
+
+/// What a decoder factory says it takes: its sink pad template, read without making an element.
+fn decoder_sink_caps(decoder_name: &str) -> Option<gst::Caps> {
+    gst::ElementFactory::find(decoder_name)?
+        .static_pad_templates()
+        .iter()
+        .find(|template| template.direction() == gst::PadDirection::Sink)
+        .map(|template| template.caps())
+}
+
+/// Whether the GPU's driver itself lists `codec` for decoding: the answer when no encoder is
+/// installed, so nothing can be decoded to find out. A GPU that decodes and cannot encode is a real
+/// machine, and calling it unsupported would refuse it sessions it can play.
+///
+/// Only for the VA decoders. The `va` plugin asks the driver for its decode profiles when it
+/// registers, makes a decoder only for a codec with at least one, and writes those profiles' limits
+/// into the sink pad template. An nvcodec factory proves less ([`probe_decode`]), so it stays a no.
+fn driver_declares_decode(
+    codec: VideoCodec,
+    decoder_name: &str,
+    sink_caps: Option<&gst::Caps>,
+) -> bool {
+    decoder_name.starts_with("va")
+        && sink_caps.is_some_and(|caps| {
+            caps.iter()
+                .any(|structure| structure.name() == stream_media_type(codec))
+        })
+}
+
 /// [`probe_decode`] through the named decoder factory.
 fn probe_decode_through(codec: VideoCodec, decoder_name: &str) -> bool {
     let Some(encoder_name) = probe_encoders(codec)
@@ -695,6 +732,19 @@ fn probe_decode_through(codec: VideoCodec, decoder_name: &str) -> bool {
         .copied()
         .find(|factory| gst::ElementFactory::find(factory).is_some())
     else {
+        let sink_caps = decoder_sink_caps(decoder_name);
+        if driver_declares_decode(codec, decoder_name, sink_caps.as_ref()) {
+            crate::log_line!(
+                "photon-gstreamer: {} hardware decode NOT PROBED — none of [{}] is installed to \
+                 produce a sample. Reporting {} supported on the driver's word: {decoder_name} \
+                 takes {}",
+                codec.label(),
+                probe_encoders(codec).join(", "),
+                codec.label(),
+                sink_caps.map(|caps| caps.to_string()).unwrap_or_default(),
+            );
+            return true;
+        }
         crate::log_line!(
             "photon-gstreamer: {} decode cannot be probed — {decoder_name} is registered but none \
              of [{}] is installed to produce a sample. Reporting {} unsupported rather than \
@@ -813,7 +863,8 @@ fn run_decode_probe(
 ///
 /// Every codec reported here has been **decoded**, not merely found in the element registry — see
 /// [`probe_decode`] for why the two are different questions on Linux and why the difference lands
-/// on the player. The probe runs once per process, on whichever thread asks first; the caller is
+/// on the player. The one exception is a VA decoder with no encoder installed to make a sample
+/// ([`driver_declares_decode`]). The probe runs once per process, on whichever thread asks first; the caller is
 /// the device-capability report, which already runs off the sign-in path.
 pub fn hardware_decode_support(max_height: u32) -> crate::capability::HardwareDecode {
     // Reached from the device-capability probe, on its own thread, before any session exists — so
@@ -2719,8 +2770,9 @@ mod tests {
         }
     }
 
-    /// Every codec the report advertises must have been decoded, and the probe must agree with
-    /// itself: a codec it says yes to is one whose decoder resolved *and* produced frames.
+    /// Every codec the report advertises must have been decoded (or, with no encoder installed, be
+    /// declared by the VA driver), and the probe must agree with itself: a codec it says yes to is
+    /// one whose decoder resolved *and* produced frames.
     ///
     /// On a host with hardware this decodes for real (gpu-test: `nvh264dec`, `nvh265dec`,
     /// `nvav1dec`); on one without, it asserts the negative direction, which is the direction that
@@ -2762,14 +2814,73 @@ mod tests {
         }
     }
 
-    /// A probe that cannot produce a sample must report the codec unsupported, not assume it.
+    /// With no encoder the VA driver's own word counts, and nothing weaker does: not nvcodec's
+    /// factory, not another codec's caps, not caps that say anything goes, not a missing factory.
+    #[test]
+    fn without_an_encoder_only_a_va_decoder_for_that_codec_is_believed() {
+        crate::media_gstreamer::initialize_gstreamer().expect("GStreamer initializes");
+        // As the `va` plugin registers them, one structure for each stream format.
+        let declared = |media: &str| {
+            let sized = |format: &str| {
+                gst::Structure::builder(media)
+                    .field("stream-format", format)
+                    .field("width", gst::IntRange::new(1, 4096))
+                    .field("height", gst::IntRange::new(1, 4096))
+                    .build()
+            };
+            gst::Caps::builder_full()
+                .structure(sized("avc"))
+                .structure(sized("byte-stream"))
+                .build()
+        };
+        for (codec, media, va, nv) in [
+            (VideoCodec::H264, "video/x-h264", "vah264dec", "nvh264dec"),
+            (
+                VideoCodec::H265,
+                "video/x-h265",
+                "varenderD129h265dec",
+                "nvh265dec",
+            ),
+            (VideoCodec::Av1, "video/x-av1", "vaav1dec", "nvav1dec"),
+        ] {
+            let caps = declared(media);
+            assert!(driver_declares_decode(codec, va, Some(&caps)), "{va}");
+            assert!(!driver_declares_decode(codec, nv, Some(&caps)), "{nv}");
+            let other = declared("video/x-vp9");
+            assert!(!driver_declares_decode(codec, va, Some(&other)), "{va}");
+            let any = gst::Caps::new_any();
+            assert!(!driver_declares_decode(codec, va, Some(&any)), "{va}");
+            assert!(!driver_declares_decode(codec, va, None), "{va}");
+        }
+    }
+
+    /// The caps are those of the factory's sink side, and an element that is not installed has none.
+    #[test]
+    fn a_factorys_sink_caps_are_read_from_the_registry() {
+        crate::media_gstreamer::initialize_gstreamer().expect("GStreamer initializes");
+        let caps = decoder_sink_caps("rtph264depay").expect("rtph264depay is registered");
+        assert!(
+            caps.iter().all(|s| s.name() == "application/x-rtp"),
+            "the sink side is RTP, the source side is H.264: {caps}"
+        );
+        let caps = decoder_sink_caps("h264parse").expect("h264parse is registered");
+        assert!(
+            caps.iter()
+                .any(|s| s.name() == stream_media_type(VideoCodec::H264)),
+            "{caps}"
+        );
+        assert!(decoder_sink_caps("no-such-element").is_none());
+    }
+
+    /// Every codec has an encoder the probe could take a sample from, so a decoder is normally
+    /// proven and not only declared.
     #[test]
     fn every_codec_has_a_probe_encoder_list_that_could_produce_a_sample() {
         for codec in [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1] {
             assert!(
                 !probe_encoders(codec).is_empty(),
-                "{codec:?} has no encoder the probe could take a sample from, so it could only \
-                 ever report unsupported"
+                "{codec:?} has no encoder the probe could take a sample from, so its decoder \
+                 could never be proven"
             );
         }
     }
