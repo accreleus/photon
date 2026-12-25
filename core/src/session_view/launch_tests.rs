@@ -1,7 +1,7 @@
 //! Pure leaf rules of the launch presentation (`session_view::launch`).
 
 use super::*;
-use crate::launch_outcome::LaunchOutcomeKind;
+use crate::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
 use crate::player::{AppDetails, LibraryItem, LibraryItemKind};
 use crate::session_view::loader::ToastAction;
 
@@ -282,7 +282,6 @@ fn ending_turns_refusals_and_compatibility_into_toasts() {
     };
     assert_eq!(shown.toast.title, "Rally Forever is already running");
     assert_eq!(shown.toast.action, Some(ToastAction::OpenSession));
-    assert_eq!(shown.until_ms, None);
     assert!(!shown.details_open);
     assert_eq!(shown.app_id, app(1));
     assert_eq!(shown.choice, choice);
@@ -1148,7 +1147,6 @@ fn launches_follow_holds_card_arms_and_maps_card_back_exits() {
     let update = launches.follow(&failed, 2, 2_000, 42, 250, || "home", |_, _| false);
     assert!(update.changed);
     assert!(!update.wound_down);
-    assert!(!update.dismiss_problem);
     assert!(matches!(update.held, Some(Ending::Card(_))));
     assert!(launches.following().is_none());
     assert!(launches.card().is_some());
@@ -1328,8 +1326,112 @@ fn launches_card_retry_take_back_copy_and_toggle_details() {
     assert!(launches.card().is_some());
 }
 
+/// No server refusal dismisses itself: every one `launch_toast` accepts is an error, a warning or
+/// has an action, stays past `TOAST_MS`, and goes once core clears its problem.
 #[test]
-fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
+fn every_refusal_toast_stays_until_core_clears_its_problem() {
+    use LaunchOutcomeKind as Kind;
+    let kinds = [
+        Kind::SessionQuotaExceeded,
+        Kind::NoHostAvailable,
+        Kind::CapacityExhausted,
+        Kind::SteamRestarting,
+        Kind::HostNotReady,
+        Kind::CompatToolMissing,
+        Kind::HomeHostUnavailable,
+        Kind::HomeInUse,
+        Kind::PreviousSessionClosing,
+    ];
+    // A new refusal code does not compile here until it is added to `kinds` too.
+    for kind in kinds {
+        match kind {
+            Kind::SessionQuotaExceeded
+            | Kind::NoHostAvailable
+            | Kind::CapacityExhausted
+            | Kind::SteamRestarting
+            | Kind::HostNotReady
+            | Kind::CompatToolMissing
+            | Kind::HomeHostUnavailable
+            | Kind::HomeInUse
+            | Kind::PreviousSessionClosing => {}
+        }
+    }
+    let reasons = [
+        None,
+        Some(HomeInUseReason::SteamGameRunning),
+        Some(HomeInUseReason::SteamLibraryOpenInDesktop),
+    ];
+    let mut refusals = Vec::new();
+    for kind in kinds {
+        for reason in reasons {
+            refusals.push(PlayerProblem {
+                launch_refusal: Some(kind),
+                home_in_use_reason: reason,
+                ..problem(ProblemKind::Control, "refused")
+            });
+        }
+    }
+    // Refusals with no code: an old client, and what only the problem kind marks as a refusal.
+    for kind in [
+        ProblemKind::Compatibility,
+        ProblemKind::NoHost,
+        ProblemKind::QuotaExceeded,
+        ProblemKind::SessionInUse,
+    ] {
+        for retryable in [false, true] {
+            refusals.push(PlayerProblem {
+                retryable,
+                ..problem(kind.clone(), "refused")
+            });
+        }
+    }
+
+    for refusal in refusals {
+        let state = PlayerState {
+            problem: Some(refusal.clone()),
+            ..library_state(&[(1, "Rally Forever")])
+        };
+        let Some(Ending::Toast(toast)) =
+            ending(&state, app(1), None, &LaunchChoice::ServerDefault, false)
+        else {
+            panic!("expected a toast for {refusal:?}");
+        };
+        assert!(
+            toast.toast.variant != ToastVariant::Info || toast.toast.action.is_some(),
+            "{refusal:?}"
+        );
+
+        let mut launches = Launches::<&'static str>::default();
+        assert!(launches.hold_pending_toast(toast, Some(refusal.clone())));
+        let later = launches.follow(
+            &state,
+            1,
+            loader::TOAST_MS * 10,
+            0,
+            250,
+            || "home",
+            |_, _| false,
+        );
+        assert!(!later.changed, "{refusal:?}");
+        assert!(launches.toast().is_some(), "{refusal:?}");
+
+        let cleared = launches.follow(
+            &PlayerState::default(),
+            2,
+            loader::TOAST_MS * 10,
+            0,
+            250,
+            || "home",
+            |_, _| false,
+        );
+        assert!(cleared.changed, "{refusal:?}");
+        assert!(launches.toast().is_none(), "{refusal:?}");
+        assert!(!launches.problem_represented(&refusal), "{refusal:?}");
+    }
+}
+
+#[test]
+fn launches_toast_dismiss_and_actions() {
     let mut launches = Launches::<&'static str>::default();
     assert_eq!(
         launches.toast_dismiss(None),
@@ -1340,65 +1442,24 @@ fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
     );
     assert_eq!(launches.toast_action(None), Err("no toast"));
 
-    // Timed info toast (until_ms): stays 1 ms before TOAST_MS, expires at TOAST_MS and asks to
-    // dismiss core's matching problem.
-    let info_problem = problem(ProblemKind::Control, "notice");
-    let info_toast = ShownToast {
-        toast: Toast {
-            variant: ToastVariant::Info,
-            title: "Heads up".into(),
-            body: "Info".into(),
-            action: None,
-            detail: None,
-        },
-        until_ms: None,
+    // Nothing to press and no server words: no action, no Details.
+    let old = problem(ProblemKind::Compatibility, "");
+    let old_toast = ShownToast {
+        toast: loader::launch_toast(&old, "Rally Forever"),
         details_open: false,
         app_id: app(1),
         choice: LaunchChoice::ServerDefault,
         session_id: None,
     };
-    assert!(launches.hold_pending_toast(info_toast, Some(info_problem.clone()), 1_000));
-    assert_eq!(
-        launches.toast().unwrap().until_ms,
-        Some(1_000 + loader::TOAST_MS)
-    );
+    assert!(launches.hold_pending_toast(old_toast, Some(old)));
     assert!(!launches.toast_toggle_details(), "no detail to toggle");
     assert_eq!(
         launches.toast_action(None),
         Err("this refusal has no action")
     );
+    assert!(launches.toast_dismiss(None).dismissed);
 
-    let same_state = PlayerState {
-        problem: Some(info_problem.clone()),
-        ..PlayerState::default()
-    };
-    let before = launches.follow(
-        &same_state,
-        1,
-        1_000 + loader::TOAST_MS - 1,
-        0,
-        250,
-        || "home",
-        |_, _| false,
-    );
-    assert!(!before.changed);
-    assert!(launches.toast().is_some());
-
-    let at = launches.follow(
-        &same_state,
-        1,
-        1_000 + loader::TOAST_MS,
-        0,
-        250,
-        || "home",
-        |_, _| false,
-    );
-    assert!(at.changed);
-    assert!(at.dismiss_problem);
-    assert!(launches.toast().is_none());
-
-    // Staying toast (Danger + TryAgain): survives past TOAST_MS, clears without DismissProblem
-    // when core's problem changes, and keeps represented across a refused TryAgain until
+    // Danger + TryAgain: keeps represented across a refused TryAgain until
     // toast_retry_succeeded().
     let refusal = PlayerProblem {
         launch_refusal: Some(LaunchOutcomeKind::NoHostAvailable),
@@ -1406,14 +1467,12 @@ fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
     };
     let try_again_toast = ShownToast {
         toast: loader::launch_toast(&refusal, "Rally Forever"),
-        until_ms: None,
         details_open: false,
         app_id: app(1),
         choice: LaunchChoice::ServerDefault,
         session_id: None,
     };
-    assert!(launches.hold_pending_toast(try_again_toast, Some(refusal.clone()), 2_000));
-    assert_eq!(launches.toast().unwrap().until_ms, None);
+    assert!(launches.hold_pending_toast(try_again_toast, Some(refusal.clone())));
     assert!(launches.toast_toggle_details());
     assert!(launches.toast().unwrap().details_open);
 
@@ -1421,18 +1480,6 @@ fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
         problem: Some(refusal.clone()),
         ..PlayerState::default()
     };
-    let later = launches.follow(
-        &refusal_state,
-        2,
-        2_000 + loader::TOAST_MS * 10,
-        0,
-        250,
-        || "home",
-        |_, _| false,
-    );
-    assert!(!later.changed);
-    assert!(launches.toast().is_some());
-
     // TryAgain keeps represented; restore_toast puts it back; toast_retry_succeeded clears it.
     let ToastActionPlan::TryAgain {
         app_id: retry_app,
@@ -1465,13 +1512,12 @@ fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
     };
     let open_toast = ShownToast {
         toast: loader::launch_toast(&in_use, "Rally Forever"),
-        until_ms: None,
         details_open: false,
         app_id: app(1),
         choice: LaunchChoice::ServerDefault,
         session_id: Some(sid),
     };
-    assert!(launches.hold_pending_toast(open_toast, Some(in_use.clone()), 3_000));
+    assert!(launches.hold_pending_toast(open_toast, Some(in_use.clone())));
     let in_use_state = PlayerState {
         problem: Some(in_use),
         ..PlayerState::default()

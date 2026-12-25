@@ -775,7 +775,7 @@ fn home_in_use_refusal_toast_action_opens_exact_named_session() {
 
 // --- 7. Refusal toast lifetime, tick-held card arming, and blank-detail filter ------------------
 
-/// Refusal toasts keep `until_ms: None` (staying past `TOAST_MS` and clearing once core clears
+/// Refusal toasts have no timer (staying past `TOAST_MS` and clearing once core clears
 /// the represented problem), and a failure card held on `tick()` (`launch_ended`) sets its
 /// `armed_at_ms` from the timestamp of that `tick()` rather than from launch start or zero.
 #[test]

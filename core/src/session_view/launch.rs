@@ -106,14 +106,11 @@ pub struct HeldCard {
     pub armed_at_ms: u64,
 }
 
-/// A toast over the frame: an info toast until its time is up, an error until the person
-/// dismisses it (its close, Escape, B) or what it says is resolved (core's problem goes, another
-/// launch starts, a sign-out).
+/// A toast over the frame, until the person dismisses it (its close, Escape, B) or what it says
+/// is resolved (core's problem goes, another launch starts, a sign-out). It has no timer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownToast {
     pub toast: Toast,
-    /// When an info toast goes; `None` for one that stays.
-    pub until_ms: Option<u64>,
     pub details_open: bool,
     /// The launch it refused, for Try again.
     pub app_id: Uuid,
@@ -209,7 +206,6 @@ pub fn ending(
     if loader::is_refusal(problem, phase) || problem.kind == ProblemKind::Compatibility {
         return Some(Ending::Toast(ShownToast {
             toast: loader::launch_toast(problem, &name),
-            until_ms: None,
             details_open: false,
             app_id,
             choice: choice.clone(),
@@ -887,9 +883,6 @@ pub struct LoadingUpdate {
     pub held: Option<Ending>,
     /// Whether a cancelled launch just finished winding down (a queued Play may go now).
     pub wound_down: bool,
-    /// Whether an expired toast's represented problem is still core's problem (dispatch
-    /// [`PlayerAction::DismissProblem`]).
-    pub dismiss_problem: bool,
 }
 
 /// Where leaving a held failure card goes ([`Launches::card_back`]).
@@ -1261,15 +1254,7 @@ impl<O> Launches<O> {
         state.problem.as_ref() == Some(&problem)
     }
 
-    /// Hold `toast`: an info toast without an action expires after [`loader::TOAST_MS`]; any
-    /// error, warning, or actionable toast stays until dismissed or resolved.
-    fn hold_toast(&mut self, mut toast: ShownToast, now_ms: u64) -> ShownToast {
-        toast.until_ms = (!toast.toast.stays()).then(|| now_ms.saturating_add(loader::TOAST_MS));
-        self.toast = Some(toast.clone());
-        toast
-    }
-
-    /// Follow the published `state` on every refresh: expire timed or resolved toasts, expire
+    /// Follow the published `state` on every refresh: drop a resolved toast, expire
     /// "Copied" on a held card, adopt an unsolicited live session via [`Follow::from_session`]
     /// (clearing any held card), and observe the followed launch through its end.
     #[allow(clippy::too_many_arguments)]
@@ -1284,18 +1269,15 @@ impl<O> Launches<O> {
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> LoadingUpdate {
         let mut update = LoadingUpdate::default();
-        // An info toast's time is up; one that stays goes once what it says is resolved (core no
-        // longer holds the problem it stands for).
+        // A toast goes once what it says is resolved (core no longer holds the problem it stands
+        // for).
         let resolved = self
             .represented
             .as_ref()
             .is_some_and(|problem| state.problem.as_ref() != Some(problem));
-        if self.toast.as_ref().is_some_and(|toast| {
-            toast.until_ms.is_some_and(|until| until <= now_ms)
-                || (toast.until_ms.is_none() && resolved)
-        }) {
+        if self.toast.is_some() && resolved {
             self.toast = None;
-            update.dismiss_problem = self.take_dismiss_problem(state);
+            self.represented = None;
             update.changed = true;
         }
         // Copy details' "Copied" has had its moment.
@@ -1343,8 +1325,8 @@ impl<O> Launches<O> {
                     rejoin,
                 ) {
                     Some(Ending::Toast(toast)) => {
-                        let held = self.hold_toast(toast, now_ms);
-                        update.held = Some(Ending::Toast(held));
+                        self.toast = Some(toast.clone());
+                        update.held = Some(Ending::Toast(toast));
                     }
                     Some(Ending::Card(mut card)) => {
                         card.armed_at_ms = now_ms.saturating_add(CARD_ARM_MS);
@@ -1359,20 +1341,19 @@ impl<O> Launches<O> {
     }
 
     /// Hold a pending toast (already shown before a refresh took it in): clears `following`,
-    /// records `problem` as represented, stamps `until_ms` if timed, and stores the toast.
+    /// records `problem` as represented and stores the toast.
     /// Returns `false` if a toast was already held.
     pub fn hold_pending_toast(
         &mut self,
         toast: ShownToast,
         problem: Option<PlayerProblem>,
-        now_ms: u64,
     ) -> bool {
         if self.toast.is_some() {
             return false;
         }
         self.following = None;
         self.represented = problem;
-        self.hold_toast(toast, now_ms);
+        self.toast = Some(toast);
         true
     }
 

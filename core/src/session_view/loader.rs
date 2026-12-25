@@ -601,16 +601,8 @@ pub struct Toast {
     pub detail: Option<String>,
 }
 
-impl Toast {
-    /// An error (or warning), or any toast with an action, stays until it is dismissed or resolved
-    /// (§3.2); info with nothing to press goes after [`TOAST_MS`].
-    pub fn stays(&self) -> bool {
-        // A toast with an action waits for it too: 4 s is no time to reach a button.
-        self.variant != ToastVariant::Info || self.action.is_some()
-    }
-}
-
-/// How long an info toast stays: 4 s (`Toast.tsx`'s default).
+/// How long a timed info toast stays: 4 s (`Toast.tsx`'s default). A refused launch's toast is
+/// never timed: it is an error, a warning, or has an action to reach (§3.2).
 pub const TOAST_MS: u64 = 4_000;
 
 /// How long Copy details says "Copied" after a press.

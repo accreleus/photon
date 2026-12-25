@@ -192,11 +192,6 @@ impl AppModel {
             || Origin::at(route),
             |session_id, resume| self.life.rejoin_failed(session_id, resume),
         );
-        if update.dismiss_problem {
-            if let Some(runtime) = self.runtime() {
-                runtime.dispatch(PlayerAction::DismissProblem);
-            }
-        }
         if update.wound_down {
             // The cancelled session has gone: a Play pressed meanwhile can go now.
             self.live.pending.borrow_mut().wound_down();
@@ -221,10 +216,9 @@ impl AppModel {
             if self.live.pending.borrow_mut().take_press().is_some() {
                 self.forget_pressed();
             }
-            let now = self.now_ms();
             self.loading
                 .launches
-                .hold_pending_toast(toast, state.problem.clone(), now);
+                .hold_pending_toast(toast, state.problem.clone());
         }
     }
 
