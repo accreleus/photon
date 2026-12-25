@@ -1,0 +1,657 @@
+//! Access units as `AMediaCodec` takes them: Annex B, one coded picture each, timed in
+//! microseconds.
+//!
+//! Everything here reads bytes from the network. A unit that is cut short or makes no sense is no
+//! place to start a decoder ([`StreamFormat::at_sync_point`] answers `None`) and never a panic;
+//! what is copied out of a unit is its parameter sets, at most [`MAX_PARAMETER_BYTES`].
+
+use std::collections::VecDeque;
+
+use crate::timing::Instant;
+
+/// The two codecs the Android engine decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnitCodec {
+    H264,
+    H265,
+}
+
+impl UnitCodec {
+    /// The MIME type `AMediaFormat` and `MediaCodecList` name it by.
+    pub(crate) fn mime(self) -> &'static str {
+        match self {
+            UnitCodec::H264 => "video/avc",
+            UnitCodec::H265 => "video/hevc",
+        }
+    }
+}
+
+// --- NAL units -----------------------------------------------------------------------------------
+
+const START_CODE: [u8; 4] = [0, 0, 0, 1];
+
+/// Where the next `00 00 01` begins.
+fn find_start_code(data: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while let Some([a, b, c]) = data.get(at..at + 3) {
+        match (a, b, c) {
+            (0, 0, 1) => return Some(at),
+            // Neither this byte nor the two before it begin a start code.
+            (_, _, 1..) => at += 3,
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The NAL units of an Annex B access unit, without their start codes (three bytes or four) and
+/// the zeros that pad them. Bytes before the first start code are no unit; nor is an empty one.
+pub(crate) fn nal_units(annex_b: &[u8]) -> NalUnits<'_> {
+    NalUnits {
+        rest: find_start_code(annex_b).map(|at| &annex_b[at + 3..]),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NalUnits<'a> {
+    /// From the next unit's first byte to the end of the data.
+    rest: Option<&'a [u8]>,
+}
+
+impl<'a> NalUnits<'a> {
+    /// The next unit, which may be empty.
+    fn step(&mut self) -> Option<&'a [u8]> {
+        let rest = self.rest?;
+        let end = find_start_code(rest);
+        self.rest = end.map(|at| &rest[at + 3..]);
+        let unit = &rest[..end.unwrap_or(rest.len())];
+        // The zero before a four-byte start code, and any padding, are not the unit's.
+        let length = unit.iter().rposition(|byte| *byte != 0);
+        Some(&unit[..length.map_or(0, |last| last + 1)])
+    }
+}
+
+impl<'a> Iterator for NalUnits<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let unit = self.step()?;
+            if !unit.is_empty() {
+                return Some(unit);
+            }
+        }
+    }
+}
+
+/// What a NAL unit is, as far as starting a decoder goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nal {
+    Vps,
+    Sps,
+    Pps,
+    /// A slice of the coded picture; `key`: of an IDR (H.264) or IRAP (H.265) picture.
+    Slice {
+        key: bool,
+    },
+    Other,
+}
+
+/// Reads the unit's header only, so `unit` may run on past the unit's end.
+fn nal(codec: UnitCodec, unit: &[u8]) -> Nal {
+    let Some(&first) = unit.first() else {
+        return Nal::Other;
+    };
+    // `forbidden_zero_bit`
+    if first & 0x80 != 0 {
+        return Nal::Other;
+    }
+    match codec {
+        UnitCodec::H264 => match first & 0x1f {
+            kind @ 1..=5 => Nal::Slice { key: kind == 5 },
+            7 => Nal::Sps,
+            8 => Nal::Pps,
+            _ => Nal::Other,
+        },
+        UnitCodec::H265 => {
+            let Some(&second) = unit.get(1) else {
+                return Nal::Other;
+            };
+            let layer = (first & 1) << 5 | second >> 3;
+            // Layer 0 is the picture; a `nuh_temporal_id_plus1` of 0 is no header.
+            if layer != 0 || second & 7 == 0 {
+                return Nal::Other;
+            }
+            match first >> 1 {
+                kind @ 0..=31 => Nal::Slice {
+                    key: (16..=23).contains(&kind),
+                },
+                32 => Nal::Vps,
+                33 => Nal::Sps,
+                34 => Nal::Pps,
+                _ => Nal::Other,
+            }
+        }
+    }
+}
+
+// --- the stream's format -------------------------------------------------------------------------
+
+/// The most bytes of parameter sets taken from one unit. Real ones are under a hundred.
+pub(crate) const MAX_PARAMETER_BYTES: usize = 64 * 1024;
+
+/// The parameter sets ahead of a picture, each kind in Annex B with its start codes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ParameterSets {
+    vps: Vec<u8>,
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+}
+
+/// What a decoder is configured with, read from a picture it can start at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StreamFormat {
+    pub(crate) codec: UnitCodec,
+    /// The coded size, from the parser's caps.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) sets: ParameterSets,
+    /// Profile, constraints and level, as the first sequence parameter set writes them.
+    level: [u8; LEVEL_BYTES],
+}
+
+/// H.265's `general_*` profile, tier and level; H.264's three bytes, then zeros.
+const LEVEL_BYTES: usize = 12;
+
+/// The profile and level bytes of a sequence parameter set (a whole NAL unit). They sit at fixed
+/// places once the emulation prevention bytes are out. `None`: it ends before them.
+fn level(codec: UnitCodec, sps: &[u8]) -> Option<[u8; LEVEL_BYTES]> {
+    // After H.264's one header byte: profile_idc, the constraint flags, level_idc. After H.265's
+    // two and the byte of the VPS id and sub-layers: profile_tier_level's general part.
+    let (skip, length) = match codec {
+        UnitCodec::H264 => (1, 3),
+        UnitCodec::H265 => (3, LEVEL_BYTES),
+    };
+    let mut zeros = 0;
+    let mut payload = sps.iter().copied().filter(|byte| {
+        let prevention = zeros >= 2 && *byte == 3;
+        zeros = if *byte == 0 { zeros + 1 } else { 0 };
+        !prevention
+    });
+    let mut out = [0; LEVEL_BYTES];
+    let mut payload = payload.by_ref().skip(skip);
+    for to in &mut out[..length] {
+        *to = payload.next()?;
+    }
+    Some(out)
+}
+
+impl StreamFormat {
+    /// The format at a unit a decoder can start at: an IDR picture (H.264) or an IRAP picture
+    /// (H.265) with its parameter sets ahead of it (the parser re-inserts them,
+    /// `config-interval=-1`). `None` for every other unit. The pipeline's `DELTA_UNIT` flag may
+    /// save the call; it does not replace it. Reads no further than the first slice's header.
+    pub(crate) fn at_sync_point(
+        codec: UnitCodec,
+        (width, height): (u32, u32),
+        annex_b: &[u8],
+    ) -> Option<Self> {
+        let mut sets = ParameterSets::default();
+        let mut first_sps = None;
+        let mut bytes = 0;
+        let mut units = nal_units(annex_b);
+        loop {
+            // The header first: finding a slice's end means reading all of it.
+            if let Nal::Slice { key } = nal(codec, units.rest?) {
+                if !key {
+                    return None;
+                }
+                break;
+            }
+            let unit = units.step()?;
+            let set = match nal(codec, unit) {
+                Nal::Vps => &mut sets.vps,
+                Nal::Sps => {
+                    first_sps = first_sps.or(Some(unit));
+                    &mut sets.sps
+                }
+                Nal::Pps => &mut sets.pps,
+                Nal::Slice { .. } | Nal::Other => continue,
+            };
+            bytes += START_CODE.len() + unit.len();
+            if bytes > MAX_PARAMETER_BYTES {
+                return None;
+            }
+            set.extend_from_slice(&START_CODE);
+            set.extend_from_slice(unit);
+        }
+        if sets.pps.is_empty() || (codec == UnitCodec::H265 && sets.vps.is_empty()) {
+            return None;
+        }
+        Some(StreamFormat {
+            codec,
+            width,
+            height,
+            level: level(codec, first_sps?)?,
+            sets,
+        })
+    }
+
+    /// Whether a decoder configured with `self` must be replaced to decode `next`: another codec,
+    /// size, profile or level. Any other change of the parameter sets (a host that rewrites its
+    /// rate limits, say) reaches the decoder in band, ahead of the picture it is for, and costs
+    /// no frame.
+    pub(crate) fn needs_new_codec(&self, next: &StreamFormat) -> bool {
+        (self.codec, self.width, self.height, self.level)
+            != (next.codec, next.width, next.height, next.level)
+    }
+
+    /// The codec-specific data as `AMediaFormat` takes it, `csd-0` and `csd-1`: H.264's sequence
+    /// sets, then its picture sets; H.265's three kinds together and nothing.
+    pub(crate) fn codec_specific_data(&self) -> [Vec<u8>; 2] {
+        let ParameterSets { vps, sps, pps } = &self.sets;
+        match self.codec {
+            UnitCodec::H264 => [sps.clone(), pps.clone()],
+            UnitCodec::H265 => [[&vps[..], sps, pps].concat(), Vec::new()],
+        }
+    }
+}
+
+// --- time ----------------------------------------------------------------------------------------
+
+/// What the engine knew of a unit when it went into the decoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    /// The pipeline's PTS (the key of the capture-time and decode-time records), if it had one.
+    pub(crate) pts_ns: Option<u64>,
+    /// When the unit was queued: decode time is counted from here.
+    pub(crate) queued_at: Instant,
+}
+
+/// `AMediaCodec` carries one `i64` of microseconds per buffer and gives it back with the frame.
+/// The ledger hands out one per unit (rising, never the same twice, whatever the PTS does) and
+/// gives the [`Stamp`] back for it. Bounded: a unit the decoder swallowed is forgotten in time.
+#[derive(Debug)]
+pub(crate) struct PtsLedger {
+    capacity: usize,
+    /// Oldest first, so rising.
+    stamps: VecDeque<(i64, Stamp)>,
+    last: Option<i64>,
+}
+
+impl PtsLedger {
+    /// Remembers the last `units` units (one at least).
+    pub(crate) fn with_capacity(units: usize) -> Self {
+        PtsLedger {
+            capacity: units.max(1),
+            stamps: VecDeque::new(),
+            last: None,
+        }
+    }
+
+    /// The timestamp to queue this unit with.
+    pub(crate) fn stamp(&mut self, pts_ns: Option<u64>, now: Instant) -> i64 {
+        let after_last = self.last.map_or(0, |last| last + 1);
+        // A `u64` of nanoseconds is far inside an `i64` of microseconds.
+        let pts_us = pts_ns.map_or(0, |ns| (ns / 1_000) as i64).max(after_last);
+        self.last = Some(pts_us);
+        if self.stamps.len() == self.capacity {
+            self.stamps.pop_front();
+        }
+        let stamp = Stamp {
+            pts_ns,
+            queued_at: now,
+        };
+        self.stamps.push_back((pts_us, stamp));
+        pts_us
+    }
+
+    /// The stamp of the frame the decoder gave out with `pts_us`; `None`: not ours, or forgotten.
+    pub(crate) fn take(&mut self, pts_us: i64) -> Option<Stamp> {
+        let at = self.stamps.iter().position(|(key, _)| *key == pts_us)?;
+        self.stamps.remove(at).map(|(_, stamp)| stamp)
+    }
+
+    /// Forget every unit (the decoder was replaced). The timestamps go on rising, so a frame of
+    /// the old decoder is never taken for one of the new.
+    pub(crate) fn clear(&mut self) {
+        self.stamps.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_rng::Rng;
+    use crate::timing::Duration;
+    use UnitCodec::{H264, H265};
+
+    const HD: (u32, u32) = (1920, 1080);
+    const H264_HD: &[u8] = include_bytes!("../../fixtures/decode/h264-high-1080.h264");
+    const H264_MAIN: &[u8] = include_bytes!("../../fixtures/decode/h264-main-1080.h264");
+    const H264_UHD: &[u8] = include_bytes!("../../fixtures/decode/h264-high-2160.h264");
+    const H265_HD: &[u8] = include_bytes!("../../fixtures/decode/hevc-main-1080.h265");
+    const H265_UHD: &[u8] = include_bytes!("../../fixtures/decode/hevc-main-2160.h265");
+
+    const SPS: &[u8] = &[0x67, 0x64, 0x10, 0x28, 0xac];
+    const PPS: &[u8] = &[0x68, 0xee];
+    const IDR: &[u8] = &[0x65, 0x88, 0x84];
+    const DELTA: &[u8] = &[0x41, 0x9a];
+    const VPS5: &[u8] = &[0x40, 1, 0x0c];
+    // As x265 writes it: three emulation prevention bytes before the level (0x78).
+    const SPS5: &[u8] = &[
+        0x42, 1, 1, 1, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x78, 0xa0,
+    ];
+    const PPS5: &[u8] = &[0x44, 1, 0xc1];
+
+    fn annex_b(units: &[&[u8]]) -> Vec<u8> {
+        units
+            .iter()
+            .flat_map(|unit| [&START_CODE[..], unit].concat())
+            .collect()
+    }
+
+    fn format(codec: UnitCodec, units: &[&[u8]]) -> Option<StreamFormat> {
+        StreamFormat::at_sync_point(codec, HD, &annex_b(units))
+    }
+
+    fn slice5(kind: u8) -> Vec<u8> {
+        vec![kind << 1, 1, 0xaf]
+    }
+
+    #[test]
+    fn the_codecs_have_android_s_names() {
+        assert_eq!(H264.mime(), "video/avc");
+        assert_eq!(H265.mime(), "video/hevc");
+    }
+
+    #[test]
+    fn units_are_split_at_either_start_code_without_their_padding() {
+        let stream = [
+            0xff, 0, 0, 1, 0x67, 9, 0, 0, 0, 1, 0x68, 0, 7, 0, 0, 0, 0, 0, 1, 0x65, 1, 2, 0, 0,
+        ];
+        let units: Vec<&[u8]> = nal_units(&stream).collect();
+        assert_eq!(units, [&[0x67, 9][..], &[0x68, 0, 7], &[0x65, 1, 2]]);
+    }
+
+    #[test]
+    fn nothing_to_split_is_no_unit() {
+        for stream in [
+            &[][..],
+            &[0, 0],
+            &[1, 2, 3, 4],
+            &[0, 0, 1],
+            &[0, 0, 0, 1, 0, 0, 0, 1],
+        ] {
+            assert_eq!(nal_units(stream).count(), 0, "{stream:?}");
+        }
+        assert_eq!(nal_units(&[0, 0, 1, 0, 0, 1, 5]).count(), 1);
+    }
+
+    #[test]
+    fn a_start_code_is_found_wherever_it_lies() {
+        for before in 0..9 {
+            let stream = [&vec![2; before][..], &[0, 0, 1, 7]].concat();
+            assert_eq!(find_start_code(&stream), Some(before));
+        }
+        assert_eq!(find_start_code(&[0, 0, 2, 0, 0, 1]), Some(3));
+    }
+
+    #[test]
+    fn h264_starts_at_an_idr_picture_behind_its_parameter_sets() {
+        let sei: &[u8] = &[0x06, 5, 1];
+        let aud: &[u8] = &[0x09, 0x10];
+        assert!(format(H264, &[SPS, PPS, IDR]).is_some());
+        assert!(format(H264, &[aud, SPS, PPS, sei, IDR, IDR]).is_some());
+        assert!(format(H264, &[SPS, PPS, DELTA]).is_none(), "no IDR");
+        assert!(format(H264, &[DELTA]).is_none());
+        assert!(format(H264, &[IDR]).is_none(), "no sets");
+        assert!(format(H264, &[SPS, IDR]).is_none(), "no picture set");
+        assert!(format(H264, &[PPS, IDR]).is_none(), "no sequence set");
+        assert!(format(H264, &[IDR, SPS, PPS]).is_none(), "sets too late");
+        assert!(
+            format(H264, &[SPS, PPS, DELTA, IDR]).is_none(),
+            "the first slice"
+        );
+        assert!(format(H264, &[SPS, PPS]).is_none(), "no picture");
+        assert!(
+            format(H264, &[&SPS[..3], PPS, IDR]).is_none(),
+            "a cut sequence set"
+        );
+        assert!(
+            format(H264, &[SPS, PPS, &[0xe5, 0x88]]).is_none(),
+            "a damaged header"
+        );
+    }
+
+    #[test]
+    fn h265_starts_at_an_irap_picture_behind_its_parameter_sets() {
+        for kind in 0..64 {
+            let starts = format(H265, &[VPS5, SPS5, PPS5, &slice5(kind)]).is_some();
+            assert_eq!(starts, (16..=23).contains(&kind), "type {kind}");
+        }
+        let idr = slice5(19);
+        assert!(format(H265, &[SPS5, PPS5, &idr]).is_none(), "no VPS");
+        assert!(format(H265, &[VPS5, PPS5, &idr]).is_none(), "no SPS");
+        assert!(format(H265, &[VPS5, SPS5, &idr]).is_none(), "no PPS");
+        assert!(format(H265, &[&idr]).is_none());
+        assert!(
+            format(H265, &[VPS5, &SPS5[..17], PPS5, &idr]).is_none(),
+            "a sequence set cut before its level"
+        );
+        let other_layer = [19 << 1, 1 << 3 | 1, 0xaf];
+        assert!(format(H265, &[VPS5, SPS5, PPS5, &other_layer]).is_none());
+        assert!(
+            format(H265, &[VPS5, SPS5, PPS5, &[], &idr]).is_some(),
+            "an empty unit is not a slice of type 0"
+        );
+    }
+
+    #[test]
+    fn the_fixtures_start_where_an_encoder_says() {
+        for (codec, stream) in [
+            (H264, H264_HD),
+            (H264, H264_MAIN),
+            (H264, H264_UHD),
+            (H265, H265_HD),
+            (H265, H265_UHD),
+        ] {
+            let format = StreamFormat::at_sync_point(codec, HD, stream).expect("a sync point");
+            assert_eq!(
+                (format.codec, format.width, format.height),
+                (codec, 1920, 1080)
+            );
+            // Without its first picture's sets, the same stream is no place to start.
+            let slices: Vec<&[u8]> = nal_units(stream)
+                .filter(|unit| matches!(nal(codec, unit), Nal::Slice { .. }))
+                .collect();
+            assert_eq!(slices.len() % 4, 0, "four pictures");
+            assert_eq!(
+                StreamFormat::at_sync_point(codec, HD, &annex_b(&slices)),
+                None
+            );
+        }
+        // x265's second picture is a delta, x264's (`keyint=1`) is not.
+        let second = |codec, stream| {
+            let slice = nal_units(stream)
+                .filter(|unit| matches!(nal(codec, unit), Nal::Slice { .. }))
+                .nth(1)
+                .expect("a second picture");
+            nal(codec, slice)
+        };
+        assert_eq!(second(H265, H265_HD), Nal::Slice { key: false });
+        assert_eq!(second(H264, H264_HD), Nal::Slice { key: true });
+    }
+
+    #[test]
+    fn the_parameter_sets_come_out_as_android_takes_them() {
+        let avc = format(H264, &[SPS, PPS, IDR]).unwrap();
+        assert_eq!(
+            avc.codec_specific_data(),
+            [annex_b(&[SPS]), annex_b(&[PPS])]
+        );
+        let hevc = format(H265, &[VPS5, SPS5, PPS5, &slice5(19)]).unwrap();
+        assert_eq!(
+            hevc.codec_specific_data(),
+            [annex_b(&[VPS5, SPS5, PPS5]), Vec::new()]
+        );
+        let two = format(H264, &[SPS, PPS, &[0x68, 1], IDR]).unwrap();
+        assert_eq!(
+            two.codec_specific_data()[1],
+            annex_b(&[PPS, &[0x68, 1]]),
+            "every picture set"
+        );
+    }
+
+    #[test]
+    fn the_level_is_read_past_the_emulation_prevention_bytes() {
+        assert_eq!(level(H264, SPS).unwrap()[..3], [0x64, 0x10, 0x28]);
+        assert_eq!(
+            level(H265, SPS5).unwrap(),
+            [1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x78]
+        );
+        assert_eq!(level(H264, &[]), None);
+        let other = [0x67, 0x42, 0, 0x1f];
+        let both = format(H264, &[SPS, &other, PPS, IDR]).unwrap();
+        assert_eq!(both.level[0], 0x64, "the first set's");
+    }
+
+    #[test]
+    fn a_new_codec_is_for_another_codec_size_profile_or_level_only() {
+        let read = |codec, size, stream| StreamFormat::at_sync_point(codec, size, stream).unwrap();
+        let hd = read(H264, HD, H264_HD);
+        assert!(!hd.needs_new_codec(&hd.clone()));
+        assert!(hd.needs_new_codec(&read(H265, HD, H265_HD)), "codec");
+        assert!(
+            hd.needs_new_codec(&read(H264, (1280, 1080), H264_HD)),
+            "width"
+        );
+        assert!(
+            hd.needs_new_codec(&read(H264, (1920, 720), H264_HD)),
+            "height"
+        );
+        assert!(hd.needs_new_codec(&read(H264, HD, H264_MAIN)), "profile");
+        let mut higher = SPS5.to_vec();
+        higher[17] = 0x99;
+        let hevc = |sps: &[u8]| format(H265, &[VPS5, sps, PPS5, &slice5(20)]).unwrap();
+        assert!(hevc(SPS5).needs_new_codec(&hevc(&higher)), "level");
+
+        let mut rest = SPS.to_vec();
+        rest[4] ^= 1;
+        let (before, after) = (
+            format(H264, &[SPS, PPS, IDR]).unwrap(),
+            format(H264, &[&rest, &[0x68, 1], IDR]).unwrap(),
+        );
+        assert_ne!(before.sets, after.sets);
+        assert!(!before.needs_new_codec(&after), "in band");
+    }
+
+    #[test]
+    fn a_unit_of_nothing_but_parameter_sets_is_not_copied_without_end() {
+        let big = [&[0x68][..], &vec![1; MAX_PARAMETER_BYTES]].concat();
+        assert_eq!(format(H264, &[SPS, &big, IDR]), None);
+        let many: Vec<&[u8]> = std::iter::repeat_n(PPS, MAX_PARAMETER_BYTES).collect();
+        assert_eq!(format(H264, &[&[SPS], &many[..], &[IDR]].concat()), None);
+        assert!(format(H264, &[&[SPS], &many[..256], &[IDR]].concat()).is_some());
+    }
+
+    #[test]
+    fn random_bytes_never_break_the_reader() {
+        let mut rng = Rng::new(0x2480_acce);
+        let mut starts = 0;
+        for round in 0..20_000 {
+            let codec = if rng.chance(2) { H264 } else { H265 };
+            let data = match round % 4 {
+                // Mostly zeros and ones, so that start codes turn up everywhere.
+                0 => {
+                    let length = rng.below(200);
+                    (0..length)
+                        .map(|_| [0, 0, 0, 1, 3, 0x65, 0x67, 0x68][rng.below(8)])
+                        .collect()
+                }
+                1 => {
+                    let length = rng.below(400);
+                    rng.bytes(length)
+                }
+                _ => {
+                    let seed = match codec {
+                        H264 => annex_b(&[SPS, PPS, IDR, DELTA]),
+                        H265 => annex_b(&[VPS5, SPS5, PPS5, &slice5(19), &slice5(1)]),
+                    };
+                    rng.mutate(&seed)
+                }
+            };
+            let mut last_end = 0;
+            for unit in nal_units(&data) {
+                let start = unit.as_ptr() as usize - data.as_ptr() as usize;
+                assert!(start >= last_end + 3, "each behind its start code");
+                last_end = start + unit.len();
+                assert!(last_end <= data.len());
+                assert_eq!(find_start_code(unit), None);
+                assert_ne!(unit.last(), Some(&0));
+            }
+            let Some(format) = StreamFormat::at_sync_point(codec, HD, &data) else {
+                continue;
+            };
+            starts += 1;
+            // The sets alone, ahead of any key slice, say the same.
+            let csd = format.codec_specific_data().concat();
+            assert!(csd.len() <= MAX_PARAMETER_BYTES);
+            let slice = match codec {
+                H264 => IDR.to_vec(),
+                H265 => slice5(19),
+            };
+            let again = [csd, annex_b(&[&slice])].concat();
+            let again = StreamFormat::at_sync_point(codec, HD, &again).expect("a sync point");
+            assert_eq!(again.sets, format.sets);
+            assert!(!again.needs_new_codec(&format));
+        }
+        assert!(starts > 1_000, "{starts} sync points");
+    }
+
+    #[test]
+    fn timestamps_rise_and_are_unique_whatever_the_pts_does() {
+        let now = Instant::now();
+        let mut ledger = PtsLedger::with_capacity(16);
+        let pts = [
+            None,
+            Some(5_000_000),
+            Some(5_000_400),
+            None,
+            Some(1_000),
+            Some(9_000_000),
+        ];
+        let keys: Vec<i64> = pts.map(|pts| ledger.stamp(pts, now)).to_vec();
+        assert_eq!(keys, [0, 5_000, 5_001, 5_002, 5_003, 9_000]);
+        for (key, pts_ns) in keys.into_iter().zip(pts).rev() {
+            let stamp = Stamp {
+                pts_ns,
+                queued_at: now,
+            };
+            assert_eq!(ledger.take(key), Some(stamp), "in any order");
+            assert_eq!(ledger.take(key), None, "once");
+        }
+        assert!(ledger.stamp(Some(u64::MAX), now) > 9_000);
+    }
+
+    #[test]
+    fn the_ledger_forgets_the_oldest_and_everything_when_told() {
+        let now = Instant::now();
+        let mut ledger = PtsLedger::with_capacity(2);
+        let keys: Vec<i64> = (0..3)
+            .map(|i| ledger.stamp(None, now + Duration::from_millis(i)))
+            .collect();
+        assert_eq!(ledger.take(keys[0]), None, "swallowed long ago");
+        assert_eq!(
+            ledger.take(keys[1]).map(|stamp| stamp.queued_at),
+            Some(now + Duration::from_millis(1))
+        );
+        ledger.clear();
+        assert_eq!(ledger.take(keys[2]), None);
+        assert!(ledger.stamp(None, now) > keys[2], "still rising");
+
+        let mut none = PtsLedger::with_capacity(0);
+        let key = none.stamp(None, now);
+        assert!(none.take(key).is_some(), "one at least");
+    }
+}
