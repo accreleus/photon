@@ -1534,8 +1534,8 @@ impl Target for TextTarget<'_> {
         .unwrap_or_default()
     }
 
-    fn key(&mut self, key: Key) {
-        dispatch_key(key, self.dispatch);
+    fn key(&mut self, key: Key) -> Option<String> {
+        dispatch_key(key, self.dispatch)
     }
 }
 
@@ -1557,7 +1557,8 @@ fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
     )
 }
 
-fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
+/// Returns the keystroke's name.
+fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) -> Option<String> {
     use crate::android::keyboard::android_key_to_keystroke;
 
     let unicode = key.unicode;
@@ -1578,17 +1579,18 @@ fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
     }
 
     // None: a modifier alone, or a key without a name.
-    if let Some(keystroke) = android_key_to_keystroke(key.code, key.meta, unicode) {
-        dispatch(if key.down {
-            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                keystroke,
-                is_held: false,
-                prefer_character_input: key.character().is_some(),
-            })
-        } else {
-            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
-        });
-    }
+    let keystroke = android_key_to_keystroke(key.code, key.meta, unicode)?;
+    let name = keystroke.key.clone();
+    dispatch(if key.down {
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: key.character().is_some(),
+        })
+    } else {
+        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+    });
+    Some(name)
 }
 
 fn apply_field_edit(handler: &mut PlatformInputHandler, edit: FieldEdit) {

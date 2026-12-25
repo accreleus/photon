@@ -169,11 +169,7 @@ pub struct Key {
 }
 
 // `android.view.KeyEvent`.
-const KEYCODE_BACK: i32 = 4;
 const KEYCODE_ENTER: i32 = 66;
-const KEYCODE_ESCAPE: i32 = 111;
-const KEYCODE_NUMPAD_ENTER: i32 = 160;
-const KEYCODE_TAB: i32 = 61;
 const KEYCODE_DEL: i32 = 67;
 const KEYCODE_FORWARD_DEL: i32 = 112;
 const META_ALT_ON: i32 = 0x02;
@@ -485,6 +481,8 @@ pub struct TextInput<F> {
     /// given another connection with the next frame, or after the word that it has
     /// begun by then.
     stale: bool,
+    /// The last frame had no field in it.
+    absent: bool,
     restart: bool,
 }
 
@@ -519,6 +517,7 @@ impl<F> TextInput<F> {
             state: None,
             changing: None,
             stale: false,
+            absent: false,
             restart: false,
         }
     }
@@ -538,6 +537,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             self.field = None;
             self.state = None;
             self.changing = None;
+            self.absent = false;
             self.word = Word::None;
             self.restart = false;
             return;
@@ -675,6 +675,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             && self.keyboard.is_some()
         {
             let same = self.field == Some(field);
+            let back = std::mem::take(&mut self.absent);
             if let Some(changing) = self.changing.take() {
                 let same_text = self.has_text_of(&state);
                 let known = self.state.replace(state);
@@ -687,6 +688,10 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 }
             } else if same {
                 self.notice(state);
+            }
+            if back {
+                // It starts with a new connection.
+                self.end();
             }
         }
         if self.stale && self.live && !self.is_writing() {
@@ -848,9 +853,13 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.live = false;
     }
 
-    /// The field was not in the frame: nothing that waits is for anything.
+    /// The field was not in the frame: nothing that waits is for anything. The
+    /// connection ends once, and not again before the field is back.
     fn gone(&mut self) {
         self.lose();
+        if !std::mem::replace(&mut self.absent, true) {
+            self.end();
+        }
     }
 
     /// Whether requests from `connection` are taken.
@@ -1442,8 +1451,8 @@ pub trait Target {
     /// of `event`. Returns what the composing text is then.
     fn edit(&mut self, event: ImeEvent, word: Word) -> Word;
 
-    /// Give the window a key.
-    fn key(&mut self, key: Key);
+    /// Give the window a key. Returns what the window calls it, if anything.
+    fn key(&mut self, key: Key) -> Option<String>;
 }
 
 /// Hand on what the input method asked for, in its order, up to a key that is
@@ -1499,13 +1508,10 @@ pub fn hand_on(target: &mut impl Target, key: Key) {
     {
         target.input(|input| input.seen(field, state));
     }
-    target.key(key);
+    let name = target.key(key);
     // The field is not read after a key that may end its edit, or leave it: a
-    // field that is read begins one.
-    let leaves = matches!(
-        key.code,
-        KEYCODE_BACK | KEYCODE_TAB | KEYCODE_ENTER | KEYCODE_ESCAPE | KEYCODE_NUMPAD_ENTER
-    );
+    // field that is read begins one. By the key's name, as the field goes too.
+    let leaves = matches!(name.as_deref(), Some("enter" | "escape" | "tab" | "back"));
     if key.down
         && !leaves
         && target.input(|input| input.has_field())
@@ -1759,7 +1765,7 @@ mod tests {
             self.field.receive(event, word)
         }
 
-        fn key(&mut self, key: Key) {
+        fn key(&mut self, key: Key) -> Option<String> {
             self.reads.1 = self.reads.0;
             if key.down {
                 self.keys.push((key.code, self.field.text()));
@@ -1768,6 +1774,14 @@ mod tests {
                 }
                 (self.acts)(&mut self.field, key);
             }
+            // As `android::keyboard` names them.
+            let name = match key.code {
+                23 | 66 | 160 => "enter",
+                4 | 111 => "escape",
+                61 => "tab",
+                _ => return None,
+            };
+            Some(name.to_owned())
         }
     }
 
@@ -2201,6 +2215,52 @@ mod tests {
                 result
             });
             assert_eq!(asked, most);
+        }
+    }
+
+    #[test]
+    fn a_field_that_is_back_starts_with_a_new_connection() {
+        for reopened in [false, true] {
+            let mut session = Session::new();
+            session.compose("rally");
+            session.nowhere = true;
+            assert!(session.draw().restart);
+            assert_eq!(session.send(typed("x")), Outcome::Refused);
+            assert!(!session.draw().restart, "once");
+            if reopened {
+                session.reopen();
+                let _ = session.send(typed("x"));
+                let after = session.draw();
+                assert!(!after.restart && !after.again, "not while it is gone");
+            }
+            session.nowhere = false;
+            assert_eq!(session.draw().restart, reopened);
+            assert_eq!(session.send(typed("x")), Outcome::Refused);
+            session.reopen();
+            assert_eq!(session.all(), "");
+            session.compose("s");
+            session.commit("st");
+            assert_eq!(session.field.text(), "rallyst");
+            assert_eq!(session.all(), "st");
+        }
+    }
+
+    #[test]
+    fn a_field_is_not_read_after_a_key_that_may_leave_it() {
+        // The centre of a D-pad is an Enter too.
+        for (code, read) in [
+            (23, 0),
+            (66, 0),
+            (160, 0),
+            (4, 0),
+            (111, 0),
+            (61, 0),
+            (21, 1),
+        ] {
+            let mut session = Session::new();
+            let before = session.reads.0;
+            hand_on(&mut session, device_key(code, 0, '\0'));
+            assert_eq!(session.reads.0 - before, read, "{code}");
         }
     }
 
@@ -3205,7 +3265,7 @@ mod tests {
         fn does_anything(&mut self, dice: &mut Dice) {
             let cursor = dice.position() - 1;
             let (start, end) = (dice.position(), dice.position());
-            match dice.below(24) {
+            match dice.below(25) {
                 0..=2 => {
                     let mut text = self.word.clone();
                     text.push_str(&self.new_text(1));
@@ -3289,6 +3349,15 @@ mod tests {
                     assert!(!self.session.draw().restart || owed, "there is none");
                     self.deletes = true;
                     self.is_told();
+                }
+                23 => {
+                    self.log.push("the field is away".to_owned());
+                    for nowhere in [true, false] {
+                        self.session.nowhere = nowhere;
+                        self.owed = self.owed.map(|_| true);
+                        self.deletes = true;
+                        self.frame();
+                    }
                 }
                 _ => self.frame(),
             }
