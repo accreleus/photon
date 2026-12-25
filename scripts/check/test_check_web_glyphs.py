@@ -35,6 +35,17 @@ const AFTER: &str = "after";
 """
         self.assertEqual(self.texts(source), ["after"])
 
+    def test_a_test_field_hides_nothing_after_its_struct(self):
+        source = """
+struct S {
+    a: u8,
+    #[cfg(test)]
+    b: u8,
+}
+fn after() { "after" }
+"""
+        self.assertEqual(self.texts(source), ["after"])
+
     def test_says_the_line(self):
         self.assertEqual(list(glyphs.literals('fn f() {\n\n    g("x");\n}')), [(3, "x")])
 
@@ -55,19 +66,23 @@ class Fonts(unittest.TestCase):
 class Check(unittest.TestCase):
     """On a copy with one view of its own, and no list of exceptions."""
 
-    def problems(self, view, exceptions=()):
+    def problems(self, view, exceptions=(), without=()):
+        """`without`: files, from the root, that the copy does not have."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for font in [ROOT / glyphs.BUILD, *glyphs.fonts(ROOT)]:
                 copy = root / font.relative_to(ROOT)
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 copy.symlink_to(font)
-            toolkit = root / glyphs.KIT / "checkbox.rs"
-            toolkit.parent.mkdir(parents=True)
-            toolkit.write_text('fn mark() { "☰" }')
-            source = root / glyphs.APP / "view.rs"
-            source.parent.mkdir(parents=True)
-            source.write_text(view)
+            files = {f"{folder}/lib.rs": "" for folder in glyphs.SOURCES}
+            for globs in glyphs.KIT_FILES.values():
+                files.update({f"{glyphs.KIT}/{glob.replace('*', 'any')}": "" for glob in globs})
+            files[f"{glyphs.KIT}/checkbox.rs"] = 'fn mark() { "☰" }'
+            files[f"{glyphs.APP}/view.rs"] = view
+            for name, text in files.items():
+                if name not in without:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text)
             kept = glyphs.NOT_DRAWN, glyphs.KNOWN_GAPS
             glyphs.NOT_DRAWN, glyphs.KNOWN_GAPS = list(exceptions), []
             try:
@@ -89,6 +104,23 @@ class Check(unittest.TestCase):
     def test_fails_for_a_part_of_the_toolkit_that_it_does_not_know(self):
         (problem,) = self.problems("use gpui_ui_kit::{Notification};")
         self.assertIn("`Notification` of the toolkit is new here", problem)
+
+    def test_fails_where_a_source_folder_is_missing(self):
+        for folder in ("core/src", "shells/photon-web/src"):
+            with self.subTest(folder):
+                (problem,) = self.problems("", without=[f"{folder}/lib.rs"])
+                self.assertIn(f"{folder}: no source files", problem)
+
+    def test_fails_where_a_file_of_the_toolkit_is_not_there(self):
+        # Used or not, and a folder's as well as a file.
+        for view, file, glob in (
+            ("use gpui_ui_kit::Checkbox;", "checkbox.rs", "checkbox.rs"),
+            ("", "card.rs", "card.rs"),
+            ("", "input/any.rs", "input/*.rs"),
+        ):
+            with self.subTest(file):
+                (problem,) = self.problems(view, without=[f"{glyphs.KIT}/{file}"])
+                self.assertIn(f"{glyphs.KIT}/{glob}: no such file", problem)
 
     def test_an_exception_holds_and_a_stale_one_fails(self):
         exception = ("shells/photon/src/view.rs", "♡", "why")
