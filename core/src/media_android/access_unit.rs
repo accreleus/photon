@@ -258,13 +258,17 @@ impl AccessUnit {
 }
 
 impl StreamFormat {
-    /// `None` if a set is missing or cut short.
+    /// `None` if a set is missing or cut short, or the picture has no size: no codec can be
+    /// configured with that.
     fn new(
         codec: UnitCodec,
         (width, height): (u32, u32),
         first_sps: &[u8],
         sets: ParameterSets,
     ) -> Option<Self> {
+        if width == 0 || height == 0 {
+            return None;
+        }
         if sets.pps.is_empty() || (codec == UnitCodec::H265 && sets.vps.is_empty()) {
             return None;
         }
@@ -486,6 +490,8 @@ mod tests {
         );
         let other_layer = [19 << 1, 1 << 3 | 1, 0xaf];
         assert!(format(H265, &[VPS5, SPS5, PPS5, &other_layer]).is_none());
+        let high_layer = [19 << 1 | 1, 1, 0xaf];
+        assert!(format(H265, &[VPS5, SPS5, PPS5, &high_layer]).is_none());
         assert!(
             format(H265, &[VPS5, SPS5, PPS5, &[], &idr]).is_some(),
             "an empty unit is not a slice of type 0"
@@ -570,6 +576,11 @@ mod tests {
             [1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x78]
         );
         assert_eq!(level(H264, &[]), None);
+        // One zero before a 3 is no prevention, and neither is a 3 after other bytes.
+        assert_eq!(
+            level(H264, &[0x67, 0x64, 0, 3, 9]).unwrap()[..3],
+            [0x64, 0, 3]
+        );
         let other = [0x67, 0x42, 0, 0x1f];
         let both = format(H264, &[SPS, &other, PPS, IDR]).unwrap();
         assert_eq!(both.level[0], 0x64, "the first set's");
@@ -603,6 +614,15 @@ mod tests {
         );
         assert_ne!(before.sets, after.sets);
         assert!(!before.needs_new_codec(&after), "in band");
+    }
+
+    #[test]
+    fn a_picture_without_a_size_is_no_place_to_start() {
+        let unit = annex_b(&[SPS, PPS, IDR]);
+        for size in [(0, 0), (0, 1080), (1920, 0)] {
+            assert_eq!(start_at(H264, size, &unit), None, "{size:?}");
+        }
+        assert!(start_at(H264, (1, 1), &unit).is_some());
     }
 
     #[test]
