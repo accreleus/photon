@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 # scripts/release/third-party-notices.sh — write THIRD-PARTY-NOTICES.txt for Photon's shipped
-# artifacts (the macOS app, the Flatpak, and the /play browser bundle).
+# artifacts (the macOS app, the Flatpak, and the /play browser bundle), and for the Android build.
 #
 #   scripts/release/third-party-notices.sh <output-file>
 #   scripts/release/third-party-notices.sh --web <output-file>
+#   scripts/release/third-party-notices.sh --android <output-file>
 #
 # MIT, Apache-2.0, BSD and ISC all require a binary distribution to carry each dependency's
 # copyright notice and licence text. This collects them for every crate compiled into the GPUI
 # shell (shells/photon, default features, the release targets in packaging/licenses/about.toml)
-# — or, with `--web`, into shells/photon-web for wasm32-unknown-unknown — with cargo-about, and
-# fails when a crate's licence is not on the accepted list there, so a GPL-only crate entering the
-# graph stops a release build instead of shipping. `--fail` also refuses a crate that declares no
-# licence and carries no licence file, which cargo-about would otherwise only warn about.
+# — or, with `--web`, into shells/photon-web for wasm32-unknown-unknown, or, with `--android`, into
+# shells/photon/android for aarch64-linux-android — with cargo-about, and fails when a crate's
+# licence is not on the accepted list there, so a GPL-only crate entering the graph stops a release
+# build instead of shipping. `--fail` also refuses a crate that declares no licence and carries no
+# licence file, which cargo-about would otherwise only warn about.
 #
 # Native components are not Rust crates and have their own records: the macOS GStreamer runtime
 # (docs/licenses/gstreamer-macos.md, and the SBOM and licence texts staged beside it) and the
 # bundled fonts (docs/licenses/fonts.md). The Flatpak takes GStreamer from the freedesktop runtime
 # and redistributes none of it.
+#
+# The Android target is named here and not in about.toml's `targets`, so the native output does not
+# list Android-only crates.
 #
 # Needs cargo-about >= 0.9 with its CLI: `cargo install cargo-about --locked --features cli`.
 set -euo pipefail
@@ -25,10 +30,13 @@ MODE=native
 if [[ $# -eq 2 && "$1" == "--web" ]]; then
     MODE=web
     OUT="$2"
+elif [[ $# -eq 2 && "$1" == "--android" ]]; then
+    MODE=android
+    OUT="$2"
 elif [[ $# -eq 1 && "$1" != -* ]]; then
     OUT="$1"
 else
-    echo "usage: $0 [--web] <output-file>" >&2
+    echo "usage: $0 [--web|--android] <output-file>" >&2
     exit 2
 fi
 
@@ -51,6 +59,11 @@ if [[ "$MODE" == web ]]; then
         && cargo about generate --locked --fail \
             --target wasm32-unknown-unknown \
             -c "$CONFIG_DIR/about.toml" "$CONFIG_DIR/about.hbs" -o "$body")
+elif [[ "$MODE" == android ]]; then
+    (cd "$REPO_ROOT/shells/photon/android" \
+        && cargo about generate --locked --fail \
+            --target aarch64-linux-android \
+            -c "$CONFIG_DIR/about.toml" "$CONFIG_DIR/about.hbs" -o "$body")
 else
     (cd "$REPO_ROOT/shells/photon" \
         && cargo about generate --locked --fail \
@@ -67,6 +80,11 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
         echo "/play browser build (wasm32-unknown-unknown). The bundled fonts' SIL Open Font License"
         echo "1.1 texts are beside this file (Sora-OFL.txt, GeistMono-OFL.txt, Michroma-OFL.txt,"
         echo "IBMPlexSans-OFL.txt)."
+    elif [[ "$MODE" == android ]]; then
+        echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
+        echo "carries the copyright notices and licence texts of the Rust crates compiled into the"
+        echo "Android build (aarch64-linux-android). The bundled fonts have their own record in"
+        echo "fonts.md (SIL Open Font License 1.1)."
     else
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
         echo "carries the copyright notices and licence texts of the Rust crates compiled into this"

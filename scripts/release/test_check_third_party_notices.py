@@ -334,7 +334,7 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
             },
         )
         vendored = mod.load_vendored_tsv(licenses_dir / "vendored-notices.tsv")
-        self.assertEqual(len(vendored), 50)
+        self.assertEqual(len(vendored), 56)
         self.assertIn(("objc2", "0.5.3", "MIT"), vendored)
         self.assertIn(("objc2", "0.6.5", "MIT"), vendored)
         self.assertIn(("objc2-foundation", "0.2.2", "MIT"), vendored)
