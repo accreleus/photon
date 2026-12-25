@@ -8,10 +8,10 @@
 #   PHOTON_SOAK=1 scripts/check/check-photon-macos.sh  also the short resource soak (step 7)
 #
 # Steps, in order (each fails the script):
-#   0. the development GStreamer and libnice are the versions of the release lock
-#      (docs/licenses/gstreamer-macos-release-lock.json), so the gate tests what ships. The error
-#      says how to install them. PHOTON_ALLOW_GSTREAMER_DRIFT=1 is for emergencies: the gate runs
-#      on another version, warns, and its last line says so
+#   0. the installed Homebrew media runtime is the one a release bundles: every package of
+#      docs/licenses/gstreamer-macos-runtime.tsv, version and revision, so the gate tests what
+#      ships. The error lists the differences and the script that installs it. PHOTON_ALLOW_GSTREAMER_DRIFT=1 is for emergencies: the gate runs
+#      on another runtime, warns, and its last line says so
 #   1. rustfmt --check
 #   2. clippy -D warnings: default features, then `snapshots`, then `automation`, then
 #      `automation,fake-engine`, then the `fake-quasar` and `photon-e2e` crates, then the portable
@@ -56,8 +56,8 @@
 #      PHOTON_E2E_QUASAR_VALIDATOR=<quasar>/scripts/validate/stream/bundle.mjs also runs quasar's
 #      own validator on each bundle.
 #
-# Needs: Apple Silicon macOS, Homebrew GStreamer + libnice-gstreamer at the release lock's
-# versions (step 0), jq, Xcode with the Metal
+# Needs: Apple Silicon macOS, Homebrew GStreamer runtime of the release lock (step 0;
+# scripts/build/install-locked-gstreamer.sh), jq, Xcode with the Metal
 # toolchain (`xcodebuild -downloadComponent MetalToolchain`; GPUI compiles its shaders with it),
 # and the Rust toolchain CI pins (1.100.0, override with PHOTON_RUST_TOOLCHAIN).
 set -euo pipefail
@@ -112,12 +112,8 @@ run() {
 source "$REPO_ROOT/scripts/lib/gstreamer-lock.sh"
 # First, because it takes a second and every later step builds on this GStreamer.
 check_gstreamer_lock() {
-    local prefix nice_prefix gstreamer libnice
-    prefix="$(brew --prefix gstreamer 2>/dev/null || true)"
-    nice_prefix="$(brew --prefix libnice 2>/dev/null || true)"
-    gstreamer="$(PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --modversion gstreamer-1.0 2>/dev/null || true)"
-    libnice="$(PKG_CONFIG_PATH="$nice_prefix/lib/pkgconfig" pkg-config --modversion nice 2>/dev/null || true)"
-    gstreamer_lock_gate "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json" "$gstreamer" "$libnice"
+    gstreamer_lock_gate "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json" \
+        "$REPO_ROOT/docs/licenses/gstreamer-macos-runtime.tsv"
 }
 
 cargo_photon() { (cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" "$@"); }
@@ -128,7 +124,7 @@ if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
     exit 1
 fi
 
-run "GStreamer is the release lock's" check_gstreamer_lock
+run "the media runtime is the release lock's" check_gstreamer_lock
 run "GStreamer lock self-test" bash "$REPO_ROOT/scripts/check/test-gstreamer-lock.sh"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
@@ -271,6 +267,7 @@ check_shell_scripts() {
     fi
     (cd "$REPO_ROOT" && shellcheck -x scripts/build/photon-macos-app.sh \
         scripts/check/check-photon-macos.sh scripts/check/check-photon-portable.sh \
+        scripts/build/install-locked-gstreamer.sh \
         scripts/check/test-gstreamer-lock.sh scripts/lib/gstreamer-lock.sh \
         scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
         scripts/dev/photon-snapshots-regen.sh)
@@ -334,7 +331,7 @@ fi
 
 drift=""
 [[ -z "$GSTREAMER_LOCK_DRIFT" ]] \
-    || drift="; WARNING: NOT the GStreamer that ships (PHOTON_ALLOW_GSTREAMER_DRIFT=1): $GSTREAMER_LOCK_DRIFT"
+    || drift="; WARNING: NOT the media runtime that ships (PHOTON_ALLOW_GSTREAMER_DRIFT=1): $GSTREAMER_LOCK_DRIFT"
 echo ""
 if [[ "$E2E_ONLY" == 1 ]]; then
     if [[ "$step" == 0 ]]; then

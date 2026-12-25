@@ -94,56 +94,14 @@ jobs:
           xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           xcrun -sdk macosx metal --version
 
-      # The hosted image's brew can be older than the formulae at the locked homebrew/core commit,
-      # which it then cannot parse. This moves brew itself; the install step pins the tap after it.
-      - name: Update Homebrew itself
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
-        run: |
-          set -euo pipefail
-          brew --version
-          brew update
-          brew --version
-
+      # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at other
+      # versions, installs every package of the runtime table and checks each one. meson and ninja
+      # build the patched applemedia plugin.
       - name: Install the pinned GStreamer runtime and build tools
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: |
           set -euo pipefail
-          TSV=docs/licenses/gstreamer-macos-runtime.tsv
-          CORE_COMMIT="$(jq -r '.homebrew_core_commit' docs/licenses/gstreamer-macos-release-lock.json)"
-          brew tap homebrew/core --force
-          CORE_REPO="$(brew --repository homebrew/core)"
-          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
-          git -C "$CORE_REPO" checkout --detach "$CORE_COMMIT"
-          # The image ships some of the runtime's packages already (gnutls, gettext, openssl@3, ...
-          # for its own tools), at whatever version it was built with, and `brew install` does not
-          # downgrade them. Remove every one that is not exactly the pin, so the install below
-          # brings the pinned bottle.
-          while IFS=$'\t' read -r package expected _; do
-            [[ -n "$package" && "$package" != \#* ]] || continue
-            installed="$(brew list --versions "$package" 2>/dev/null || true)"
-            if [[ -n "$installed" && "$installed" != "$package $expected" ]]; then
-              echo "replacing image package: $installed (pin $expected)"
-              brew uninstall --ignore-dependencies --force "$package"
-            fi
-          done < "$TSV"
-          # meson and ninja build the patched applemedia plugin.
-          brew install gstreamer libnice-gstreamer pkgconf meson ninja
+          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf meson ninja
           bash scripts/release/verify-gstreamer-release-toolchain.sh
-          # Every row of the runtime manifest, now rather than at SBOM time after the build.
-          bad=0
-          while IFS=$'\t' read -r package expected _; do
-            [[ -n "$package" && "$package" != \#* ]] || continue
-            installed="$(brew list --versions "$package" 2>/dev/null || true)"
-            if [[ "$installed" != "$package $expected" ]]; then
-              echo "::error::$package is '${installed:-not installed}', the pin is $expected."
-              bad=1
-            fi
-          done < "$TSV"
-          [[ "$bad" == 0 ]]
 
       - name: Validate the GStreamer redistribution approval
         env:

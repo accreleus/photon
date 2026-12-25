@@ -130,33 +130,14 @@ jobs:
           bash scripts/release/validate-gstreamer-compliance.sh "$APPROVAL_PATH"
           echo "PHOTON_GSTREAMER_COMPLIANCE_APPROVAL=$APPROVAL_PATH" >> "$GITHUB_ENV"
 
-      # The hosted image's brew can be older than the formulae at the locked homebrew/core commit,
-      # which it then cannot parse. This moves brew itself; the install step pins the tap after it.
-      - name: Update Homebrew itself
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
-        run: |
-          set -euo pipefail
-          brew --version
-          brew update
-          brew --version
-
       - name: Install locked native SDK and media artifacts
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
         run: |
           set -euo pipefail
-          LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          XCODE_PATH="$(jq -r '.xcode.path' "$LOCK")"
-          CORE_COMMIT="$(jq -r '.homebrew_core_commit' "$LOCK")"
+          XCODE_PATH="$(jq -r '.xcode.path' docs/licenses/gstreamer-macos-release-lock.json)"
           sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
-
-          brew tap homebrew/core --force
-          CORE_REPO="$(brew --repository homebrew/core)"
-          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
-          git -C "$CORE_REPO" checkout --detach "$CORE_COMMIT"
-          brew install gstreamer libnice-gstreamer pkgconf
+          # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at
+          # other versions, installs every package of the runtime table and checks each one.
+          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf
           bash scripts/release/verify-gstreamer-release-toolchain.sh
 
       - name: Metal toolchain (GPUI compiles its shaders with it)
