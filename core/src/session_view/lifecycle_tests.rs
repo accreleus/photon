@@ -1130,3 +1130,169 @@ fn life_view_derives_every_state_with_exact_precedence() {
         assert_eq!(v.app_id, Some(Uuid::from_u128(2)));
     }
 }
+
+/// One look at `session` in `phase` at `now`, and the named state the screen shows then.
+fn look(life: &mut Life, session: &ActiveSession, phase: PlaybackPhase, now: u64) -> LifeState {
+    let mut session = session.clone();
+    session.phase = phase;
+    let state = PlayerState {
+        session: Some(session.clone()),
+        ..PlayerState::default()
+    };
+    life.observe(&state, None, None, false, false, now);
+    life.view(LifeInputs {
+        state: &state,
+        card_shown: None,
+        loader_up: false,
+        session_shown: Some(&session),
+        offer_scope: None,
+        now_ms: now,
+    })
+}
+
+/// #172 review, finding 6: a re-attach after the first frame walks `Connecting`, `Signaling`
+/// and `WaitingForFirstFrame` before its picture is back, and core can stay in them for as long
+/// as no frame arrives. They are still the rejoin: the alert stays up and counts from when the
+/// stream dropped, instead of the screen reading `Playing` over a picture that is not there.
+#[test]
+fn a_rejoin_keeps_its_presentation_through_the_reattach_phases() {
+    let session = active_session(Uuid::from_u128(1));
+    let mut life = Life::default();
+    assert_eq!(
+        look(&mut life, &session, PlaybackPhase::Playing, 1_000).state,
+        State::Playing
+    );
+    let mut now = 10_000;
+    for phase in [
+        PlaybackPhase::Reconnecting,
+        PlaybackPhase::Reattaching,
+        PlaybackPhase::Connecting,
+        PlaybackPhase::Signaling,
+        PlaybackPhase::WaitingForFirstFrame,
+        PlaybackPhase::Connecting,
+    ] {
+        let view = look(&mut life, &session, phase, now);
+        assert_eq!(view.state, State::Rejoining, "{phase:?}");
+        assert_eq!(
+            view.rejoin_left_ms,
+            Some(REJOIN_GRACE_MS - (now - 10_000)),
+            "{phase:?}: one countdown, from when the stream dropped"
+        );
+        assert!(life.rejoin_alert(now).is_some(), "{phase:?}");
+        now += 5_000;
+    }
+    // The picture is back: no alert.
+    let view = look(&mut life, &session, PlaybackPhase::Playing, now);
+    assert_eq!(view.state, State::Playing);
+    assert_eq!(life.rejoin_alert(now), None);
+}
+
+/// On a launch the same three phases are the loader's: a session that has not played is not
+/// rejoining in them.
+#[test]
+fn the_reattach_phases_are_not_a_rejoin_before_the_first_frame() {
+    let session = active_session(Uuid::from_u128(1));
+    let mut life = Life::default();
+    for (index, phase) in [
+        PlaybackPhase::Connecting,
+        PlaybackPhase::Signaling,
+        PlaybackPhase::WaitingForFirstFrame,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = 1_000 * (index as u64 + 1);
+        look(&mut life, &session, phase, now);
+        assert_eq!(life.rejoin_alert(now), None, "{phase:?}");
+    }
+    assert!(!rejoining_after_play(PlaybackPhase::Playing));
+    assert!(!rejoining_after_play(PlaybackPhase::Starting));
+    assert!(!rejoining(PlaybackPhase::Connecting), "unchanged");
+}
+
+/// Finding 6, the stalled state: past the grace with the session still live and no picture,
+/// the screen says so and names what the player can do, instead of a countdown stuck at 0:00.
+#[test]
+fn a_rejoin_past_its_grace_is_stalled_and_says_what_the_player_can_do() {
+    let session = active_session(Uuid::from_u128(1));
+    let mut life = Life::default();
+    look(&mut life, &session, PlaybackPhase::Playing, 1_000);
+    look(&mut life, &session, PlaybackPhase::Reconnecting, 10_000);
+
+    let last = 10_000 + REJOIN_GRACE_MS - 1_000;
+    let view = look(&mut life, &session, PlaybackPhase::Connecting, last);
+    assert_eq!(view.state, State::Rejoining, "a second short of the grace");
+    let (title, _, figure) = life.rejoin_alert(last).expect("the rejoin alert");
+    assert_eq!(title, "Recovering connection");
+    assert_eq!(figure, "up to 0:01 left");
+
+    for at in [10_000 + REJOIN_GRACE_MS, 10_000 + REJOIN_GRACE_MS + 600_000] {
+        let view = look(&mut life, &session, PlaybackPhase::Connecting, at);
+        assert_eq!(view.state, State::RejoinStalled);
+        assert_eq!(view.rejoin_left_ms, Some(0));
+        assert_eq!(view.session_id, session.id);
+        let (title, message, figure) = life.rejoin_alert(at).expect("the stalled alert");
+        assert_eq!(title, "The stream hasn't come back");
+        assert!(
+            message.contains("rejoin") && message.contains("end"),
+            "{message}"
+        );
+        assert_eq!(figure, "still trying");
+    }
+
+    // A frame: it plays, and a later drop is a new rejoin with its whole grace.
+    let back = 10_000 + REJOIN_GRACE_MS + 601_000;
+    assert_eq!(
+        look(&mut life, &session, PlaybackPhase::Playing, back).state,
+        State::Playing
+    );
+    let view = look(
+        &mut life,
+        &session,
+        PlaybackPhase::Reconnecting,
+        back + 1_000,
+    );
+    assert_eq!(view.state, State::Rejoining);
+    assert_eq!(view.rejoin_left_ms, Some(REJOIN_GRACE_MS));
+}
+
+/// A picture that still moves is only waiting for its signaling: never stalled, whatever the
+/// clock says, and its alert keeps its own words.
+#[test]
+fn a_signaling_only_rejoin_is_never_stalled() {
+    let mut session = active_session(Uuid::from_u128(1));
+    let mut life = Life::default();
+    look(&mut life, &session, PlaybackPhase::Playing, 1_000);
+    session.background_media_active = true;
+    let at = 10_000 + REJOIN_GRACE_MS + 60_000;
+    look(&mut life, &session, PlaybackPhase::Reattaching, 10_000);
+    let view = look(&mut life, &session, PlaybackPhase::Connecting, at);
+    assert_eq!(view.state, State::Rejoining);
+    let (title, ..) = life.rejoin_alert(at).expect("the rejoin alert");
+    assert_eq!(title, "Reconnecting to the control plane");
+}
+
+/// What the stalled state offers, the primary first, and core's actions for each: a rejoin
+/// leaves the stream without a `DELETE` and attaches afresh; End stops the session.
+#[test]
+fn the_stalled_actions_are_rejoin_then_end() {
+    let id = Uuid::from_u128(0x5e55);
+    assert_eq!(
+        StalledAction::ALL,
+        [StalledAction::Rejoin, StalledAction::End]
+    );
+    assert_eq!(StalledAction::Rejoin.label(), "Rejoin");
+    assert_eq!(
+        StalledAction::End.label(),
+        crate::ui::ActionId::SessionEnd.spec().label()
+    );
+    assert_eq!(
+        StalledAction::Rejoin.actions(id),
+        vec![
+            PlayerAction::Detach,
+            PlayerAction::DiscoverSessions,
+            PlayerAction::RejoinTo(id)
+        ]
+    );
+    assert_eq!(StalledAction::End.actions(id), vec![PlayerAction::Stop]);
+}

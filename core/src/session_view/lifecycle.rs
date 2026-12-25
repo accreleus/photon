@@ -105,6 +105,10 @@ pub enum State {
     Playing,
     /// The stream dropped and is being re-attached, within [`REJOIN_GRACE_MS`].
     Rejoining,
+    /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live:
+    /// core keeps trying, and it is the player's call now: [`StalledAction`], rejoin it or end
+    /// it.
+    RejoinStalled,
     /// Another device took the session.
     TakenOver,
     /// The host went away.
@@ -221,6 +225,65 @@ pub fn rejoining(phase: PlaybackPhase) -> bool {
     )
 }
 
+/// Whether `phase`, in a session that has played, is still the stream being brought back: the
+/// two above, and the phases a re-attach walks before its picture is back (`Connecting`,
+/// `Signaling`, `WaitingForFirstFrame`). On a launch those three are the loader's; after the
+/// first frame they are a recovery that has not shown a frame yet, and core can stay in them
+/// for as long as none arrives.
+pub fn rejoining_after_play(phase: PlaybackPhase) -> bool {
+    rejoining(phase)
+        || matches!(
+            phase,
+            PlaybackPhase::Connecting
+                | PlaybackPhase::Signaling
+                | PlaybackPhase::WaitingForFirstFrame
+        )
+}
+
+/// The rejoin has outlasted its grace: [`State::RejoinStalled`].
+pub fn rejoin_stalled(left_ms: u64) -> bool {
+    left_ms == 0
+}
+
+/// What the player can do about a stalled rejoin ([`State::RejoinStalled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StalledAction {
+    /// Leave the stream, which keeps the session running on the host, and attach to it afresh:
+    /// new peer connections on a fresh token, as a return from the background does.
+    Rejoin,
+    /// End the session.
+    End,
+}
+
+impl StalledAction {
+    /// Both, the primary first: rejoining keeps the session.
+    pub const ALL: [StalledAction; 2] = [StalledAction::Rejoin, StalledAction::End];
+
+    /// Its words. End's are the registry's (`ActionId::SessionEnd`).
+    pub fn label(self) -> &'static str {
+        match self {
+            StalledAction::Rejoin => "Rejoin",
+            StalledAction::End => crate::ui::ActionId::SessionEnd.spec().label(),
+        }
+    }
+
+    /// core's actions for it on session `session_id`, in the order to dispatch them. A rejoin is
+    /// a `Detach` (no `DELETE`: the session stays on the host), a fresh list of the account's
+    /// live sessions, then `RejoinTo`, which checks with the server that the session is still
+    /// there before it attaches.
+    pub fn actions(self, session_id: Uuid) -> Vec<PlayerAction> {
+        match self {
+            StalledAction::Rejoin => vec![
+                PlayerAction::Detach,
+                PlayerAction::DiscoverSessions,
+                PlayerAction::RejoinTo(session_id),
+            ],
+            StalledAction::End => vec![PlayerAction::Stop],
+        }
+    }
+}
+
 /// The time left to rejoin, entered at `since_ms`, at `now_ms`.
 pub fn rejoin_left_ms(since_ms: u64, now_ms: u64) -> u64 {
     REJOIN_GRACE_MS.saturating_sub(now_ms.saturating_sub(since_ms))
@@ -238,6 +301,15 @@ pub fn countdown(ms: u64) -> String {
 /// budget's bound ("up to"), and the session can end sooner (the server says the grace ran out).
 /// `media_alive`: only signaling dropped, the picture still moves.
 pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String) {
+    // Past the grace nothing counts down: core is still trying, and the alert says what the
+    // player can do instead of a time that has run out.
+    if rejoin_stalled(left_ms) && !media_alive {
+        return (
+            "The stream hasn't come back".to_owned(),
+            "Photon is still trying to reconnect. You can rejoin the session or end it.".to_owned(),
+            "still trying".to_owned(),
+        );
+    }
     let left = format!("up to {} left", countdown(left_ms));
     if media_alive {
         (
@@ -504,7 +576,7 @@ impl Tracker {
                 push_bounded(&mut self.presented_fps, presented_fps);
                 push_bounded(&mut self.latency, latency_ms);
             }
-        } else if self.played_at.is_some() && rejoining(session.phase) {
+        } else if self.played_at.is_some() && rejoining_after_play(session.phase) {
             self.last_seen = Some(now);
             let alive = session.background_media_active;
             let since = self.rejoin.map_or(now, |(since, _)| since);
@@ -1101,9 +1173,15 @@ impl Life {
             view.session_id = session.id;
             view.app_id = Some(session.app_id);
             view.state = match self.tracker.rejoin() {
-                Some((since, _)) => {
-                    view.rejoin_left_ms = Some(rejoin_left_ms(since, inputs.now_ms));
-                    State::Rejoining
+                Some((since, alive)) => {
+                    let left_ms = rejoin_left_ms(since, inputs.now_ms);
+                    view.rejoin_left_ms = Some(left_ms);
+                    // A picture that still moves is only waiting for its signaling: not stalled.
+                    if rejoin_stalled(left_ms) && !alive {
+                        State::RejoinStalled
+                    } else {
+                        State::Rejoining
+                    }
                 }
                 None => State::Playing,
             };
