@@ -170,6 +170,40 @@ class EmbeddedNoticesTest(unittest.TestCase):
             versions = {r.version for r in self.rows if r.crate.startswith("rust-std")}
             self.assertEqual(versions, {pin[1]}, script)
 
+    def test_rows_match_the_locked_commits(self) -> None:
+        """A new commit of a git dependency fails here, before a release does."""
+        commits = mod.load_commits(TSV)
+        for shell in ("photon", "photon-web"):
+            lock = (REPO_ROOT / "shells" / shell / "Cargo.lock").read_text(encoding="utf-8")
+            self.assertIn("git+https://", lock)
+            self.assertEqual(mod.check_commits(lock, commits), [], shell)
+        # A row whose source is in one of those repositories names the same commit.
+        for row in self.rows:
+            for (crate, repository), commit in commits.items():
+                if crate == "*" and row.source.startswith(f"{repository}@"):
+                    self.assertTrue(row.source.startswith(f"{repository}@{commit}:"), row.source)
+
+    def test_another_commit_of_the_same_version_fails(self) -> None:
+        def package(name: str, source: str) -> str:
+            return f'[[package]]\nname = "{name}"\nversion = "0.2.4"\n{source}\n'
+
+        fork, a, b, c = "https://x.invalid/fork", "a" * 40, "b" * 40, "c" * 40
+        commits = {("*", fork): a, ("old", fork): b}
+        same = package("one", f'source = "git+{fork}?rev={a}#{a}"')
+        same += package("old", f'source = "git+{fork}.git#{b}"')
+        same += package("path", "dependencies = []")
+        same += package("registry", 'source = "registry+https://github.com/rust-lang/crates.io-index"')
+        self.assertEqual(mod.check_commits(same, commits), [])
+        moved = same + package("two", f'source = "git+{fork}#{c}"')
+        moved += package("three", f'source = "git+{fork}#{c}"')
+        errors = mod.check_commits(moved, commits)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith(f"three, two: locked at {c} of {fork}"), errors[0])
+        self.assertIn(f"{fork}/compare/{a}...{c}", errors[0])
+        # The exception for one crate is for that crate only.
+        self.assertEqual(len(mod.check_commits(package("one", f'source = "git+{fork}#{b}"'), commits)), 1)
+        self.assertIn("no commit row", mod.check_commits(same, {})[0])
+
     def test_embedded_sections_stand_before_photons_own_licence(self) -> None:
         doc = old_output() + f"\n{SEP}\nPhoton (MIT)\n\nMIT License\n"
         new = mod.apply_rows(doc, self.rows)
@@ -282,6 +316,19 @@ class EmbeddedNoticesTest(unittest.TestCase):
                     tsv.write_text(bad, encoding="utf-8")
                     with self.assertRaises(ValueError):
                         mod.load_rows(tsv)
+
+    def test_command_line_fails_for_another_commit(self) -> None:
+        lock = (REPO_ROOT / "shells/photon/Cargo.lock").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            notices, moved = Path(tmp) / "notices.txt", Path(tmp) / "Cargo.lock"
+            notices.write_bytes(old_output().encode("utf-8"))
+            moved.write_text(lock.replace("#eb292cf5", "#eb292cf6"), encoding="utf-8")
+            args = ["--apply", str(TSV), "--lock"]
+            self.assertEqual(mod.main([*args, str(REPO_ROOT / "shells/photon/Cargo.lock"), str(notices)]), 0)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(mod.main([*args, str(moved), str(notices)]), 1)
+            self.assertIn("gpui-ui-kit", err.getvalue())
 
     def test_command_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
