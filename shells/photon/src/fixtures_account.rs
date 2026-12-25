@@ -249,6 +249,31 @@ pub fn account_fixtures() -> Vec<Fixture> {
         account_frame(&refused),
         Focused::Nothing,
     ));
+    // A focused text field (the first password field active, showing its focus border and caret).
+    out.push(fixture(
+        "account-password-focused",
+        account_frame(&on(Section::Password)),
+        Focused::Element(account::PASSWORD_CURRENT),
+    ));
+    // Disabled text fields (password change in flight: every field and the submit button off).
+    let mut busy_password = on(Section::Password);
+    account::PasswordDraft::set(&mut busy_password.password.current, "fixture-current-pass");
+    account::PasswordDraft::set(&mut busy_password.password.new, "fixture-new-pass-123");
+    account::PasswordDraft::set(&mut busy_password.password.confirm, "fixture-new-pass-123");
+    busy_password.password.busy = Some(1);
+    out.push(fixture(
+        "account-password-busy",
+        account_frame(&busy_password),
+        Focused::Nothing,
+    ));
+    // An account picker dialog open over Stream quality (Default profile, first row focused).
+    let mut picker = on(Section::Streaming);
+    picker.dialog = Some(DialogState::Picker(account::PickerKind::DefaultProfile));
+    out.push(fixture(
+        "account-picker",
+        account_frame(&picker),
+        Focused::Element("account.pick.0"),
+    ));
     let mut revoke = on(Section::Devices);
     revoke.dialog = Some(DialogState::Revoke(Uuid::from_u128(0xD002)));
     out.push(fixture(

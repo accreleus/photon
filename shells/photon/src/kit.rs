@@ -268,6 +268,43 @@ pub(super) fn activate_cb(id: SharedString, ui: &Ui) -> Cb {
     Rc::new(move |window, cx| activate(&id, window, cx))
 }
 
+/// Advance focus on Tab / Shift-Tab in window order (`cycle: None`) or within a modal control
+/// `cycle` (`cycle: Some(ids)`), shared by [`pressable`] and [`Field`].
+fn advance_tab_focus(
+    id: &str,
+    cycle: Option<&[String]>,
+    shift: bool,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) {
+    match cycle {
+        None => {
+            if shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        }
+        Some(cycle) => {
+            let at = cycle
+                .iter()
+                .position(|other| other.as_str() == id)
+                .unwrap_or(0);
+            let count = cycle.len().max(1);
+            let next = if shift {
+                (at + count - 1) % count
+            } else {
+                (at + 1) % count
+            };
+            if let Some(next) = cycle.get(next) {
+                let handle =
+                    gpui_ui_kit::Button::focus_handle_for(SharedString::from(next.clone()), cx);
+                window.focus(&handle, cx);
+            }
+        }
+    }
+}
+
 /// The one press, focus, key and accessibility wiring path for every control in the shell: attaches
 /// `id`, registers accessibility metadata per `a11y`, wires pointer activation, focus handle,
 /// hover hook, and keyboard handling (Enter, Space / remote Play-Pause, Tab / modal focus cycle)
@@ -353,32 +390,20 @@ pub fn pressable(
                             }
                         }
                         "tab" => match &tab {
-                            TabPolicy::Window => {
-                                if modifiers.shift {
-                                    window.focus_prev(cx);
-                                } else {
-                                    window.focus_next(cx);
-                                }
-                            }
-                            TabPolicy::Cycle(cycle) => {
-                                let at = cycle
-                                    .iter()
-                                    .position(|other| other.as_str() == key_id.as_ref())
-                                    .unwrap_or(0);
-                                let count = cycle.len().max(1);
-                                let next = if modifiers.shift {
-                                    (at + count - 1) % count
-                                } else {
-                                    (at + 1) % count
-                                };
-                                if let Some(next) = cycle.get(next) {
-                                    let handle = Button::focus_handle_for(
-                                        SharedString::from(next.clone()),
-                                        cx,
-                                    );
-                                    window.focus(&handle, cx);
-                                }
-                            }
+                            TabPolicy::Window => advance_tab_focus(
+                                key_id.as_ref(),
+                                None,
+                                modifiers.shift,
+                                window,
+                                cx,
+                            ),
+                            TabPolicy::Cycle(cycle) => advance_tab_focus(
+                                key_id.as_ref(),
+                                Some(cycle),
+                                modifiers.shift,
+                                window,
+                                cx,
+                            ),
                             TabPolicy::None => return,
                         },
                         _ => return,
@@ -2148,15 +2173,14 @@ pub use gpui_ui_kit::InputKind as FieldKind;
 
 /// How Tab / Shift-Tab behaves when a [`Field`] has focus.
 ///
-/// Every field is focusable (`tab_stop(true)` on its focus handle). This controls only whether
+/// Every enabled field is a Tab stop (`tab_stop(enabled)`; a disabled one is skipped). This controls only whether
 /// the field's own wrapper intercepts Tab to advance focus:
 /// - [`FieldTab::PassThrough`]: do not handle Tab on the field wrapper (used when an enclosing
-///   `FocusTrap` or `PhotonPalette` owns Tab, or on fields where Tab does nothing such as Account
-///   password change and device rename).
+///   `FocusTrap` or `PhotonPalette` owns Tab).
 /// - [`FieldTab::Window`]: Tab / Shift-Tab moves through window Tab order (`focus_next` /
-///   `focus_prev`), as on Account's described text settings.
+///   `focus_prev`), as on Account card fields (described text settings and password change).
 /// - [`FieldTab::Cycle`]: Tab / Shift-Tab wraps through a modal dialog's control ids via
-///   `Button::focus_handle_for`.
+///   `Button::focus_handle_for`, as on Account's device-rename dialog.
 #[derive(Debug, Clone, Default)]
 pub enum FieldTab {
     #[default]
@@ -2266,9 +2290,9 @@ impl Field {
     pub fn build(self, cx: &mut App) -> gpui::Div {
         use gpui_ui_kit::{Button, Input};
 
-        let handle = self
-            .focus_handle
-            .unwrap_or_else(|| Button::focus_handle_for(self.id.clone(), cx).tab_stop(true));
+        let handle = self.focus_handle.unwrap_or_else(|| {
+            Button::focus_handle_for(self.id.clone(), cx).tab_stop(self.enabled)
+        });
         let aria_label = self
             .label
             .clone()
@@ -2289,7 +2313,8 @@ impl Field {
             .select_all_on_ctrl(super::CTRL_SELECTS_ALL)
             .on_text_change(move |text, window, cx| changed(text, window, cx));
 
-        let needs_wrap = self.clear_on_escape
+        let needs_wrap = cfg!(any(feature = "automation", feature = "snapshots"))
+            || self.clear_on_escape
             || !matches!(self.tab, FieldTab::PassThrough)
             || self.on_submit.as_ref().is_some_and(|_| self.enabled);
 
@@ -2311,34 +2336,28 @@ impl Field {
                         return;
                     }
                     match &tab {
-                        FieldTab::Window => {
-                            if event.keystroke.modifiers.shift {
-                                window.focus_prev(cx);
-                            } else {
-                                window.focus_next(cx);
-                            }
-                        }
-                        FieldTab::Cycle(cycle) => {
-                            let at = cycle
-                                .iter()
-                                .position(|other| other.as_str() == tab_id.as_ref())
-                                .unwrap_or(0);
-                            let count = cycle.len().max(1);
-                            let next = if event.keystroke.modifiers.shift {
-                                (at + count - 1) % count
-                            } else {
-                                (at + 1) % count
-                            };
-                            if let Some(next) = cycle.get(next) {
-                                let handle =
-                                    Button::focus_handle_for(SharedString::from(next.clone()), cx);
-                                window.focus(&handle, cx);
-                            }
-                        }
+                        FieldTab::Window => advance_tab_focus(
+                            tab_id.as_ref(),
+                            None,
+                            event.keystroke.modifiers.shift,
+                            window,
+                            cx,
+                        ),
+                        FieldTab::Cycle(cycle) => advance_tab_focus(
+                            tab_id.as_ref(),
+                            Some(cycle),
+                            event.keystroke.modifiers.shift,
+                            window,
+                            cx,
+                        ),
                         FieldTab::PassThrough => return,
                     }
                     cx.stop_propagation();
                 });
+            }
+            #[cfg(any(feature = "automation", feature = "snapshots"))]
+            {
+                wrap = wrap.relative().child(theme::place_marker(self.id.as_ref()));
             }
             wrap = wrap.child(input);
             // Enter-only submit (`PhotonForm`'s `Submit` key-context pattern): never wire the kit

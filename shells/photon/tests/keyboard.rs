@@ -33,6 +33,7 @@ struct View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        photon::theme::forget_placed();
         screens::render(&self.screen, &self.ui, cx)
     }
 }
@@ -198,6 +199,19 @@ impl Rig {
 
     fn button(&mut self, id: &'static str) -> FocusHandle {
         self.cx.update(|app| Button::focus_handle_for(id, app))
+    }
+
+    fn focused_among(&mut self, ids: &[&'static str]) -> Option<&'static str> {
+        let handles: Vec<(&'static str, FocusHandle)> =
+            ids.iter().map(|&id| (id, self.button(id))).collect();
+        self.cx
+            .update_window(self.window, |_, window, _| {
+                handles
+                    .iter()
+                    .find(|(_, handle)| handle.is_focused(window))
+                    .map(|(id, _)| *id)
+            })
+            .unwrap()
     }
 
     fn blur(&mut self) {
@@ -568,6 +582,10 @@ fn account_password_screen() -> Screen {
 }
 
 fn account_rename_screen() -> Screen {
+    account_rename_screen_with_draft("Old")
+}
+
+fn account_rename_screen_with_draft(draft: &str) -> Screen {
     use photon::model::account::{
         Btn, ButtonKind, Dialog, Field, RENAME_CANCEL, RENAME_FIELD, RENAME_SAVE,
     };
@@ -582,11 +600,11 @@ fn account_rename_screen() -> Screen {
     let photon::screens::Page::Account(account) = &mut frame.page else {
         unreachable!()
     };
-    let btn = |id: &str, label: &str, kind| Btn {
+    let btn = |id: &str, label: &str, kind, enabled| Btn {
         id: id.into(),
         label: label.into(),
         kind,
-        enabled: true,
+        enabled,
         action: None,
         words: quasar_client_core::ui::LabelContext::Default,
         row: None,
@@ -598,15 +616,20 @@ fn account_rename_screen() -> Screen {
             id: RENAME_FIELD.into(),
             label: "Device name".into(),
             placeholder: "Living room".into(),
-            text: "Old".into(),
+            text: draft.into(),
             secret: None,
             enabled: true,
             submit: None,
         }),
         list: Vec::new(),
         buttons: vec![
-            btn(RENAME_CANCEL, "Cancel", ButtonKind::Quiet),
-            btn(RENAME_SAVE, "Save", ButtonKind::Primary),
+            btn(RENAME_CANCEL, "Cancel", ButtonKind::Quiet, true),
+            btn(
+                RENAME_SAVE,
+                "Save",
+                ButtonKind::Primary,
+                !draft.trim().is_empty(),
+            ),
         ],
         focus: RENAME_FIELD.into(),
     });
@@ -707,12 +730,13 @@ fn described_text_escape_clears_and_shift_tab_moves_without_saving() {
     assert_eq!(rig.counts.described_save.get(), 0);
 }
 
-/// Site pin (`account_view::field_view`, password & rename fields): Tab stays on the field
-/// (`tab_moves = field.submit.is_some()`), Enter does not submit, typing flows to `account_field`,
-/// and Escape clears via `ClearSearch`.
-fn account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape() {
+/// Site pin (`account_view::field_view`, password & rename fields): Tab advances focus (window
+/// order on the password card, modal cycle in the rename dialog), Enter does not submit, typing
+/// flows to `account_field`, and Escape clears via `ClearSearch`.
+fn account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape() {
     let mut rig = rig(account_password_screen());
     let current = rig.button(photon::model::account::PASSWORD_CURRENT);
+    let new = rig.button(photon::model::account::PASSWORD_NEW);
     rig.focus(&current);
     rig.press("a b");
     assert_eq!(
@@ -724,9 +748,10 @@ fn account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape() {
     );
     rig.press("tab");
     assert!(
-        rig.focused(&current),
-        "Tab must stay on Account password field"
+        rig.focused(&new),
+        "Tab must advance from current to new password field"
     );
+    rig.focus(&current);
     rig.press("enter");
     assert_eq!(
         rig.counts.password_submit.get(),
@@ -745,6 +770,7 @@ fn account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape() {
 
     let mut rig = self::rig(account_rename_screen());
     let rename = rig.button(photon::model::account::RENAME_FIELD);
+    let cancel = rig.button(photon::model::account::RENAME_CANCEL);
     rig.focus(&rename);
     rig.press("x");
     assert!(rig
@@ -755,9 +781,10 @@ fn account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape() {
         .any(|(id, _)| id == photon::model::account::RENAME_FIELD));
     rig.press("tab");
     assert!(
-        rig.focused(&rename),
-        "Tab must stay on Account rename field"
+        rig.focused(&cancel),
+        "Tab must advance from Account rename field to Cancel"
     );
+    rig.focus(&rename);
     rig.press("enter");
     assert_eq!(
         rig.counts.rename_save.get(),
@@ -857,6 +884,218 @@ fn escape_and_stay_close_the_couch_prompt_without_leaving() {
     assert_eq!(rig.counts.couch_leave.get(), 0, "Stay never leaves");
 }
 
+/// Pin 1 (#181): in the password-change card, Tab and Shift-Tab move through every field in
+/// visual order and out to the next pressable (Update password), and Shift-Tab returns back in.
+fn account_password_tab_walks_fields_and_button_and_shift_tab_returns() {
+    use photon::model::account::{
+        PASSWORD_CONFIRM, PASSWORD_CURRENT, PASSWORD_NEW, PASSWORD_SUBMIT,
+    };
+    let mut rig = rig(account_password_screen());
+    let sessions = rig.button("account.section.sessions");
+    let current = rig.button(PASSWORD_CURRENT);
+    let new = rig.button(PASSWORD_NEW);
+    let confirm = rig.button(PASSWORD_CONFIRM);
+    let submit = rig.button(PASSWORD_SUBMIT);
+
+    rig.focus(&sessions);
+    rig.press("tab");
+    assert!(
+        rig.focused(&current),
+        "Tab from last section row enters current password field"
+    );
+    rig.press("tab");
+    assert!(rig.focused(&new), "Tab: current -> new password");
+    rig.press("tab");
+    assert!(rig.focused(&confirm), "Tab: new -> confirm password");
+    rig.press("tab");
+    assert!(
+        rig.focused(&submit),
+        "Tab: confirm -> Update password button"
+    );
+
+    rig.press("shift-tab");
+    assert!(
+        rig.focused(&confirm),
+        "Shift-Tab: Update password button -> confirm password"
+    );
+    rig.press("shift-tab");
+    assert!(rig.focused(&new), "Shift-Tab: confirm -> new password");
+    rig.press("shift-tab");
+    assert!(rig.focused(&current), "Shift-Tab: new -> current password");
+    rig.press("shift-tab");
+    assert!(
+        rig.focused(&sessions),
+        "Shift-Tab: current password -> previous pressable (Sessions section)"
+    );
+}
+
+/// Pin 2 (#181): in the rename dialog, Tab and Shift-Tab cycle through field and buttons and
+/// wrap, never leaving the modal.
+fn account_rename_dialog_tab_and_shift_tab_cycle_and_wrap() {
+    use photon::model::account::{RENAME_CANCEL, RENAME_FIELD, RENAME_SAVE};
+    let mut rig = rig(account_rename_screen());
+    let field = rig.button(RENAME_FIELD);
+    let cancel = rig.button(RENAME_CANCEL);
+    let save = rig.button(RENAME_SAVE);
+    let behind = rig.button("account.section.devices");
+
+    rig.focus(&field);
+    for (expected, msg) in [
+        (&cancel, "Tab: rename field -> Cancel"),
+        (&save, "Tab: Cancel -> Save"),
+        (&field, "Tab wraps: Save -> rename field"),
+        (&cancel, "Tab second cycle: rename field -> Cancel"),
+    ] {
+        rig.press("tab");
+        assert!(rig.focused(expected), "{msg}");
+        assert!(!rig.focused(&behind), "Tab must never leave the modal");
+    }
+
+    for (expected, msg) in [
+        (&field, "Shift-Tab: Cancel -> rename field"),
+        (&save, "Shift-Tab wraps: rename field -> Save"),
+        (&cancel, "Shift-Tab: Save -> Cancel"),
+        (&field, "Shift-Tab: Cancel -> rename field"),
+    ] {
+        rig.press("shift-tab");
+        assert!(rig.focused(expected), "{msg}");
+        assert!(
+            !rig.focused(&behind),
+            "Shift-Tab must never leave the modal"
+        );
+    }
+}
+
+/// Pin 3 (#181): a single-field context (rename dialog with an empty draft so Save is disabled,
+/// leaving one field and one button) never traps Tab: Tab leaves the field to the dialog's
+/// enabled button and wraps back.
+fn account_single_field_rename_dialog_never_traps_tab() {
+    use photon::model::account::{RENAME_CANCEL, RENAME_FIELD, RENAME_SAVE};
+    let mut rig = rig(account_rename_screen_with_draft(""));
+    let field = rig.button(RENAME_FIELD);
+    let cancel = rig.button(RENAME_CANCEL);
+    let save = rig.button(RENAME_SAVE);
+
+    rig.focus(&field);
+    rig.press("tab");
+    assert!(
+        rig.focused(&cancel),
+        "Tab leaves single field to Cancel button"
+    );
+    assert!(!rig.focused(&save), "disabled Save button is skipped");
+    rig.press("tab");
+    assert!(
+        rig.focused(&field),
+        "Tab wraps from Cancel back to single field"
+    );
+    rig.press("shift-tab");
+    assert!(
+        rig.focused(&cancel),
+        "Shift-Tab wraps from single field to Cancel"
+    );
+    rig.press("shift-tab");
+    assert!(
+        rig.focused(&field),
+        "Shift-Tab returns from Cancel to single field"
+    );
+}
+
+/// #208 review: a disabled field is not a Tab stop. While a password change is in progress the
+/// three fields are disabled, and Tab from the section list goes past them (as it already skips
+/// the disabled Update button), not onto greyed-out inputs.
+fn account_busy_password_fields_are_not_tab_stops() {
+    use photon::model::account::{PASSWORD_CONFIRM, PASSWORD_CURRENT, PASSWORD_NEW};
+    let screen = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "account-password-busy")
+        .expect("account-password-busy fixture")
+        .screen;
+    let mut rig = rig(screen);
+    let sessions = rig.button("account.section.sessions");
+    let fields = [PASSWORD_CURRENT, PASSWORD_NEW, PASSWORD_CONFIRM];
+    rig.focus(&sessions);
+    for _ in 0..4 {
+        rig.press("tab");
+        assert_eq!(
+            rig.focused_among(&fields),
+            None,
+            "Tab must not land on a disabled password field"
+        );
+    }
+}
+
+/// Pin 4 (#181): the sequence of focused element ids walked by Tab matches the on-screen
+/// top-to-bottom, left-to-right visual order read from `photon::theme::placed(id)`.
+fn account_field_tab_order_matches_visual_order() {
+    use photon::model::account::{
+        PASSWORD_CONFIRM, PASSWORD_CURRENT, PASSWORD_NEW, PASSWORD_SUBMIT, RENAME_CANCEL,
+        RENAME_FIELD, RENAME_SAVE,
+    };
+
+    fn visual_order(ids: &[&'static str]) -> Vec<&'static str> {
+        let mut positioned: Vec<(&'static str, f32, f32)> = ids
+            .iter()
+            .map(|&id| {
+                let bounds = photon::theme::placed(id)
+                    .unwrap_or_else(|| panic!("{id} was not recorded in theme::placed"));
+                (id, f32::from(bounds.origin.y), f32::from(bounds.origin.x))
+            })
+            .collect();
+        positioned.sort_by(|(_, y1, x1), (_, y2, x2)| {
+            // Controls on the same visual row (within 2 pt) order left-to-right.
+            if (y1 - y2).abs() <= 2.0 {
+                x1.total_cmp(x2)
+            } else {
+                y1.total_cmp(y2)
+            }
+        });
+        positioned.into_iter().map(|(id, _, _)| id).collect()
+    }
+
+    fn walk_tab(
+        rig: &mut Rig,
+        start: &'static str,
+        candidates: &[&'static str],
+    ) -> Vec<&'static str> {
+        let handle = rig.button(start);
+        rig.focus(&handle);
+        let mut seen = Vec::with_capacity(candidates.len());
+        for step in 0..candidates.len() {
+            if step > 0 {
+                rig.press("tab");
+            }
+            let focused = rig
+                .focused_among(candidates)
+                .unwrap_or_else(|| panic!("step {step}: focus left {candidates:?}"));
+            seen.push(focused);
+        }
+        seen
+    }
+
+    let password_ids = [
+        PASSWORD_CURRENT,
+        PASSWORD_NEW,
+        PASSWORD_CONFIRM,
+        PASSWORD_SUBMIT,
+    ];
+    let mut pw_rig = rig(account_password_screen());
+    let pw_visual = visual_order(&password_ids);
+    let pw_walked = walk_tab(&mut pw_rig, pw_visual[0], &password_ids);
+    assert_eq!(
+        pw_walked, pw_visual,
+        "password-change card Tab order must match top-to-bottom/left-to-right visual order"
+    );
+
+    let rename_ids = [RENAME_FIELD, RENAME_CANCEL, RENAME_SAVE];
+    let mut rename_rig = rig(account_rename_screen());
+    let rename_visual = visual_order(&rename_ids);
+    let rename_walked = walk_tab(&mut rename_rig, rename_visual[0], &rename_ids);
+    assert_eq!(
+        rename_walked, rename_visual,
+        "rename dialog Tab order must match top-to-bottom/left-to-right visual order"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "tab_walks_the_add_server_form_and_shift_tab_walks_back",
@@ -932,12 +1171,32 @@ const CASES: &[(&str, fn())] = &[
         described_text_escape_clears_and_shift_tab_moves_without_saving,
     ),
     (
-        "account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape",
-        account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape,
+        "account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape",
+        account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape,
     ),
     (
         "disabled_described_text_field_does_not_submit_on_enter",
         disabled_described_text_field_does_not_submit_on_enter,
+    ),
+    (
+        "account_password_tab_walks_fields_and_button_and_shift_tab_returns",
+        account_password_tab_walks_fields_and_button_and_shift_tab_returns,
+    ),
+    (
+        "account_rename_dialog_tab_and_shift_tab_cycle_and_wrap",
+        account_rename_dialog_tab_and_shift_tab_cycle_and_wrap,
+    ),
+    (
+        "account_single_field_rename_dialog_never_traps_tab",
+        account_single_field_rename_dialog_never_traps_tab,
+    ),
+    (
+        "account_field_tab_order_matches_visual_order",
+        account_field_tab_order_matches_visual_order,
+    ),
+    (
+        "account_busy_password_fields_are_not_tab_stops",
+        account_busy_password_fields_are_not_tab_stops,
     ),
 ];
 
