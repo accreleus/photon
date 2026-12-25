@@ -140,6 +140,7 @@ class NoticeSweepTest(unittest.TestCase):
         audited.write_text("# none\n", encoding="utf-8")
         vendored.write_text("siphasher\t1.0.4\tMIT\tf\t0\tprepend\ts\n", encoding="utf-8")
         args = ["--metadata", str(metadata), "--audited", str(audited), "--vendored", str(vendored)]
+        args += ["--root", "siphasher"]
         err = io.StringIO()
         out.write_text(notices(MIT, "siphasher 1.0.4"), encoding="utf-8")
         with redirect_stderr(err):
@@ -147,6 +148,19 @@ class NoticeSweepTest(unittest.TestCase):
         self.assertIn("ERROR: siphasher 1.0.4: COPYING", err.getvalue())
         out.write_text(notices(COPYING + MIT, "siphasher 1.0.4"), encoding="utf-8")
         self.assertEqual(mod.main([*args, str(out)]), 0)
+        # A list that cannot be read, or that lacks the crate the build is made of.
+        good = out.read_text(encoding="utf-8")
+        for bad in ("", good.replace("Used by:", "Used in:"), good.replace(SEP, "-" * 80)):
+            out.write_text(bad, encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(mod.main([*args, str(out)]), 1)
+            self.assertIn("no crate could be read", err.getvalue())
+        out.write_text(good, encoding="utf-8")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(mod.main([*args[:-2], str(out)]), 1)
+        self.assertIn("quasar-client-core is not among the 1 crates", err.getvalue())
 
 
 if __name__ == "__main__":

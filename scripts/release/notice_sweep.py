@@ -16,6 +16,9 @@ this reads the licence, COPYING, COPYRIGHT, NOTICE, AUTHORS and similar files in
 A crate whose sections name a holder already is left alone, except one with a `prepend` row in
 `vendored-notices.tsv`: such a row is there because of these files, so all of them must be carried.
 
+It also fails when the crates of <notices-file> cannot be read, or lack the crate the build is made of
+(`--root`, quasar-client-core by default).
+
 Not covered: holders that stand only in source headers or in a README. No network access:
 `cargo metadata --offline` says where the sources are.
 """
@@ -28,7 +31,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from embedded_notices import SECTION_SEP, parse_section  # noqa: E402
+from embedded_notices import ROOT_CRATE, SECTION_SEP, check_crate_list, parse_section  # noqa: E402
 
 NOTICE_FILE_RE = re.compile(
     r"^(?:licen[sc]es?|copying|copyrights?|notices?|authors|contributors|credits|unlicense)"
@@ -192,11 +195,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audited", type=Path, required=True)
     parser.add_argument("--vendored", type=Path, required=True)
     parser.add_argument("--report", action="store_true", help="print what was found for each crate")
+    parser.add_argument("--root", default=ROOT_CRATE, metavar="CRATE", help="default: %(default)s")
     parser.add_argument("notices_file", type=Path)
     args = parser.parse_args(argv)
     try:
+        text = args.notices_file.read_bytes().decode("utf-8")
+        unreadable = check_crate_list(text, args.root)
+        if unreadable:
+            raise ValueError("\n       ".join(unreadable))
         errors, report = sweep(
-            args.notices_file.read_bytes().decode("utf-8"),
+            text,
             load_packages(args.metadata),
             _tsv_keys(args.audited),
             _tsv_keys(args.vendored, "prepend"),
