@@ -1499,7 +1499,9 @@ impl Target for TextTarget<'_> {
             let selection = handler
                 .selected_text_range(true)
                 .map(|selection| selection.range);
-            for edit in field_edits(event, marked, selection) {
+            let mut text_at =
+                |range: std::ops::Range<usize>| handler.text_for_range(range, &mut None);
+            for edit in field_edits(event, marked, selection, &mut text_at) {
                 apply_field_edit(handler, edit);
             }
         });
@@ -1514,20 +1516,24 @@ fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
     use std::hash::BuildHasher as _;
     // With a key of this process's own: the text may be a password's.
     static HASHER: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
-    let text = handler.text_for_range(0..usize::MAX, &mut None);
-    FieldState {
-        text: HASHER.hash_one(text.as_deref().unwrap_or_default()),
-        selection: handler
-            .selected_text_range(true)
-            .map(|selection| selection.range),
-    }
+    FieldState::read(
+        handler,
+        |handler| {
+            handler
+                .selected_text_range(true)
+                .map(|selection| selection.range)
+        },
+        |handler| {
+            let text = handler.text_for_range(0..usize::MAX, &mut None);
+            HASHER.hash_one(text.as_deref().unwrap_or_default())
+        },
+    )
 }
 
 fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
-    use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, android_key_to_keystroke};
+    use crate::android::keyboard::android_key_to_keystroke;
 
-    let unicode =
-        crate::android::jni::unicode_char_for_key_event(key.code, AKEY_EVENT_ACTION_DOWN, key.meta);
+    let unicode = key.unicode;
 
     // On KeyDown, dispatch text through the global callback so
     // custom TextInput components (PENDING_TEXT) receive it.
@@ -2406,6 +2412,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     code: key_event.key_code,
                     down,
                     meta: key_event.meta_state,
+                    unicode: key_event.unicode_char,
                 };
                 text_input::deliver_key(&mut text, key);
             });
