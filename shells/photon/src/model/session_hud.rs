@@ -908,6 +908,7 @@ impl AppModel {
             pads_to_ui: old.pads_to_ui,
             ..HudState::default()
         };
+        self.live.forget_pill();
         self.sync_hud_pads();
     }
 

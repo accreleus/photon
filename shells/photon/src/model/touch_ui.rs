@@ -17,6 +17,29 @@ use super::touch::{
 };
 use super::{AppModel, Live};
 
+/// Where the HUD rests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RestPlace {
+    /// The session's area it rests in.
+    area: Rect,
+    dock: Dock,
+    /// The pane it keeps to beside an upright fold (`hud_pane`).
+    pane: Option<(f64, f64)>,
+    /// In the split layout's pad pane.
+    split: bool,
+}
+
+/// The rest pill as laid out: it says nothing of the pill in any other place.
+#[derive(Debug, Clone, Copy)]
+struct Pill {
+    place: RestPlace,
+    /// The box round every pill laid out there since the HUD came to rest: it only grows, so a
+    /// figure's width changing never moves the pad.
+    rect: Rect,
+    /// The HUD was opened or hidden since: the next pill laid out starts the box afresh.
+    over: bool,
+}
+
 /// Touch state that lives across frames.
 #[derive(Debug, Default)]
 pub(super) struct TouchLive {
@@ -42,12 +65,13 @@ pub(super) struct TouchLive {
     trackpad: bool,
     /// The pad state last handed to the platform; `None` when it has none.
     sent: Option<GamepadSnapshot>,
-    /// The HUD's level when the pad was last laid out: the HUD's rect as last laid out is the
-    /// rest pill's only while it stayed at rest.
-    hud_level: Option<Level>,
-    /// What the overlay keeps clear for the resting HUD, for the area and the dock it was found
-    /// for: it only grows while they hold, so a figure's width changing never moves the pad.
-    rest_clear: Option<(Rect, Dock, Rect)>,
+    /// Where the HUD rests in the frame last presented; `None`: it is not at rest.
+    rest_at: Option<RestPlace>,
+    /// What that frame's overlay keeps clear for it.
+    clear: Option<Rect>,
+    /// The pill as last laid out. Set by a layout alone ([`Live::pill_laid_out`]), however often a
+    /// screen is presented before one.
+    pill: Option<Pill>,
 }
 
 impl Live {
@@ -174,17 +198,24 @@ impl Live {
 }
 
 impl Live {
-    /// The resting HUD was laid out at `rect` (window points): whether the pad laid out this frame
-    /// keeps less clear round it than the next frame will ([`hud_rest_clear_at`] grows to what it
-    /// sees), so the view draws again at once rather than leaving a control under the pill.
-    pub(super) fn rest_pill_outgrows(&self, rect: Rect) -> bool {
-        let touch = self.touch.borrow();
-        if touch.hud_level != Some(Level::Pill) || touch.layout.is_none() || touch.split.is_some() {
-            return false;
-        }
-        let Some((_, _, kept)) = touch.rest_clear else {
+    /// The HUD was laid out at `rect` (window points) by the frame last presented. At rest it is the
+    /// pill, which the pad keeps clear of from the next frame on. True when the view should draw
+    /// that one at once: this frame's pad keeps less clear than the pill needs, so a control may lie
+    /// under it, or it still kept clear of a bigger one from before the menu was open.
+    pub(super) fn pill_laid_out(&self, rect: Rect) -> bool {
+        let mut touch = self.touch.borrow_mut();
+        let Some(place) = touch.rest_at else {
             return false;
         };
+        let before = touch.pill.filter(|pill| pill.place == place);
+        touch.pill = Some(Pill {
+            place,
+            rect: match before {
+                Some(pill) if !pill.over => union(pill.rect, rect),
+                _ => rect,
+            },
+            over: false,
+        });
         let gap = super::touch::PAD_GAP;
         let needed = Rect {
             x: rect.x - gap,
@@ -192,11 +223,16 @@ impl Live {
             width: rect.width + gap * 2.0,
             height: rect.height + gap * 2.0,
         };
-        let slack = 0.5;
-        needed.x < kept.x - slack
-            || needed.y < kept.y - slack
-            || needed.x + needed.width > kept.x + kept.width + slack
-            || needed.y + needed.height > kept.y + kept.height + slack
+        touch.clear.is_some_and(|clear| {
+            sticks_out(needed, clear)
+                || before.is_some_and(|pill| pill.over && sticks_out(pill.rect, rect))
+        })
+    }
+
+    /// The HUD starts over for another session, or for none: the last one's pill is no measure for it.
+    /// The area stays, since the pill goes by it: a stale one is corrected by the first layout.
+    pub(super) fn forget_pill(&self) {
+        self.touch.borrow_mut().pill = None;
     }
 }
 
@@ -229,28 +265,33 @@ impl AppModel {
         // Split, the HUD is the controller's (`SessionSplit`): in the pad's pane on its top
         // edge, whatever the person's dock (their choice is kept for the whole screen).
         let dock = if split.is_some() { Dock::Top } else { dock };
+        // Drawn at the layout scale, in one pane on a screen folded upright (`hud_view` places it
+        // there too).
+        let place = RestPlace {
+            area,
+            dock,
+            pane: hud_pane(area, dock, touch.posture.upright_band()),
+            split: split.is_some(),
+        };
+        touch.rest_at = (hud == Some(Level::Pill)).then_some(place);
+        if touch.rest_at.is_none() {
+            if let Some(pill) = touch.pill.as_mut() {
+                pill.over = true;
+            }
+        }
+        touch.clear = None;
         let pad = if touch.pad_on && !summoned {
             let layout = match split {
                 Some(split) => PadLayout::panel(split.panel(self.layout_scale())),
                 None => {
                     // The HUD resting over the picture takes the touches on its pill: the pad
                     // keeps clear of it, in every orientation.
-                    let clear = (hud == Some(Level::Pill)).then(|| {
-                        let seen = (touch.hud_level == Some(Level::Pill))
-                            .then(|| self.live.hud_rect.get())
-                            .flatten();
-                        // Drawn at the layout scale, in one pane on a screen folded upright
-                        // (`hud_view` places it there too).
-                        let pane = hud_pane(area, dock, touch.posture.upright_band());
-                        let found = hud_rest_clear_at(area, dock, seen, pane, self.layout_scale());
-                        let kept = match touch.rest_clear {
-                            Some((a, d, kept)) if a == area && d == dock => union(kept, found),
-                            _ => found,
-                        };
-                        touch.rest_clear = Some((area, dock, kept));
-                        kept
+                    let seen = touch.pill.filter(|pill| pill.place == place);
+                    let seen = seen.map(|pill| pill.rect);
+                    touch.clear = touch.rest_at.map(|place| {
+                        hud_rest_clear_at(area, dock, seen, place.pane, self.layout_scale())
                     });
-                    PadLayout::overlay_avoiding(area, touch.posture.upright_band(), clear)
+                    PadLayout::overlay_avoiding(area, touch.posture.upright_band(), touch.clear)
                 }
             };
             touch.layout = Some(layout.clone());
@@ -282,7 +323,6 @@ impl AppModel {
                 touch.posture.upright_band(),
             )
         });
-        touch.hud_level = hud;
         // The split setting means something only on a phone held upright and not half folded
         // (folded, the fold splits it whatever the setting says).
         let can_split = form == crate::device::Form::Phone
@@ -382,6 +422,15 @@ impl AppModel {
     pub fn set_touch_split(&self, on: bool) {
         self.live.touch.borrow_mut().prefs.split = on;
     }
+}
+
+/// Whether `rect` reaches out of `of` on any side.
+fn sticks_out(rect: Rect, of: Rect) -> bool {
+    let slack = 0.5;
+    rect.x < of.x - slack
+        || rect.y < of.y - slack
+        || rect.x + rect.width > of.x + of.width + slack
+        || rect.y + rect.height > of.y + of.height + slack
 }
 
 fn contains(rect: Rect, x: f64, y: f64) -> bool {
