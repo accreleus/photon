@@ -54,6 +54,9 @@ pub struct EditState {
     pub(super) marked_range: Option<(usize, usize)>,
     /// Whether currently dragging to select
     pub(super) is_dragging: bool,
+    /// Whether a click placed the caret in this edit. `editing` does not tell: an edit also
+    /// begins with a key, or when the platform asks the focused field for its selection.
+    pub(super) clicked: bool,
     /// Previous text states. This is intentionally not exposed through Debug:
     /// password inputs may retain their own undo history here.
     undo_stack: Vec<EditSnapshot>,
@@ -118,6 +121,13 @@ impl EditState {
         // Photon delta 7 (#283): an edit ends the composition, so that the platform's next
         // replacement goes to the selection and not to where the marked text used to be.
         self.marked_range = None;
+        // An edit ends a drag, and an anchor at the caret (a press; "select all" or a double
+        // click in an empty field) goes with it: left there, it would select what is inserted,
+        // and the next letter would replace that (#326, #341).
+        self.is_dragging = false;
+        if self.selection_anchor == Some(self.cursor) {
+            self.clear_selection();
+        }
         if self.undo_stack.len() == Self::MAX_UNDO_HISTORY {
             // Recycle the evicted snapshot's text allocation. Once the
             // bounded history is warm, routine edits must not allocate just
@@ -157,6 +167,7 @@ impl EditState {
     /// thread-local widget state after focus leaves the field.
     pub(super) fn finish_edit(&mut self) -> String {
         self.editing = false;
+        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -179,6 +190,7 @@ impl EditState {
     /// Discard an uncommitted edit without retaining its raw text or history.
     pub(super) fn abandon_edit(&mut self) {
         self.editing = false;
+        self.clicked = false;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -196,6 +208,7 @@ impl EditState {
             selection_anchor: Some(0), // Select all by default
             marked_range: None,
             is_dragging: false,
+            clicked: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -602,6 +615,7 @@ impl EditState {
         self.cursor = pos;
         self.selection_anchor = Some(pos);
         self.is_dragging = true;
+        self.clicked = true;
     }
 
     /// Select word at the given position
