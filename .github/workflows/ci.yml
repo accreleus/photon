@@ -14,6 +14,14 @@ on:
         description: Also cross-check the desktop and iOS targets (macOS and Windows runners)
         type: boolean
         default: false
+      protocol_base:
+        description: Branch or commit this work merges into (required by the protocol pin job)
+        type: string
+        default: ''
+      protocol_pin_move:
+        description: This is a marked protocol pin move (on a pull request the title says so)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -113,8 +121,21 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           submodules: recursive
+          # The history check walks base..head and tests ancestry in `protocol/`.
+          fetch-depth: 0
       - name: canonical protocol revision is coherent
         run: scripts/check/check-protocol-contracts.sh
+      - name: protocol pin history check self-test
+        run: python3 -B scripts/check/test_check_protocol_pin_history.py
+      # #291. Rules and the pin move marker: the script's docstring. A dispatched run must name
+      # `protocol_base`, and fails without it. The title is untrusted: env only, never `run:`.
+      - name: protocol pin moves are coherent, forward and marked
+        env:
+          PROTOCOL_BASE: ${{ github.event.pull_request.base.sha || inputs.protocol_base }}
+          PROTOCOL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROTOCOL_PIN_MOVE: ${{ inputs.protocol_pin_move }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/check/check-protocol-pin-history.py
 
   api-codegen:
     name: openapi models no-drift
