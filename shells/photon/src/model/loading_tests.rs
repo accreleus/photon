@@ -1898,3 +1898,30 @@ fn a_launch_cancelled_before_it_is_published_stays_off_the_screen_through_a_sign
         "the new launch inherited the cancel"
     );
 }
+
+/// The next sign-in comes before any refresh has seen the player signed out: the launch that
+/// was winding down at the sign-out is gone at that press, whatever was or was not seen in
+/// between.
+#[test]
+fn a_launch_winding_down_at_a_sign_out_is_gone_at_the_next_sign_in_with_no_refresh_between() {
+    let store = Store::new();
+    let (mut rig, _runtime) = streaming(&store);
+    assert!(rig.model.end_session());
+    rig.model.sign_out();
+    assert!(
+        rig.model
+            .loading
+            .launches
+            .following()
+            .is_some_and(|following| following.is_cancelled()),
+        "kept over the sign-out"
+    );
+    // No tick: the next sign-in is typed and sent.
+    rig.model.email_changed("other@example.com");
+    rig.model.password_changed("made-up-password");
+    rig.model.sign_in();
+    assert!(
+        rig.model.loading.launches.following().is_none(),
+        "no launch is followed over the next sign-in"
+    );
+}
