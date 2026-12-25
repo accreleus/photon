@@ -1,0 +1,25 @@
+libxdmcp 1.1.5: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libXdmcp.6.dylib
+Source: https://www.x.org/archive/individual/lib/libXdmcp-1.1.5.tar.xz
+Source SHA-256: d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c
+
+================================================================================
+Copyright 1989 Network Computing Devices, Inc., Mountain View, California.
+  Files:
+    include/X11/Xdmcp.h
+
+----------------------------------------
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted, provided
+that the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation, and that the name of N.C.D. not be used in advertising or
+publicity pertaining to distribution of the software without specific,
+written prior permission.  N.C.D. makes no representations about the
+suitability of this software for any purpose.  It is provided "as is"
+without express or implied warranty.

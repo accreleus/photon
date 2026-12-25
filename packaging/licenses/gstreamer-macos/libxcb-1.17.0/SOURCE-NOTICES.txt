@@ -1,0 +1,50 @@
+libxcb 1.17.0: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libxcb.1.dylib
+Source: https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz
+Source SHA-256: 599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55
+
+================================================================================
+Copyright (C) 2001-2004 Bart Massey and Jamey Sharp.
+  Files:
+    src/xcb_auth.c, src/xcb_conn.c, src/xcb_ext.c, src/xcb_in.c, src/xcb_list.c, src/xcb_out.c, src/xcb_util.c
+
+Copyright (C) 2009 Jatin Golani.
+  Files:
+    src/xcb_windefs.h
+
+Copyright (C) 2001-2008 Bart Massey and Jamey Sharp.
+  Files:
+    src/xcb_xid.c
+
+Copyright (C) 2001-2004 Bart Massey and Jamey Sharp.
+All Rights Reserved.
+  Files:
+    src/xcbext.h, src/xcbint.h
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the names of the authors or their
+institutions shall not be used in advertising or otherwise to promote the
+sale, use or other dealings in this Software without prior written
+authorization from the authors.

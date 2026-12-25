@@ -7,10 +7,12 @@ answers `--prefix` and `list --versions` from a temporary directory.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,7 @@ COPIED = (
     "docs/licenses/gstreamer-macos-release-lock.json",
 )
 BSD = "Copyright (c) 2001 A Holder\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted.\n"
+GPL = "TERMS AND CONDITIONS FOR COPYING\n"
 LGPL = "                  GNU LESSER GENERAL PUBLIC LICENSE\n                       Version 2.1, February 1999\n\n  TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION\n"
 # PCRE2 10.47's COPYING, in full.
 PCRE2_POINTER = "PCRE2 LICENCE\n\nPlease see the file LICENCE in the PCRE2 distribution for licensing details.\n\nEnd\n"
@@ -41,6 +44,16 @@ case "$1" in
     list) if [[ $# -eq 3 ]]; then echo "$3 $(cat "$FAKE_BREW/$3/.version")"; fi ;;
 esac
 """
+
+
+def mach_o(code: bytes, dependency: bytes = b"/opt/homebrew/libx.dylib", signature: bytes = b"") -> bytes:
+    """A 64-bit library with one section, one load command that staging rewrites, and a signature."""
+    load = dependency.ljust(64, b"\0")
+    at = 32 + 152 + 8 + len(load)
+    segment = struct.pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0, 4096, 0, 4096, 5, 5, 1, 0)
+    section = struct.pack("<16s16sQQIIIIIIII", b"__text", b"__TEXT", 0, len(code), at, 0, 0, 0, 0, 0, 0, 0)
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2, 152 + 8 + len(load), 0, 0)
+    return header + segment + section + struct.pack("<II", 0x0C, 8 + len(load)) + load + code + signature
 
 
 def table() -> list[list[str]]:
@@ -59,22 +72,35 @@ class Case(unittest.TestCase):
         self.texts = self.repo / "packaging" / "licenses" / "gstreamer-macos"
         shutil.copytree(mod.TEXTS_DIR, self.texts)
         self.brew = self.tmp / "brew"
+        licences = {}
         for package, version, licence, *_ in table():
-            prefix = self.brew / package
-            prefix.mkdir(parents=True)
-            (prefix / ".version").write_text(version)
-            if package == "pcre2":
-                (prefix / "LICENCE.md").write_text(BSD)
-            elif package != "glib":
-                (prefix / "COPYING").write_text(LGPL if "LGPL" in licence else BSD)
-            (prefix / "AUTHORS").write_text(f"The authors of {package}\n")
-        # gettext installs the GPL text only.
-        (self.brew / "gettext/COPYING").write_text("TERMS AND CONDITIONS FOR COPYING\n")
+            (self.brew / package).mkdir(parents=True)
+            (self.brew / package / ".version").write_text(version)
+            licences[package] = licence
+        # The files the packages install, made up, and texts.tsv with their hashes.
+        self.tsv = self.texts / "texts.tsv"
+        lines = []
+        for line in self.tsv.read_text(encoding="utf-8").splitlines():
+            row = line.split("\t")
+            if not line.startswith("#") and row[3] == "-":
+                package, name = row[0], row[2][len(row[0]) + 1 :]
+                if name.startswith("AUTHORS"):
+                    text = f"The authors of {package}\n"
+                elif name == "COPYING" and package in ("gettext", "gmp", "gnutls", "libidn2"):
+                    text = GPL
+                else:
+                    text = LGPL if "LGPL" in licences[package] else BSD
+                text += f"({package} {name})\n"
+                (self.brew / package / name).write_text(text)
+                row[4] = hashlib.sha256(text.encode()).hexdigest()
+                line = "\t".join(row)
+            lines.append(line)
+        self.tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.app = self.tmp / "Photon.app"
         contents = self.app / "Contents"
         for folder in ("Frameworks", "PlugIns/gstreamer", "Helpers", "Resources/ThirdPartyLicenses"):
             (contents / folder).mkdir(parents=True)
-        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib"):
+        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib", "libgnutls.30.dylib"):
             (contents / "Frameworks" / name).write_bytes(b"native")
         for i in range(40):
             (contents / f"Frameworks/libgst{i}-1.0.0.dylib").write_bytes(b"native")
@@ -83,6 +109,9 @@ class Case(unittest.TestCase):
         self.crates = [("tokio", "1.54.1"), ("rtp-types", "0.2.0")]
         self.plugin = contents / "PlugIns/gstreamer" / mod.PLUGIN_LIBRARY
         self.write_plugin(self.crates)
+        # Staging rewrites the load commands of every plugin and signs it, also of the patched one.
+        self.install_and_stage("libgstdtls.dylib", b"dtls code")
+        self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code", b"code [photon-patched: av1C synthesis]")
         for name in ("THIRD-PARTY-NOTICES.txt", "GStreamer-macOS.md"):
             (contents / "Resources/ThirdPartyLicenses" / name).write_text("text\n")
         self.runtime = contents / "Resources/ThirdPartyLicenses/runtime"
@@ -99,6 +128,23 @@ class Case(unittest.TestCase):
         data = b"\xcf\xfa\xed\xfe\0" + paths.encode() + b"\0\xff"
         self.plugin.write_bytes(data)
         (self.brew / "gstreamer/lib/gstreamer-1.0" / mod.PLUGIN_LIBRARY).write_bytes(data)
+
+    def install_and_stage(self, name: str, code: bytes, staged_code: bytes | None = None) -> None:
+        (self.brew / "gstreamer/lib/gstreamer-1.0" / name).write_bytes(mach_o(code))
+        staged = mach_o(staged_code or code, b"@rpath/libx.dylib", b"signature")
+        (self.app / "Contents/PlugIns/gstreamer" / name).write_bytes(staged)
+
+    def sbom(self) -> dict:
+        return json.loads((self.runtime.parent / "gstreamer-runtime.spdx.json").read_text())
+
+    def origins(self) -> dict[str, str]:
+        return {f["fileName"].rpartition("/")[2]: f["comment"] for f in self.sbom()["files"]}
+
+    def edit_rows(self, edit) -> None:
+        """Replace the rows of texts.tsv, in the copy of the repository, by `edit(rows)`."""
+        lines = self.tsv.read_text(encoding="utf-8").splitlines()
+        rows = edit([line.split("\t") for line in lines if not line.startswith("#")])
+        self.tsv.write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
 
     def run_script(self, name: str, *, release: bool = True) -> tuple[int, str]:
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_BREW=str(self.brew))
@@ -130,7 +176,8 @@ class GeneratorTest(Case):
         self.assert_passes(self.check())
         names = {f.name for f in self.runtime.iterdir()}
         self.assertIn("pcre2-LICENCE.md", names)
-        self.assertIn("libusrsctp-COPYING", names)
+        self.assertIn("libusrsctp-LICENSE.md", names)
+        self.assertIn("libusrsctp-SOURCE-NOTICES.txt", names)
         self.assertIn("libnice-AUTHORS", names)
         self.assertIn(mod.PLUGIN_NOTICES, names)
         self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE", (self.runtime / "gettext-libintl-COPYING.LIB").read_text())
@@ -141,13 +188,51 @@ class GeneratorTest(Case):
         (self.brew / "pcre2/COPYING").write_text(PCRE2_POINTER)
         self.assert_fails(self.generate(), "pcre2-COPYING only points to LICENCE, which is not there")
 
-    def test_pointer_beside_its_target_passes(self) -> None:
-        (self.brew / "pcre2/COPYING").write_text(PCRE2_POINTER)
-        self.assert_passes(self.generate())
-
     def test_missing_licence_fails(self) -> None:
         (self.brew / "pcre2/LICENCE.md").unlink()
-        self.assert_fails(self.generate(), "no licence text for pcre2")
+        self.assert_fails(self.generate(), "no licence text for pcre2", "pcre2-LICENCE.md is missing")
+
+    def test_missing_authors_file_fails(self) -> None:
+        (self.brew / "libnice/AUTHORS").unlink()
+        self.assert_fails(self.generate(), "libnice-AUTHORS is missing")
+
+    def test_new_or_changed_file_of_a_package_fails(self) -> None:
+        (self.brew / "opus/NOTICE").write_text("new\n")
+        self.assert_fails(self.generate(), "opus-NOTICE is not in texts.tsv")
+        (self.brew / "opus/NOTICE").unlink()
+        (self.brew / "opus/COPYING").write_text(BSD)
+        self.assert_fails(self.generate(), "opus-COPYING is not the text that texts.tsv lists for opus")
+
+    def test_dropped_row_fails(self) -> None:
+        for name, library in (
+            ("libusrsctp-SOURCE-NOTICES.txt", "libusrsctp.2.dylib"),
+            ("gettext-libintl-COPYING.LIB", "libintl.8.dylib"),
+            (mod.PLUGIN_NOTICES, mod.PLUGIN_LIBRARY),
+        ):
+            with self.subTest(name):
+                before = self.tsv.read_text(encoding="utf-8")
+                self.edit_rows(lambda rows: [row for row in rows if row[2] != name])
+                self.assert_fails(self.generate(), f"{library} needs {name}, which is missing")
+                self.tsv.write_text(before, encoding="utf-8")
+
+    def test_swapped_rows_fail(self) -> None:
+        def swap(a: str, b: str):
+            def edit(rows: list[list[str]]) -> list[list[str]]:
+                first, second = (next(r for r in rows if r[2] == name) for name in (a, b))
+                first[3:5], second[3:5] = second[3:5], first[3:5]
+                return rows
+
+            return edit
+
+        for a, b, error in (
+            ("gnutls-crau-LICENSE", "gnutls-inih-LICENSE.txt", "does not have 'Copyright (c) 2025 Daiki Ueno'"),
+            ("glib-COPYING", "gettext-libintl-COPYING.LIB", "is not in glib-2.90.3/"),
+        ):
+            with self.subTest(a):
+                before = self.tsv.read_text(encoding="utf-8")
+                self.edit_rows(swap(a, b))
+                self.assert_fails(self.generate(), error)
+                self.tsv.write_text(before, encoding="utf-8")
 
     def test_two_different_files_of_one_name_fail(self) -> None:
         (self.brew / "pcre2/share/doc").mkdir(parents=True)
@@ -172,9 +257,16 @@ class GeneratorTest(Case):
         path.write_text(re.sub(r"(?m)^GStreamer version: .*$", "GStreamer version: 1.28.6", text), encoding="utf-8")
         self.assert_fails(self.generate(), "was made for GStreamer 1.28.6, not 1.28.10")
 
+    def test_plugin_notices_without_a_text_fail(self) -> None:
+        path = self.texts / mod.PLUGIN_NOTICES
+        text = path.read_text(encoding="utf-8")
+        start = text.index("Permission is hereby granted")
+        path.write_text(text[:start] + text[text.index("\n=====", start) :], encoding="utf-8")
+        self.assert_fails(self.generate(), f"SHA-256 of {mod.PLUGIN_NOTICES}")
+
     def test_text_for_another_version_fails(self) -> None:
-        tsv = self.texts / "texts.tsv"
-        tsv.write_text(tsv.read_text(encoding="utf-8").replace("glib\t2.90.3\t", "glib\t2.88.3\t"), encoding="utf-8")
+        text = self.tsv.read_text(encoding="utf-8").replace("glib\t2.90.3\t", "glib\t2.88.3\t")
+        self.tsv.write_text(text, encoding="utf-8")
         self.assert_fails(self.generate(), "glib-COPYING was taken from glib 2.88.3")
 
     def test_changed_text_fails(self) -> None:
@@ -190,6 +282,34 @@ class GeneratorTest(Case):
         self.assertEqual(code, 0, output)
         self.assertIn("WARNING: runtime licence texts: pcre2-COPYING only points to LICENCE", output)
 
+    def test_dev_build_only_warns_about_a_changed_text(self) -> None:
+        with (self.texts / "glib-2.90.3/COPYING").open("a") as fh:
+            fh.write("x")
+        self.edit_rows(lambda rows: rows[1:] + [["one column"]])
+        (self.brew / "pcre2/share/doc").mkdir(parents=True)
+        (self.brew / "pcre2/share/doc/LICENCE.md").write_text("other\n")
+        code, output = self.generate(release=False)
+        self.assertEqual(code, 0, output)
+        self.assertIn("WARNING: runtime licence texts: texts.tsv", output)
+        self.assertIn("SHA-256 of glib-2.90.3/COPYING", output)
+        self.assertIn("expected 8 non-empty", output)
+
+    def test_only_the_patched_plugin_is_called_patched(self) -> None:
+        self.assert_passes(self.generate())
+        for name, origin in self.origins().items():
+            expected = "Photon-patched (" if name == mod.PATCHED_LIBRARY else "Homebrew package "
+            self.assertTrue(origin.startswith(expected), (name, origin))
+        self.assert_passes(self.check())
+        # The stock applemedia, staged: nothing is patched.
+        self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code")
+        self.assert_passes(self.generate())
+        self.assertFalse([o for o in self.origins().values() if "patched" in o])
+        self.assert_passes(self.check())
+
+    def test_other_changed_plugin_fails(self) -> None:
+        self.install_and_stage("libgstdtls.dylib", b"dtls code", b"other code")
+        self.assert_fails(self.generate(), "libgstdtls.dylib is not the plugin of the bottle")
+
 
 class BundleCheckTest(Case):
     def setUp(self) -> None:
@@ -201,8 +321,40 @@ class BundleCheckTest(Case):
         (self.runtime / "pcre2-COPYING").write_text(PCRE2_POINTER)
         self.assert_fails(self.check(), "pcre2-COPYING only points to LICENCE", "no licence text for pcre2")
 
+    def test_changed_missing_or_unknown_text_fails(self) -> None:
+        path = self.runtime / "libusrsctp-SOURCE-NOTICES.txt"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Cisco Systems", "Nobody"), encoding="utf-8")
+        self.assert_fails(self.check(), f"{path.name} is not the text", "does not have 'by Cisco Systems, Inc.'")
+        path.unlink()
+        self.assert_fails(self.check(), f"libusrsctp.2.dylib needs {path.name}, which is missing")
+        path.write_text(text, encoding="utf-8")
+        (self.runtime / "libusrsctp-NOTICE").write_text("x\n")
+        self.assert_fails(self.check(), "libusrsctp-NOTICE is not in texts.tsv")
+
+    def test_plugin_notices_without_a_text_fail(self) -> None:
+        path = self.runtime / mod.PLUGIN_NOTICES
+        text = path.read_text(encoding="utf-8")
+        start = text.index("Permission is hereby granted")
+        path.write_text(text[:start] + text[text.index("\n=====", start) :], encoding="utf-8")
+        self.assert_fails(self.check(), f"{mod.PLUGIN_NOTICES} is not the text that texts.tsv lists")
+
+    def test_wrong_word_about_a_patch_fails(self) -> None:
+        path = self.runtime.parent / "gstreamer-runtime.spdx.json"
+        for name, comment, error in (
+            ("libgstdtls.dylib", "Photon-patched (x) from Homebrew package gstreamer 1", "calls libgstdtls.dylib Photon-patched"),
+            (mod.PATCHED_LIBRARY, "Homebrew package gstreamer 1", f"does not say that {mod.PATCHED_LIBRARY} is"),
+        ):
+            with self.subTest(name):
+                document = self.sbom()
+                before = path.read_text()
+                next(f for f in document["files"] if f["fileName"].endswith(name))["comment"] = comment
+                path.write_text(json.dumps(document))
+                self.assert_fails(self.check(), error)
+                path.write_text(before)
+
     def test_package_without_text_fails(self) -> None:
-        (self.runtime / "libusrsctp-COPYING").unlink()
+        (self.runtime / "libusrsctp-LICENSE.md").unlink()
         self.assert_fails(self.check(), "no licence text for libusrsctp")
 
     def test_libintl_without_lgpl_fails(self) -> None:
@@ -222,6 +374,16 @@ class BundleCheckTest(Case):
             with self.subTest(crate=crate):
                 self.write_plugin([*self.crates, crate])
                 self.assert_fails(self.check(), f"contains {crate[0]} {crate[1]}, which")
+
+    def test_crate_of_the_standard_library_without_notice_fails(self) -> None:
+        data = self.plugin.read_bytes()
+        for crate, listed in (("addr2line-0.27.1", True), ("hashbrown-0.17.1", True), ("gimli-0.99.0", False)):
+            with self.subTest(crate):
+                self.plugin.write_bytes(data + b"\0/cargo/deps/" + crate.encode() + b"/src/lib.rs\0")
+                if listed:
+                    self.assert_passes(self.check())
+                else:
+                    self.assert_fails(self.check(), "contains gimli 0.99.0 in its Rust standard library")
 
     def test_plugin_that_names_no_crate_fails(self) -> None:
         self.write_plugin([])
@@ -285,10 +447,14 @@ class UnitedTreeTest(unittest.TestCase):
 class CommittedFilesTest(unittest.TestCase):
     """The committed texts are for the locked versions, so a pin bump without new texts fails here."""
 
+    def setUp(self) -> None:
+        self.rows, self.problems = mod.load_texts(mod.TEXTS_DIR / "texts.tsv")
+
     def test_texts_match_the_runtime_table(self) -> None:
+        self.assertEqual(self.problems, [])
         packages = {row[0]: row for row in table()}
         gstreamer = json.loads(mod.RELEASE_LOCK.read_text())["bottles"]["gstreamer"]["version"]
-        for text in mod.load_texts(mod.TEXTS_DIR / "texts.tsv"):
+        for text in self.rows:
             with self.subTest(text=text.file_name):
                 if text.package == mod.PLUGIN:
                     self.assertEqual(text.version, gstreamer)
@@ -300,7 +466,22 @@ class CommittedFilesTest(unittest.TestCase):
                     continue
                 row = packages[text.package]
                 self.assertEqual(text.version, mod.without_revision(row[1]))
+                if text.member == "(the file itself)":
+                    self.assertEqual(text.archive_sha256, text.sha256)
+                    continue
                 self.assertEqual((text.archive, text.archive_sha256), (row[3], row[4]))
+
+    def test_every_committed_text_is_required(self) -> None:
+        self.assertEqual({t.file_name for t in self.rows if t.path is not None}, set(mod.REQUIRED))
+        paths = {t.path for t in self.rows if t.path is not None}
+        there = {p for p in mod.TEXTS_DIR.rglob("*") if p.is_file() and p.name != "texts.tsv"}
+        self.assertEqual(there, paths)
+
+    def test_the_record_has_a_row_for_every_package(self) -> None:
+        record = (REPO_ROOT / "docs/licenses/gstreamer-macos.md").read_text(encoding="utf-8")
+        record = record.partition("## Source files checked")[2].partition("\n## ")[0]
+        for package, version, *_ in table():
+            self.assertIn(f"\n| {package} | {mod.without_revision(version)} |", record)
 
     def test_plugin_notices_have_no_placeholder(self) -> None:
         checker = REPO_ROOT / "scripts/release/check-third-party-notices.py"

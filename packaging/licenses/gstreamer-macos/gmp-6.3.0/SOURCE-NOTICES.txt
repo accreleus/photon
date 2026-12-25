@@ -1,0 +1,16 @@
+gmp 6.3.0: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libgmp.10.dylib
+Source: https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+Source SHA-256: a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+
+================================================================================
+  Files:
+    mpn/arm64/invert_limb.asm
+
+----------------------------------------
+ Copyright 2013 Free Software Foundation, Inc.

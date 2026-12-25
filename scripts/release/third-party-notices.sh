@@ -122,7 +122,7 @@ if [[ "$MODE" == native || "$MODE" == web ]]; then
     linked=(--also "rust-std=$rust_version")
     [[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
 elif [[ "$MODE" == gst-plugin-rtp-macos ]]; then
-    linked=(--also "rust-std=$PLUGIN_RUST")
+    linked=(--also "rust-std=$PLUGIN_RUST" --also "rust-std-deps=$PLUGIN_RUST")
 fi
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
     --root "$root_crate" --apply "$CONFIG_DIR/embedded-notices.tsv" ${linked[@]+"${linked[@]}"} "$body"
@@ -194,6 +194,7 @@ fi
 python3 "$CHECKER" "$assembled"
 if [[ "$MODE" == gst-plugin-rtp-macos ]]; then
     python3 "$REPO_ROOT/scripts/release/runtime_notices.py" check-tree "$plugin_tree" "$assembled"
+    echo "==> SHA-256 for packaging/licenses/gstreamer-macos/texts.tsv: $(shasum -a 256 "$assembled" | awk '{print $1}')"
 fi
 
 chmod 644 "$assembled"

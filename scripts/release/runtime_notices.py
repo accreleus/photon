@@ -4,6 +4,7 @@
 Usage:
   scripts/release/runtime_notices.py stage [--release] <package-table> <runtime-dir>
   scripts/release/runtime_notices.py check-app <Photon.app>
+  scripts/release/runtime_notices.py same-code <staged Mach-O> <installed Mach-O>
   scripts/release/runtime_notices.py unite <cargo-tree> <Cargo.toml>
   scripts/release/runtime_notices.py check-tree <cargo-tree> <notices-file>
 
@@ -11,18 +12,28 @@ Usage:
 licence files the Homebrew packages install. It adds the texts in
 packaging/licenses/gstreamer-macos/texts.tsv (format there) and the notices of the crates in the Rust
 plugin, then checks the result. With `--release` any problem fails the build; without it (a dev
-build, where Homebrew may have moved past the pins) a problem is a warning.
+build, where Homebrew may have moved past the pins) every problem is a warning, also one with the
+committed texts.
 
 `check-app` runs in scripts/release/check-macos-bundle-licences.sh and reads only the built app.
 
 A problem is
+- a file in the runtime directory that is not a row of texts.tsv, or a row without its file, or a file
+  that is not the text the row has the SHA-256 of;
+- a bundled library without a text that `REQUIRED` below names for it, or a text without one of its
+  lines there. `REQUIRED` does not come from the table, so a row that was dropped, or that has the text
+  of another one, fails too;
 - a package without a licence text, or an LGPL package without the LGPL text;
 - a licence file that only points to another file which is not there (PCRE2's old COPYING);
 - a text or the plugin's notices made for another version than the locked one;
 - a bundled Rust library without its notices, or one whose own strings name a crate that the notices
   do not list in that version, or another Rust toolchain. The strings are read because the plugin's
   dependency tree alone is not what ships: Homebrew builds all plugins at once, and Cargo unites
-  their features.
+  their features;
+- an SBOM that calls a library Photon-patched that is not, or does not say so of the one that is.
+
+`same-code` tells the SBOM generator whether a staged plugin is the installed one. Staging rewrites
+load commands and signs again, so the files differ; every section, code and data, must not.
 
 `unite` and `check-tree` serve scripts/release/third-party-notices.sh when it writes the plugin's
 notices. The tree is that of the whole workspace, `cargo tree --workspace --prefix depth --format
@@ -37,6 +48,7 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +61,240 @@ PLUGIN = "gst-plugin-rtp"
 PLUGIN_LIBRARY = "libgstrsrtp.dylib"
 PLUGIN_NOTICES = "THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
 PLUGIN_MPL = "gst-plugin-rtp-LICENSE-MPL-2.0"
+
+PATCHED_LIBRARY = "libgstapplemedia.dylib"
+# In the element description that third_party/patches/gst-plugins-bad/0003-*.patch changes.
+PATCHED_MARK = b"[photon-patched"
+
+# Shipped text -> the libraries that need it, and lines it must have: the holders, and for a text that is
+# in the app because of its licence alone, its title. After a version bump, look at the sources again.
+REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "THIRD-PARTY-NOTICES-gst-plugin-rtp.txt": (
+        ("libgstrsrtp.dylib",),
+        ("libgstrsrtp.dylib: third-party notices",),
+    ),
+    "gst-plugin-rtp-LICENSE-MPL-2.0": (
+        ("libgstrsrtp.dylib",),
+        ("Mozilla Public License Version 2.0",),
+    ),
+    "gettext-libintl-COPYING": (
+        ("libintl.8.dylib",),
+        ("The gettext-runtime package is partially under the LGPL",),
+    ),
+    "gettext-libintl-COPYING.LIB": (
+        ("libintl.8.dylib",),
+        ("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1, February 1999",),
+    ),
+    "gettext-libintl-AUTHORS": (
+        ("libintl.8.dylib",),
+        ("Ulrich Drepper",),
+    ),
+    "glib-COPYING": (
+        (
+            "libglib-2.0.0.dylib",
+            "libgobject-2.0.0.dylib",
+            "libgio-2.0.0.dylib",
+            "libgmodule-2.0.0.dylib",
+        ),
+        ("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1",),
+    ),
+    "glib-SOURCE-NOTICES.txt": (
+        ("libgio-2.0.0.dylib", "libglib-2.0.0.dylib"),
+        (
+            "Dmitry Matveev",
+            "2007 Red Hat Inc.",
+            "Tim Janik",
+            "A.M. Kuchling",
+            "Colin Plumb",
+            "Julian Seward",
+        ),
+    ),
+    "gmp-SOURCE-NOTICES.txt": (
+        ("libgmp.10.dylib",),
+        ("Copyright 2013 Free Software Foundation, Inc.",),
+    ),
+    "gnutls-crau-LICENSE": (
+        ("libgnutls.30.dylib",),
+        ("Copyright (c) 2025 Daiki Ueno",),
+    ),
+    "gnutls-inih-LICENSE.txt": (
+        ("libgnutls.30.dylib",),
+        ("Copyright (c) 2009, Ben Hoyt",),
+    ),
+    "gnutls-SOURCE-NOTICES.txt": (
+        ("libgnutls.30.dylib",),
+        (
+            "2011-2016, Andy Polyakov",
+            "Dmitry Eremin-Solenikov",
+            "Aleksey Kravchenko",
+            "Markus Friedl",
+            "Alexander von Gernler",
+            "The OpenSSL Project Authors",
+        ),
+    ),
+    "gstreamer-dtls-LICENSE.txt": (
+        ("libgstdtls.dylib",),
+        ("Copyright (c) 2014, Ericsson AB.",),
+    ),
+    "gstreamer-sctp-LICENSE.txt": (
+        ("libgstsctp.dylib", "libgstsctp-1.0.0.dylib"),
+        ("Copyright (c) 2015, Collabora Ltd.",),
+    ),
+    "gstreamer-vp9utils-LICENSE.txt": (
+        ("libgstcodecparsers-1.0.0.dylib",),
+        ("Neither the name of Google, nor the WebM Project",),
+    ),
+    "gstreamer-xsimd-LICENSE": (
+        ("libgstreamer-1.0.0.dylib",),
+        (
+            "Copyright (c) 2016, Johan Mabille",
+            "Copyright (c) 2016, QuantStack",
+            "Copyright (c) 2018, Serge Guelton",
+        ),
+    ),
+    "gstreamer-SOURCE-NOTICES.txt": (
+        (
+            "libgstreamer-1.0.0.dylib",
+            "libgstaudio-1.0.0.dylib",
+            "libgstcodecparsers-1.0.0.dylib",
+            "libgstosxaudio.dylib",
+            "libgstrtp.dylib",
+            "libgstsdp-1.0.0.dylib",
+            "libgstsrtp.dylib",
+            "libgstvideo-1.0.0.dylib",
+        ),
+        (
+            "L. E. Segovia",
+            "Johan Mabille",
+            "The Regents of the University of California",
+            "Takuya OOURA",
+            "Copyright (c) 2010, Google Inc.",
+            "Zaheer Abbas Merali",
+            "Fluendo S.A.",
+            "Wim Taymans",
+            "Copyright 2011-2013 Collabora Ltd.",
+            "Copyright 2011 Intel Corporation",
+        ),
+    ),
+    "libidn2-SOURCE-NOTICES.txt": (
+        ("libidn2.0.dylib",),
+        ("Adam M. Costello",),
+    ),
+    "libnice-SOURCE-NOTICES.txt": (
+        ("libnice.10.dylib",),
+        ("Copyright 2004--2005, Google Inc.", "Gary S. Brown"),
+    ),
+    "libusrsctp-SOURCE-NOTICES.txt": (
+        ("libusrsctp.2.dylib",),
+        (
+            "by Cisco Systems, Inc.",
+            "by Randall Stewart",
+            "by Michael Tuexen",
+            "Irene Ruengeler",
+            "Brad Penoff",
+            "Humaira Kamal",
+            "Robin Seggelmann",
+            "Lally Singh",
+            "The Regents of the University of California",
+            "The FreeBSD Foundation",
+            "Robert N. M. Watson",
+            "WIDE Project",
+            "Intel Corporation",
+        ),
+    ),
+    "libx11-SOURCE-NOTICES.txt": (
+        ("libX11.6.dylib",),
+        (
+            "Tektronix",
+            "Silicon Graphics Computer Systems",
+            "FUJITSU",
+            "Sony",
+            "Fuji Xerox",
+            "TOSHIBA",
+            "Wyse Technology",
+            "The Open Group",
+        ),
+    ),
+    "libxau-SOURCE-NOTICES.txt": (
+        ("libXau.6.dylib",),
+        ("Copyright 1988, 1998 The Open Group",),
+    ),
+    "libxcb-SOURCE-NOTICES.txt": (
+        ("libxcb.1.dylib",),
+        ("Bart Massey and Jamey Sharp",),
+    ),
+    "libxdmcp-SOURCE-NOTICES.txt": (
+        ("libXdmcp.6.dylib",),
+        ("Network Computing Devices",),
+    ),
+    "nettle-SOURCE-NOTICES.txt": (
+        ("libnettle.9.dylib",),
+        (
+            "Aleksey Kravchenko",
+            "Dmitry Eremin-Solenikov",
+            "floodyberry",
+            "Solar Designer",
+            "Dana L. How",
+        ),
+    ),
+    "openssl@4-SOURCE-NOTICES.txt": (
+        ("libcrypto.4.dylib", "libssl.4.dylib"),
+        (
+            "Richard Levitte",
+            "KISA(Korea Information Security Agency)",
+            "Kungliga Tekniska Högskolan",
+            "Jean-Philippe Aumasson",
+            "NTT (Nippon Telegraph and Telephone Corporation)",
+            "Iakov Polyak",
+            "CRYPTOGAMS",
+            "Oracle and/or its affiliates",
+            "Siemens AG",
+        ),
+    ),
+    "opus-SOURCE-NOTICES.txt": (
+        ("libopus.0.dylib",),
+        (
+            "Mark Borgerding",
+            "Erik de Castro Lopo",
+            "Arm Limited",
+            "Parrot",
+            "Vidyo",
+            "Octasic Inc.",
+            "Google Inc.",
+            "Skype Limited",
+        ),
+    ),
+    "orc-SOURCE-NOTICES.txt": (
+        ("liborc-0.4.0.dylib",),
+        ("MIPS Technologies, Inc.",),
+    ),
+    "p11-kit-SOURCE-NOTICES.txt": (
+        ("libp11-kit.0.dylib",),
+        (
+            "Red Hat Inc.",
+            "Collabora Ltd.",
+            "Stefan Walter",
+            "Amazon.com, Inc.",
+            "The Regents of the University of California",
+            "Mike Barcroft",
+            "Internet Systems Consortium",
+            "g10 Code GmbH",
+            "Andreas Jellinghaus",
+        ),
+    ),
+    "pcre2-sljit-LICENSE": (
+        ("libpcre2-8.0.dylib",),
+        ("Copyright Zoltan Herczeg",),
+    ),
+    "pcre2-SOURCE-NOTICES.txt": (
+        ("libpcre2-8.0.dylib",),
+        ("Original API code Copyright (c) 1997-2012 University of Cambridge",),
+    ),
+    "srtp-SOURCE-NOTICES.txt": (
+        ("libsrtp2.1.dylib",),
+        ("Dolby Laboratories, Inc.",),
+    ),
+}
 
 # "<package>-<name>", where the name is what the package calls the file.
 SHIPPED_RE = re.compile(r"^(?P<owner>.+?)-(?P<name>(?:COPYING|LICEN[CS]E|COPYRIGHT|NOTICE|AUTHORS).*)$")
@@ -73,6 +319,12 @@ LGPL_RE = re.compile(r"GNU (?:LESSER|LIBRARY) GENERAL PUBLIC LICENSE\s+Version [
 CRATE_PATH_RE = re.compile(
     rb"registry/src/[A-Za-z0-9._-]+/([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
 )
+# "/cargo/deps/<crate>-<version>/": a crate inside the Rust standard library.
+STD_CRATE_PATH_RE = re.compile(
+    rb"/(?:cargo|rust)/deps/([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
+)
+# How a row of embedded-notices.tsv names one.
+STD_CRATE_RE = re.compile(r"^  \* rust-std-deps \S+: the crate (\S+) (\S+), inside the Rust standard library$", re.M)
 # The same for a crate from git, whose path names its directory and no version.
 GIT_PATH_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
 RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
@@ -85,15 +337,12 @@ USED_BY_RE = re.compile(r"^  - (\S+) (\S+)(?: <[^>]+>)?$", re.MULTILINE)
 class Text:
     package: str
     version: str
-    shipped_name: str
-    data: bytes
+    file_name: str  # in the runtime directory
+    path: Path | None  # None: the Homebrew package installs it
+    sha256: str
     archive: str
     archive_sha256: str
     member: str
-
-    @property
-    def file_name(self) -> str:
-        return f"{self.package}-{self.shipped_name}"
 
 
 def without_revision(version: str) -> str:
@@ -101,25 +350,68 @@ def without_revision(version: str) -> str:
     return re.sub(r"_\d+$", "", version)
 
 
-def load_texts(tsv: Path) -> list[Text]:
-    """Load texts.tsv and verify the SHA-256 of every file it names."""
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_texts(tsv: Path) -> tuple[list[Text], list[str]]:
+    """The rows of texts.tsv, and what is wrong with them or with the files they name."""
     out: list[Text] = []
+    problems: list[str] = []
     for lineno, raw in enumerate(tsv.read_text(encoding="utf-8").splitlines(), 1):
         if not raw.strip() or raw.startswith("#"):
             continue
         parts = raw.split("\t")
         if len(parts) != 8 or not all(p.strip() for p in parts):
-            raise ValueError(f"{tsv}:{lineno}: expected 8 non-empty tab-separated columns")
+            problems.append(f"{tsv.name}:{lineno}: expected 8 non-empty tab-separated columns")
+            continue
         package, version, name, rel_path, sha, archive, archive_sha, member = parts
-        file = tsv.parent / rel_path
-        if not file.is_file():
-            raise ValueError(f"{tsv}:{lineno}: missing licence text {file}")
-        data = file.read_bytes()
-        actual = hashlib.sha256(data).hexdigest()
-        if actual != sha:
-            raise ValueError(f"{tsv}:{lineno}: SHA-256 of {rel_path} is {actual}, not {sha}")
-        out.append(Text(package, version, name, data, archive, archive_sha, member))
-    return out
+        if name in {t.file_name for t in out}:
+            problems.append(f"{tsv.name}:{lineno}: a second row for {name}")
+            continue
+        path = None if rel_path == "-" else tsv.parent / rel_path
+        out.append(Text(package, version, name, path, sha, archive, archive_sha, member))
+        # One directory for each package and version, so that a row cannot have another package's text.
+        if path is not None and package != PLUGIN and not rel_path.startswith(f"{package}-{version}/"):
+            problems.append(f"{tsv.name}:{lineno}: {rel_path} is not in {package}-{version}/")
+        if path is not None and not path.is_file():
+            problems.append(f"{tsv.name}:{lineno}: {rel_path} is missing")
+        elif path is not None and sha256(path) != sha:
+            problems.append(f"{tsv.name}:{lineno}: SHA-256 of {rel_path} is {sha256(path)}, not {sha}")
+    return out, problems
+
+
+def check_files(runtime: Path, texts: list[Text]) -> list[str]:
+    """The directory holds the texts of the table, all of them, unchanged, and nothing else."""
+    problems = []
+    there = {f.name for f in runtime.iterdir()}
+    for text in texts:
+        if text.file_name not in there:
+            problems.append(f"{text.file_name} is missing (texts.tsv lists it for {text.package})")
+        elif sha256(runtime / text.file_name) != text.sha256:
+            problems.append(f"{text.file_name} is not the text that texts.tsv lists for {text.package}")
+    for name in sorted(there - {t.file_name for t in texts}):
+        problems.append(f"{name} is not in texts.tsv")
+    return problems
+
+
+def check_required(runtime: Path, libraries: set[str] | None) -> list[str]:
+    """Each library has the texts `REQUIRED` names for it; None stands for all of the libraries."""
+    problems = []
+    for name, (needed_by, lines) in REQUIRED.items():
+        users = [lib for lib in needed_by if libraries is None or lib in libraries]
+        if not users:
+            continue
+        if not (runtime / name).is_file():
+            problems.append(f"{', '.join(users)} needs {name}, which is missing")
+            continue
+        text = " ".join(read(runtime / name).split())
+        problems += [
+            f"{name} does not have {line!r}, which {', '.join(users)} needs"
+            for line in lines
+            if line not in text
+        ]
+    return problems
 
 
 def has_terms(text: str) -> bool:
@@ -208,6 +500,45 @@ def check_plugin_notices(runtime: Path, gstreamer_version: str) -> list[str]:
     return problems
 
 
+def machine_sections(data: bytes) -> dict[tuple[bytes, bytes], tuple[int, bytes]]:
+    """`{(segment, section): (size, contents)}` of a 64-bit Mach-O file, which arm64 libraries are."""
+    if data[:4] != b"\xcf\xfa\xed\xfe":
+        raise ValueError("not a 64-bit Mach-O file")
+    found = {}
+    at = 32
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        command, size = struct.unpack_from("<II", data, at)
+        if command == 0x19:  # LC_SEGMENT_64
+            for i in range(struct.unpack_from("<I", data, at + 64)[0]):
+                name, segment, _, length, offset = struct.unpack_from("<16s16sQQI", data, at + 72 + 80 * i)
+                # Zero-filled sections have a size and no contents, and so no offset.
+                found[(segment, name)] = (length, data[offset : offset + length] if offset else b"")
+        at += size
+    if not found:
+        raise ValueError("a Mach-O file without sections")
+    return found
+
+
+def same_code(staged: Path, installed: Path) -> bool:
+    a, b = staged.read_bytes(), installed.read_bytes()
+    return a == b or machine_sections(a) == machine_sections(b)
+
+
+def check_patched(app: Path, files: list[dict[str, str]]) -> list[str]:
+    """Only the plugin that carries Photon's mark is Photon-patched in the SBOM, and it is."""
+    problems = []
+    for entry in files:
+        name = entry["fileName"].rpartition("/")[2]
+        path = app / entry["fileName"]
+        marked = name == PATCHED_LIBRARY and path.is_file() and PATCHED_MARK in path.read_bytes()
+        said = entry.get("comment", "").startswith("Photon-patched")
+        if said and not marked:
+            problems.append(f"the SBOM calls {name} Photon-patched, and it is not")
+        elif marked and not said:
+            problems.append(f"the SBOM does not say that {name} is Photon-patched")
+    return problems
+
+
 def crates_in_binary(data: bytes) -> tuple[set[tuple[str, str]], set[str]]:
     """`(crate, version)` of each registry crate and the name of each git crate `data` mentions."""
     registry = {(c.decode(), v.decode()) for c, v in CRATE_PATH_RE.findall(data)}
@@ -224,6 +555,7 @@ def check_rust_libraries(app: Path, notices: Path) -> list[str]:
     text = read(notices) if notices.is_file() else ""
     listed = set(USED_BY_RE.findall(text))
     std_commits = set(RUST_STD_RE.findall(text))
+    std_listed = set(STD_CRATE_RE.findall(text))
     listed_names = {name for name, _ in listed}
     problems = []
     for folder in ("Frameworks", "PlugIns", "Helpers"):
@@ -245,6 +577,12 @@ def check_rust_libraries(app: Path, notices: Path) -> list[str]:
                 )
             for crate, version in sorted(registry - listed):
                 problems.append(f"{path.name} contains {crate} {version}, which {PLUGIN_NOTICES} lacks")
+            std_crates = {(c.decode(), v.decode()) for c, v in STD_CRATE_PATH_RE.findall(data)}
+            for crate, version in sorted(std_crates - std_listed - listed):
+                problems.append(
+                    f"{path.name} contains {crate} {version} in its Rust standard library, which "
+                    f"{PLUGIN_NOTICES} lacks"
+                )
             commits = {c.decode() for c in RUSTC_RE.findall(data)}
             if commits != std_commits:
                 problems.append(
@@ -322,21 +660,21 @@ def stage(packages: list[tuple[str, str, str]], runtime: Path, lock: Path, texts
     """Add the committed texts to `runtime` and return what is still wrong."""
     gstreamer = json.loads(lock.read_text(encoding="utf-8"))["bottles"]["gstreamer"]["version"]
     versions = {name: without_revision(version) for name, version, _ in packages}
-    problems = []
-    for text in load_texts(texts_dir / "texts.tsv"):
+    texts, problems = load_texts(texts_dir / "texts.tsv")
+    for text in texts:
         expected = gstreamer if text.package == PLUGIN else versions.get(text.package)
         if text.version != expected:
             problems.append(
                 f"{text.file_name} was taken from {text.package} {text.version}, "
                 f"and the runtime has {expected or 'no such package'}"
             )
-        target = runtime / text.file_name.replace("/", "_")
-        if target.exists():
-            raise ValueError(f"{target.name} from texts.tsv would replace the package's own file")
-        target.write_bytes(text.data)
-    notices = texts_dir / PLUGIN_NOTICES
-    if notices.is_file():
-        (runtime / PLUGIN_NOTICES).write_bytes(notices.read_bytes())
+        target = runtime / text.file_name
+        if text.path is not None and target.exists():
+            problems.append(f"{text.package} now installs {text.file_name}, which texts.tsv adds")
+        elif text.path is not None and text.path.is_file():
+            target.write_bytes(text.path.read_bytes())
+    problems += check_files(runtime, texts)
+    problems += check_required(runtime, None)
     problems += check_plugin_notices(runtime, gstreamer)
     problems += check_packages(runtime, [(name, licence) for name, _, licence in packages])
     problems += check_pointers(runtime)
@@ -349,9 +687,14 @@ def check_app(app: Path) -> list[str]:
     sbom = licences / "gstreamer-runtime.spdx.json"
     if not runtime.is_dir() or not sbom.is_file():
         return [f"no runtime licence texts or no SBOM in {licences}"]
-    packages = json.loads(sbom.read_text(encoding="utf-8"))["packages"]
+    document = json.loads(sbom.read_text(encoding="utf-8"))
+    packages = document["packages"]
     versions = {p["name"]: p["versionInfo"] for p in packages}
-    problems = check_plugin_notices(runtime, without_revision(versions.get("gstreamer", "unknown")))
+    texts, problems = load_texts(TEXTS_DIR / "texts.tsv")
+    problems += check_files(runtime, texts)
+    problems += check_required(runtime, {f["fileName"].rpartition("/")[2] for f in document["files"]})
+    problems += check_patched(app, document["files"])
+    problems += check_plugin_notices(runtime, without_revision(versions.get("gstreamer", "unknown")))
     problems += check_packages(runtime, [(p["name"], p["licenseDeclared"]) for p in packages])
     problems += check_pointers(runtime)
     problems += check_rust_libraries(app, runtime / PLUGIN_NOTICES)
@@ -367,6 +710,9 @@ def main(argv: list[str] | None = None) -> int:
     stage_parser.add_argument("runtime", type=Path)
     app_parser = commands.add_parser("check-app")
     app_parser.add_argument("app", type=Path)
+    code_parser = commands.add_parser("same-code")
+    code_parser.add_argument("staged", type=Path)
+    code_parser.add_argument("installed", type=Path)
     unite_parser = commands.add_parser("unite")
     unite_parser.add_argument("tree", type=Path)
     unite_parser.add_argument("manifest", type=Path)
@@ -377,6 +723,8 @@ def main(argv: list[str] | None = None) -> int:
 
     fatal = True
     try:
+        if args.command == "same-code":  # 0: the same, 3: not
+            return 0 if same_code(args.staged, args.installed) else 3
         if args.command == "stage":
             fatal = args.release
             rows = [r.split("\t") for r in args.packages.read_text(encoding="utf-8").splitlines() if r]
@@ -390,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             unite(read(args.tree), args.manifest)
             problems = []
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, struct.error) as error:
         print(f"ERROR: runtime licence texts: {error}", file=sys.stderr)
         return 1
     for problem in problems:

@@ -1,0 +1,123 @@
+pcre2 10.50: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libpcre2-8.0.dylib
+Source: https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2
+Source SHA-256: 7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d
+
+================================================================================
+Copyright (c) 2016-2024 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2.h.in
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2024 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_auto_possess.c, src/pcre2_compile.c, src/pcre2_compile.h, src/pcre2_compile_cgroup.c,
+    src/pcre2_compile_class.c, src/pcre2_context.c, src/pcre2_convert.c, src/pcre2_dfa_match.c,
+    src/pcre2_error.c, src/pcre2_extuni.c, src/pcre2_find_bracket.c, src/pcre2_internal.h,
+    src/pcre2_intmodedep.h, src/pcre2_jit_char_inc.h, src/pcre2_jit_compile.c, src/pcre2_maketables.c,
+    src/pcre2_match_data.c, src/pcre2_match_next.c, src/pcre2_pattern_info.c, src/pcre2_printint_inc.h,
+    src/pcre2_serialize.c, src/pcre2_study.c, src/pcre2_substitute.c, src/pcre2_substring.c,
+    src/pcre2_tables.c, src/pcre2_util.h, src/pcre2_xclass.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2020 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_config.c, src/pcre2_valid_utf.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2023 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_jit_match_inc.h
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_jit_misc_inc.h, src/pcre2_newline.c, src/pcre2_ord2utf.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2019 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_jit_simd_inc.h
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2015-2024 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_match.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2021 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_script_run.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2018-2021 University of Cambridge
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_string_utils.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2022 University of Cambridge
+This module is auto-generated from Unicode data files. DO NOT EDIT MANUALLY!
+Instead, modify the maint/GenerateUcd.py script and run it to generate
+a new version of this code.
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_ucd.c
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2022 University of Cambridge
+This module is auto-generated from Unicode data files. DO NOT EDIT MANUALLY!
+Instead, modify the maint/GenerateUcpHeader.py script and run it to generate
+a new version of this code.
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_ucp.h
+
+Original API code Copyright (c) 1997-2012 University of Cambridge
+New API code Copyright (c) 2016-2022 University of Cambridge
+This module is auto-generated from Unicode data files. DO NOT EDIT MANUALLY!
+Instead, modify the maint/GenerateUcpTables.py script and run it to generate
+a new version of this code.
+-----------------------------------------------------------------------------
+  Files:
+    src/pcre2_ucptables_inc.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+Neither the name of the University of Cambridge nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

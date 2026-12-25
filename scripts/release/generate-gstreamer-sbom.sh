@@ -104,7 +104,8 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
         if [[ -e "$target" ]]; then
             cmp -s "$license_file" "$target" && continue
             echo "ERROR: $package installs two different files named $(basename "$license_file")" >&2
-            exit 1
+            [[ "$RELEASE" == 1 ]] && exit 1
+            continue
         fi
         cp "$license_file" "$target"
         chmod 644 "$target"
@@ -127,22 +128,24 @@ PATCHED_ORIGIN="Photon-patched (third_party/patches/gst-plugins-bad; rebuild wit
 
 # Decide, for one staged plugin, whether the SBOM may call it Homebrew's. Prints the origin string.
 #
-# Decided by comparing bytes against the bottle rather than by trusting PHOTON_PATCHED_APPLEMEDIA:
-# the artifact is what ships, so the artifact is what gets asked.
+# Decided by comparing the code with the bottle's rather than by trusting PHOTON_PATCHED_APPLEMEDIA:
+# the artifact is what ships, so the artifact is what gets asked. Not by comparing whole files:
+# staging has already rewritten the load commands of every plugin, so all of them differ.
 #
-# The interesting case is the bottle being absent. The bytes cannot be compared then, and there is
+# The interesting case is the bottle being absent. The code cannot be compared then, and there is
 # no answer this function is entitled to guess -- so it never falls back to "Homebrew", which is
 # the one claim that would be a licensing statement about a binary nobody checked. With the
-# patched staging flag set, an unverifiable plugin is recorded as patched: that is the
+# patched staging flag set, an unverifiable applemedia is recorded as patched: that is the
 # conservative direction, because over-claiming a modification costs a footnote while
-# under-claiming one breaks LGPL-2.1 section 2a. Without the flag it is an error, because a
+# under-claiming one breaks LGPL-2.1 section 2a. Otherwise it is an error, because a
 # bundle whose provenance cannot be established should not get an SBOM asserting one.
+# Photon patches applemedia only, so any other plugin that is not the bottle's is an error too.
 plugin_origin() {
-    local base="$1" path="$2" bottled staged_digest bottled_digest
+    local base="$1" path="$2" bottled status=0
     bottled="$(brew --prefix gstreamer)/lib/gstreamer-1.0/$base"
 
     if [[ ! -f "$bottled" ]]; then
-        if [[ "${PHOTON_PATCHED_APPLEMEDIA:-0}" == "1" ]]; then
+        if [[ "$base" == libgstapplemedia.dylib && "${PHOTON_PATCHED_APPLEMEDIA:-0}" == "1" ]]; then
             echo "WARNING: no bottle at $bottled to compare $base against;" >&2
             echo "         recording it as a patched build because PHOTON_PATCHED_APPLEMEDIA=1" >&2
             printf '%s' "$PATCHED_ORIGIN"
@@ -153,16 +156,19 @@ plugin_origin() {
         return 1
     fi
 
-    staged_digest="$(shasum -a 256 "$path" | awk '{print $1}')"
-    bottled_digest="$(shasum -a 256 "$bottled" | awk '{print $1}')"
-    if [[ "$staged_digest" != "$bottled_digest" ]]; then
-        # LGPL-2.1-or-later obliges us to say the binary is modified and to point at both the
-        # modification and the means to rebuild and relink it.
-        echo "==> SBOM: $base differs from the bottle; recorded as a modified build" >&2
-        printf '%s' "$PATCHED_ORIGIN"
+    python3 "$(dirname "$0")/runtime_notices.py" same-code "$path" "$bottled" || status=$?
+    if [[ "$status" == 0 ]]; then
+        printf 'Homebrew'
         return 0
     fi
-    printf 'Homebrew'
+    if [[ "$status" != 3 || "$base" != libgstapplemedia.dylib ]]; then
+        echo "ERROR: $base is not the plugin of the bottle, and Photon has no patch for it" >&2
+        return 1
+    fi
+    # LGPL-2.1-or-later obliges us to say the binary is modified and to point at both the
+    # modification and the means to rebuild and relink it.
+    echo "==> SBOM: $base differs from the bottle; recorded as a modified build" >&2
+    printf '%s' "$PATCHED_ORIGIN"
 }
 
 files="$(mktemp)"

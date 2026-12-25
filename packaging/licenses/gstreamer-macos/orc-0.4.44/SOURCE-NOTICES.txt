@@ -1,0 +1,53 @@
+orc 0.4.44: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: liborc-0.4.0.dylib
+Source: https://gstreamer.freedesktop.org/src/orc/orc-0.4.44.tar.xz
+Source SHA-256: 4aeb97aea2b58224029dc2b23d7d064cfa990cb4fb8c4da440bcbe9c95bc5d2d
+
+================================================================================
+Copyright (c) 2003,2004 David A. Schleef <ds@schleef.org>
+All rights reserved.
+  Files:
+    orc/orccpu-arm.c, orc/orccpu-mips.c, orc/orccpu-powerpc.c, orc/orcdebug.c, orc/orcdebug.h, orc/orcutils.c
+
+Copyright (c) 2003,2004,2010 David A. Schleef <ds@schleef.org>
+All rights reserved.
+  Files:
+    orc/orccpu-x86.c
+
+Copyright 2002 - 2009 David A. Schleef <ds@schleef.org>
+Copyright 2012 MIPS Technologies, Inc.
+Author: Guillaume Emont <guijemont@igalia.com>
+  Files:
+    orc/orcmips.c, orc/orcmips.h, orc/orcprogram-mips.c, orc/orcrules-mips.c
+
+Copyright (c) 2007 David A. Schleef <ds@schleef.org>
+All rights reserved.
+  Files:
+    orc/orcutils-private.h, orc/orcutils.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

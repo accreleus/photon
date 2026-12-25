@@ -1,0 +1,225 @@
+nettle 4.0: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libhogweed.7.dylib, libnettle.9.dylib
+Source: https://ftpmirror.gnu.org/gnu/nettle/nettle-4.0.tar.gz
+Source SHA-256: 3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094
+
+================================================================================
+The comments and copyright notices have been preserved.
+  Files:
+    blowfish-bcrypt.c
+
+----------------------------------------
+Any code added or modified by me is licensed under the
+licenses listed above.  --  Stephen R. van den Berg
+
+================================================================================
+No copyright is claimed, and the software is hereby placed in the public
+domain. In case this attempt to disclaim copyright and place the software
+in the public domain is deemed null and void, then the software is
+Copyright (c) 1998-2015 Solar Designer and it is hereby released to the
+general public under the following terms:
+  Files:
+    blowfish-bcrypt.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted.
+
+There's ABSOLUTELY NO WARRANTY, express or implied.
+
+It is my intent that you should be able to use this on your system,
+as part of a software package, or anywhere else to improve security,
+ensure compatibility, or for any other purpose. I would appreciate
+it if you give credit where it is due and keep your modifications in
+the public domain as well, but I don't require that in order to let
+you place this code and any modifications you make under a license
+of your choice.
+
+================================================================================
+  Files:
+    cast128.c
+
+----------------------------------------
+ Based on:
+
+	CAST-128 in C
+	Written by Steve Reid <sreid@sea-to-sky.net>
+	100% Public Domain - no warranty
+	Released 1997.10.11
+
+================================================================================
+  Files:
+    cast128_sboxes.h
+
+----------------------------------------
+	CAST-128 in C
+	Written by Steve Reid <sreid@sea-to-sky.net>
+	100% Public Domain - no warranty
+	Released 1997.10.11
+
+================================================================================
+  Files:
+    chacha-core-internal.c, chacha-crypt.c
+
+----------------------------------------
+ Based on:
+   chacha-ref.c version 2008.01.20.
+   D. J. Bernstein
+   Public domain.
+
+================================================================================
+  Files:
+    chacha-set-nonce.c
+
+----------------------------------------
+ Based on:
+   ChaCha specification (doc id: 4027b5256e17b9796842e6d0f68b0b5e) and reference
+   implementation dated 2008.01.20
+   D. J. Bernstein
+   Public domain.
+
+================================================================================
+  Files:
+    des.c, desCode.h
+
+----------------------------------------
+	des - fast & portable DES encryption & decryption.
+	Copyright (C) 1992  Dana L. How
+	Please see the file `descore.README' for the complete copyright notice.
+
+================================================================================
+  Files:
+    des.h
+
+----------------------------------------
+	des - fast & portable DES encryption & decryption.
+	Copyright (C) 1992  Dana L. How
+	Please see the file `../lib/descore.README' for the complete copyright
+	notice.
+
+Slightly edited by Niels Möller, 1997
+
+================================================================================
+Copyright: 2019 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+  Files:
+    gost28147.c
+
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+Copyright: 2019 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+  Files:
+    gosthash94.c
+
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+  Files:
+    gosthash94.h
+
+Based on https://github.com/floodyberry/poly1305-donna.
+Modified for nettle by Nikos Mavrogiannopoulos and Niels Möller.
+Original license notice:
+  Files:
+    poly1305-internal.c
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+  Files:
+    md2.c
+
+----------------------------------------
+ This code originates from the Python Cryptography Toolkit, version 1.0.1.
+   Further hacked by Andreas Sigfridsson and Niels Möller. Original license:
+
+   ===================================================================
+   Distribute and use freely; there are no restrictions on further
+   dissemination and usage except those imposed by the laws of your
+   country of residence.  This software is provided "as is" without
+   warranty of fitness for use or suitability for any purpose, express
+   or implied. Use at your own risk or not at all.
+   ===================================================================
+
+   Incorporating the code into commercial products is permitted; you do
+   not have to make source available or contribute your changes back
+   (though that would be nice).
+
+   --amk                                                    (www.amk.ca)
+
+================================================================================
+  Files:
+    md4.c
+
+----------------------------------------
+ Based on the public domain md5 code, and modified by Marcus
+   Comstedt
+
+================================================================================
+  Files:
+    md5.c
+
+----------------------------------------
+ Based on public domain code hacked by Colin Plumb, Andrew Kuchling, and
+Niels Möller.
+
+================================================================================
+  Files:
+    salsa20-128-set-key.c, salsa20-256-set-key.c, salsa20-core-internal.c, salsa20-crypt.c, salsa20-set-key.c,
+    salsa20-set-nonce.c, salsa20r12-crypt.c
+
+----------------------------------------
+ Based on:
+   salsa20-ref.c version 20051118
+   D. J. Bernstein
+   Public domain.
+
+================================================================================
+  Files:
+    serpent-decrypt.c, serpent-encrypt.c, serpent-set-key.c
+
+----------------------------------------
+ These are the S-Boxes of Serpent.  They are copied from Serpents
+   reference implementation (the optimized one, contained in
+   `floppy2') and are therefore:
+
+     Copyright (C) 1998 Ross Anderson, Eli Biham, Lars Knudsen.
+
+  To quote the Serpent homepage
+  (http://www.cl.cam.ac.uk/~rja14/serpent.html):
+
+  "Serpent is now completely in the public domain, and we impose no
+   restrictions on its use.  This was announced on the 21st August at
+   the First AES Candidate Conference. The optimised implementations
+   in the submission package are now under the GNU PUBLIC LICENSE
+   (GPL), although some comments in the code still say otherwise. You
+   are welcome to use Serpent for any application."
+
+================================================================================
+Copyright: 2012-2013 Andrew M. (floodyberry)
+Copyright: 2013 Nikos Mavrogiannopoulos
+Copyright: 2013 Niels Möller
+  Files:
+    poly1305-internal.c
+
+The holders of poly1305-internal.c, whose MIT text is above.

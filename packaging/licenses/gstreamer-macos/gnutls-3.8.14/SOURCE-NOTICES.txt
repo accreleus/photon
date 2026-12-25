@@ -1,0 +1,177 @@
+gnutls 3.8.14: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libgnutls.30.dylib
+Source: https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz
+Source SHA-256: 7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a
+
+================================================================================
+Copyright (c) 2011-2016, Andy Polyakov <appro@openssl.org>
+All rights reserved.
+  Files:
+    lib/accelerated/aarch64/macosx/aes-aarch64.S, lib/accelerated/aarch64/macosx/ghash-aarch64.S,
+    lib/accelerated/aarch64/macosx/sha1-armv8.S, lib/accelerated/aarch64/macosx/sha256-armv8.S,
+    lib/accelerated/aarch64/macosx/sha512-armv8.S
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+    * Redistributions of source code must retain copyright notices,
+     this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above
+     copyright notice, this list of conditions and the following
+     disclaimer in the documentation and/or other materials
+     provided with the distribution.
+
+    * Neither the name of the Andy Polyakov nor the names of its
+     copyright holder and contributors may be used to endorse or
+     promote products derived from this software without specific
+     prior written permission.
+
+ALTERNATIVELY, provided that this notice is retained in full, this
+product may be distributed under the terms of the GNU General Public
+License (GPL), in which case the provisions of the GPL apply INSTEAD OF
+those given above.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+  Files:
+    lib/accelerated/aarch64/macosx/sha256-armv8.S, lib/accelerated/aarch64/macosx/sha512-armv8.S
+
+----------------------------------------
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+================================================================================
+  Files:
+    lib/accelerated/aarch64/macosx/sha256-armv8.S, lib/accelerated/aarch64/macosx/sha512-armv8.S
+
+----------------------------------------
+Written by Andy Polyakov <appro@openssl.org> for the OpenSSL
+project. The module is, however, dual licensed under OpenSSL and
+CRYPTOGAMS licenses depending on where you obtain it. For further
+details see http://www.openssl.org/~appro/cryptogams/.
+
+Permission to use under GPLv2 terms is granted.
+
+================================================================================
+  Files:
+    lib/ecc.c
+
+----------------------------------------
+ Helper functions for ECC handling
+based on public domain code by Tom St. Dennis.
+
+================================================================================
+  Files:
+    lib/extras/hex.c
+
+----------------------------------------
+ CC0 license (public domain) - see LICENSE file for details
+
+================================================================================
+  Files:
+    lib/extras/hex.h
+
+----------------------------------------
+ CC0 (Public domain) - see LICENSE file for details
+
+================================================================================
+Copyright (c) 2000, 2001 Markus Friedl.  All rights reserved.
+Copyright (c) 2008 Alexander von Gernler.  All rights reserved.
+  Files:
+    lib/extras/randomart.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Copyright: 2017 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+  Files:
+    lib/nettle/gost/cmac-kuznyechik.c, lib/nettle/gost/cmac-magma.c, lib/nettle/gost/magma.c
+
+Copyright: 2015, 2016 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+  Files:
+    lib/nettle/gost/gost-wrap.c
+
+Copyright: 2015-2015 Dmitry Eremin-Solenikov <dbaryshkov@gmail.com>
+Copyright: 2009-2012 Aleksey Kravchenko <rhash.admin@gmail.com>
+  Files:
+    lib/nettle/gost/gost28147.c
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+  Files:
+    lib/x509/time.c
+
+----------------------------------------
+ The mktime_utc function is due to Russ Allbery (rra@stanford.edu),
+who placed it under public domain:
+
+================================================================================
+Copyright (C) 2022-2025 The crypto-auditing developers.
+  Files:
+    lib/crau/crau.h
+
+----------------------------------------
+SPDX-License-Identifier: MIT OR Unlicense
+
+The MIT text is in gnutls-crau-LICENSE.

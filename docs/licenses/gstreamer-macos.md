@@ -52,13 +52,18 @@ installed package's license, notice and authors files into each assembled app, u
 text for gettext's `libintl` (`gettext-libintl-COPYING.LIB`), come from
 `packaging/licenses/gstreamer-macos/`, where `texts.tsv` names the source archive of each. It rejects
 unknown files or package-version drift, a license file that only points to a file that is not there,
-and texts made for another version. `check-macos-bundle-licences.sh` repeats these checks on the
-built app.
+texts made for another version, and any file that is not the text `texts.tsv` has the SHA-256 of.
+`check-macos-bundle-licences.sh` repeats these checks on the built app.
+
+The complete corresponding source of the bundled runtime is offered in the same place as the app: each
+alpha release page on GitHub (`accreleus/photon`) has it attached, beside the `.dmg`, as
+`Photon-<version>-macos-gstreamer-source.tar`.
 
 The notices of the Rust crates inside `libgstrsrtp.dylib` are in
 `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`, which also names the plugin's exact source; the MPL-2.0 text
 is beside it. The file is committed, because it is made with cargo-about from the locked source. After
-a GStreamer bump, update the `gst-plugin-rtp` row in `texts.tsv` and write it again:
+a GStreamer bump, update the `gst-plugin-rtp` rows in `texts.tsv`, write it again, and put the SHA-256
+that the script prints in its row:
 
 ```sh
 scripts/release/third-party-notices.sh --gst-plugin-rtp-macos <gst-plugins-rs archive> \
@@ -70,6 +75,49 @@ record identifies the reviewed GStreamer/libnice versions, exact runtime-manifes
 date, and distribution regions. Because a GitHub Release is publicly downloadable without regional
 enforcement, the record must explicitly approve `public_worldwide` distribution and include the
 `worldwide` region.
+
+## Source files checked
+
+Many source files carry a notice that no licence file of their package has. Two readers looked for them,
+independently, in the locked source archives on 2026-12-25, and what they found is in
+`<package>-SOURCE-NOTICES.txt` (`packaging/licenses/gstreamer-macos/`). The rule:
+
+- Code that is compiled into a library or plugin the app bundles counts. Tests, tools, documentation and
+  build scripts do not. A file is left out only when it is certain that it is not in the library, by its
+  build files or by the symbols of the bottle.
+- Holder lines of files under the package's own LGPL or GPL are not listed one by one, on purpose: the
+  licence text, the `AUTHORS` file and the source offer cover them.
+- Code that was copied without any comment is not found this way.
+
+| Package | Version | Files compared | Found only in source files |
+|---|---|---|---|
+| gstreamer | 1.28.10 | 1197 | `gstcpuid.c` (Segovia; Mabille and others of xsimd), `gsturi.c` (UC Regents), `dbesi0.c` (Ooura), `dboolhuff` in the rtp plugin and libgstcodecparsers (Google), MIT headers in the srtp and osxaudio plugins and libgstsdp, `drm_fourcc.h` (Intel); dtls, sctp and `vp9utils` in files of their own. `ext/sctp/usrsctp` is not compiled |
+| libnice | 0.1.24 | 84 | `pseudotcp.c` (Google), `stuncrc32.c` (Brown) |
+| libnice-gstreamer | 0.1.24 | with libnice | nothing further: built from `gst/` of the libnice archive, only LGPL or MPL headers |
+| glib | 2.90.3 | 824 | `gio/kqueue` (Matveev), `gutils.c` (Red Hat), `gbsearcharray.h` (Janik), `gchecksum.c` (Plumb, Kuchling), `gdatetime.c` (Tondering), `valgrind.h` (Seward), c-utf8, and notes on GNU libc and gettext code |
+| openssl@4 | 4.1.1 | 1458 | `LPdir_unix.c` and `o_dir.h` (Levitte), `seed.c` (KISA), `v3_pci.c` (KTH), `siphash.c`, `camellia.c` (NTT), `poly1305-armv9-sve2.pl` and others; the other holders under its Apache-2.0, as lines |
+| gnutls | 3.8.14 | 572 | arm64 assembly (Polyakov; OpenSSL Project), GOST code (Eremin-Solenikov, Kravchenko), `randomart.c` (Friedl, von Gernler), `crau.h`, public-domain notes. Not compiled: `tpm2`, the brotli, zstd and zlib wrappers, x86 |
+| gettext | 1.0 | 109 | nothing further: libintl only, all LGPL |
+| libx11 | 1.8.14 | 499 | `COPYING` has most; Tektronix, Silicon Graphics, FUJITSU, Sony, Fuji Xerox, TOSHIBA, Wyse, and variants of The Open Group's |
+| libxcb | 1.17.0 | 12 | holder lines with other years; Golani |
+| libxau | 1.0.12 | 9 | one holder line of The Open Group |
+| libxdmcp | 1.1.5 | 11 | `Xdmcp.h` (Network Computing Devices) |
+| pcre2 | 10.50 | 79 | holder lines with other years; sljit in a file of its own |
+| orc | 0.4.44 | 110 | holder lines with other years; MIPS Technologies |
+| opus | 1.6.1 | 231 | holders that `COPYING` does not name: Borgerding (KISS FFT), de Castro Lopo, Arm, Parrot, Vidyo, Octasic, Google and others |
+| srtp | 2.8.3 | 47 | Dolby, and other years of Cisco. The mbedtls and NSS variants are not compiled |
+| libusrsctp | 0.9.5.0 | 61 | Cisco, Stewart, Tüxen, Rüngeler, Penoff, Kamal, Seggelmann, Singh, UC Regents, FreeBSD Foundation, Watson, WIDE Project, Intel. The ACE/TAO notice is Windows code |
+| p11-kit | 0.26.6 | 97 | holders that `COPYING` does not name: Red Hat, Collabora, Walter, Amazon; `compat.c` (UC Regents, Barcroft), `hash.c` (ISC), `pkcs11.h` (g10 Code, Jellinghaus) |
+| gmp | 6.3.0 | 122 | one holder line without licence words; otherwise all LGPL or GPL |
+| nettle | 4.0 | 493 | GOST code (Kravchenko, Eremin-Solenikov), `poly1305-internal.c` (floodyberry), `blowfish-bcrypt.c` (Solar Designer), DES (How), Serpent, public-domain notes |
+| libidn2 | 2.3.8 | 71 | `punycode.c` (Costello); otherwise all LGPL or GPL |
+| libunistring | 1.5 | 625 | nothing further: all LGPL or GPL |
+| libtasn1 | 4.21.0 | 20 | nothing further: all LGPL or GPL |
+
+The Rust plugin `libgstrsrtp.dylib` has its own list, of crates. It includes the standard library of the
+Rust that Homebrew built the plugin with, and the crates inside that library.
+
+After a version bump, look at the changed source files again before the new texts go in.
 
 ## Modified LGPL binaries: the patched `applemedia` plugin
 
@@ -136,10 +184,11 @@ tarball URL and hash, and each patch's path and hash. The *resulting* dylib's ha
 not pinned — the linker records paths and timestamps, so the build is not reproducible byte for
 byte, and pinning an artifact hash would fail the next rebuild for no security benefit.
 
-`generate-gstreamer-sbom.sh` detects a staged plugin whose bytes differ from the bottle's — by
-comparing hashes, not by trusting the staging flag — and records it in the SBOM as a
+`generate-gstreamer-sbom.sh` detects that the staged `libgstapplemedia.dylib` is not the bottle's — by
+comparing its code and data, not by trusting the staging flag — and records it in the SBOM as a
 Photon-patched build with a pointer to the patch directory and the build script, so the shipped
-manifest never describes a modified binary as Homebrew's.
+manifest never describes a modified binary as Homebrew's. Every other plugin must be the bottle's, apart
+from the load commands and the signature that staging rewrites, and the SBOM calls it Homebrew's.
 
 `gstreamer-macos-release-lock.json` pins the Apple Silicon runner family, exact Xcode version/build,
 Homebrew/core commit, and top-level bottle digests. The release job disables Homebrew API installs

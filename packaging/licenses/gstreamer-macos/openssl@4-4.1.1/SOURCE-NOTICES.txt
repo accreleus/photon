@@ -1,0 +1,446 @@
+openssl@4 4.1.1: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libcrypto.4.dylib, libssl.4.dylib
+Source: https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz
+Source SHA-256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+
+================================================================================
+Copyright (c) 2004, 2018, Richard Levitte <richard@levitte.org>
+All rights reserved.
+  Files:
+    crypto/LPdir_unix.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+rijndael-alg-fst.c
+@version 3.0 (December 2000)
+Optimised ANSI C code for the Rijndael cipher (now AES)
+@author Vincent Rijmen
+@author Antoon Bosselaers
+@author Paulo Barreto
+This code is hereby placed in the public domain.
+  Files:
+    crypto/aes/aes_core.c
+
+----------------------------------------
+THIS SOFTWARE IS PROVIDED BY THE AUTHORS ''AS IS'' AND ANY EXPRESS
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+  Files:
+    crypto/aes/asm/aesv8-armx.pl, crypto/bn/asm/armv8-mont.pl, crypto/chacha/asm/chacha-armv8.pl,
+    crypto/ec/asm/ecp_nistz256-armv8.pl, crypto/modes/asm/ghashv8-armx.pl,
+    crypto/poly1305/asm/poly1305-armv8.pl, crypto/sha/asm/keccak1600-armv8.pl, crypto/sha/asm/sha1-armv8.pl
+
+----------------------------------------
+Written by Andy Polyakov, @dot-asm, initially for use in the OpenSSL
+project. The module is, however, dual licensed under OpenSSL and
+CRYPTOGAMS licenses depending on where you obtain it. For further
+details see https://github.com/dot-asm/cryptogams/.
+
+================================================================================
+  Files:
+    crypto/aes/asm/vpaes-armv8.pl
+
+----------------------------------------
+Constant-time SSSE3 AES core implementation.
+version 0.1
+
+By Mike Hamburg (Stanford University), 2009
+Public domain.
+
+For details see http://shiftleft.org/papers/vector_aes/ and
+http://crypto.stanford.edu/vpaes/.
+
+
+ARMv8 NEON adaptation by <https://github.com/dot-asm>
+
+Reason for undertaken effort is that there is at least one popular
+SoC based on Cortex-A53 that doesn't have crypto extensions.
+
+================================================================================
+  Files:
+    crypto/aria/aria.c
+
+----------------------------------------
+Copyright (C) 2017 National Security Research Institute. All Rights Reserved.
+
+Information for ARIA
+    http://210.104.33.10/ARIA/index-e.html (English)
+    http://seed.kisa.or.kr/ (Korean)
+
+Public domain version is distributed above.
+
+================================================================================
+  Files:
+    crypto/asn1/a_time_posix.c
+
+----------------------------------------
+Inspired by algorithms presented in
+https://howardhinnant.github.io/date_algorithms.html
+(Public Domain)
+
+================================================================================
+  Files:
+    crypto/camellia/camellia.c, crypto/camellia/cmll_local.h
+
+----------------------------------------
+ ====================================================================
+Copyright 2006 NTT (Nippon Telegraph and Telephone Corporation) .
+ALL RIGHTS RESERVED.
+
+Intellectual Property information for Camellia:
+    http://info.isl.ntt.co.jp/crypt/eng/info/chiteki.html
+
+News Release for Announcement of Camellia open source:
+    http://www.ntt.co.jp/news/news06e/0604/060413a.html
+
+The Camellia Code included herein is developed by
+NTT (Nippon Telegraph and Telephone Corporation), and is contributed
+to the OpenSSL project.
+
+================================================================================
+  Files:
+    crypto/chacha/chacha_enc.c
+
+----------------------------------------
+ Adapted from the public domain code by D. Bernstein from SUPERCOP.
+
+================================================================================
+  Files:
+    crypto/ec/ecp_nistp224.c
+
+----------------------------------------
+A 64-bit implementation of the NIST P-224 elliptic curve point multiplication
+
+Inspired by Daniel J. Bernstein's public domain nistp224 implementation
+and Adam Langley's public domain 64-bit C implementation of curve25519
+
+================================================================================
+  Files:
+    crypto/modes/asm/aes-gcm-armv8-unroll8_64.pl
+
+----------------------------------------
+========================================================================
+Written by Xiaokang Qian <xiaokang.qian@arm.com> for the OpenSSL project,
+derived from https://github.com/ARM-software/AArch64cryptolib, original
+author Samuel Lee <Samuel.Lee@arm.com>. The module is, however, dual
+licensed under OpenSSL and SPDX BSD-3-Clause licenses depending on where you
+obtain it.
+========================================================================
+
+================================================================================
+  Files:
+    crypto/modes/asm/aes-gcm-armv8_64.pl
+
+----------------------------------------
+Written by Fangming Fang <fangming.fang@arm.com> for the OpenSSL project,
+derived from https://github.com/ARM-software/AArch64cryptolib, original
+author Samuel Lee <Samuel.Lee@arm.com>. The module is, however, dual
+licensed under OpenSSL and CRYPTOGAMS licenses depending on where you
+obtain it. For further details see https://github.com/dot-asm/cryptogams/.
+
+================================================================================
+Copyright (c) 2025, Iakov Polyak <iakov.polyak@linaro.org>
+This file is an SVE2 port-and-merge of POLY1305 hash algorithm, derived from
+the OpenSSL Neon implementation and a vector length agnostic (VLA)
+RISC-V implementation from the CRYPTOGAMS project.
+Copyright (c) 2006, CRYPTOGAMS by <appro@openssl.org>
+All rights reserved.
+  Files:
+    crypto/poly1305/asm/poly1305-armv9-sve2.pl
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+     *	Redistributions of source code must retain copyright notices,
+	this list of conditions and the following disclaimer.
+
+     *	Redistributions in binary form must reproduce the above
+	copyright notice, this list of conditions and the following
+	disclaimer in the documentation and/or other materials
+	provided with the distribution.
+
+     *	Neither the name of the CRYPTOGAMS nor the names of its
+	copyright holder and contributors may be used to endorse or
+	promote products derived from this software without specific
+	prior written permission.
+
+ALTERNATIVELY, provided that this notice is retained in full, this
+product may be distributed under the terms of the GNU General Public
+License (GPL), in which case the provisions of the GPL apply INSTEAD OF
+those given above.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Copyright (c) 2007 KISA(Korea Information Security Agency). All rights reserved.
+  Files:
+    crypto/seed/seed.c, crypto/seed/seed_local.h, include/openssl/seed.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Neither the name of author nor the names of its contributors may
+   be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+================================================================================
+  Files:
+    crypto/sha/asm/sha512-armv8.pl
+
+----------------------------------------
+Written by Andy Polyakov, @dot-asm, initially for use in the OpenSSL
+project. The module is, however, dual licensed under OpenSSL and
+CRYPTOGAMS licenses depending on where you obtain it. For further
+details see https://github.com/dot-asm/cryptogams/.
+
+Permission to use under GPLv2 terms is granted.
+
+================================================================================
+  Files:
+    crypto/siphash/siphash.c
+
+----------------------------------------
+   SipHash reference C implementation
+
+   Copyright (c) 2012-2016 Jean-Philippe Aumasson
+   Copyright (c) 2012-2014 Daniel J. Bernstein
+
+   To the extent possible under law, the author(s) have dedicated all copyright
+   and related and neighboring rights to this software to the public domain
+   worldwide. This software is distributed without any warranty.
+
+   You should have received a copy of the CC0 Public Domain Dedication along
+   with this software. If not, see
+   <http://creativecommons.org/publicdomain/zero/1.0/>.
+
+================================================================================
+Copyright (c) 2004 Kungliga Tekniska Högskolan
+(Royal Institute of Technology, Stockholm, Sweden).
+All rights reserved.
+  Files:
+    crypto/x509/v3_pci.c, crypto/x509/v3_pcia.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the Institute nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE INSTITUTE AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE INSTITUTE OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+================================================================================
+  Files:
+    include/crypto/aria.h
+
+----------------------------------------
+ Copyright (c) 2017 National Security Research Institute.  All rights reserved.
+
+================================================================================
+Copyright (c) 2004, Richard Levitte <richard@levitte.org>
+All rights reserved.
+  Files:
+    include/internal/o_dir.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+================================================================================
+  Files:
+    providers/implementations/digests/blake2_impl.h, providers/implementations/digests/blake2b_prov.c,
+    providers/implementations/digests/blake2s_prov.c
+
+----------------------------------------
+Derived from the BLAKE2 reference implementation written by Samuel Neves.
+Copyright 2012, Samuel Neves <sneves@dei.uc.pt>
+More information about the BLAKE2 hash function and its implementations
+can be found at https://blake2.net.
+
+================================================================================
+  Files:
+    ssl/d1_srtp.c
+
+----------------------------------------
+DTLS code by Eric Rescorla <ekr@rtfm.com>
+
+Copyright (C) 2006, Network Resonance, Inc. Copyright (C) 2011, RTFM, Inc.
+
+================================================================================
+Other holders in files under OpenSSL's Apache License 2.0
+
+Copyright (C) Cavium networks Ltd. 2016.
+    crypto/aes/asm/aes-sha1-armv8.pl, crypto/aes/asm/aes-sha256-armv8.pl
+Copyright (c) 2017, Oracle and/or its affiliates. All rights reserved.
+    crypto/aria/aria.c, include/crypto/aria.h
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved
+    crypto/bn/bn_gf2m.c, crypto/cryptlib.c, crypto/ec/ec2_oct.c, crypto/ec/ec2_smpl.c,
+    crypto/ec/ec_curve.c, crypto/ec/ec_cvt.c,
+    and 24 more
+Copyright (c) 2018-2019, Oracle and/or its affiliates. All rights reserved.
+    crypto/bn/bn_rsa_fips186_5.c, crypto/evp/kdf_lib.c, crypto/rsa/rsa_sp800_56b_check.c,
+    crypto/rsa/rsa_sp800_56b_gen.c
+Copyright (c) 2020, Intel Corporation. All Rights Reserved.
+    crypto/bn/rsaz_exp.h
+Copyright Nokia 2007-2019
+    crypto/cmp/cmp_asn.c, crypto/cmp/cmp_client.c, crypto/cmp/cmp_ctx.c, crypto/cmp/cmp_hdr.c,
+    crypto/cmp/cmp_http.c, crypto/cmp/cmp_local.h,
+    and 8 more
+Copyright Siemens AG 2015-2019
+    crypto/cmp/cmp_asn.c, crypto/cmp/cmp_client.c, crypto/cmp/cmp_ctx.c, crypto/cmp/cmp_hdr.c,
+    crypto/cmp/cmp_http.c, crypto/cmp/cmp_local.h,
+    and 9 more
+Copyright Siemens AG 2022
+    crypto/cmp/cmp_genm.c
+Copyright Nokia 2007-2020
+    crypto/cmp/cmp_vfy.c
+Copyright Siemens AG 2015-2020
+    crypto/cmp/cmp_vfy.c
+Copyright Nokia 2007-2018
+    crypto/crmf/crmf_lib.c
+Copyright 2016 Cryptography Research, Inc.
+    crypto/ec/curve448/arch_32/arch_intrinsics.inc, crypto/ec/curve448/arch_64/arch_intrinsics.inc
+Copyright 2014 Cryptography Research, Inc.
+    crypto/ec/curve448/arch_32/f_impl32.c, crypto/ec/curve448/arch_64/f_impl64.c, crypto/ec/curve448/field.h,
+    crypto/ec/curve448/word.h
+Copyright 2015-2016 Cryptography Research, Inc.
+    crypto/ec/curve448/curve448.c, crypto/ec/curve448/curve448_tables.c,
+    crypto/ec/curve448/ed448.h, crypto/ec/curve448/eddsa.c, crypto/ec/curve448/f_generic.c,
+    crypto/ec/curve448/point_448.h,
+    and 1 more
+Copyright 2015 Cryptography Research, Inc.
+    crypto/ec/curve448/curve448utils.h
+Copyright 2011 Google Inc.
+    crypto/ec/ecp_nistp224.c, crypto/ec/ecp_nistp256.c, crypto/ec/ecp_nistp521.c, crypto/ec/ecp_nistputil.c
+Copyright 2023 IBM Corp.
+    crypto/ec/ecp_nistp384.c
+Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+    crypto/ec/ecp_nistz256.c
+Copyright (c) 2015, CloudFlare, Inc.
+    crypto/ec/ecp_nistz256.c
+Copyright Siemens AG 2018-2020
+    crypto/http/http_client.c, include/openssl/http.h
+Copyright 2004-2014, Akamai Technologies. All Rights Reserved.
+    crypto/mem_sec.c
+Copyright (c) 2019, Oracle and/or its affiliates. All rights reserved.
+    crypto/param_build.c, crypto/params.c, crypto/params_from_text.c,
+    crypto/property/defn_cache.c, crypto/property/property.c, crypto/property/property_local.h,
+    and 9 more
+Copyright (c) 2016 David Gwynne <david@gwynne.id.au>
+    crypto/rbtree/rbtree.c, include/internal/ossl_rbtree.h
+Copyright 2017 BaishanCloud. All rights reserved.
+    crypto/rsa/rsa_mp.c
+Copyright 2017 Ribose Inc. All Rights Reserved.
+    crypto/sm2/sm2_crypt.c, crypto/sm2/sm2_sign.c, crypto/sm3/legacy_sm3.c, crypto/sm3/sm3.c,
+    crypto/sm3/sm3_local.h, crypto/sm4/sm4.c,
+    and 3 more
+Copyright (c) 2004, EdelKey Project. All Rights Reserved.
+    crypto/srp/srp_lib.c, crypto/srp/srp_vfy.c, ssl/tls_srp.c
+Copyright (c) 2018, Oracle and/or its affiliates. All rights reserved.
+    include/crypto/sha.h
+Copyright 2005 Nokia. All rights reserved.
+    include/openssl/tls1.h, ssl/s3_enc.c, ssl/s3_lib.c, ssl/ssl_asn1.c, ssl/ssl_ciph.c,
+    ssl/ssl_lib.c,
+    and 7 more
+Copyright 2019 Red Hat, Inc.
+    providers/implementations/kdfs/kbkdf.c

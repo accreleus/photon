@@ -21,6 +21,7 @@
 # rust-std-wasm32 are no crates: they are the standard library of the toolchain that builds the app or
 # /play, and the generator passes their version. A new toolchain needs its texts compared again.
 # rust-std 1.100.1 is the one inside the macOS app's libgstrsrtp.dylib, which Homebrew built.
+# rust-std-deps are the crates inside that one, whose texts that plugin's notices have nowhere else.
 #
 # Texts named *-header.txt are the file header of the source named, without its comment marks; those named
 # *-comment.txt and *-comments.txt are later comments of it, and ring-0.17.14/source-holders.txt has every
@@ -225,6 +226,13 @@ holder	tempfile	3.27.0	MIT or Apache-2.0	-	-	src/dir/mod.rs: Copyright 2015 The 
 embedded	ring	0.17.14	ISC and Apache-2.0	vendor/ring-0.17.14/source-holders.txt	6e53932826aef1cbc074acf41f69b845dc5c55e4920774164cf7f610af10d87f	file headers in crypto/, include/ and src/, each copyright line that no other section has; the licence texts are above, under ring	https://crates.io/crates/ring/0.17.14:crypto/, include/ and src/, file headers
 embedded	rust-std	1.100.0	MIT AND Apache-2.0 WITH LLVM-exception	vendor/rust-1.100.0/compiler-builtins-LICENSE.txt	ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b	compiler_builtins, with parts derived from LLVM's compiler-rt	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/compiler-builtins/LICENSE.txt
 embedded	rust-std	1.100.1	MIT AND Apache-2.0 WITH LLVM-exception	vendor/rust-1.100.0/compiler-builtins-LICENSE.txt	ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b	compiler_builtins, with parts derived from LLVM's compiler-rt	https://github.com/rust-lang/rust@20ddd01716a87c0fcf06ae4752d85a4abc15bcdf:library/compiler-builtins/LICENSE.txt
+embedded	rust-std-deps	1.100.1	MIT	vendor/addr2line-0.27.1/LICENSE-MIT	e99d88d232bf57d70f0fb87f6b496d44b6653f99f8a63d250a54c61ea4bcde40	the crate addr2line 0.27.1, inside the Rust standard library	https://crates.io/crates/addr2line/0.27.1:LICENSE-MIT
+embedded	rust-std-deps	1.100.1	0BSD	vendor/adler2-2.0.1/LICENSE-0BSD	861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17	the crate adler2 2.0.1, inside the Rust standard library	https://crates.io/crates/adler2/2.0.1:LICENSE-0BSD
+embedded	rust-std-deps	1.100.1	MIT	vendor/gimli-0.34.0/LICENSE-MIT	7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0	the crate gimli 0.34.0, inside the Rust standard library	https://crates.io/crates/gimli/0.34.0:LICENSE-MIT
+embedded	rust-std-deps	1.100.1	MIT	vendor/miniz_oxide-0.9.1/LICENSE-MIT.md	799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d	the crate miniz_oxide 0.9.1, inside the Rust standard library	https://crates.io/crates/miniz_oxide/0.9.1:LICENSE-MIT.md
+embedded	rust-std-deps	1.100.1	MIT	vendor/object-0.39.1/LICENSE-MIT	0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6	the crate object 0.39.1, inside the Rust standard library	https://crates.io/crates/object/0.39.1:LICENSE-MIT
+embedded	rust-std-deps	1.100.1	MIT	vendor/rustc-demangle-0.1.28/LICENSE-MIT	378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397	the crate rustc-demangle 0.1.28, inside the Rust standard library	https://crates.io/crates/rustc-demangle/0.1.28:LICENSE-MIT
+holder	rust-std-deps	1.100.1	MIT or Apache-2.0	-	-	gimli-0.34.0/src/constants.rs: Copyright 2016 The rust-dwarf Developers	https://crates.io/crates/gimli/0.34.0:src/constants.rs
 holder	rust-std	1.100.0	MIT or Apache-2.0	-	-	library/core/src/slice/memchr.rs, from rust-memchr: Copyright 2015 Andrew Gallant, bluss and Nicolas Koch	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/core/src/slice/memchr.rs
 holder	rust-std	1.100.1	MIT or Apache-2.0	-	-	library/core/src/slice/memchr.rs, from rust-memchr: Copyright 2015 Andrew Gallant, bluss and Nicolas Koch	https://github.com/rust-lang/rust@20ddd01716a87c0fcf06ae4752d85a4abc15bcdf:library/core/src/slice/memchr.rs
 holder	rustls-webpki	0.103.17	ISC	-	-	src/time.rs: Copyright 2015-2016 Brian Smith.	https://crates.io/crates/rustls-webpki/0.103.17:src/time.rs

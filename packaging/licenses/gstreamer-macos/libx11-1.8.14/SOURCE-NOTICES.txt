@@ -1,0 +1,749 @@
+libx11 1.8.14: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libX11-xcb.1.dylib, libX11.6.dylib
+Source: https://xorg.freedesktop.org/archive/individual/lib/libX11-1.8.14.tar.gz
+Source SHA-256: ebb8a58549ddde50aa2e742b3b256557f451053d173be8dbfc2e8ac078eee1d6
+
+================================================================================
+Copyright (c) 1993 by Silicon Graphics Computer Systems, Inc.
+  Files:
+    include/X11/XKBlib.h, include/X11/extensions/XKBgeom.h, src/xkb/XKB.c, src/xkb/XKBAlloc.c,
+    src/xkb/XKBBell.c, src/xkb/XKBCompat.c, src/xkb/XKBCtrls.c, src/xkb/XKBGAlloc.c, src/xkb/XKBGeom.c,
+    src/xkb/XKBGetByName.c, src/xkb/XKBGetMap.c, src/xkb/XKBMAlloc.c, src/xkb/XKBMisc.c, src/xkb/XKBNames.c,
+    src/xkb/XKBRdBuf.c, src/xkb/XKBSetGeom.c, src/xkb/XKBSetMap.c, src/xkb/XKBUse.c, src/xkb/XKBleds.c,
+    src/xkb/XKBlibint.h
+
+Copyright (c) 1995 by Silicon Graphics Computer Systems, Inc.
+  Files:
+    src/xkb/XKBExtDev.c, src/xkb/XKBList.c
+
+----------------------------------------
+Permission to use, copy, modify, and distribute this
+software and its documentation for any purpose and without
+fee is hereby granted, provided that the above copyright
+notice appear in all copies and that both that copyright
+notice and this permission notice appear in supporting
+documentation, and that the name of Silicon Graphics not be
+used in advertising or publicity pertaining to distribution
+of the software without specific prior written permission.
+Silicon Graphics makes no representation about the suitability
+of this software for any purpose. It is provided "as is"
+without any express or implied warranty.
+
+SILICON GRAPHICS DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE. IN NO EVENT SHALL SILICON
+GRAPHICS BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION  WITH
+THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+  Files:
+    include/X11/Xcms.h, src/xcms/AddDIC.c, src/xcms/AddSF.c, src/xcms/CCC.c, src/xcms/CvColW.c,
+    src/xcms/CvCols.c, src/xcms/IdOfPr.c, src/xcms/LRGB.c, src/xcms/Lab.c, src/xcms/LabGcC.c,
+    src/xcms/LabGcL.c, src/xcms/LabGcLC.c, src/xcms/LabMnL.c, src/xcms/LabMxC.c, src/xcms/LabMxL.c,
+    src/xcms/LabMxLC.c, src/xcms/LabWpAj.c, src/xcms/Luv.c, src/xcms/LuvGcC.c, src/xcms/LuvGcL.c,
+    src/xcms/LuvGcLC.c, src/xcms/LuvMnL.c, src/xcms/LuvMxC.c, src/xcms/LuvMxL.c, src/xcms/LuvMxLC.c,
+    src/xcms/LuvWpAj.c, src/xcms/OfCCC.c, src/xcms/PrOfId.c, src/xcms/QBlack.c, src/xcms/QBlue.c,
+    src/xcms/QGreen.c, src/xcms/QRed.c, src/xcms/QWhite.c, src/xcms/QuCol.c, src/xcms/QuCols.c,
+    src/xcms/SetCCC.c, src/xcms/SetGetCols.c, src/xcms/StCol.c, src/xcms/StCols.c, src/xcms/UNDEFINED.c,
+    src/xcms/XRGB.c, src/xcms/XYZ.c, src/xcms/Xcmsint.h, src/xcms/cmsAllCol.c, src/xcms/cmsAllNCol.c,
+    src/xcms/cmsCmap.c, src/xcms/cmsColNm.c, src/xcms/cmsGlobls.c, src/xcms/cmsInt.c, src/xcms/cmsLkCol.c,
+    src/xcms/cmsProp.c, src/xcms/cmsTrig.c, src/xcms/uvY.c, src/xcms/xyY.c
+
+----------------------------------------
+Code and supporting documentation (c) Copyright 1990 1991 Tektronix, Inc.
+	All Rights Reserved
+
+This file is a component of an X Window System-specific implementation
+of Xcms based on the TekColor Color Management System.  Permission is
+hereby granted to use, copy, modify, sell, and otherwise distribute this
+software and its documentation for any purpose and without fee, provided
+that this copyright, permission, and disclaimer notice is reproduced in
+all copies of this software and in supporting documentation.  TekColor
+is a trademark of Tektronix, Inc.
+
+Tektronix makes no representation about the suitability of this software
+for any purpose.  It is provided "as is" and with all faults.
+
+TEKTRONIX DISCLAIMS ALL WARRANTIES APPLICABLE TO THIS SOFTWARE,
+INCLUDING THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE.  IN NO EVENT SHALL TEKTRONIX BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER
+RESULTING FROM LOSS OF USE, DATA, OR PROFITS, WHETHER IN AN ACTION OF
+CONTRACT, NEGLIGENCE, OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR THE PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright (C) 2003-2006 Jamey Sharp, Josh Triplett
+  Files:
+    include/X11/Xlib-xcb.h, src/Xxcbint.h, src/xcb_disp.c, src/xcb_io.c
+
+Copyright (C) 2003,2006 Jamey Sharp, Josh Triplett
+  Files:
+    src/x11_xcb.c
+
+----------------------------------------
+This file is licensed under the MIT license. See the file COPYING.
+
+================================================================================
+Copyright 1985, 1986, 1987, 1991, 1998  The Open Group
+  Files:
+    include/X11/Xlib.h
+
+Copyright 1984, 1985, 1987, 1989, 1998  The Open Group
+  Files:
+    include/X11/Xlibint.h
+
+Copyright 1991, 1998  The Open Group
+  Files:
+    include/X11/Xlocale.h, src/FSWrap.c, src/FilterEv.c, src/ScrResStr.c, src/xlibi18n/ICWrap.c,
+    src/xlibi18n/IMWrap.c, src/xlibi18n/Xlcint.h, src/xlibi18n/lcWrap.c, src/xlibi18n/mbWMProps.c,
+    src/xlibi18n/mbWrap.c, src/xlibi18n/utf8WMProps.c, src/xlibi18n/utf8Wrap.c, src/xlibi18n/wcWrap.c
+
+Copyright 1987, 1998  The Open Group
+  Files:
+    include/X11/cursorfont.h, src/CrBFData.c, src/CrPFBData.c, src/Cursor.c, src/FSSaver.c, src/GetRGBCMap.c,
+    src/InitExt.c, src/Macros.c, src/RdBitF.c, src/WrBitF.c, src/evtomask.c
+
+Copyright 1985, 1998  The Open Group
+  Files:
+    src/AutoRep.c, src/Geom.c, src/LookupCol.c, src/ParseCol.c, src/WinEvent.c
+
+Copyright 1994, 1998  The Open Group
+  Files:
+    src/BdrWidth.c, src/DisName.c, src/xcms/CCC.c
+
+Copyright 1985, 1987, 1998  The Open Group
+  Files:
+    src/ChkIfEv.c, src/ChkMaskEv.c, src/ChkTypEv.c, src/ChkTypWEv.c, src/ChkWinEv.c, src/KeyBind.c
+
+Copyright 1985, 1990, 1998  The Open Group
+  Files:
+    src/ClDisplay.c
+
+Copyright 1987, 1988, 1990, 1994, 1998  The Open Group
+  Files:
+    src/Context.c
+
+Copyright 1989, 1998  The Open Group
+  Files:
+    src/Depths.c, src/GetGCVals.c, src/PixFormats.c, src/PropAlloc.c, src/SetRGBCMap.c, src/StrToText.c,
+    src/TextExt.c, src/TextExt16.c, src/TextToStr.c, src/WMGeom.c, src/globals.c
+
+Copyright 1985, 1986, 1987, 1998  The Open Group
+  Files:
+    src/EvToWire.c, src/XlibInt.c
+
+Copyright 1987, 1988, 1998  The Open Group
+  Files:
+    src/GetNrmHint.c, src/SetNrmHint.c
+
+Copyright 1988, 1998  The Open Group
+  Files:
+    src/GetTxtProp.c, src/Iconify.c, src/Misc.c, src/SetTxtProp.c, src/Withdraw.c
+
+Copyright 1986, 1990, 1998  The Open Group
+  Files:
+    src/IntAtom.c
+
+Copyright 1990, 1998  The Open Group
+  Files:
+    src/KeysymStr.c, src/util/makekeys.c, src/xcms/cmsMath.c
+
+Copyright 1993, 1998  The Open Group
+  Files:
+    src/LockDis.c
+
+Copyright 1985, 1986, 1998  The Open Group
+  Files:
+    src/OpenDis.c
+
+Copyright 1985, 1986, 1987,1998  The Open Group
+  Files:
+    src/ParseGeom.c
+
+Copyright 1986, 1987, 1998  The Open Group
+  Files:
+    src/QuTextE16.c, src/QuTextExt.c
+
+Copyright 1987, 1988, 1990, 1998  The Open Group
+  Files:
+    src/Quarks.c, src/Xrm.c
+
+Copyright 1990, 1991, 1998  The Open Group
+  Files:
+    src/RegstFlt.c
+
+Copyright 1987,1998  The Open Group
+  Files:
+    src/SetLocale.c
+
+Copyright 1985, 1987, 1990, 1998  The Open Group
+  Files:
+    src/StrKeysym.c
+
+Copyright 1987, 1988, 1993, 1998  The Open Group
+  Files:
+    src/WMProps.c
+
+Copyright 1992, 1998  The Open Group
+  Files:
+    src/XlibAsync.c, src/locking.c, src/locking.h
+
+Copyright 1985, 1987, 1994, 1998  The Open Group
+  Files:
+    src/xkb/XKBBind.c
+
+Copyright 1988, 1989, 1998  The Open Group
+  Files:
+    src/xkb/XKBCvt.c
+
+Copyright 1996, 1998  The Open Group
+  Files:
+    src/xlibi18n/lcDynamic.c
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from The Open Group.
+
+================================================================================
+Copyright 1987, 1998  The Open Group
+  Files:
+    include/X11/Xregion.h, include/X11/Xutil.h, src/GetHints.c, src/GetStCmap.c, src/GetWMCMapW.c,
+    src/GetWMProto.c, src/PolyReg.c, src/SetHints.c, src/SetStCmap.c, src/SetWMCMapW.c, src/SetWMProto.c,
+    src/Xatomtype.h, src/poly.h
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from The Open Group.
+
+
+Copyright 1987 by Digital Equipment Corporation, Maynard, Massachusetts.
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+================================================================================
+Copyright 1987, 1988, 1998  The Open Group
+  Files:
+    include/X11/Xresource.h, src/ErrDes.c, src/GetDflt.c, src/ParseCmd.c, src/Region.c, src/pathmax.h
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from The Open Group.
+
+
+Copyright 1987, 1988 by Digital Equipment Corporation, Maynard, Massachusetts.
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+================================================================================
+Copyright (c) 1991, 1992, Oracle and/or its affiliates.
+  Files:
+    modules/im/ximcp/imDefIc.c, src/xlibi18n/XimintP.h
+
+Copyright (c) 1990, 1991, 1992, Oracle and/or its affiliates.
+  Files:
+    modules/im/ximcp/imDefIm.c
+
+Copyright (c) 1992, Oracle and/or its affiliates.
+  Files:
+    modules/im/ximcp/imTrX.c, modules/im/ximcp/imTrans.c, modules/im/ximcp/imTransR.c,
+    src/xlibi18n/XimTrInt.h, src/xlibi18n/XimTrX.h, src/xlibi18n/XimTrans.h
+
+Copyright (c) 2004, Oracle and/or its affiliates.
+  Files:
+    src/Host.c, src/LiHosts.c
+
+Copyright (c) 2015, Oracle and/or its affiliates.
+  Files:
+    src/reallocarray.h
+
+Copyright (c) 2000, Oracle and/or its affiliates.
+  Files:
+    src/xlibi18n/XDefaultIMIF.c, src/xlibi18n/XDefaultOMIF.c, src/xlibi18n/XlcDL.c, src/xlibi18n/XlcSL.c,
+    src/xlibi18n/lcInit.c
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+================================================================================
+Copyright 1993, 1994 by FUJITSU LIMITED
+  Files:
+    modules/im/ximcp/imDispch.c, src/xlibi18n/XimTrInt.h
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies and
+that both that copyright notice and this permission notice appear
+in supporting documentation, and that the name of FUJITSU LIMITED
+not be used in advertising or publicity pertaining to distribution
+of the software without specific, written prior permission.
+FUJITSU LIMITED makes no representations about the suitability of
+this software for any purpose.
+It is provided "as is" without express or implied warranty.
+
+FUJITSU LIMITED DISCLAIM ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO
+EVENT SHALL FUJITSU LIMITED BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF
+USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright 1992 by Fuji Xerox Co., Ltd.
+Copyright 1992, 1994 by FUJITSU LIMITED
+  Files:
+    modules/im/ximcp/imLcFlt.c
+
+Copyright 1992 by Fuji Xerox Co., Ltd.
+Copyright 1992, 1994  by FUJITSU LIMITED
+  Files:
+    modules/im/ximcp/imLcLkup.c
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies and
+that both that copyright notice and this permission notice appear
+in supporting documentation, and that the name of Fuji Xerox,
+FUJITSU LIMITED not be used in advertising or publicity pertaining
+to distribution of the software without specific, written prior
+permission. Fuji Xerox, FUJITSU LIMITED make no representations
+about the suitability of this software for any purpose.
+It is provided "as is" without express or implied warranty.
+
+FUJI XEROX, FUJITSU LIMITED DISCLAIM ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL FUJI XEROX,
+FUJITSU LIMITED BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA
+OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright 1990, 1991, 1992,1993, 1994 by FUJITSU LIMITED
+Copyright 1994                        by Sony Corporation
+  Files:
+    modules/im/ximcp/imRm.c
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies and
+that both that copyright notice and this permission notice appear
+in supporting documentation, and that the name of FUJITSU LIMITED
+and Sony Corporation not be used in advertising or publicity
+pertaining to distribution of the software without specific,
+written prior permission. FUJITSU LIMITED and Sony Corporation make
+no representations about the suitability of this software for any
+purpose. It is provided "as is" without express or implied warranty.
+
+FUJITSU LIMITED AND SONY CORPORATION DISCLAIM ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL FUJITSU LIMITED AND
+SONY CORPORATION BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright 1993, 1998  The Open Group
+  Files:
+    modules/im/ximcp/imThaiFlt.c, src/xlibi18n/XimThai.h
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from The Open Group.
+
+
+Copyright 1993 by Digital Equipment Corporation, Maynard, Massachusetts.
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+================================================================================
+  Files:
+    modules/lc/gen/lcGenConv.c, src/xlibi18n/lcInit.c
+
+----------------------------------------
+ (c) Copyright 1995 FUJITSU LIMITED
+ This is source code modified by FUJITSU LIMITED under the Joint
+ Development Agreement for the CDE/Motif PST.
+
+  Modifier: Masayoshi Shimamura      FUJITSU LIMITED
+
+================================================================================
+  Files:
+    modules/om/generic/omGeneric.c, modules/om/generic/omXChar.c, src/XomGeneric.h, src/xlibi18n/XlcGeneric.h,
+    src/xlibi18n/XlcPublic.h, src/xlibi18n/lcCT.c, src/xlibi18n/lcDynamic.c
+
+----------------------------------------
+Copyright 1995 by FUJITSU LIMITED
+This is source code modified by FUJITSU LIMITED under the Joint
+Development Agreement for the CDE/Motif PST.
+
+Modifier:  Takanori Tateno   FUJITSU LIMITED
+
+================================================================================
+  Files:
+    modules/om/generic/omText.c, modules/om/generic/omTextEsc.c, src/TextExt.c, src/TextExt16.c
+
+----------------------------------------
+Copyright 1995 by FUJITSU LIMITED
+This is source code modified by FUJITSU LIMITED under the Joint
+Development Agreement for the CDE/Motif PST.
+
+================================================================================
+Copyright 1987, 1988, 1990 by Digital Equipment Corporation, Maynard,
+All Rights Reserved
+  Files:
+    src/Context.c, src/Quarks.c
+
+Copyright 1987, 1988, 1990 by Digital Equipment Corporation, Maynard
+All Rights Reserved
+  Files:
+    src/Xrm.c
+
+----------------------------------------
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+================================================================================
+Copyright 1991 by the Open Software Foundation
+Copyright 1993 by the TOSHIBA Corp.
+  Files:
+    src/FSWrap.c
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation, and that the name Open Software Foundation
+not be used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.  Open Software
+Foundation makes no representations about the suitability of this
+software for any purpose.  It is provided "as is" without express or
+implied warranty.
+
+OPEN SOFTWARE FOUNDATION DISCLAIMS ALL WARRANTIES WITH REGARD TO
+THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS, IN NO EVENT SHALL OPEN SOFTWARE FOUNDATIONN BE
+LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright 1986, 1998  The Open Group
+All rights reserved.
+  Files:
+    src/Host.c, src/LiHosts.c
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, and/or sell copies of the Software, and to permit persons
+to whom the Software is furnished to do so, provided that the above
+copyright notice(s) and this permission notice appear in all copies of
+the Software and that both the above copyright notice(s) and this
+permission notice appear in supporting documentation.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF THIRD PARTY RIGHTS. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL
+INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING
+FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
+WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale, use
+or other dealings in this Software without prior written authorization
+of the copyright holder.
+
+================================================================================
+Copyright 1988 by Wyse Technology, Inc., San Jose, Ca.
+All Rights Reserved
+  Files:
+    src/SetTxtProp.c
+
+Copyright 1988 by Wyse Technology, Inc., San Jose, Ca.,
+Copyright 1987 by Digital Equipment Corporation, Maynard, Massachusetts,
+All Rights Reserved
+  Files:
+    src/WMProps.c
+
+----------------------------------------
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Wyse not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+WYSE DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+================================================================================
+Copyright (C) 2008 Jamey Sharp, Josh Triplett
+  Files:
+    src/Xprivate.h
+
+----------------------------------------
+This file is licensed under the MIT license. See the file COPYING.
+
+As Xlibint.h has long become effectively public API, this header exists
+for new private functions that nothing outside of libX11 should call.
+
+================================================================================
+Copyright 1991, 1992 by Fuji Xerox Co.,Ltd.
+Copyright 1993, 1994 by FUJITSU LIMITED
+  Files:
+    src/imConv.c
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies and
+that both that copyright notice and this permission notice appear
+in supporting documentation, and that the name of Fuji Xerox Co.,Ltd.
+, and that the name of FUJITSU LIMITED not be used in advertising or
+publicity pertaining to distribution of the software without specific,
+ written prior permission.
+Fuji Xerox Co.,Ltd. , and FUJITSU LIMITED makes no representations about
+the suitability of this software for any purpose.
+It is provided "as is" without express or implied warranty.
+
+FUJI XEROX CO.,LTD. AND FUJITSU LIMITED DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL FUJI XEROX CO.,LTD.
+AND FUJITSU LIMITED BE LIABLE FOR ANY SPECIAL, INDIRECT
+OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH
+THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Copyright 1985, 1986, 1987, 1991, 1998  The Open Group
+  Files:
+    src/xlibi18n/XDefaultIMIF.c, src/xlibi18n/XDefaultOMIF.c, src/xlibi18n/XlcDL.c, src/xlibi18n/XlcSL.c,
+    src/xlibi18n/lcInit.c
+
+----------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions: The above copyright notice and this
+permission notice shall be included in all copies or substantial
+portions of the Software.
+
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE
+EVEN IF ADVISED IN ADVANCE OF THE POSSIBILITY OF SUCH DAMAGES.
+
+
+Except as contained in this notice, the name of The Open Group shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from The Open Group.
+
+================================================================================
+Copyright 1992, 1993, 1994 by FUJITSU LIMITED
+Copyright 1993, 1994 by Sony Corporation
+  Files:
+    src/xlibi18n/Ximint.h
+
+----------------------------------------
+Permission to use, copy, modify, distribute, and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of FUJITSU LIMITED and
+Sony Corporation not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.  FUJITSU LIMITED and Sony Corporation makes no
+representations about the suitability of this software for any
+purpose.  It is provided "as is" without express or implied warranty.
+
+FUJITSU LIMITED AND SONY CORPORATION DISCLAIM ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL FUJITSU LIMITED AND
+SONY CORPORATION BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
