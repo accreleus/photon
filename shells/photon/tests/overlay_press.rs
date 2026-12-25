@@ -383,6 +383,9 @@ fn a_press_on_a_card_still_ends_typing_and_hides_the_ring() {
             .update_window(rig.window, |_, window, app| window.focused(app).is_some())
             .unwrap();
         assert!(!focused, "{name}: the press ends typing");
+        // And the control under a press still gets it.
+        let at = placed(control).center();
+        assert_eq!(rig.click(at), [POINTER, control], "{name}'s control");
     }
 }
 
@@ -458,6 +461,12 @@ fn a_faded_strip_takes_no_press() {
     assert_eq!(shown.click(at).len(), 1, "the strip's Home");
     let mut faded = rig_on(library(), None, chrome(), ring(true));
     assert_eq!(faded.click(at), [] as [&str; 0]);
+    let with_ring = Ring {
+        strip_faded: true,
+        ..Ring::on(elements::app_open(fixtures::fake_id(2)))
+    };
+    let mut faded = rig_on(library(), None, chrome(), with_ring);
+    assert_eq!(faded.click(at), [POINTER], "the ring a pad left goes");
 }
 
 /// A press on the strip's empty room still drags the window. gpui's headless window has no drag:

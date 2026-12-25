@@ -4359,6 +4359,7 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
 /// where the strip's destinations sit, on the strip's own surface fading into the page.
 fn faded_strip(frame: &Frame, ui: &Ui) -> AnyElement {
     let (left, _) = page_inset(ui);
+    let pointer_used = Rc::clone(&ui.actions.pointer_used);
     div()
         .absolute()
         .top_0()
@@ -4367,6 +4368,10 @@ fn faded_strip(frame: &Frame, ui: &Ui) -> AnyElement {
         .h(strip_height(ui))
         // The strip under it is drawn as nothing: a mouse in Couch mode does not press it there.
         .block_mouse_except_scroll()
+        // The frame's root does not hear a press here: the ring a controller left goes, as anywhere.
+        .when(ui.ring.visible, |strip| {
+            strip.capture_any_mouse_down(move |_, window, cx| pointer_used(window, cx))
+        })
         .pt(ui.chrome.safe_area.top)
         .pl(left)
         .flex()
