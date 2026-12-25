@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use photon::game_input::{GameInput as RoutedInput, InputSlot, PointerLock};
 use photon::model::{GameInput, Rect};
-use quasar_client_core::input::{browser_gamepads, InputPlatform, RawInput, VideoGeometry};
+use quasar_client_core::input::{
+    browser_gamepads, GamepadSnapshot, InputPlatform, RawInput, VideoGeometry,
+};
 use quasar_client_core::input_capture::{CaptureState, Disposition, EngageMode};
 use quasar_client_core::keymap::{linux_flags_after, linux_modifier_flag};
 use quasar_client_core::player::InputSink;
@@ -235,6 +237,19 @@ impl GameInput for WebInput {
 
     fn poll_interval(&self) -> Option<Duration> {
         self.with_input(|input| input.poll_interval()).flatten()
+    }
+
+    /// The same pads move focus, press and go back in the UI while no session has them. Read only
+    /// while the page has the focus, as a native window reads them only while it is key.
+    fn reads_ui_pads(&self) -> bool {
+        true
+    }
+
+    fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
+        if !self.window_key.get() {
+            return Vec::new();
+        }
+        browser_gamepads(&crate::media::js_gamepads())
     }
 
     /// The browser's pads (the Gamepad API, `photonMedia.gamepads`), read at core's poll rate:
