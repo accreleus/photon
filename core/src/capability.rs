@@ -1320,8 +1320,8 @@ mod tests {
         assert!(caught.is_err());
     }
 
-    /// Compare a report body with its golden fixture. `client_version` follows the crate version,
-    /// so it is pinned before comparing. `UPDATE_GOLDEN=1` rewrites the fixture; CI must never set
+    /// Compare a report body with its golden fixture. `client_version` changes with
+    /// `CLIENT_VERSION`, so it is pinned before comparing. `UPDATE_GOLDEN=1` rewrites the fixture; CI must never set
     /// it, because the comparison then always passes.
     ///
     /// Fixtures show `codecs.hevc: true` with a `decode` entry for H.264 only. That is deliberate:
