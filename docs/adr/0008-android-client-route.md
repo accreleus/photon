@@ -20,8 +20,8 @@ licences.
 
 `pierreaubert/gpui-toolkit` ships `crates/gpui-android` at the `rev` Photon already pins for
 `gpui-ios` and `gpui-ui-kit` (`eb292cf`): a `gpui::Platform` over `android-activity`
-(`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan, GLES
-fallback), cosmic-text over the system fonts, JNI for IME, insets and system chrome, and a Java
+(`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan; a GLES
+fallback is intended and unverified), cosmic-text over the system fonts, JNI for IME, insets and system chrome, and a Java
 host (`GpuiActivity`). The fork's `gpui` itself has no Android backend; this crate is it.
 
 - Vendor it as `third_party/gpui_android` at the same `rev`, with a `PHOTON.md` delta, exactly as
@@ -49,7 +49,10 @@ iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libn
   SHA-256-pinned by a script like `fetch-tvos-gstreamer.sh`; a curated plugin set linked by
   `ndk-build` into one shared `libgstreamer_android.so`.
 - Decode with MediaCodec through `androidmedia` (`amcviddec-*`), presenting to a `SurfaceView`
-  placed under a transparent GPUI surface, the shape iOS and Linux already have. Audio out and
+  placed under a transparent GPUI surface, the shape iOS and Linux already have. Path A is
+  provisional: the spec's whole gate (§4.3: hardware H.264 and HEVC 1080p60, no full-frame CPU
+  copy, decoder-queue-to-render p50 12 ms / p95 25 ms, first frame within 300 ms, at most 45 MB
+  for arm64, 16 KB pages; spike P06-003) needs a device, which an emulator cannot stand in for. Audio out and
   mic through `openslessink`/`openslessrc` (or `aaudio`), Opus as elsewhere.
 - Fallback (spec path B) if GL latency misses p50 12 ms / p95 25 ms: keep `webrtcbin`, feed
   access units from an `appsink` to NDK `AMediaCodec` bound to the `SurfaceView`.
@@ -58,10 +61,13 @@ iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libn
 
 Licence consequences (the notices gate applies):
 
-- GStreamer and its plugins are LGPL-2.1+. Android links them as a shared object inside the APK,
-  which Photon's own `libphoton_android.so` loads dynamically, so the relink duty is met by
-  shipping the build recipe and pin; Photon is MIT and its source is public. This must be
-  re-checked against the actual link when the slice lands, not assumed.
+- The selected GStreamer plugins are expected to be LGPL-2.1+; the libraries bundled with them
+  carry their own licences and are listed one by one, as `docs/licenses/gstreamer-macos.md` does.
+  Android links them as a shared object inside the APK, which Photon's own
+  `libphoton_android.so` loads dynamically. We expect to meet the relink duty with that
+  replaceable `.so`, the notices, the corresponding source and relink instructions (Photon is
+  MIT and its source is public). Nothing is linked yet: this is checked against the real link
+  when the slice lands, not assumed.
 - Excluded from the plugin set: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
   sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
   AAC codec is shipped; decode is the device's MediaCodec.
@@ -79,10 +85,11 @@ Licence consequences (the notices gate applies):
   `cargo-ndk`. Roots are compiled-in `webpki-roots` plus Photon's pins on every platform, so no
   platform verifier and no JNI trust setup (user-installed Android CAs are ignored, as designed).
 - WebRTC is GStreamer's `webrtcbin` + libnice, from the Android binaries (§2).
-- One known obstacle: `tokio-tungstenite`'s `native-tls` feature pulls `openssl-sys` on
-  non-Apple Unix. Android gets the `rustls` connector through a `target_os = "android"`
-  dependency gate in core. That is a shared-manifest change and goes through the 0.6.9 lead's
-  batch gate.
+- One known obstacle: core enables `tokio-tungstenite`'s `native-tls` feature (and `native-tls`
+  itself in the engine features), which pulls `openssl-sys` on non-Apple Unix. Signalling already
+  uses the rustls connector on every platform, so Android only has to not enable `native-tls`,
+  through a target-scoped manifest change that leaves every other target's dependency tree as it
+  is. That is a shared-manifest change and goes through the 0.6.9 lead's batch gate.
 
 ### 4. Input: core's router, fed by the Android backend
 
@@ -90,8 +97,8 @@ Licence consequences (the notices gate applies):
   uses; `gpui-android` already turns `MotionEvent`s into GPUI pointer events.
 - Gamepads: the backend reads Android `InputDevice`/`MotionEvent`/`KeyEvent` and hands core
   `GamepadSnapshot`s with a stable `id` per device; numbering (amendment 80) stays in
-  `core/src/input_capture.rs` and is not reimplemented. The vendored crate today treats every
-  motion event as touch and swallows all keys; separating joystick sources and passing the
+  `core/src/input_capture.rs` and is not reimplemented. The vendored crate today does not check
+  a motion event's source, so joystick moves become touches, and it reports every key handled; separating joystick sources and passing the
   volume keys through is a delta to it.
 - Hardware keyboard and mouse: an Android keycode mapping beside the macOS and Linux ones.
 
@@ -113,7 +120,7 @@ Kept current in the tracking issue; this is the state when the ADR was written.
 | Sign-in (server, account, form) | missing | A1, verified against fake-quasar in A4 |
 | QR / device pairing sign-in | missing on every platform (API types only) | not an iOS feature yet |
 | Library, artwork | missing | A1 (seed), A4 (fake-quasar) |
-| Launch, loader steps | missing | A1 (fake engine) |
+| Launch, loader steps | missing | A1 (fake engine), A4 (fake-quasar) |
 | Play: video | missing | A5 |
 | Play: audio | missing | A5 |
 | Mic | missing (iOS has none yet either) | A5, after iOS |
@@ -124,7 +131,8 @@ Kept current in the tracking issue; this is the state when the ADR was written.
 | Gamepads (amendment 80 numbering) | missing | A2 |
 | Hardware keyboard / mouse | missing (iOS: not yet) | A2 |
 | Secure storage | missing | A3 |
-| Deep links, wake hold, insets, IME | missing | A3 |
+| Wake hold, insets, IME | missing | A3 |
+| Deep links (`photon://launch/`) | missing (iOS: none yet; a macOS feature) | A3 |
 | Licence notices in the build | missing | A5 |
 
 Slice order: **A0** core cross-compiles for both Android targets + a build-only CI job;
