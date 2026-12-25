@@ -898,7 +898,7 @@ impl Render for AndroidView {
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
         // Only a window with the focus is given a keyboard, so a frame without it asks for nothing;
-        // after a return from off screen, which takes the keyboard away, the first one with it asks
+        // after a return, for which the keyboard may have gone, the first one with it asks
         // again, unless the person had closed it ([`platform::App::forget_keyboard`]).
         if platform::foreground().is_active() {
             self.keyboards.follow(

@@ -214,7 +214,10 @@ Type-checked, and its rules tested on a host; no Android has run it yet.
    tested on any host; `jni::keyboard_gone`). Its user can close it without the app being told, and a host
    that asks for it again after a return has to know. The window's insets say it, by type from Android 11
    and by what they are over the bars' before that. A view has one insets listener: whatever else reads
-   the decor view's insets has to report the keyboard from the same one.
+   the decor view's insets has to report the keyboard from the same one. With a field focused the
+   window's soft input state is `SOFT_INPUT_STATE_HIDDEN` (`appAsksForKeyboard`): under `NativeActivity`'s
+   unspecified one Android itself shows the keyboard when the window comes forward, closed by its user or
+   not (`SHOW_AUTO_EDITOR_FORWARD_NAV`), so the host has to ask for one that is to come back.
 36. **The process ends without exit handlers** (`jni::end_process`). A host has to end it once the
    activity is gone, and `std::process::exit` runs the C library's handlers and static destructors while
    binder and driver threads still run: one crash at address 0 in a binder thread was seen 16 ms after it.

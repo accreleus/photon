@@ -801,6 +801,7 @@ fn a_dialog_or_a_split_screen_keeps_the_stream_and_stops_input() {
     for (away, back) in [(FocusLost, FocusGained), (Paused, Resumed)] {
         let mut rig = Rig::playing();
         let starts = rig.starts();
+        let forgotten = rig.view.keyboards_forgotten;
         rig.android(&[away]);
         rig.settle();
         assert_eq!(rig.runtime.phase(), Some(PlaybackPhase::Playing));
@@ -812,13 +813,14 @@ fn a_dialog_or_a_split_screen_keeps_the_stream_and_stops_input() {
         assert!(rig.input.get());
         assert_eq!((rig.starts(), rig.ended()), (starts, 0));
         assert_eq!(rig.view.keyboards_seen, 1);
-        assert_eq!(rig.view.keyboards_forgotten, 0);
+        assert_eq!(rig.view.keyboards_forgotten, forgotten + 1);
     }
 }
 
 #[test]
 fn home_keeps_the_session_and_drops_its_media() {
     let mut rig = Rig::playing();
+    let forgotten = rig.view.keyboards_forgotten;
     rig.android(&HOME);
     assert!(!rig.foreground.on_screen(), "a frame after the stop");
     rig.run_tasks();
@@ -827,9 +829,11 @@ fn home_keeps_the_session_and_drops_its_media() {
     assert_eq!(rig.links.get(), 0, "the display link runs");
     assert_eq!(rig.ended(), 0, "the session was ended");
     assert_eq!(rig.view.keyboards_seen, 1);
-    assert_eq!(rig.view.keyboards_forgotten, 1);
     rig.settle();
     rig.assert_quiet();
+    assert_eq!(rig.view.keyboards_forgotten, forgotten, "asked from behind");
+    rig.android(&FRONT);
+    assert_eq!(rig.view.keyboards_forgotten, forgotten + 1);
 }
 
 /// The keyboard a person closed stays closed over a return; one that went with the app does not,

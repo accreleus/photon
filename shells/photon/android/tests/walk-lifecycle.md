@@ -91,14 +91,16 @@ adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.categor
 | 3.6 | A change the manifest lists, in the session: dark theme (`adb shell cmd uimode night yes`, then `no`), font size (`adb shell settings put system font_scale 1.3`, then `1.0`) | taken in place: no `Destroyed`, the session goes on | log |
 | 3.7 | A change nobody can list: another system font or icon shape (Settings, or `adb shell cmd overlay enable-exclusive --category <package>` with one of `adb shell cmd overlay list`) in the session | the activity may be made again, which ends the process (`the activity is gone`). Then as 4.1: `asked` has **no** `DELETE` | log, `asked` |
 
-In 3.8 to 3.10 the search field has the focus and the log is kept: the time between `activity: the keyboard
+In 3.8 to 3.12 the search field has the focus and the log is kept: the time between `activity: the keyboard
 shows: false` and `activity: Paused` says whether a second is enough (`KEYBOARD_GOES_WITH_APP`).
 
 | # | Do | Expect | Record |
 |---|---|---|---|
 | 3.8 | Close the keyboard with Back, wait 2 s, Home, 5 s, back; then tap the field | the field has the focus and the keyboard **stays away**; the tap brings it. The same with the keyboard's own close button, and with the display off and on in place of Home | recording, both log lines |
 | 3.9 | Keyboard up, then leave and come back: by `adb shell input keyevent HOME`, by a quick swipe up, by a slow one held for 2 s before the app is let go, by the display off and on | the keyboard is back each time. The slow swipe is the doubtful one | recording, both log lines of each |
-| 3.10 | 3.8 and 3.9 with a floating keyboard | 3.9 as there. If Android does not report it as shown, 3.8 brings it back, as before | recording, log |
+| 3.10 | Keyboard up, Home, and the icon as fast as it goes, five times (no `Stopped` in the log in some of them); the same with the keyboard closed 2 s before | up: it is back each time. Closed: it stays away, and `adb logcat -s ImeTracker` has no `SHOW_AUTO_EDITOR_FORWARD_NAV` | log |
+| 3.11 | From the home screen's own search with its keyboard up, open Photon: on Home, and in a session left running | no keyboard over Photon | screenshot |
+| 3.12 | 3.8 and 3.9 with a floating keyboard | 3.9 as there. If Android does not report it as shown, 3.8 brings it back, as before | recording, log |
 
 ## 4. The process goes
 
