@@ -47,7 +47,8 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
-    <!-- `photon://launch/<app-id>`: read by src/launch_link.rs, which accepts nothing else. -->
+    <!-- `photon://launch/<app-id>`: read by src/launch_link.rs, which accepts nothing else. Release
+         bundles only: scripts/build/photon-macos-app.sh takes it out of a dev bundle. -->
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

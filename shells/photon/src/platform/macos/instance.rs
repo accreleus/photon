@@ -47,3 +47,35 @@ pub fn hand_over(request: LaunchRequest) -> HandOver {
         _ => HandOver::Failed,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// Only a release bundle claims `photon://`: a dev or e2e build beside it must not compete
+    /// for its links. Runs what `photon-macos-app.sh` runs, on a copy of the real plist.
+    #[test]
+    fn only_a_release_bundle_claims_the_scheme() {
+        let shell = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = shell.join("../../scripts/lib/macos-url-scheme.sh");
+        for (mode, claims) in [("release", true), ("dev", false)] {
+            let plist = std::env::temp_dir().join(format!("photon-{}.plist", uuid::Uuid::new_v4()));
+            std::fs::copy(shell.join("macos/Info.plist"), &plist).unwrap();
+            let ran = Command::new("bash")
+                .args(["-euc", "source \"$1\"; url_scheme_for \"$2\" \"$3\"", "_"])
+                .args([script.as_os_str(), mode.as_ref(), plist.as_os_str()])
+                .status()
+                .unwrap();
+            assert!(ran.success(), "{mode}");
+            let text = std::fs::read_to_string(&plist).unwrap();
+            std::fs::remove_file(&plist).unwrap();
+            assert_eq!(text.contains("CFBundleURLSchemes"), claims, "{mode}");
+        }
+        let build = include_str!("../../../../../scripts/build/photon-macos-app.sh");
+        assert!(
+            build.contains("url_scheme_for \"$MODE\""),
+            "the build runs it"
+        );
+    }
+}

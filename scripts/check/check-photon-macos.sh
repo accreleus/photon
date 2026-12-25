@@ -224,7 +224,7 @@ check_shell_scripts() {
     fi
     (cd "$REPO_ROOT" && shellcheck -x scripts/build/photon-macos-app.sh \
         scripts/check/check-photon-macos.sh scripts/check/check-photon-portable.sh \
-        scripts/lib/macos-media-probe.sh \
+        scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
         scripts/dev/photon-snapshots-regen.sh)
 }
 run "shellcheck" check_shell_scripts

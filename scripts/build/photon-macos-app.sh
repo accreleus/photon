@@ -25,7 +25,8 @@
 #                  (docs/licenses/gstreamer-macos-runtime.tsv) and the SBOM is a release one.
 #                  Bundle id com.quasar.photon.gpui. Stock applemedia unless
 #                  PHOTON_PATCHED_APPLEMEDIA=1 (the #116 decision, same default as
-#                  scripts/release/package-macos.sh). Hardened runtime. Not notarized: that is
+#                  scripts/release/package-macos.sh). Claims photon:// links, which a dev bundle
+#                  does not. Hardened runtime. Not notarized: that is
 #                  the release packaging step, not this script.
 #
 # SIGNING IDENTITY, AND WHAT SURVIVES A REBUILD
@@ -56,6 +57,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
 # shellcheck source=scripts/lib/macos-media-probe.sh
 source "$REPO_ROOT/scripts/lib/macos-media-probe.sh"
+# shellcheck source=scripts/lib/macos-url-scheme.sh
+source "$REPO_ROOT/scripts/lib/macos-url-scheme.sh"
 
 usage() {
     sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -173,6 +176,7 @@ fi
 cp "$REPO_ROOT/assets/branding/photon-icon/Photon.icns" "$APP_BUNDLE/Contents/Resources/Photon.icns"
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP_BUNDLE/Contents/Info.plist"; }
 plist "Set :CFBundleIdentifier $BUNDLE_ID"
+url_scheme_for "$MODE" "$APP_BUNDLE/Contents/Info.plist"
 # CFBundleShortVersionString takes at most three integers, so a pre-release (0.6.0-alpha.1)
 # drops its suffix there; CFBundleVersion carries the build number (BUILD_NUM, the CI run number;
 # 1 for a local build, which is never uploaded).
