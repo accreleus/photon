@@ -533,6 +533,13 @@ impl Capabilities {
         self.codecs
     }
 
+    /// Both reports claim the same decoders. What else they say, the network's figures above all,
+    /// may differ.
+    pub fn decodes_like(&self, other: &Self) -> bool {
+        (self.codecs, self.max_decode_height, &self.decode)
+            == (other.codecs, other.max_decode_height, &other.decode)
+    }
+
     /// The report claims `webtransport` (available, with datagrams), which PyroWave needs.
     pub fn claims_webtransport(&self) -> bool {
         self.webtransport
@@ -1673,6 +1680,44 @@ mod tests {
             "none"
         };
         assert_eq!(v["metrics"]["render_path"], expected);
+    }
+
+    /// What decides whether the app reports again: what the device decodes, and not how its network
+    /// does at the moment.
+    #[test]
+    fn reports_are_told_apart_by_what_they_claim_to_decode() {
+        let report = |measured| {
+            Capabilities::macos_videotoolbox("photon", os(), None, measured, Vec::new())
+                .with_hevc(true)
+        };
+        let first = report(Measurements::unmeasured());
+        let measured = report(Measurements::new(Some(6), Some(92_000)));
+        assert!(first.decodes_like(&measured));
+        type Change = fn(&mut Capabilities);
+        let changes: [(&str, Change); 7] = [
+            ("codec", |report| report.codecs.av1 = !report.codecs.av1),
+            ("height", |report| report.max_decode_height -= 1),
+            ("no H.264", |report| report.decode.h264 = None),
+            ("hw", |report| {
+                let h264 = report.decode.h264.as_mut().unwrap();
+                h264.hw = !h264.hw;
+            }),
+            ("profile", |report| {
+                report.decode.h264.as_mut().unwrap().profiles.pop();
+            }),
+            ("level", |report| {
+                report.decode.h264.as_mut().unwrap().levels.pop();
+            }),
+            ("H.264's height", |report| {
+                report.decode.h264.as_mut().unwrap().max_height -= 1;
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = first.clone();
+            change(&mut other);
+            assert!(!first.decodes_like(&other), "{what}");
+            assert!(!other.decodes_like(&first), "{what}");
+        }
     }
 
     #[test]
