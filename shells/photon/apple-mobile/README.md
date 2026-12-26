@@ -26,7 +26,8 @@ foreign-parent mode. Same model, same screens, no per-platform copy. Evidence:
   3 s for the release then 2 s for storage; termination waits on the main thread for the session
   (2 s) and then storage (1 s). No frame is drawn while the scene is in the background
   (`photon::frames`). Every `extern "C"` entry point runs in `photon::entry::guarded`, so a panic
-  is logged and stopped at the boundary.
+  is logged and stopped at the boundary; a panic inside GPUI, or in the view or the model while GPUI
+  draws a frame or handles an event, ends the app.
 - `photon-apple-mobile` (this crate) is a `staticlib` for `aarch64-apple-{ios,tvos}-sim`. It opens
   GPUI inside a view the Swift host owns and builds `photon::model::AppModel` with these
   capabilities: GPUI's executors; the app's Keychain and `Application Support` list file
@@ -160,6 +161,19 @@ simulator cannot make, across from T to B points or top to bottom from L to R, i
 host's reading), `--input-trace` (`PHOTON_INPUT_TRACE=1`) and `--log-file` (stderr to
 `tmp/photon.log` in the app's data container, `xcrun simctl get_app_container <udid>
 dev.photon.ios data`).
+
+## Text fields (iOS, iPadOS)
+
+The view draws every screen through `Forms::render` (`src/text_fields.rs`), which names the focused
+text field to gpui-ios (`gpui_ios::set_focused_text_field`): its id, which form it is in, its label,
+and the system keyboard for it; and how many forms have ended (`set_text_form`), so that nothing typed
+for a form that was sent reaches the next one. gpui-ios keeps its one native text input in step, and
+the host raises the keyboard while a field has focus. Every field starts with an empty native text; a
+secure field (any the kit draws with `Field::password`, by its own word, `secure_text_input`) uses the
+system's secure entry and keeps no native text. The rules and the methods they cover are
+item 5 of `third_party/gpui_ios/PHOTON.md`. Checks: `cargo test -p photon-apple-mobile --test
+text_fields` on the Mac, and `scripts/check/check-photon-ios-text-fields.sh` on a simulator of each
+family.
 
 ## Phone and tablet layout (iOS, iPadOS)
 
