@@ -84,6 +84,8 @@ struct Gpui {
     handler: Cell<Option<&'static str>>,
     /// The focused field is disabled.
     disabled: Cell<bool>,
+    /// Where the next draw moves the focus.
+    moves_to: Cell<Option<&'static str>>,
     /// The app's count of ended forms.
     form: Cell<u64>,
     values: RefCell<BTreeMap<&'static str, String>>,
@@ -123,6 +125,9 @@ impl Gpui {
             self.marked.set(0);
         }
         self.dirty.set(false);
+        if let Some(next) = self.moves_to.take() {
+            self.focus(Some(next));
+        }
     }
 
     /// The form is sent: the app empties its secure fields and draws when it is next asked to.
@@ -229,6 +234,7 @@ impl Rig {
                 dirty: Cell::new(true),
                 handler: Cell::new(None),
                 disabled: Cell::new(false),
+                moves_to: Cell::new(None),
                 form: Cell::new(0),
                 marked: Cell::new(0),
                 selected: Cell::new(0),
@@ -263,7 +269,7 @@ impl Rig {
             .insert(&self.view, &self.gpui, text, || self.view.store(text));
     }
 
-    /// `insertText:` from the on-screen keyboard.
+    /// `insertText:`
     fn keyboard(&self, text: &str) {
         self.session
             .insert_typed(&self.view, &self.gpui, text, || self.view.store(text));
@@ -522,42 +528,153 @@ fn a_replacement_alone_does_not_end_the_wait_for_a_composition_that_was_left() {
     assert_eq!(rig.gpui.value(PASSWORD), "ab");
 }
 
-/// A Backspace, a paste and a hardware key end it and go through, some of it having come or not.
+/// A Backspace, a paste into a secure field and a hardware key that types: the name, the input, and what
+/// it makes of "ab" (GPUI gets the key's own character, not the session).
+const OTHER_INPUTS: [(&str, fn(&Rig), &str); 3] = [
+    (
+        "Backspace",
+        |rig| rig.session.delete_backward(&rig.view, &rig.gpui, || {}),
+        "a",
+    ),
+    (
+        "paste",
+        |rig| {
+            let into = rig.session.pastes_into().expect("a secure field");
+            rig.session.paste(&rig.view, &rig.gpui, into, "c");
+        },
+        "abc",
+    ),
+    ("key", |rig| assert!(rig.session.takes_key(None)), "ab"),
+];
+
+/// They go through, some of the composition having come or not, and what still comes of it is dropped.
 #[test]
-fn other_input_ends_the_wait_for_a_composition_that_was_left() {
-    let inputs: [(&str, fn(&Rig), &str); 3] = [
+fn other_input_goes_through_and_does_not_end_the_wait_for_a_composition_that_was_left() {
+    let mut window = 300;
+    for (secure, to) in [(false, PASSWORD), (true, CONFIRM), (true, SEARCH)] {
+        for (name, input, expected) in OTHER_INPUTS {
+            if to == SEARCH && name == "paste" {
+                continue; // The view's own.
+            }
+            for come in [false, true] {
+                window += 1;
+                let rig = if secure {
+                    composing_in_a_secure_field(window)
+                } else {
+                    focused_from_a_composition(window, true)
+                };
+                rig.gpui.values.borrow_mut().insert(to, "ab".to_owned());
+                rig.gpui.focus(Some(to));
+                rig.tick();
+                if come {
+                    rig.mark("ni h");
+                }
+                input(&rig);
+                let what = format!("{name}, to {to}, secure: {secure}, come: {come}");
+                assert_eq!(rig.gpui.value(to), expected, "{what}");
+                rig.mark("ni ha");
+                rig.insert("ni hao");
+                assert_eq!(rig.gpui.value(to), expected, "{what}");
+                rig.frames(16, 16);
+                rig.insert("p");
+                assert_eq!(rig.gpui.value(to), format!("{expected}p"), "{what}");
+            }
+        }
+    }
+}
+
+/// The text that commits it can come with no mark before it.
+#[test]
+fn other_input_does_not_let_the_text_through_that_commits_a_composition_that_was_left() {
+    for (window, (name, input, expected)) in (320..).zip(OTHER_INPUTS) {
+        let rig = focused_from_a_composition(window, true);
+        input(&rig);
+        rig.insert("ni hao");
+        assert_eq!(rig.gpui.value(PASSWORD), expected, "{name}");
+    }
+}
+
+/// A key has ended the composition in its own field, and focus moves after one of them.
+#[test]
+fn other_input_does_not_end_the_wait_for_a_composition_that_a_key_ended() {
+    for (window, (name, input, expected)) in (323..).zip(OTHER_INPUTS) {
+        let rig = composing_in_a_secure_field(window);
+        rig.session.end_held_mark();
+        input(&rig);
+        assert_eq!(rig.gpui.value(PASSWORD), expected, "{name}");
+        rig.gpui.focus(Some(SEARCH));
+        rig.tick();
+        rig.insert(LETTER);
+        assert_eq!(rig.gpui.value(SEARCH), "", "{name}");
+    }
+}
+
+/// The Backspace that finds the focus moved was for the field before.
+#[test]
+fn a_backspace_that_finds_a_composition_left_edits_nothing_and_does_not_end_the_wait() {
+    for (window, secure, to) in [
+        (327, false, PASSWORD),
+        (328, true, CONFIRM),
+        (329, true, SEARCH),
+    ] {
+        let rig = if secure {
+            composing_in_a_secure_field(window)
+        } else {
+            focused_from_a_composition(window, false)
+        };
+        rig.gpui.values.borrow_mut().insert(to, "ab".to_owned());
+        rig.gpui.focus(Some(to));
+        rig.session.delete_backward(&rig.view, &rig.gpui, || {});
+        rig.mark("ni ha");
+        rig.insert("ni hao");
+        assert_eq!(rig.gpui.value(to), "ab", "to {to}, secure: {secure}");
+    }
+}
+
+/// A paste or a replacement in the middle of a secure field's composition ends that, and so does a
+/// key, which a replacement follows. The keyboard may still go on with it as focus moves.
+#[test]
+fn a_composition_that_a_paste_or_a_replacement_ended_reaches_no_other_field() {
+    let ends: [(fn(&Rig), &str); 4] = [
+        (OTHER_INPUTS[1].1, "abc"),
+        (|rig| rig.replace_range("c"), "abc"),
+        (|rig| rig.replace_all("c"), "c"),
         (
-            "Backspace",
-            |rig| rig.session.delete_backward(&rig.view, &rig.gpui, || {}),
-            "a\u{e9}",
-        ),
-        (
-            "paste",
             |rig| {
-                let into = rig.session.pastes_into().expect("a secure field");
-                rig.session.paste(&rig.view, &rig.gpui, into, "c");
+                rig.session.end_held_mark();
+                rig.replace_range("c");
             },
-            "abc\u{e9}",
-        ),
-        (
-            "key",
-            |rig| assert!(rig.session.takes_key(None)),
-            "ab\u{e9}",
+            "abc",
         ),
     ];
-    for (window, (come, (name, input, expected))) in (121..).zip(
-        [false, true]
-            .into_iter()
-            .flat_map(|come| inputs.map(|input| (come, input))),
-    ) {
-        let rig = focused_from_a_composition(window, true);
-        if come {
-            rig.mark("ni h");
-        }
-        input(&rig);
-        accented(&rig);
-        assert_eq!(rig.gpui.value(PASSWORD), expected, "{name}, come: {come}");
+    for (window, (end, expected)) in (330..).zip(ends) {
+        let rig = composing_in_a_secure_field(window);
+        end(&rig);
+        assert!(!holds_marked_text(&rig), "window {window}");
+        assert_eq!(rig.gpui.value(PASSWORD), expected);
+        rig.gpui.focus(Some(SEARCH));
+        rig.tick();
+        rig.insert(LETTER);
+        assert_eq!(rig.gpui.value(SEARCH), "", "window {window}");
+        assert_eq!(rig.gpui.value(PASSWORD), expected);
     }
+}
+
+/// From an ordinary field to another, before the frame that follows: it was for the field before.
+#[test]
+fn a_backspace_before_the_next_frame_does_not_end_a_composition_that_was_left() {
+    let rig = Rig::on(326, ADDRESS);
+    rig.gpui.values.borrow_mut().insert(SEARCH, "ab".to_owned());
+    rig.mark("ni");
+    rig.gpui.focus(Some(SEARCH));
+    for _ in 0..2 {
+        rig.session.delete_backward(&rig.view, &rig.gpui, || {});
+    }
+    rig.insert("ni hao");
+    assert_eq!(rig.gpui.value(SEARCH), "ab");
+    rig.tick();
+    rig.insert("p");
+    assert_eq!(rig.gpui.value(SEARCH), "abp");
 }
 
 /// Frames, the milliseconds from one to the next, and whether a wait is over after them: at 60 Hz, at
@@ -999,20 +1116,116 @@ fn return_for_a_field_that_was_left_is_no_key_of_the_next() {
             focused_from_a_composition(window, true)
         };
         rig.keyboard("\n");
-        rig.frames(limit - 1, 8);
+        rig.frames(limit, 8);
+        rig.keyboard("\n");
+        rig.frames(24, 8);
         rig.keyboard("\n");
         assert_eq!(rig.pressed(), [""; 0], "own: {own}");
-        rig.frames(1, 8);
+        rig.frames(2, 8);
         rig.keyboard("\n");
         assert_eq!(rig.pressed().len(), 1, "own: {own}");
     }
-    // Later than the first frames it can still be what commits a secure field's composition.
-    let rig = composing_in_a_secure_field(279);
-    rig.gpui.focus(Some(CONFIRM));
+}
+
+/// A key comes while a composition that was left is waited for. It is not the text of it: that is
+/// waited for as before, and dropped.
+#[test]
+fn return_does_not_end_the_wait_for_a_composition_that_was_left() {
+    let limit = u64::from(LEFT_COMPOSITION_FRAMES);
+    // From a secure field to an ordinary one and to a secure one, with some of it marked.
+    for (window, to) in [(284, SEARCH), (285, CONFIRM)] {
+        let rig = composing_in_a_secure_field(window);
+        rig.gpui.focus(Some(to));
+        rig.tick();
+        rig.frames(limit + 1, 8);
+        rig.keyboard("\n");
+        rig.insert(LETTER);
+        assert_eq!(rig.gpui.value(to), "", "{to}");
+        assert_eq!(rig.stored(), [""; 0], "{to}");
+        assert_eq!(rig.pressed(), [""; 0], "{to}");
+    }
+    // From an ordinary field to a secure one.
+    let rig = focused_from_a_composition(286, true);
+    rig.mark("ni h");
+    rig.frames(limit + 1, 8);
+    rig.keyboard("\n");
+    rig.insert("ni hao");
+    assert_eq!(rig.gpui.value(PASSWORD), "ab");
+    // From an ordinary field to another, before the frame that follows. `begun`: the key finds it.
+    for (window, begun) in [(287, false), (288, true)] {
+        let rig = Rig::on(window, ADDRESS);
+        rig.mark("ni");
+        rig.gpui.focus(Some(SEARCH));
+        if !begun {
+            rig.mark("ni h");
+        }
+        rig.keyboard("\n");
+        rig.insert("ni hao");
+        assert_eq!(rig.gpui.value(SEARCH), "", "begun: {begun}");
+        assert_eq!(rig.pressed(), [""; 0], "begun: {begun}");
+    }
+    // A key ended it in its own field, and focus moves only then.
+    let rig = composing_in_a_secure_field(289);
+    rig.session.end_held_mark();
+    rig.keyboard("\n");
+    rig.gpui.focus(Some(SEARCH));
     rig.tick();
-    rig.frames(limit, 8);
+    rig.insert(LETTER);
+    assert_eq!(rig.gpui.value(SEARCH), "");
+}
+
+/// Nor does it end the wait for more edits of the text that a field before held, or a Backspace.
+#[test]
+fn return_and_backspace_do_not_end_the_wait_for_edits_of_a_field_that_was_left() {
+    let inputs: [fn(&Rig); 2] = [
+        |rig| rig.keyboard("\n"),
+        |rig| rig.session.delete_backward(&rig.view, &rig.gpui, || {}),
+    ];
+    for (window, input) in (290..).zip(inputs) {
+        let rig = Rig::on(window, ADDRESS);
+        rig.gpui.focus(Some(SEARCH));
+        rig.replace_range("one");
+        input(&rig);
+        rig.replace_range("two");
+        assert_eq!(rig.stored(), [""; 0], "window {window}");
+        assert_eq!(rig.pressed(), [""; 0], "window {window}");
+        rig.tick();
+        rig.replace_range("three");
+        assert_eq!(rig.stored(), ["three"], "window {window}");
+    }
+}
+
+/// The draw that the key itself makes moves the focus: it was pressed for the field before.
+#[test]
+fn return_is_no_key_of_a_field_that_its_own_draw_moves_to() {
+    for (window, (from, to)) in (280..).zip([(ADDRESS, SEARCH), (ADDRESS, PASSWORD)]) {
+        let rig = Rig::on(window, from);
+        rig.gpui.dirty.set(true);
+        rig.gpui.moves_to.set(Some(to));
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [""; 0], "{to}");
+        rig.tick();
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [format!("Enter in {to}, form 0")]);
+    }
+}
+
+/// A hardware key ended a secure field's composition, and the on-screen keyboard still confirms it: the
+/// form does not go without that text.
+#[test]
+fn return_that_confirms_what_a_key_has_ended_sends_nothing() {
+    let rig = composing_in_a_secure_field(282);
+    rig.session.end_held_mark();
     rig.keyboard("\n");
     assert_eq!(rig.pressed(), [""; 0]);
+    rig.insert(LETTER);
+    assert_eq!(rig.gpui.value(PASSWORD), "ab\u{e9}", "it is still taken");
+    rig.keyboard("\n");
+    assert_eq!(rig.pressed().len(), 1);
+    // Once it can no longer go on, the first one is a key.
+    let rig = composing_in_a_secure_field(283);
+    rig.session.end_held_mark();
+    rig.frames(16, 16);
     rig.keyboard("\n");
     assert_eq!(rig.pressed().len(), 1);
 }
@@ -1565,19 +1778,23 @@ fn a_field_that_takes_no_text_gets_none() {
 /// display link's, nothing that is typed reaches a secure field.
 #[test]
 fn text_between_the_end_of_a_form_and_the_next_frame_reaches_no_field() {
-    let edits: [fn(&Rig); 5] = [
-        |rig| rig.insert("x"),
-        |rig| rig.mark("x"),
-        |rig| rig.replace_range("x"),
-        |rig| rig.replace_all("x"),
-        |rig| {
-            rig.mark("x");
-            rig.mark("xy");
-            rig.session
-                .unmark(&rig.view, &rig.gpui, || panic!("native"));
-        },
+    // Whether it marks text: the rest of that composition is then waited for.
+    let edits: [(fn(&Rig), bool); 5] = [
+        (|rig| rig.insert("x"), false),
+        (|rig| rig.mark("x"), true),
+        (|rig| rig.replace_range("x"), false),
+        (|rig| rig.replace_all("x"), false),
+        (
+            |rig| {
+                rig.mark("x");
+                rig.mark("xy");
+                rig.session
+                    .unmark(&rig.view, &rig.gpui, || panic!("native"));
+            },
+            true,
+        ),
     ];
-    for (window, edit) in (70..).zip(edits) {
+    for (window, (edit, marks)) in (70..).zip(edits) {
         let rig = Rig::on(window, PASSWORD);
         rig.insert("sent");
         rig.gpui.end_form();
@@ -1590,6 +1807,9 @@ fn text_between_the_end_of_a_form_and_the_next_frame_reaches_no_field() {
 
         rig.tick();
         assert!(rig.session.takes_key(None));
+        if marks {
+            rig.frames(16, 16);
+        }
         rig.insert("n");
         rig.insert("ew");
         assert_eq!(rig.gpui.value(PASSWORD), "new");

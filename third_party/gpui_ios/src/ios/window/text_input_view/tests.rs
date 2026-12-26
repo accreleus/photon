@@ -34,6 +34,7 @@ on_main_thread!(
     an_ordinary_field_starts_empty_and_keeps_only_its_own_text,
     composition_is_not_native_in_a_secure_field,
     a_suspended_view_is_empty_and_stays_so,
+    the_session_ends_an_ordinary_views_composition,
     the_view_offers_no_edit_actions_where_it_keeps_no_text,
     a_shortcut_is_told_from_the_edit_menu,
 );
@@ -344,7 +345,6 @@ fn an_ordinary_field_starts_empty_and_keeps_only_its_own_text() {
 }
 
 fn composition_is_not_native_in_a_secure_field() {
-    // Whether an ordinary view composes with no window around it is UIKit's affair: not asked here.
     let view = View::new();
     view.focus(Some(("password", PASSWORD)));
     unsafe {
@@ -357,6 +357,23 @@ fn composition_is_not_native_in_a_secure_field() {
         assert!(marked.is_null());
     }
     assert_eq!(view.stored(), "");
+}
+
+fn the_session_ends_an_ordinary_views_composition() {
+    let view = View::new();
+    view.focus(Some(("search", SEARCH)));
+    unsafe {
+        let selected = ObjcRange {
+            location: 2,
+            length: 0,
+        };
+        let _: () = msg_send![view.view, setMarkedText: ns_string("ni") selectedRange: selected];
+    }
+    let native = TextView::new(view.view);
+    assert!(native.has_marked_text(), "it composes with no window too");
+    native.unmark();
+    assert!(!native.has_marked_text());
+    assert_eq!(view.stored(), "ni", "the text stays");
 }
 
 fn a_suspended_view_is_empty_and_stays_so() {
