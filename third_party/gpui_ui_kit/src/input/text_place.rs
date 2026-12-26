@@ -77,6 +77,29 @@ impl TextPlace {
         nearest.0
     }
 
+    /// The first boundary painted right of `edge`, and the text's last one when none is. One
+    /// within half a pixel of the edge is at it.
+    pub(crate) fn first_behind(&self, edge: f32) -> usize {
+        self.boundaries
+            .iter()
+            .find(|(_, at)| *at > edge + 0.5)
+            .unwrap_or(&self.boundaries[self.boundaries.len() - 1])
+            .0
+    }
+
+    /// The last boundary painted left of `edge`, and the text's first one when none is. A piece
+    /// of text ends at a whole pixel and its last boundary up to a pixel before that. So a
+    /// boundary less than a pixel left of the edge is the one the line was moved to: at the edge,
+    /// not out of sight.
+    pub(crate) fn last_before(&self, edge: f32) -> usize {
+        self.boundaries
+            .iter()
+            .rev()
+            .find(|(_, at)| *at <= edge - 1.0)
+            .unwrap_or(&self.boundaries[0])
+            .0
+    }
+
     /// The boundary as far from the text's end as the pointer has `moved` since it was pressed
     /// (negative: towards the start). For a field whose press puts the caret at the end
     /// wherever it lands (a password field): its drag selects from the end by the distance
@@ -174,6 +197,22 @@ mod tests {
         assert_eq!(place.boundary_at(136.0), 6);
         assert_eq!(place.boundary_at(138.4), 6);
         assert_eq!(place.boundary_at(139.0), 7);
+    }
+
+    #[test]
+    fn the_next_letter_out_of_sight_is_not_the_one_at_the_edge() {
+        // Boundaries at 100, 114, 117, 123, 130, 134, 137 and 140.
+        let place = wide_il();
+        assert_eq!(place.first_behind(123.0), 4);
+        assert_eq!(place.first_behind(122.8), 4);
+        assert_eq!(place.first_behind(122.0), 3);
+        assert_eq!(place.first_behind(150.0), 7, "none: the text's end");
+        // A piece that ends at 123 was given room to 123.9 at the most.
+        assert_eq!(place.last_before(123.0), 2);
+        assert_eq!(place.last_before(123.4), 2);
+        assert_eq!(place.last_before(123.9), 2);
+        assert_eq!(place.last_before(124.1), 3);
+        assert_eq!(place.last_before(90.0), 0, "none: the text's start");
     }
 
     /// `text` as a field paints it from `left`, each character `widths` wide, with what the

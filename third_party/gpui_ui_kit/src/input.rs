@@ -103,6 +103,8 @@ mod edit_state;
 #[cfg(feature = "bench")]
 pub mod edit_state;
 mod input_size;
+mod line;
+mod line_scroll;
 mod misc;
 mod platform_edit;
 mod secure;
@@ -113,6 +115,7 @@ pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
 pub use close::close_input_edit;
 use edit_state::EditState;
 pub use input_size::InputSize;
+use line::{CaretAt, Line, LineState};
 use misc::keystroke_to_char;
 pub use misc::{clear_all_input_states, input_state_count, is_input_editing};
 pub use secure::{new_password_input, secure_text_input};
@@ -833,6 +836,7 @@ impl InputEntity {
     ) {
         // Focus the input
         window.focus(&self.focus_handle, cx);
+        self.line.borrow_mut().scroll.show_caret();
 
         let mut state = self.edit_state.borrow_mut();
 
@@ -844,6 +848,7 @@ impl InputEntity {
         // Double-click: select all text
         if event.click_count == 2 {
             state.select_all();
+            self.line.borrow_mut().scroll.keep();
             let selection = Self::selection_from_state(&state);
             self.offer_primary(&state, cx);
             drop(state);
@@ -859,6 +864,7 @@ impl InputEntity {
         let text_len = edit_text.chars().count();
         let click_x: f32 = event.position.x.into();
         self.pressed_at = click_x;
+        self.dragged_to = Some(event.position);
 
         let char_pos = if self.props.multiline {
             self.multiline_layout.as_ref().map_or(text_len, |layout| {
@@ -873,6 +879,9 @@ impl InputEntity {
             // goes unnoticed. The drag that may follow selects from there (#326).
             text_len
         } else {
+            // Beside the text's room (on the frame's padding) the nearer edge counts: what lies
+            // further out cannot be seen (`line.rs`).
+            let click_x = self.line.borrow().in_view(click_x);
             self.text_place_of(&edit_text)
                 .map_or(text_len, |place| place.boundary_at(click_x))
         };
@@ -893,12 +902,24 @@ impl InputEntity {
         window.refresh();
     }
 
+    /// Whether a drag that selects is running.
+    fn is_selecting(&self) -> bool {
+        self.edit_state.borrow().is_dragging
+    }
+
     fn handle_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Photon delta 15: while the button is held the Mac tells the same movement again and
+        // again, also with the pointer at rest (`gpui_macos`, `synthetic_drag`). A line that has
+        // followed has other letters under the pointer then, and would run on without end.
+        let again = self.dragged_to.replace(event.position) == Some(event.position);
+        if again && !self.props.multiline {
+            return;
+        }
         let mut state = self.edit_state.borrow_mut();
         if state.is_dragging && state.editing {
             let mut edit_text = state.text.clone();
@@ -913,15 +934,16 @@ impl InputEntity {
                     edit_text[..byte].chars().count()
                 })
             } else {
-                // The boundary painted nearest to the pointer. In a password field, whose
-                // press went to the end wherever it was, the boundary as far from the end
-                // as the pointer has travelled since. With no record of this text the
-                // selection stays as it is (`text_place.rs`, #326).
+                // The boundary painted nearest to the pointer, and beside the text's room the
+                // next one out of sight, so that a long text follows (`LineState::dragged_to`).
+                // In a password field, whose press went to the end wherever it was, the boundary
+                // as far from the end as the pointer has travelled since. With no record of this
+                // text the selection stays as it is (`text_place.rs`, #326).
                 let from_end = self.props.password.then_some(move_x - self.pressed_at);
                 self.text_place_of(&edit_text)
                     .map_or(state.cursor, |place| match from_end {
                         Some(moved) => place.boundary_from_end(moved),
-                        None => place.boundary_at(move_x),
+                        None => self.line.borrow().dragged_to(&place, move_x),
                     })
             };
             if self.props.password {
@@ -935,12 +957,8 @@ impl InputEntity {
         }
     }
 
-    fn handle_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// The button that selects was let go, wherever the pointer is.
+    fn handle_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut state = self.edit_state.borrow_mut();
         if state.is_dragging {
             state.end_selection();
@@ -1061,6 +1079,7 @@ impl InputEntity {
                 }
                 "a" => {
                     state.select_all();
+                    self.line.borrow_mut().scroll.keep();
                     let selection = Self::selection_from_state(&state);
                     drop(state);
                     self.emit_selection_change(selection, window, cx);
@@ -1450,22 +1469,22 @@ impl InputEntity {
         // `&mut self` handlers never alias a live edit borrow.
         drop(state);
 
-        if self.handle_clipboard_key(key, shift, ctrl, cmd, window, cx) {
-            return;
+        // Photon delta 15: a key the field takes shows the caret, in a frame of its own if the key
+        // asks for none. One it does not take leaves the line alone, and so does a copy.
+        let before = self.line.borrow().scroll;
+        self.line.borrow_mut().scroll.show_caret();
+        let taken = self.handle_clipboard_key(key, shift, ctrl, cmd, window, cx)
+            || self.handle_line_jump_key(key, shift, cmd, window, cx)
+            || self.handle_word_jump_key(key, shift, alt, window, cx)
+            || self.handle_kill_word_key(key, alt, window, cx)
+            || self.handle_emacs_key(key, shift, ctrl, window, cx)
+            || self.handle_plain_key(key, event, shift, ctrl, cmd, alt, window, cx);
+        let copies = key == "c" && (ctrl || cmd);
+        if taken && !copies {
+            window.refresh();
+        } else {
+            self.line.borrow_mut().scroll = before;
         }
-        if self.handle_line_jump_key(key, shift, cmd, window, cx) {
-            return;
-        }
-        if self.handle_word_jump_key(key, shift, alt, window, cx) {
-            return;
-        }
-        if self.handle_kill_word_key(key, alt, window, cx) {
-            return;
-        }
-        if self.handle_emacs_key(key, shift, ctrl, window, cx) {
-            return;
-        }
-        self.handle_plain_key(key, event, shift, ctrl, cmd, alt, window, cx);
     }
 
     fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -1552,6 +1571,7 @@ impl EntityInputHandler for InputEntity {
         }
 
         self.ensure_editing_state();
+        self.line.borrow_mut().scroll.show_caret();
         let mut state = self.edit_state.borrow_mut();
         // Photon delta 10 (`platform_edit.rs`): with no range, the text being composed is
         // what is replaced, and otherwise the selection.
@@ -1576,6 +1596,7 @@ impl EntityInputHandler for InputEntity {
         }
 
         self.ensure_editing_state();
+        self.line.borrow_mut().scroll.show_caret();
         let mut state = self.edit_state.borrow_mut();
         // Photon delta 10 (`platform_edit.rs`): the new text takes the place of what was
         // being composed, and its selection is counted from its own start.
@@ -1617,7 +1638,14 @@ impl EntityInputHandler for InputEntity {
         // painted. Otherwise a caret's width at the field's corner.
         let corner: f32 = element_bounds.origin.x.into();
         let (left, right) = match self.text_place_of(&state.text) {
-            Some(place) => (place.x_of(start), place.x_of(end)),
+            // What is out of sight in a long text is answered with the edge it lies behind.
+            Some(place) => {
+                let line = self.line.borrow();
+                (
+                    line.in_view(place.x_of(start)),
+                    line.in_view(place.x_of(end)),
+                )
+            }
             None => {
                 let x = self
                     .unmoved_start_of(&state.text, start)
@@ -1627,7 +1655,8 @@ impl EntityInputHandler for InputEntity {
                             .then(|| self.unmoved_start_of(&state.text, marked))
                             .flatten()
                     })
-                    .unwrap_or(corner);
+                    // Here too: a long composition begins out of sight.
+                    .map_or(corner, |x| self.line.borrow().in_view(x));
                 (x, x)
             }
         };
@@ -1658,7 +1687,7 @@ impl EntityInputHandler for InputEntity {
         }
         // The boundary painted nearest to the point (`text_place.rs`, #326); with no record
         // of this text, its end.
-        let x: f32 = point.x.into();
+        let x: f32 = self.line.borrow().in_view(point.x.into());
         let chars = self
             .text_place_of(&state.text)
             .map_or(state.text.chars().count(), |place| place.boundary_at(x));
@@ -1680,6 +1709,7 @@ impl EntityInputHandler for InputEntity {
             return;
         }
         self.ensure_editing_state();
+        self.line.borrow_mut().scroll.show_caret();
         let mut state = self.edit_state.borrow_mut();
         Self::select_platform_range(&mut state, range_utf16);
         let selection = Self::selection_from_state(&state);
@@ -1750,6 +1780,29 @@ impl Element for InputElement {
                 entity.update(cx, |model, cx| {
                     model.commit_edit(window, cx);
                 });
+            }
+        });
+        // Photon delta 15: a drag that selects goes on, and ends, wherever the pointer is.
+        let entity = self.entity.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && entity.read(cx).is_selecting() {
+                entity.update(cx, |model, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        model.handle_mouse_move(event, window, cx);
+                    } else {
+                        // Let go where this window was not told of it.
+                        model.handle_mouse_up(window, cx);
+                    }
+                });
+            }
+        });
+        let entity = self.entity.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && entity.read(cx).is_selecting()
+            {
+                entity.update(cx, |model, cx| model.handle_mouse_up(window, cx));
             }
         });
         // Photon delta 9: say whether the text input with keyboard focus in this window is a
@@ -1930,15 +1983,6 @@ impl Render for InputEntity {
                         this.handle_mouse_down(event, window, cx);
                     }),
                 )
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                    this.handle_mouse_move(event, window, cx);
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                        this.handle_mouse_up(event, window, cx);
-                    }),
-                )
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.handle_key_down(event, window, cx);
                 }))
@@ -1987,6 +2031,8 @@ impl Render for InputEntity {
         // are drawn, and what the drawn text is, for the record of where it is painted. A
         // placeholder stands for no text.
         let mut drawn: Vec<DrawnPiece> = Vec::new();
+        // The line's pieces and the caret's place among them; none for a placeholder.
+        let mut line = None;
         let painted_text = text_place::fingerprint(if !editing && props.value.is_empty() {
             ""
         } else {
@@ -2066,7 +2112,10 @@ impl Render for InputEntity {
                 (cursor_pos, cursor_pos)
             };
 
-            text_el = text_el.text_color(text_color).whitespace_nowrap();
+            // Photon delta 15 (`line.rs`): the pieces of the line, and which of them is the
+            // caret or ends at it.
+            let mut pieces: Vec<AnyElement> = Vec::new();
+            let caret;
 
             if sel_start == sel_end {
                 let text = display_text.as_ref();
@@ -2082,23 +2131,26 @@ impl Render for InputEntity {
                 };
 
                 if !before.is_empty() {
-                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
+                    pieces.push(Self::drawn_piece(0, before, &mut drawn).into_any_element());
                 }
-                text_el = text_el.child(
+                caret = CaretAt::Piece(pieces.len());
+                pieces.push(
                     div()
                         .debug_selector(move || cursor_debug_id)
                         .flex_none()
                         .w(px(1.5))
                         .h(cursor_height)
-                        .bg(cursor_color),
+                        .bg(cursor_color)
+                        .into_any_element(),
                 );
                 if !after.is_empty() {
-                    text_el = text_el.child(Self::drawn_piece(cursor_pos, after, &mut drawn));
+                    pieces
+                        .push(Self::drawn_piece(cursor_pos, after, &mut drawn).into_any_element());
                 }
                 // Photon delta 14: the caret alone is lower than a line of text. An empty line
                 // beside it keeps the field as high as it is with a text or its placeholder.
                 if text.is_empty() {
-                    text_el = text_el.child(SharedString::default());
+                    pieces.push(SharedString::default().into_any_element());
                 }
             } else {
                 let text = display_text.as_ref();
@@ -2109,17 +2161,24 @@ impl Render for InputEntity {
                 let after: SharedString = text[sel_end_byte..].into();
 
                 if !before.is_empty() {
-                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
+                    pieces.push(Self::drawn_piece(0, before, &mut drawn).into_any_element());
                 }
-                text_el = text_el.child(
+                caret = if cursor_pos == sel_start {
+                    CaretAt::StartOf(pieces.len())
+                } else {
+                    CaretAt::EndOf(pieces.len())
+                };
+                pieces.push(
                     div()
                         .bg(selection_bg)
-                        .child(Self::drawn_piece(sel_start, selected, &mut drawn)),
+                        .child(Self::drawn_piece(sel_start, selected, &mut drawn))
+                        .into_any_element(),
                 );
                 if !after.is_empty() {
-                    text_el = text_el.child(Self::drawn_piece(sel_end, after, &mut drawn));
+                    pieces.push(Self::drawn_piece(sel_end, after, &mut drawn).into_any_element());
                 }
             }
+            line = Some((pieces, Some((caret, cursor_pos))));
         } else if props.value.is_empty() {
             // The mark holds the text that is drawn here, for `focus_tests.rs`.
             let (id, drawn_here) = (props.id.clone(), display_text.clone());
@@ -2128,27 +2187,38 @@ impl Render for InputEntity {
                 .text_color(placeholder_color)
                 .child(display_text);
         } else {
-            text_el = text_el.text_color(text_color).child(Self::drawn_piece(
-                0,
-                display_text,
-                &mut drawn,
-            ));
+            let piece = Self::drawn_piece(0, display_text, &mut drawn);
+            line = Some((vec![piece.into_any_element()], None));
         }
-        if !props.multiline {
-            // Painted after the pieces are laid out and placed: where each character
-            // boundary is on screen now. It draws nothing and takes no room.
+        if let Some((pieces, caret)) = line {
+            // Photon delta 15 (`line.rs`, #429): one line, moved so that the caret shows and cut
+            // at the field's edges. It records where each character boundary is on screen.
+            text_el = text_el
+                .min_w_0()
+                .text_color(text_color)
+                .whitespace_nowrap()
+                .child(Line {
+                    pieces,
+                    caret,
+                    state: Rc::clone(&self.line),
+                    drawn,
+                    text: painted_text,
+                    secure: props.password,
+                    place: Rc::clone(&self.text_place),
+                });
+        } else if !props.multiline {
+            // A placeholder: an empty text begins where it is drawn. This draws nothing and
+            // takes no room.
             let place = self.text_place.clone();
+            let line = Rc::clone(&self.line);
             let secure = props.password;
             text_el = text_el.relative().child(
                 gpui::canvas(
                     |_, _, _| {},
                     move |bounds, (), _, _| {
-                        *place.borrow_mut() = Self::painted_place(
-                            bounds.origin.x.into(),
-                            &drawn,
-                            painted_text,
-                            secure,
-                        );
+                        *line.borrow_mut() = LineState::default();
+                        *place.borrow_mut() =
+                            Self::painted_place(bounds.origin.x.into(), &[], painted_text, secure);
                     },
                 )
                 .absolute()
@@ -2162,6 +2232,11 @@ impl Render for InputEntity {
         if let Some(icon) = &props.icon_right {
             input_wrapper =
                 input_wrapper.child(div().text_color(placeholder_color).child(icon.clone()));
+        }
+
+        if !props.multiline {
+            input_wrapper =
+                input_wrapper.child(line::slides(cx.entity().downgrade(), Rc::clone(&self.line)));
         }
 
         let mut native = apply_native_accessibility(input_wrapper, native_label, &native_props);
@@ -2218,8 +2293,13 @@ pub struct InputEntity {
     multiline_layout: Option<gpui::TextLayout>,
     /// Where the single-line text was last painted (`text_place.rs`, #326). Written at paint.
     text_place: Rc<RefCell<Option<TextPlace>>>,
+    /// How far the single-line text is moved, and what a finger or a wheel does to it
+    /// (`line.rs`, Photon delta 15).
+    line: Rc<RefCell<LineState>>,
     /// Where the pointer was pressed last, for a password field's drag (`handle_mouse_move`).
     pressed_at: f32,
+    /// Where the pointer was when a drag that selects heard of it last.
+    dragged_to: Option<gpui::Point<Pixels>>,
     props: Input,
     focus_handle: FocusHandle,
     edit_state: Rc<RefCell<EditState>>,
@@ -2258,7 +2338,9 @@ impl RenderOnce for Input {
             let entity = cx.new(|_cx| InputEntity {
                 multiline_layout: None,
                 text_place: Rc::new(RefCell::new(None)),
+                line: Rc::default(),
                 pressed_at: 0.0,
+                dragged_to: None,
                 props: Input::new(id.clone()),
                 focus_handle: focus_handle.clone(),
                 edit_state: edit_state.clone(),
@@ -2340,6 +2422,10 @@ mod place_tests;
 #[cfg(test)]
 #[path = "input/hover_tests.rs"]
 mod hover_tests;
+
+#[cfg(test)]
+#[path = "input/scroll_tests.rs"]
+mod scroll_tests;
 
 #[cfg(test)]
 #[path = "input/focus_tests.rs"]
