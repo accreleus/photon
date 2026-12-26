@@ -330,6 +330,7 @@ pub fn android_key_to_keystroke(
     let typed = Key {
         code: key_code,
         down: true,
+        repeat: false,
         meta: meta_state,
         unicode: unicode_char,
     };
