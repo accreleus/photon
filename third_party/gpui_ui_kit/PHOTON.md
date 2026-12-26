@@ -395,6 +395,32 @@ The licence files here:
    Tests: `src/input/caret_tests.rs` (new, registered in `src/input.rs`; it uses the form of
    `src/input/scroll_tests.rs`).
 
+17. **`Input`: a text size of the owner's, and a placeholder on one line (2026-12-27, issue
+   #391).** A field's text had a fixed share of the window's rem, so an app whose person chooses a
+   text size could not make it larger without making everything else that is measured in rems
+   larger too. `Input::text_size(Pixels)` sets it:
+   - the text, a password's dots and the placeholder are drawn at that size, whatever the rem is;
+   - the line of text is as high as the size asks for, so the field grows with it; the padding,
+     the border, a label and an error stay as they are;
+   - the caret, which is a fixed number of pixels for each `InputSize`, grows in the same
+     proportion, and so do the line and the least height of a multi-line field.
+
+   A field without it is drawn as before.
+
+   When the letters get another size while the field has its caret, the line is moved for it (item
+   15), so the caret stays in sight. It was out of sight until the next key before, also when the
+   window's rem changed.
+
+   A placeholder longer than its single-line field ran on over the field's edge. It ends in an
+   ellipsis now, in every field. One that fits is drawn as before. The kit
+   gives the placeholder to assistive technology only as the name of a field that has no other one.
+   For a field with a label, `Input::aria_description` lets its owner give the placeholder too,
+   whole. Nothing is given without it, as before.
+
+   Tests: `src/input/size_tests.rs` (new, registered in `src/input.rs`), and cases at 135 % in
+   `src/input/scroll_tests.rs` and `src/input/caret_tests.rs`. In the shell, `tests/field_size.rs`
+   with every kind of field the app has, in its font. Meant for upstream.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the

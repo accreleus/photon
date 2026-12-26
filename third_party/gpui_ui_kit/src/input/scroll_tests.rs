@@ -34,6 +34,8 @@ pub(super) struct Owner {
     text: RefCell<String>,
     width: Cell<f32>,
     password: bool,
+    /// The text's size, when the owner sets one.
+    text_size: Cell<Option<Pixels>>,
     /// Where the caret was said to be last.
     caret: Cell<usize>,
     /// The field is on the page.
@@ -67,6 +69,7 @@ impl gpui::Render for Form {
                     .children(self.owner.shown.get().then(|| {
                         Input::new(FIELD)
                             .password(self.owner.password)
+                            .when_some(self.owner.text_size.get(), Input::text_size)
                             .value(self.owner.text.borrow().clone())
                             .on_change(move |text, _, _| {
                                 changed
@@ -114,6 +117,7 @@ impl<'a> Rig<'a> {
             text: RefCell::new(text.to_owned()),
             width: Cell::new(width),
             password,
+            text_size: Cell::new(None),
             caret: Cell::new(0),
             shown: Cell::new(true),
             ended: RefCell::default(),
@@ -155,6 +159,11 @@ impl<'a> Rig<'a> {
 
     pub(super) fn width(&mut self, width: f32) {
         self.owner.width.set(width);
+        self.draw();
+    }
+
+    pub(super) fn text_size(&mut self, size: f32) {
+        self.owner.text_size.set(Some(px(size)));
         self.draw();
     }
 
@@ -516,10 +525,19 @@ fn a_password_shows_its_caret_too(cx: &mut TestAppContext) {
 
 /// In a text that is moved, a click or a tap on the left part of each letter in sight goes
 /// before it and one on its right part behind it (#326, #397), and the line stays where it is.
-fn every_letter_in_sight_takes_its_click(cx: &mut TestAppContext, rem: f32, touch: bool) {
+/// `text`: the text's size, when the owner sets one.
+fn every_letter_in_sight_takes_its_click(cx: &mut TestAppContext, text: Option<f32>, touch: bool) {
     let mut rig = Rig::new(cx, LONG, NARROW);
-    rig.cx.update(|window, _| window.set_rem_size(px(rem)));
+    let usual = rig.letter();
+    if let Some(size) = text {
+        rig.text_size(size);
+    }
     let letter = rig.letter();
+    let wanted = usual * text.map_or(1.0, |size| size / 14.0);
+    assert!(
+        (letter - wanted).abs() < 0.05,
+        "a letter is {letter} wide, and {usual} at the usual size"
+    );
     let room = rig.room();
     let end = rig.caret().0;
     let before = |index: usize| {
@@ -557,22 +575,22 @@ fn every_letter_in_sight_takes_its_click(cx: &mut TestAppContext, rem: f32, touc
 
 #[gpui::test]
 fn a_click_in_a_moved_text_goes_to_its_letter(cx: &mut TestAppContext) {
-    every_letter_in_sight_takes_its_click(cx, 16.0, false);
+    every_letter_in_sight_takes_its_click(cx, None, false);
 }
 
 #[gpui::test]
 fn a_click_in_a_moved_text_goes_to_its_letter_at_135_percent(cx: &mut TestAppContext) {
-    every_letter_in_sight_takes_its_click(cx, 21.6, false);
+    every_letter_in_sight_takes_its_click(cx, Some(18.9), false);
 }
 
 #[gpui::test]
 fn a_tap_in_a_moved_text_goes_to_its_letter(cx: &mut TestAppContext) {
-    every_letter_in_sight_takes_its_click(cx, 16.0, true);
+    every_letter_in_sight_takes_its_click(cx, None, true);
 }
 
 #[gpui::test]
 fn a_tap_in_a_moved_text_goes_to_its_letter_at_135_percent(cx: &mut TestAppContext) {
-    every_letter_in_sight_takes_its_click(cx, 21.6, true);
+    every_letter_in_sight_takes_its_click(cx, Some(18.9), true);
 }
 
 #[gpui::test]

@@ -1582,11 +1582,15 @@ section, field, validation, confirmation and error, in Photon's look. The rules 
   Line heights scale with the text (`text_len`), and the fixed heights that hold a line (Play,
   the launch options' buttons, Account's buttons, the HUD's bar, the on-screen keys, the ⌘K
   keycap) are minimums that grow rather than clip; `theme::text_room_tests` checks each holds a
-  line at 135 % (GPUI's φ leading) and names the keycap, which grows by its shortfall. Not
+  line at 135 % (GPUI's φ leading) and names the keycap, which grows by its shortfall. A text
+  field's text, dots, placeholder and caret take the size from `kit::field` (`field-text`, #391), and
+  the field grows with its line; a placeholder too long for its field ends in an ellipsis, and
+  a screen reader hears it whole after the label while the field is empty. Not
   scaled: the kit's own rem-based sizes (`.text_sm()`, `.text_xs()` inside a kit Input's label and
   error line; Photon draws its field labels itself) and the library and Home tiles' fixed heights,
   which the windowed grids lay out by (their names wrap to a second line instead). Snapshots `<name>-t135` (both themes) draw Home,
-  the library, a game page, Account > Appearance and the HUD's bar at 135 %. Theme, Match system / Dark / Light, **Dark** until the person picks another
+  the library, a game page, Account > Appearance, the HUD's bar, the sign-in form and the search
+  page at 135 %. Theme, Match system / Dark / Light, **Dark** until the person picks another
   (design language §7; an absent or unreadable preference is Dark too), kept on this Mac (as the web client keeps
   its theme on the device), in `preferences.json` beside `servers.json` (atomic, 0600, a regular
   file only; unreadable reads as the defaults). `AppModel::theme_choice` hands it to the theme.
@@ -2453,7 +2457,8 @@ shortcuts, arrows, Return and Tab), `tests/touch.rs`
 and focused only when the build can play), `tests/a11y_press` (a press asked for by a screen reader
 acts on the control it names, once, #274), `tests/list_scroll.rs` (a list that outgrows its room
 scrolls and follows the selection), `tests/field_scroll.rs` (a text longer than its field moves with
-its caret, #429, and the sentence that quotes a search without matches wraps inside the page, #453), `tests/setup_scroll.rs` (every control of the setup forms is in
+its caret, #429, and the sentence that quotes a search without matches wraps inside the page, #453), `tests/field_size.rs` (what is in
+a text field follows the person's text size, #391), `tests/setup_scroll.rs` (every control of the setup forms is in
 reach on a phone held sideways, #393), `tests/stats_depth.rs` (the connection
 line of the detailed statistics on a top or bottom dock, at every text size: in a 1120 x 700 window it
 takes no room of its own and needs no scrolling; there, in narrow windows, on a pad and on a phone with

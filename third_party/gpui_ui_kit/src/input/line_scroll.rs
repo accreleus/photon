@@ -7,8 +7,8 @@
 //! what an input method asks follow by themselves.
 //!
 //! The rule for the offset ([`LineScroll::place`]):
-//! - a new caret, text or width moves the line as little as it takes to show the caret. So
-//!   does any key, press or platform edit ([`LineScroll::show_caret`]), also one that leaves
+//! - a new caret, text, width or size of the letters moves the line as little as it takes to
+//!   show the caret. So does any key, press or platform edit ([`LineScroll::show_caret`]), also one that leaves
 //!   the caret where it is;
 //! - it is never more than what the text is longer than the field, so there is no empty room
 //!   behind the text after a deletion or in a field that got wider;
@@ -41,6 +41,8 @@ pub(crate) struct Measured {
     pub(crate) width: f32,
     /// How wide the field is inside.
     pub(crate) room: f32,
+    /// The size of the letters.
+    pub(crate) letters: f32,
 }
 
 /// What the offset was last chosen for.
@@ -49,6 +51,7 @@ struct Shown {
     text: u64,
     caret: Option<usize>,
     room: f32,
+    letters: f32,
 }
 
 /// The offset, kept from frame to frame.
@@ -69,6 +72,7 @@ impl LineScroll {
             text: line.text,
             caret: line.caret,
             room: line.room,
+            letters: line.letters,
         });
         let keep = std::mem::take(&mut self.keep);
         if self.shown != shown && !keep {
@@ -220,6 +224,7 @@ mod tests {
             caret_at: (left, left + CARET),
             width: f32::from(letters) * 10.0 + CARET,
             room,
+            letters: 14.0,
         }
     }
 
@@ -254,6 +259,23 @@ mod tests {
         assert_eq!(scroll.place(&line(15, 15, 100.0)), 51.5);
         assert_eq!(scroll.place(&line(15, 15, 140.0)), 11.5);
         assert_eq!(scroll.place(&line(15, 15, 200.0)), 0.0);
+    }
+
+    #[test]
+    fn letters_of_another_size_keep_the_caret_in_sight() {
+        let mut scroll = LineScroll::default();
+        scroll.place(&line(20, 20, 100.0));
+        // The same text and caret, a third larger and back.
+        let larger = Measured {
+            caret_at: (270.0, 270.0 + CARET),
+            width: 270.0 + CARET,
+            letters: 18.9,
+            ..line(20, 20, 100.0)
+        };
+        assert_eq!(scroll.place(&larger), 171.5);
+        assert!(scroll.drag(-60.0));
+        assert_eq!(scroll.place(&larger), 111.5, "a dragged one stays");
+        assert_eq!(scroll.place(&line(20, 20, 100.0)), 101.5);
     }
 
     #[test]

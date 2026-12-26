@@ -67,13 +67,16 @@ const PASSES: [(Appearance, &str); 2] = [(Appearance::Dark, ""), (Appearance::Li
 
 /// The screens drawn again with text at the largest size (§6: text at 135 % truncates no primary
 /// title or control label), as `<name>-t135` in both themes: Home, the library, a game page,
-/// Account (its Appearance section, where the size is picked) and the HUD's bar.
+/// Account (its Appearance section, where the size is picked) and the HUD's bar; and two screens with
+/// text fields: the sign-in form and the search page.
 pub const TEXT_LARGEST: &[&str] = &[
     "home-loaded",
     "library-loaded",
     "game-loaded",
     "account-appearance",
     "hud-bar",
+    "sign-in-error",
+    "library-search",
 ];
 
 /// The file-name mark of the largest-text pass.

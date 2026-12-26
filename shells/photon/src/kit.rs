@@ -2269,6 +2269,34 @@ pub struct Field {
     on_submit: Option<Cb>,
 }
 
+/// What assistive technology is told of a field beside its value: its name, and a description.
+///
+/// The name is the label, or the placeholder of a field that has none. A field with a label tells
+/// its placeholder too while it is empty, as the screen does, and whole where the screen cuts it
+/// (#391): but not one that only repeats the label, and not one without a word (a password's
+/// dots). It is the description, which the platform reads after the name; `in_name`: it follows the
+/// label in the name, for a platform whose backend drops the description of an element that has a
+/// name (Android's).
+fn told_of_a_field(
+    label: Option<&SharedString>,
+    placeholder: &SharedString,
+    empty: bool,
+    in_name: bool,
+) -> (SharedString, Option<SharedString>) {
+    let Some(label) = label else {
+        return (placeholder.clone(), None);
+    };
+    let says_more = placeholder.chars().any(char::is_alphanumeric)
+        && placeholder.trim().to_lowercase() != label.trim().to_lowercase();
+    if !empty || !says_more {
+        (label.clone(), None)
+    } else if in_name {
+        (format!("{label}, {placeholder}").into(), None)
+    } else {
+        (label.clone(), Some(placeholder.clone()))
+    }
+}
+
 /// Construct a [`Field`] with its element `id`, current `value`, `placeholder`, and live
 /// `on_change` callback (invoked on every keystroke via `Input::on_text_change`, never on blur).
 pub fn field(
@@ -2370,10 +2398,12 @@ impl Field {
         let handle = self.focus_handle.unwrap_or_else(|| {
             Button::focus_handle_for(self.id.clone(), cx).tab_stop(self.enabled)
         });
-        let aria_label = self
-            .label
-            .clone()
-            .unwrap_or_else(|| self.placeholder.clone());
+        let (name, description) = told_of_a_field(
+            self.label.as_ref(),
+            &self.placeholder,
+            self.value.is_empty(),
+            crate::platform::android(),
+        );
         let escape_leaves = self.escape_leaves_when_empty && self.value.is_empty();
         let changed = Rc::clone(&self.on_change);
         // kit::field is where the toolkit Input is built
@@ -2382,7 +2412,8 @@ impl Field {
             .focus_handle(handle)
             .value(self.value)
             .placeholder(self.placeholder)
-            .aria_label(aria_label)
+            .aria_label(name)
+            .when_some(description, Input::aria_description)
             .kind(self.kind)
             .password(self.password)
             .new_password(self.new_password)
@@ -2391,6 +2422,7 @@ impl Field {
             .text_color(color(tokens::TEXT))
             .border_color(color(tokens::LINE_2))
             .placeholder_color(color(tokens::TEXT_3))
+            .text_size(text_len(metrics::FIELD_TEXT))
             .select_all_on_ctrl(super::CTRL_SELECTS_ALL)
             .on_text_change(move |text, window, cx| changed(text, window, cx));
 
@@ -2908,6 +2940,36 @@ mod tests {
     #[should_panic(expected = "destructive action")]
     fn plain_button_rejects_one_word_end_label() {
         assert_not_registered_action("custom.id", "End");
+    }
+
+    #[test]
+    fn a_field_with_a_label_tells_its_placeholder_while_it_is_empty() {
+        let told = |label: Option<&str>, placeholder: &str, empty, in_name| {
+            let label = label.map(|label| SharedString::from(label.to_owned()));
+            let placeholder = SharedString::from(placeholder.to_owned());
+            let (name, more) = told_of_a_field(label.as_ref(), &placeholder, empty, in_name);
+            (name.to_string(), more.map(|more| more.to_string()))
+        };
+        let name = |name: &str| (name.to_owned(), None);
+        let (label, hint) = (Some("Time zone"), "Install default (Etc/UTC)");
+        assert_eq!(
+            told(label, hint, true, false),
+            ("Time zone".to_owned(), Some(hint.to_owned()))
+        );
+        assert_eq!(
+            told(label, hint, true, true),
+            name("Time zone, Install default (Etc/UTC)")
+        );
+        for in_name in [false, true] {
+            // It holds something; it says the same; there are no words in it.
+            assert_eq!(told(label, hint, false, in_name), name("Time zone"));
+            assert_eq!(told(label, "time zone ", true, in_name), name("Time zone"));
+            assert_eq!(told(label, "••••", true, in_name), name("Time zone"));
+            assert_eq!(told(label, "", true, in_name), name("Time zone"));
+            // Without a label it is the name, whatever the field holds.
+            assert_eq!(told(None, hint, true, in_name), name(hint));
+            assert_eq!(told(None, hint, false, in_name), name(hint));
+        }
     }
 
     #[test]

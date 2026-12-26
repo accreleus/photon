@@ -67,6 +67,13 @@ path = "tests/field_scroll.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A text field's letters, dots, placeholder and height follow the person's text size (#391).
+[[test]]
+name = "field_size"
+path = "tests/field_size.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Click-to-capture, the release chord, Cmd-Q, and UI keys versus game keys, through the screens
 # and `game_input` (headless; one process per case like `keyboard`).
 [[test]]

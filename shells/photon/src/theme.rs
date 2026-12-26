@@ -60,6 +60,8 @@ pub mod metrics {
     pub const QUIET_INSET: f32 = tokens::S3;
     /// A form panel (add server, sign in): `.auth-card`'s 35rem.
     pub const FORM_PANEL_W: f32 = tokens::FORM_PANEL_W;
+    /// A text field's own text and its placeholder, at every place that has one (`kit::field`).
+    pub const FIELD_TEXT: f32 = tokens::FIELD_TEXT;
     /// The session's notice column (capture hint, toasts over the stream).
     pub const SESSION_NOTICE_W: f32 = tokens::SESSION_NOTICE_W;
     /// A status dot (settings line, hero status).
@@ -1656,6 +1658,29 @@ pub fn install(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// A field's text had 0.875 of the window's rem before it had a size of its own (#391). At the
+    /// usual text size it is the same number at every display scale, so not a pixel moves.
+    #[test]
+    fn a_fields_text_at_the_usual_size_is_what_it_was() {
+        use super::{metrics, set_layout, text_len, tokens, Layout, REM};
+        use crate::device::Form;
+        let windows = (640..=3840_u16).step_by(7).map(|width| {
+            let width = f32::from(width);
+            Layout::of(Form::Tv, width, width * 9.0 / 16.0)
+        });
+        let pad = Layout::of(Form::Pad, 1024.0, 768.0);
+        assert!((pad.scale - tokens::FORM_PAD.scale).abs() < f32::EPSILON);
+        for layout in windows.chain([pad, Layout::DESKTOP]) {
+            set_layout(layout);
+            let before = gpui::rems(0.875).to_pixels(gpui::px(REM * layout.scale));
+            assert_eq!(text_len(metrics::FIELD_TEXT), before, "{layout:?}");
+        }
+        set_layout(Layout::DESKTOP.with_text(tokens::TEXT_SCALE_LARGEST));
+        let largest = f32::from(text_len(metrics::FIELD_TEXT));
+        set_layout(Layout::DESKTOP);
+        assert!((largest - 18.9).abs() < 1e-4, "{largest}");
+    }
+
     #[test]
     fn contrast_thickens_the_beam_and_drops_its_bloom() {
         use super::{tokens, Beam};
