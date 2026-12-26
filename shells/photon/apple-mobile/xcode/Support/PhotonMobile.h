@@ -93,9 +93,8 @@ void photon_mobile_audio_services_reset(void);
 void photon_mobile_terminate(void);
 void photon_mobile_destroy(void *context);
 
-// The keyboard the focused text field asks for, as of the last frame: 0 none focused, 1 URL,
-// 2 e-mail, 3 secure (any password field), 4 default (any other field).
-int32_t photon_mobile_focused_field(void);
+// Whether a text field has focus, as of the last frame.
+bool photon_mobile_text_field_focused(void);
 // tvOS: the remote's Select (or a controller's A through UIKit): the on-screen keyboard on a
 // focused text field, else `enter` for the focused control.
 void photon_mobile_select(void);

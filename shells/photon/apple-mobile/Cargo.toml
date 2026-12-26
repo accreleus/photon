@@ -52,3 +52,11 @@ gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaub
 # the kit.
 gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
 gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+
+# `tests/text_fields.rs` runs on the build machine: the module it tests, over `photon`'s fixture
+# screens and real GPUI fields. Nothing here is in the app, or in a build of any other package.
+[target.'cfg(not(any(target_os = "ios", target_os = "tvos")))'.dev-dependencies]
+photon = { path = "..", default-features = false, features = ["platform-stub", "fixtures"] }
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false, features = ["test-support"] }
+gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }

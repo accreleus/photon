@@ -658,7 +658,7 @@ pub fn text_fields(screen: &Screen) -> Vec<Element> {
         .collect()
 }
 
-/// The software keyboard a text field asks for (iOS: the host sets the keyboard's traits from it).
+/// The software keyboard a text field asks for (iOS: the app names it to gpui-ios with the field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Keyboard {
     /// A server address: the URL keyboard, nothing capitalised or corrected.
