@@ -1,20 +1,80 @@
-"""The lock and the lists of libgstreamer_android.so, for the script that links it and the one that checks an APK."""
+"""The locks and the lists of libgstreamer_android.so, and what the finished library is compared with.
+
+For the script that links it (scripts/build/link-gstreamer-android.py) and the one that checks an APK
+(scripts/release/check-android-apk.py).
+"""
 from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import elf  # noqa: E402
+
 RECORDS = ROOT / "docs" / "licenses"
 LOCK = "gstreamer-android-lock.json"
+OPENSSL_LOCK = "openssl-lock.json"
 LIBRARIES = "gstreamer-android-libraries.tsv"
 PACKAGES = "gstreamer-android-runtime.tsv"
 BUILD_RECORD = "build-record.json"
+PAGE = 16384
 
-# The classes of the file-level licence scan. Any other, above all "GPL without a choice", stops.
-ALLOWED_GPL = ("none", "GPL as one of two choices", "GPL with the Bison exception")
+# The archives with a file that has GPL words, each by name: the class that the file-level licence scan gives it,
+# and the only GPL expression that its licence may hold. No other archive may have either.
+GPL = {
+    "gstreamer-1.0": ("GPL with the Bison exception", "GPL-3.0-or-later WITH Bison-exception-2.2"),
+    "crypto": ("GPL as one of two choices", ""),
+}
+
+# For each archive under the LGPL a text that it has and no other. A stripped library names no function of the code that
+# was linked into it, but it keeps its texts. The link script fails when the finished library lacks one, so a text that
+# a new version drops is noticed.
+MARKS = {
+    "gstcoreelements": b"Drops buffers and events or lets them through",
+    "gstapp": b"Elements used to communicate with applications",
+    "gstaudioconvert": b"Selects between different dithering methods.",
+    "gstaudioresample": b"How to interpolate the sinc filter table",
+    "gstopus": b"Apply gain if any is specified in the header",
+    "gstrtp": b"Extracts MPEG2 TS from RTP packets (RFC 2250)",
+    "gstrtpmanager": b"Default RTP profile of newly created sessions",
+    "gstvideoparsersbad": b"Parses MPEG-4 Part 2 elementary video streams",
+    "gstwebrtc": b"Could not create answer. webrtcbin is closed.",
+    "gstnice": b"Changing the agent on a nice sink not allowed",
+    "gstdtls": b"Received data after the connection was closed",
+    "gstsrtp": b"Master key Identifier (NULL means no MKI)",
+    "gstsctp": b"These properties cannot be set in this state",
+    "gstopensles": b"Output sound using the OpenSL ES APIs",
+    "gstwebrtcnice-1.0": b"ICE stream associated with this transport",
+    "gstsctp-1.0": b"GstSctpReceiveMetaAPI",
+    "gstwebrtc-1.0": b"The amount of data in bytes currently buffered",
+    "gstsdp-1.0": b"MIKEY GEN_EXT payload not supported",
+    "nice": b"Consent to send has been revoked by the peer",
+    "gstcodecparsers-1.0": b"Not enough bytes after start code to identify",
+    "gstnet-1.0": b"The port on which the remote server is listening",
+    "gio-2.0": b"Unexpected end of message while reading byte.",
+    "gstrtp-1.0": b"Generate perfect RTP timestamps when possible",
+    "gstpbutils-1.0": b"Microsoft Media Server (MMS) protocol source",
+    "gstvideo-1.0": b"Whether to render video frames during preroll",
+    "gstallocators-1.0": b"Failed to synchronize DMABuf: %s (%i)",
+    "gstaudio-1.0": b"Timestamp alignment threshold in nanoseconds",
+    "gstapp-1.0": b"Block push-buffer when max-bytes are queued",
+    "gsttag-1.0": b"MusicBrainz release track ID",
+    "gstbase-1.0": b"Start time to use if start-time-selection=set",
+    "gstreamer-1.0": b"core elements linked into the GStreamer library",
+    "gobject-2.0": b"Unable to bind the same property on the same instance",
+    "gmodule-2.0": b"g-module-error-quark",
+    "glib-2.0": b"Unrepresentable character in conversion input",
+    "iconv": b"EXTENDED_UNIX_CODE_PACKED_FORMAT_FOR_JAPANESE",
+}
+# proxy-libintl: 4 KB that hand each call on. It has no text at all, so it is not seen in another library.
+WITHOUT_MARK = {"intl"}
+
+# Words of GnuTLS and of what it brings along. libnice can be built with it; here it uses OpenSSL.
+GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|tasn1|libidn2|idn2_|unistring")
 
 
 @dataclass(frozen=True)
@@ -53,20 +113,18 @@ def _rows(path: Path, columns: int) -> list[list[str]]:
 
 
 def lock(records: Path = RECORDS) -> dict:
-    return json.loads((records / LOCK).read_text())
+    return json.loads((records / LOCK).read_text()) | {"openssl": json.loads((records / OPENSSL_LOCK).read_text())}
 
 
 def archives(records: Path = RECORDS) -> list[Archive]:
     listed = [Archive(*row) for row in _rows(records / LIBRARIES, 8)]
-    if len({archive.file for archive in listed}) != len(listed):
-        raise ValueError(f"{LIBRARIES}: a file is listed twice")
+    if any(len({getattr(archive, key) for archive in listed}) != len(listed) for key in ("name", "file")):
+        raise ValueError(f"{LIBRARIES}: a name or a file is listed twice")
     for archive in listed:
-        if archive.gpl not in ALLOWED_GPL:
-            raise ValueError(f"{LIBRARIES}: {archive.name}: {archive.gpl!r} is not allowed")
-        if archive.gpl == "none" and re.search(r"\bA?GPL-", archive.licence):
-            raise ValueError(f"{LIBRARIES}: {archive.name}: {archive.licence} without a class")
-        if re.search(r"\bAGPL-", archive.licence):
-            raise ValueError(f"{LIBRARIES}: {archive.name}: {archive.licence}")
+        gpl, expression = GPL.get(archive.name, ("none", ""))
+        rest = archive.licence.replace(expression, "", 1) if expression else archive.licence
+        if archive.gpl != gpl or expression not in archive.licence or re.search(r"(?i)(?<!L)GPL|SSPL", rest):
+            raise ValueError(f"{LIBRARIES}: {archive.name}: {archive.licence!r}, {archive.gpl!r} is not allowed")
     return listed
 
 
@@ -81,3 +139,35 @@ def plugin(name: str) -> str:
 
 def version(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split("."))
+
+
+def library_problems(data: bytes, lock: dict, archives: list[Archive]) -> list[str]:
+    """What the finished libgstreamer_android.so has or lacks, against the locks and the list."""
+    name = lock["library"]["name"]
+    try:
+        library = elf.read(data)
+    except elf.NotElf as error:
+        return [f"{name}: {error}"]
+    problems = []
+    if library.soname != name:
+        problems.append(f"{name} calls itself {library.soname}")
+    if not library.load_alignments or any(align < PAGE for align in library.load_alignments):
+        problems.append(f"{name} is not aligned for pages of {PAGE} bytes")
+    if set(library.needed) != set(lock["library"]["needed"]):
+        problems.append(f"{name} needs {sorted(library.needed)}, the lock has {lock['library']['needed']}")
+    if hooks := sorted(symbol for symbol in library.defined if symbol.startswith("JNI_On")):
+        problems.append(f"{name} exports {', '.join(hooks)}, which Android would call as the app's")
+    has = {match[1] for symbol in library.defined if (match := re.fullmatch(r"gst_plugin_(\w+)_register", symbol))}
+    want = {plugin(archive.name) for archive in archives if archive.kind == "plugin"}
+    problems += [f"plugin {each}: in the library, but not on the list" for each in sorted(has - want)]
+    problems += [f"plugin {each}: on the list, but not in the library" for each in sorted(want - has)]
+    for archive in archives:
+        if archive.name in MARKS and MARKS[archive.name] not in data:
+            problems.append(f"{archive.name}: its text is not in the library")
+    if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
+        problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
+    versions = {match.decode() for match in re.findall(rb"OpenSSL (\d+\.\d+\.\d+[^ \0]*) ", data)}
+    if versions != {lock["openssl"]["version"]}:
+        named = ", ".join(sorted(versions)) or "no version"
+        problems.append(f"OpenSSL in the library is {named}, the lock has {lock['openssl']['version']}")
+    return problems

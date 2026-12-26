@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """scripts/build/link-gstreamer-android.py: links libgstreamer_android.so.
 
-    ANDROID_HOME=<sdk> scripts/build/link-gstreamer-android.py
+    ANDROID_HOME=<sdk> scripts/build/link-gstreamer-android.py [--changed]
 
-After fetch-android-gstreamer.sh and build-openssl-android.sh. Links the archives of
+After fetch-android-gstreamer.sh and `build-openssl.sh android-arm64 build/android-deps/openssl`. Links the archives of
 docs/licenses/gstreamer-android-libraries.tsv, and no other, into one shared library for arm64, with the NDK
 and the API level of scripts/build/photon-build.sh. Everything under the LGPL is in it and nothing of Photon is,
 so a person can build it again, changed, and put it in the place of the one in the APK.
@@ -11,8 +11,9 @@ so a person can build it again, changed, and put it in the place of the one in t
 Writes build/android-deps/library/libgstreamer_android.so and build-record.json, which says what it was
 made of. scripts/release/check-android-apk.py compares an APK with that record and with the lists.
 
-Refused: an archive that is not the listed one, one that the linker took and the list does not name, and a listed
-one of which nothing was taken.
+Refused: an archive that is not the listed one, one that the linker took and the list does not name, a listed one of
+which nothing was taken, and a finished library that the check of the APK would refuse. With --changed, for a library with
+changes of your own, the last is only told, and no record is written: Photon gives out no such build.
 """
 from __future__ import annotations
 
@@ -26,15 +27,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
-import elf  # noqa: E402
 import gstreamer_android as lists  # noqa: E402
 
 # From the compiler, for arithmetic that the processor has no instruction for. The NDK's, so not in the list.
 COMPILER_RUNTIME = "libclang_rt.builtins-aarch64-android.a"
+TARGET = "android-arm64"  # build-openssl.sh's name for it
 
 # What Photon calls, and the names of the plugins, by which the check sees which are in a finished library.
-# `JNI_OnLoad` is not among them: the app's own library has none, so Android would find GStreamer's
-# through it, and that one asks for a Java class the app does not carry.
+# `JNI_OnLoad` is not among them: the app's own library has none, so Android finds GStreamer's through it,
+# and that one asks for a Java class that the app does not carry. Exported, it ended a probe app with SIGABRT
+# while it loaded (Android 15 emulator, 2026-12-27).
 VERSION_SCRIPT = """{
   global: gst_*; _gst_*; GST_*; g_*; glib_*;
   local: *;
@@ -67,12 +69,14 @@ def registration(archives: list[lists.Archive]) -> str:
     )
 
 
-def checked(archives: list[lists.Archive], deps: Path, openssl: dict, lock: dict) -> dict[str, str]:
+def checked(archives: list[lists.Archive], deps: Path, openssl: dict, lock: dict, api: str) -> dict[str, str]:
     """The SHA-256 of each archive that is going to be linked, after comparing it with the list."""
-    if openssl["version"] != lock["openssl"]["version"] or openssl["source_sha256"] != lock["openssl"]["sha256"]:
-        raise Refused("build/android-deps/openssl is not from the locked source; run build-openssl-android.sh")
-    if openssl["options"] != lock["openssl"]["options"]:
-        raise Refused("build/android-deps/openssl has other options than the lock; run build-openssl-android.sh")
+    if (openssl.get("version"), openssl.get("source_sha256")) != (lock["openssl"]["version"], lock["openssl"]["sha256"]):
+        raise Refused("build/android-deps/openssl is not from the locked source; run build-openssl.sh")
+    if openssl.get("options") != lock["openssl"]["options"]:
+        raise Refused("build/android-deps/openssl has other options than the lock; run build-openssl.sh")
+    if (openssl.get("target"), openssl.get("lowest_system")) != (TARGET, api):
+        raise Refused(f"build/android-deps/openssl is not for {TARGET} from API {api} on; run build-openssl.sh")
     found = {}
     for archive in archives:
         path = deps / archive.file
@@ -86,13 +90,15 @@ def checked(archives: list[lists.Archive], deps: Path, openssl: dict, lock: dict
 
 
 def taken(link_map: str) -> set[str]:
-    """The file names of the archives that the linker took an object from, by its map."""
-    return {Path(path).name for path in re.findall(r"(\S+\.a)\(", link_map)}
+    """The archives that the linker took an object from, by its map."""
+    return set(re.findall(r"^\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+\s+(/.+\.a)\(", link_map, re.M))
 
 
-def compare(took: set[str], archives: list[lists.Archive]) -> None:
-    listed = {Path(archive.file).name for archive in archives}
-    if extra := took - listed - {COMPILER_RUNTIME}:
+def compare(took: set[str], deps: Path, ndk: Path, archives: list[lists.Archive]) -> None:
+    listed = {str(deps / archive.file) for archive in archives}
+    extra = took - listed
+    extra -= {path for path in extra if path.startswith(f"{ndk}/") and Path(path).name == COMPILER_RUNTIME}
+    if extra:
         raise Refused(f"linked, but not listed: {', '.join(sorted(extra))}")
     if idle := listed - took:
         raise Refused(f"listed, but nothing of it was linked: {', '.join(sorted(idle))}")
@@ -108,24 +114,27 @@ def command(clang: Path, api: str, deps: Path, archives: list[lists.Archive], wo
         str(clang), f"--target=aarch64-linux-android{api}", "-shared", "-o", str(work / "unstripped.so"),
         str(work / "plugins.o"),
         f"-Wl,-soname,{lock['library']['name']}", f"-Wl,--version-script,{work / 'exports.map'}",
-        "-Wl,--no-undefined", "-Wl,--gc-sections", "-Wl,-Bsymbolic", "-Wl,-z,relro", "-Wl,-z,now",
-        "-Wl,-z,max-page-size=16384", "-Wl,--build-id=sha1", f"-Wl,-Map,{work / 'link.map'}",
-        "-Wl,--start-group", *inputs, "-Wl,--end-group", *system,
+        "-Wl,--no-undefined", "-Wl,--gc-sections", "-Wl,-Bsymbolic",
+        f"-Wl,-z,max-page-size={lists.PAGE}", f"-Wl,-Map,{work / 'link.map'}",
+        # Nothing calls it, and without it the library would not say which OpenSSL it has.
+        "-Wl,-u,OpenSSL_version", *inputs, *system,
     ]  # fmt: skip
 
 
-def main() -> int:
-    deps = Path(os.environ.get("PHOTON_ANDROID_DEPS", ROOT / "build/android-deps"))
+def main(arguments: list[str]) -> int:
+    if arguments not in ([], ["--changed"]):
+        raise Refused("usage: link-gstreamer-android.py [--changed]")
+    deps = Path(os.environ.get("PHOTON_ANDROID_DEPS", ROOT / "build/android-deps")).resolve()
     lock, archives = lists.lock(), lists.archives()
     ndk, api = setting("ANDROID_NDK"), setting("ANDROID_API")
     home = os.environ.get("ANDROID_NDK_HOME") or f"{os.environ.get('ANDROID_HOME', '')}/ndk/{ndk}"
-    tools = next(iter(Path(home).glob("toolchains/llvm/prebuilt/*/bin")), None)
+    tools = next(iter(Path(home).resolve().glob("toolchains/llvm/prebuilt/*/bin")), None)
     if tools is None:
         raise Refused(f"no NDK {ndk} in ANDROID_HOME")
     openssl = deps / "openssl/build.json"
     if not openssl.is_file():
-        raise Refused("run fetch-android-gstreamer.sh and build-openssl-android.sh first")
-    sums = checked(archives, deps, json.loads(openssl.read_text()), lock)
+        raise Refused("run fetch-android-gstreamer.sh and build-openssl.sh first")
+    sums = checked(archives, deps, json.loads(openssl.read_text()), lock, api)
 
     work = deps / "library"
     work.mkdir(parents=True, exist_ok=True)
@@ -139,13 +148,17 @@ def main() -> int:
         check=True,
     )  # fmt: skip
     subprocess.run(command(tools / "clang", api, deps, archives, work, lock), check=True)
-    compare(taken((work / "link.map").read_text()), archives)
+    compare(taken((work / "link.map").read_text()), deps, Path(home).resolve(), archives)
 
     library = work / lock["library"]["name"]
     subprocess.run([tools / "llvm-strip", "--strip-unneeded", work / "unstripped.so", "-o", library], check=True)
-    needed = sorted(elf.read(library.read_bytes()).needed)
-    if needed != sorted(lock["library"]["needed"]):
-        raise Refused(f"the library needs {needed}, the lock says {lock['library']['needed']}")
+    problems = lists.library_problems(library.read_bytes(), lock, archives)
+    (work / lists.BUILD_RECORD).unlink(missing_ok=True)
+    if problems and not arguments:
+        raise Refused("the finished library is not as the lists say:\n  " + "\n  ".join(problems))
+    if arguments:
+        print("\n  ".join([f"==> {library}, without a build record. Not as Photon's lists say:", *(problems or ["nothing"])]))
+        return 0
     record = {
         "library": {"name": library.name, "sha256": sha256(library)},
         "gstreamer": {key: lock["gstreamer"][key] for key in ("version", "sha256")},
@@ -161,6 +174,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(main(sys.argv[1:]))
     except (Refused, ValueError) as reason:
         sys.exit(f"link-gstreamer-android.py: {reason}")

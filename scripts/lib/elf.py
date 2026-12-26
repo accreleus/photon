@@ -19,7 +19,6 @@ class Library:
     soname: str | None = None
     load_alignments: list[int] = field(default_factory=list)
     defined: set[str] = field(default_factory=set)
-    undefined: set[str] = field(default_factory=set)
 
 
 def _text(data: bytes, table: int, offset: int) -> str:
@@ -56,8 +55,8 @@ def _read(data: bytes) -> Library:
     strings = sections[link][4]
     for at in range(offset + entsize, offset + size, entsize):
         name, info, _other, section, _value, _size = struct.unpack_from("<IBBHQQ", data, at)
-        if name and info >> 4:  # a local symbol is nobody's import or export
-            (library.defined if section else library.undefined).add(_text(data, strings, name))
+        if name and section and info >> 4:  # not a local symbol, and not one that it wants from elsewhere
+            library.defined.add(_text(data, strings, name))
     for section in sections:
         if section[1] != 6:  # SHT_DYNAMIC
             continue

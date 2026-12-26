@@ -11,8 +11,17 @@ libgstreamer_android.so, and none of them is in Photon's own library:
   libiconv 1.15
   proxy-libintl 0.5
 
-The same file holds OpenSSL 3.5.10, libsrtp 2.8.0, Opus 1.5.2, Orc 0.4.42, PCRE2 10.42, libffi
-3.2.9999.5 and zlib 1.3.1, under licences of their own. The licence texts are beside this notice.
+The same file holds these, under licences of their own:
+
+  openssl 3.5.10
+  libsrtp 2.8.0
+  opus 1.5.2
+  orc 0.4.42
+  pcre2 10.42
+  libffi 3.2.9999.5
+  zlib 1.3.1
+
+The licence texts are beside this notice.
 
 You may change these libraries, build libgstreamer_android.so again and use the app with it, and you may
 examine the app to find faults in such a change. No term of Photon forbids that.
