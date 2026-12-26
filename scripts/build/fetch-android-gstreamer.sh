@@ -10,6 +10,7 @@
 # compared with its own SHA-256 there. Nothing is installed on the machine.
 #
 # PHOTON_DOWNLOAD_CACHE names a folder that may already have the archive, to save the download.
+# PHOTON_ANDROID_DEPS names another folder than build/android-deps; the `gstreamer` in it is replaced.
 #
 # Next: build-openssl.sh, then link-gstreamer-android.py.
 set -euo pipefail

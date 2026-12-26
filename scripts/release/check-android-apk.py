@@ -40,6 +40,8 @@ RECORD_FILES = ("gstreamer-android.md", lists.LOCK, lists.OPENSSL_LOCK, lists.LI
 REQUIRED_TEXTS = ("NOTICE.txt", "SOURCE-NOTICES.txt")
 REPOSITORY = "https://github.com/accreleus/photon"
 
+# How a packed file begins. This check opens none, so it lets none pass: zip, gzip, xz, zstd, bzip2.
+PACKED = (b"PK\x03\x04", b"\x1f\x8b\x08", b"\xfd7zXZ\0", b"\x28\xb5\x2f\xfd", b"BZh")
 # The start of a native library, at any place in a file. The four letters alone turn up by chance.
 NATIVE_FILE = re.compile(rb"\x7fELF[\x01\x02][\x01\x02]\x01")
 LGPL_NAMES = re.compile(r"^(_?gst_|GST_|g_|glib_|nice_|libiconv)")
@@ -71,7 +73,7 @@ def native_libraries(apk: Apk, lock: dict) -> list[str]:
             data = apk.zip.read(info)
             if NATIVE_FILE.search(data) or info.filename.endswith((".so", ".a")):
                 problems.append(f"{info.filename}: a native library that the lock does not list")
-            elif data[:4] == b"PK\x03\x04":
+            elif data.startswith(PACKED):
                 problems.append(f"{info.filename}: an archive in the APK, which this check does not open")
             continue
         want.discard(info.filename)
@@ -92,10 +94,16 @@ def build_record(apk: Apk, library: bytes, lock: dict, archives: list[lists.Arch
         problems = []
         if built != {"name": lock["library"]["name"], "sha256": hashlib.sha256(library).hexdigest()}:
             problems.append("libgstreamer_android.so is not the library of the build record")
-        for part in ("gstreamer", "openssl"):
-            want = {key: lock[part][key] for key in ("version", "sha256")}
+        wanted = {
+            "gstreamer": {key: lock["gstreamer"][key] for key in ("version", "sha256")},
+            "openssl": lists.openssl_made(lock),
+            "ndk": lists.setting("ANDROID_NDK"),
+            "api": int(lists.setting("ANDROID_API")),
+            "elements": lock["library"]["elements"],
+        }
+        for part, want in wanted.items():
             if record[part] != want:
-                problems.append(f"{part} is {record[part]}, the lock has {want}")
+                problems.append(f"{part} is {record[part]}, wanted is {want}")
         listed = {archive.file: archive for archive in archives}
         for file in sorted(linked.keys() - listed.keys()):
             problems.append(f"{file}: linked, but not on the list")
@@ -120,11 +128,19 @@ def own_library(data: bytes, lock: dict) -> list[str]:
         problems.append(f"{name} does not load {lock['library']['name']}")
     if extra := set(library.needed) - set(lock["apk"]["own_needed"]):
         problems.append(f"{name} needs {', '.join(sorted(extra))}, which the lock does not list")
+    if not library.load_alignments or any(align < lists.PAGE for align in library.load_alignments):
+        problems.append(f"{name} is not aligned for pages of {lists.PAGE} bytes")
     if own := sorted(symbol for symbol in library.defined if LGPL_NAMES.match(symbol)):
         problems.append(f"{name} defines {', '.join(own[:5])}: LGPL code belongs in {lock['library']['name']}")
     for part, mark in lists.MARKS.items():
         if mark in data:
             problems.append(f"{name} contains {part}: LGPL code belongs in {lock['library']['name']}")
+    versions = sorted({match.decode() for match in lists.OPENSSL.findall(data)})
+    if versions or lists.OPENSSL_MARK in data:
+        named = ", ".join(versions) or "that names no version"
+        problems.append(f"{name} contains OpenSSL {named}: the one OpenSSL is in {lock['library']['name']}")
+    if found := sorted({match.decode().lower() for match in lists.GNUTLS.findall(data)}):
+        problems.append(f"{name} names {', '.join(found)}: GnuTLS and its libraries are not on the list")
     return problems
 
 
@@ -132,18 +148,24 @@ def java_code(apk: Apk) -> list[str]:
     return [
         f"{name}: holds GStreamer's Java code"
         for name in apk.names
-        if name.endswith(".dex") and b"Lorg/freedesktop/gstreamer/" in apk.read(name)
+        if b"Lorg/freedesktop/gstreamer/" in apk.read(name)
     ]
 
 
-def texts(apk: Apk, records: Path, folder: Path, packages: list[lists.Package]) -> list[str]:
+def texts(apk: Apk, records: Path, folder: Path, packages: list[lists.Package], locked: dict[str, str]) -> list[str]:
+    """`locked`: the SHA-256 of each licence text, so that one that is lost or changed in the repository is seen too."""
     problems = []
-    licences = {path.name: path for path in folder.iterdir() if path.is_file()} if folder.is_dir() else {}
+    here = "packaging/licenses/gstreamer-android"
+    files = folder.iterdir() if folder.is_dir() else ()
+    licences = {path.name: path for path in files if path.is_file() and not path.name.startswith(".")}
     want = {name: records / name for name in RECORD_FILES} | licences
-    problems += [f"packaging/licenses/gstreamer-android/{name}: missing" for name in REQUIRED_TEXTS if name not in licences]
+    problems += [f"{here}/{name}: missing" for name in (*REQUIRED_TEXTS, *locked) if name not in licences]
+    for name, path in sorted(licences.items()):
+        if name not in REQUIRED_TEXTS and locked.get(name) != hashlib.sha256(path.read_bytes()).hexdigest():
+            problems.append(f"{here}/{name}: not the text that the lock names")
     for package in packages:
-        if not any(name.startswith(f"{package.name}-") for name in licences):
-            problems.append(f"{package.name}: no licence text in packaging/licenses/gstreamer-android")
+        if not any(name.startswith(f"{package.name}-") for name in locked):
+            problems.append(f"{package.name}: the lock names no licence text")
     for name, path in sorted(want.items()):
         shipped = apk.read(ASSETS + name)
         if shipped is None:
@@ -194,7 +216,7 @@ def check(path: Path, records: Path = lists.RECORDS, folder: Path = TEXTS) -> li
         problems += build_record(apk, media, lock, archives) + lists.library_problems(media, lock, archives)
     if (own := apk.read(NATIVE + lock["apk"]["own_library"])) is not None:
         problems += own_library(own, lock)
-    return problems + java_code(apk) + texts(apk, records, folder, packages)
+    return problems + java_code(apk) + texts(apk, records, folder, packages, lock["texts"])
 
 
 def main(arguments: list[str]) -> int:

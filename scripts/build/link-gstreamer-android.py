@@ -5,8 +5,8 @@
 
 After fetch-android-gstreamer.sh and `build-openssl.sh android-arm64 build/android-deps/openssl`. Links the archives of
 docs/licenses/gstreamer-android-libraries.tsv, and no other, into one shared library for arm64, with the NDK
-and the API level of scripts/build/photon-build.sh. Everything under the LGPL is in it and nothing of Photon is,
-so a person can build it again, changed, and put it in the place of the one in the APK.
+and the API level of scripts/build/photon-build.sh. Everything under the LGPL is in it, and of Photon only the
+generated lines that register the plugins, so a person can build it again, changed, and put it in the place of the one in the APK.
 
 Writes build/android-deps/library/libgstreamer_android.so and build-record.json, which says what it was
 made of. scripts/release/check-android-apk.py compares an APK with that record and with the lists.
@@ -31,7 +31,6 @@ import gstreamer_android as lists  # noqa: E402
 
 # From the compiler, for arithmetic that the processor has no instruction for. The NDK's, so not in the list.
 COMPILER_RUNTIME = "libclang_rt.builtins-aarch64-android.a"
-TARGET = "android-arm64"  # build-openssl.sh's name for it
 
 # What Photon calls, and the names of the plugins, by which the check sees which are in a finished library.
 # `JNI_OnLoad` is not among them: the app's own library has none, so Android finds GStreamer's through it,
@@ -52,9 +51,11 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def setting(name: str) -> str:
-    script = (ROOT / "scripts/build/photon-build.sh").read_text()
-    return re.search(rf"^{name}=(.*)$", script, re.M)[1]
+def ndk_problem(home: Path, wanted: str) -> str | None:
+    """The folder may be any NDK's (ANDROID_NDK_HOME), and the build record names the wanted one."""
+    properties = home / "source.properties"
+    have = re.search(r"^Pkg\.Revision\s*=\s*(\S+)", properties.read_text(), re.M) if properties.is_file() else None
+    return None if have and have[1] == wanted else f"{home} is NDK {have[1] if have else 'unknown'}, wanted is {wanted}"
 
 
 def registration(archives: list[lists.Archive], lock: dict) -> str:
@@ -79,14 +80,16 @@ def registration(archives: list[lists.Archive], lock: dict) -> str:
     )
 
 
-def checked(archives: list[lists.Archive], deps: Path, openssl: dict, lock: dict, api: str) -> dict[str, str]:
+def checked(archives: list[lists.Archive], deps: Path, openssl: dict, lock: dict, api: str, ndk: str) -> dict[str, str]:
     """The SHA-256 of each archive that is going to be linked, after comparing it with the list."""
     if (openssl.get("version"), openssl.get("source_sha256")) != (lock["openssl"]["version"], lock["openssl"]["sha256"]):
         raise Refused("build/android-deps/openssl is not from the locked source; run build-openssl.sh")
     if openssl.get("options") != lock["openssl"]["options"]:
         raise Refused("build/android-deps/openssl has other options than the lock; run build-openssl.sh")
-    if (openssl.get("target"), openssl.get("lowest_system")) != (TARGET, api):
-        raise Refused(f"build/android-deps/openssl is not for {TARGET} from API {api} on; run build-openssl.sh")
+    if (openssl.get("target"), openssl.get("lowest_system")) != (lists.TARGET, api):
+        raise Refused(f"build/android-deps/openssl is not for {lists.TARGET} from API {api} on; run build-openssl.sh")
+    if openssl.get("toolkit") != f"NDK {ndk}":
+        raise Refused(f"build/android-deps/openssl was not made with NDK {ndk}; run build-openssl.sh")
     found = {}
     for archive in archives:
         path = deps / archive.file
@@ -136,15 +139,17 @@ def main(arguments: list[str]) -> int:
         raise Refused("usage: link-gstreamer-android.py [--changed]")
     deps = Path(os.environ.get("PHOTON_ANDROID_DEPS", ROOT / "build/android-deps")).resolve()
     lock, archives = lists.lock(), lists.archives()
-    ndk, api = setting("ANDROID_NDK"), setting("ANDROID_API")
+    ndk, api = lists.setting("ANDROID_NDK"), lists.setting("ANDROID_API")
     home = os.environ.get("ANDROID_NDK_HOME") or f"{os.environ.get('ANDROID_HOME', '')}/ndk/{ndk}"
     tools = next(iter(Path(home).resolve().glob("toolchains/llvm/prebuilt/*/bin")), None)
     if tools is None:
         raise Refused(f"no NDK {ndk} in ANDROID_HOME")
+    if problem := ndk_problem(Path(home), ndk):
+        raise Refused(problem)
     openssl = deps / "openssl/build.json"
     if not openssl.is_file():
         raise Refused("run fetch-android-gstreamer.sh and build-openssl.sh first")
-    sums = checked(archives, deps, json.loads(openssl.read_text()), lock, api)
+    sums = checked(archives, deps, json.loads(openssl.read_text()), lock, api, ndk)
 
     work = deps / "library"
     work.mkdir(parents=True, exist_ok=True)
@@ -172,9 +177,10 @@ def main(arguments: list[str]) -> int:
     record = {
         "library": {"name": library.name, "sha256": sha256(library)},
         "gstreamer": {key: lock["gstreamer"][key] for key in ("version", "sha256")},
-        "openssl": {key: lock["openssl"][key] for key in ("version", "sha256")},
+        "openssl": lists.openssl_made(lock),
         "ndk": ndk,
         "api": int(api),
+        "elements": lock["library"]["elements"],
         "archives": sums,
     }
     (work / lists.BUILD_RECORD).write_text(json.dumps(record, indent=2) + "\n")

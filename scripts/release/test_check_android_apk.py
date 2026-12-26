@@ -6,9 +6,12 @@ lists are the repository's own, so a mistake in those fails here too.
 """
 from __future__ import annotations
 
+import bz2
+import gzip
 import hashlib
 import importlib.util
 import json
+import lzma
 import shutil
 import struct
 import sys
@@ -106,7 +109,10 @@ class Case(unittest.TestCase):
         record = {
             "library": {"name": "libgstreamer_android.so", "sha256": hashlib.sha256(media).hexdigest()},
             "gstreamer": {key: self.lock["gstreamer"][key] for key in ("version", "sha256")},
-            "openssl": {key: self.lock["openssl"][key] for key in ("version", "sha256")},
+            "openssl": lists.openssl_made(self.lock),
+            "ndk": lists.setting("ANDROID_NDK"),
+            "api": int(lists.setting("ANDROID_API")),
+            "elements": self.lock["library"]["elements"],
             "archives": {a.file: "0" * 64 if a.sha256 == "built" else a.sha256 for a in self.archives},
         } | self.record
         files = {
@@ -169,9 +175,12 @@ class NativeLibraries(Case):
         self.files["assets/font.ttf"] = b"\0\1\x7fELF\x93 and so on"
         self.assertEqual(self.problems(), [])
 
-    def test_archive_as_an_asset(self) -> None:
-        self.files["assets/more.zip"] = b"PK\3\4 and so on"
-        self.assertOnly("assets/more.zip: an archive in the APK")
+    def test_packed_file_as_an_asset(self) -> None:
+        starts = (b"PK\3\4", gzip.compress(b"a"), lzma.compress(b"a"), bz2.compress(b"a"), b"\x28\xb5\x2f\xfd")
+        for data in starts:
+            with self.subTest(data[:4]):
+                self.files["assets/more.bin"] = data + b" and so on"
+                self.assertOnly("assets/more.bin: an archive in the APK")
 
     def test_another_processor(self) -> None:
         self.files["lib/x86_64/libphoton_android.so"] = elf()
@@ -291,9 +300,21 @@ class BuildRecord(Case):
         self.record["gstreamer"] = {"version": "1.28.6", "sha256": "1" * 64}
         self.assertOnly("gstreamer is {'version': '1.28.6'")
 
-    def test_openssl_from_another_source(self) -> None:
-        self.record["openssl"] = {"version": "3.5.10", "sha256": "1" * 64}
-        self.assertOnly("openssl is")
+    def test_openssl_made_in_another_way(self) -> None:
+        lock = self.lock["openssl"]
+        made = {"version": lock["version"], "sha256": lock["sha256"], "options": lock["options"], "target": "android-arm64"}
+        self.record["openssl"] = made
+        self.assertEqual(self.problems(), [])
+        for wrong in ({"version": "3.5.9"}, {"sha256": "1" * 64}, {"options": []}, {"target": "ios-arm64"}):
+            with self.subTest(wrong):
+                self.record["openssl"] = made | wrong
+                self.assertOnly("openssl is")
+
+    def test_another_ndk_or_api_level_or_other_elements(self) -> None:
+        for part, value in (("ndk", "27.2.12479018"), ("api", 24), ("elements", ["rtph264depay"])):
+            with self.subTest(part):
+                self.record = {part: value}
+                self.assertOnly(f"{part} is {value}, wanted is")
 
     def archives_with(self, **changes: str | None) -> dict[str, str]:
         sums = {a.file: "0" * 64 if a.sha256 == "built" else a.sha256 for a in self.archives}
@@ -339,9 +360,38 @@ class OwnLibrary(Case):
                 self.own["text"] = b"\0" + mark + b"\0"
                 self.assertOnly(f"contains {part}")
 
+    def test_another_openssl(self) -> None:
+        # What `openssl-sys` would bring. Another program's name for itself, as in a comment, is no version.
+        self.own["text"] = b"\0CRYPTOGAMS by <appro@openssl.org>\0OpenSSL error\0"
+        self.assertEqual(self.problems(), [])
+        self.own["text"] += self.openssl("3.4.1 11 Feb 2025")
+        self.assertOnly("libphoton_android.so contains OpenSSL 3.4.1")
+
+    def test_openssl_that_names_no_version(self) -> None:
+        # As the linker leaves it when nothing calls OpenSSL_version.
+        self.own["text"] = b"\0SSL routines\0"
+        self.assertOnly("libphoton_android.so contains OpenSSL that names no version")
+
+    def test_the_locked_openssl_a_second_time(self) -> None:
+        self.own["text"] = self.openssl("3.5.10 1 Dec 2026")
+        self.assertOnly("libphoton_android.so contains OpenSSL 3.5.10")
+
+    def test_gnutls(self) -> None:
+        # Rust puts its texts side by side: "Cert" and "ASN1" are no libtasn1.
+        self.own["text"] = b"\0a CertASN1 value\0"
+        self.assertEqual(self.problems(), [])
+        self.own["text"] = b"\0gnutls_init\0"
+        self.assertOnly("libphoton_android.so names gnutls")
+
+    def test_small_pages(self) -> None:
+        self.own["align"] = 4096
+        self.assertOnly("libphoton_android.so is not aligned for pages of 16384")
+
     def test_java_code(self) -> None:
-        self.files["classes2.dex"] = b"dex\n035\0Lorg/freedesktop/gstreamer/GStreamer;"
-        self.assertOnly("classes2.dex: holds GStreamer's Java code")
+        for name in ("classes2.dex", "assets/code.bin"):
+            with self.subTest(name):
+                self.files = {name: b"dex\n035\0Lorg/freedesktop/gstreamer/GStreamer;"}
+                self.assertOnly(f"{name}: holds GStreamer's Java code")
 
 
 class Texts(Case):
@@ -365,9 +415,33 @@ class Texts(Case):
         self.files[check.ASSETS + "x264-COPYING"] = b"GPL"
         self.assertOnly("x264-COPYING: not in the repository")
 
-    def test_package_without_a_text_in_the_repository(self) -> None:
-        (self.texts / "gstreamer-COPYING").unlink()
-        self.assertOnly("gstreamer: no licence text")
+    def test_any_text_that_is_lost_in_the_repository(self) -> None:
+        # Also one of several for the same package.
+        for name in self.lock["texts"]:
+            with self.subTest(name):
+                kept = (self.texts / name).read_bytes()
+                (self.texts / name).unlink()
+                self.assertOnly(f"packaging/licenses/gstreamer-android/{name}: missing")
+                (self.texts / name).write_bytes(kept)
+
+    def test_text_that_is_changed_in_the_repository(self) -> None:
+        self.edit(self.texts / "libnice-COPYING.MPL", "MOZILLA PUBLIC LICENSE", "A LICENSE")
+        self.assertOnly("libnice-COPYING.MPL: not the text that the lock names")
+
+    def test_text_that_the_lock_does_not_name(self) -> None:
+        (self.texts / "x264-COPYING").write_text("GPL")
+        self.assertOnly("x264-COPYING: not the text that the lock names")
+
+    def test_package_without_a_text_in_the_lock(self) -> None:
+        text = (self.records / lists.LOCK).read_text()
+        (self.records / lists.LOCK).write_text(text.replace('"zlib-LICENSE"', '"zlb-LICENSE"'))
+        (self.texts / "zlib-LICENSE").rename(self.texts / "zlb-LICENSE")
+        self.assertOnly("zlib: the lock names no licence text")
+
+    def test_the_finders_own_file_is_no_text(self) -> None:
+        apk = self.build()
+        (self.texts / ".DS_Store").write_bytes(b"\0")
+        self.assertEqual(check.check(apk, self.records, self.texts), [])
 
     def test_no_source_notices_in_the_repository(self) -> None:
         (self.texts / "SOURCE-NOTICES.txt").unlink()
@@ -477,6 +551,14 @@ class Link(unittest.TestCase):
     def compare(self, took: set[str]) -> None:
         link.compare(took, self.deps, self.ndk, self.archives)
 
+    def test_another_ndk_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            self.assertIn("is NDK unknown", link.ndk_problem(home, "29.0.14206865"))
+            for have, problem in (("27.2.12479018", True), ("29.0.142068650", True), ("29.0.14206865", False)):
+                (home / "source.properties").write_text(f"Pkg.Desc = Android NDK\nPkg.Revision = {have}\n")
+                self.assertEqual(link.ndk_problem(home, "29.0.14206865") is not None, problem, have)
+
     def test_an_unlisted_archive_is_refused(self) -> None:
         # The second has a listed name in another folder, the third the compiler's.
         for path in ("/deps/gstreamer/lib/libgstmpegpsmux.a", "/elsewhere/libz.a", f"/deps/{link.COMPILER_RUNTIME}"):
@@ -501,23 +583,25 @@ class Link(unittest.TestCase):
                 "options": self.lock["openssl"]["options"],
                 "target": "android-arm64",
                 "lowest_system": "28",
+                "toolkit": "NDK 29.0",
                 "archives": {"libssl.a": hashlib.sha256(b"ssl").hexdigest()},
             }
-            self.assertEqual(len(link.checked([archive, built], deps, openssl, self.lock, "28")), 2)
+            self.assertEqual(len(link.checked([archive, built], deps, openssl, self.lock, "28", "29.0")), 2)
             for wrong, part in (
                 ({"version": "3.5.9"}, "locked source"),
                 ({"options": []}, "other options"),
                 ({"options": None, "version": None}, "locked source"),
                 ({"target": "ios-arm64"}, "not for android-arm64"),
                 ({"lowest_system": "24"}, "from API 28 on"),
+                ({"toolkit": "NDK 27.2"}, "not made with NDK 29.0"),
             ):
                 with self.assertRaisesRegex(link.Refused, part):
-                    link.checked([archive, built], deps, openssl | wrong, self.lock, "28")
+                    link.checked([archive, built], deps, openssl | wrong, self.lock, "28", "29.0")
             for item in (archive, built):
                 kept = (deps / item.file).read_bytes()
                 (deps / item.file).write_bytes(b"changed")
                 with self.assertRaisesRegex(link.Refused, "not the listed file"):
-                    link.checked([archive, built], deps, openssl, self.lock, "28")
+                    link.checked([archive, built], deps, openssl, self.lock, "28", "29.0")
                 (deps / item.file).write_bytes(kept)
 
 

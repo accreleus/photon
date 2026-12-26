@@ -22,6 +22,7 @@ LIBRARIES = "gstreamer-android-libraries.tsv"
 PACKAGES = "gstreamer-android-runtime.tsv"
 BUILD_RECORD = "build-record.json"
 PAGE = 16384
+TARGET = "android-arm64"  # build-openssl.sh's name for it
 
 # The archives with a file that has GPL words, each by name: the class that the file-level licence scan gives it,
 # and the only GPL expression that its licence may hold. No other archive may have either.
@@ -79,7 +80,10 @@ LEFT_OUT = {
 WITHOUT_MARK = {"intl"}
 
 # Words of GnuTLS and of what it brings along. libnice can be built with it; here it uses OpenSSL.
-GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|tasn1|libidn2|idn2_|unistring")
+GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|libtasn1|libidn2|idn2_|unistring")
+# A text of OpenSSL's that is there also when nothing asks for its version.
+OPENSSL_MARK = b"SSL routines"
+OPENSSL = re.compile(rb"OpenSSL (\d+\.\d+\.\d+[^ \0]*) ")
 
 
 @dataclass(frozen=True)
@@ -137,6 +141,17 @@ def packages(records: Path = RECORDS) -> list[Package]:
     return [Package(*row) for row in _rows(records / PACKAGES, 5)]
 
 
+def setting(name: str) -> str:
+    """A line of scripts/build/photon-build.sh, which names the NDK and the API level for every script."""
+    script = (ROOT / "scripts/build/photon-build.sh").read_text()
+    return re.search(rf"^{name}=(.*)$", script, re.M)[1]
+
+
+def openssl_made(lock: dict) -> dict:
+    """What a build record says of OpenSSL."""
+    return {key: lock["openssl"][key] for key in ("version", "sha256", "options")} | {"target": TARGET}
+
+
 def plugin(name: str) -> str:
     """The name a plugin registers itself under: the archive's without `gst`."""
     return name.removeprefix("gst")
@@ -173,7 +188,7 @@ def library_problems(data: bytes, lock: dict, archives: list[Archive]) -> list[s
             problems.append(f"{archive.name}: the library has elements of it that the lock does not name")
     if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
         problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
-    versions = {match.decode() for match in re.findall(rb"OpenSSL (\d+\.\d+\.\d+[^ \0]*) ", data)}
+    versions = {match.decode() for match in OPENSSL.findall(data)}
     if versions != {lock["openssl"]["version"]}:
         named = ", ".join(sorted(versions)) or "no version"
         problems.append(f"OpenSSL in the library is {named}, the lock has {lock['openssl']['version']}")
