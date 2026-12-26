@@ -96,9 +96,8 @@ delta against the fork.
      `allowedInputSourceLocales` among them (Roman keyboard input sources), and two rules in
      `secure_input.rs` say what it is offered and answered (`input_method_gets_key_first`,
      `answers_text`). What a keyboard layout itself marks is composed by the field (the kit's
-     `input/platform_edit.rs`). A dead key pressed without Option is typed as a plain
-     character and does not reach the text input yet; one pressed with Option before the next
-     frame may still be split from its letter (#380). The keyboard input source there was before is selected again
+     `input/platform_edit.rs`), a dead key and its letter among it (item 7). The keyboard
+     input source there was before is selected again
      when the field is left (also after a visit in which no key was typed), at once when the
      window closes or the app quits, unless the person chose another one meanwhile
      (`input_source_to_restore`). It is asked for at once when the field is left or the window
@@ -126,6 +125,40 @@ delta against the fork.
    before a key; the two rules for the text input context). One more test, ignored by default,
    makes the real calls. `scripts/check/check-photon-secure-fields.sh` runs them. Meant for
    upstream; nothing has been filed.
+7. **A dead key carries no character of its own (`src/key_text.rs`, new; `src/events.rs`,
+   `src/window.rs`; 2026-12-26, issue #380).** A dead key types nothing by itself and
+   changes the next key: ´ and then e give é. To name a key, the backend asks the system
+   what it stands for, and for a dead key it went on as if Space had followed, so the key
+   arrived as a finished "´" (with Option: "´" and what Option and Space type). A text field
+   that types the character of a key (the kit's does) put that in at once, and the system's
+   text input, which combines the two keys, never saw the first. With Option the field left
+   the key alone and the text input did get it, but right after the focus had moved to
+   another field the key was judged before that field was drawn. Now:
+   - `key_text.rs` reads a key from a layout as what it types or as a dead key
+     (`KeyText`), plain `std`, the system's translation handed in;
+   - a dead key's keystroke has `key_char: None`, with or without Option. Its `key`, the
+     name a shortcut matches, is the mark as before;
+   - in the key handler a dead key goes to GPUI first, as it did, so a shortcut on it keeps
+     its turn, and to the text input after, which marks it and combines it with the next
+     key. It is not taken into the branch for keys without a character that go to the text
+     input first (arrows, Escape): `events::is_dead_key` tells the two apart;
+   - a key without a character has GPUI draw first if it is dirty (item 6), so a dead key
+     pressed right after the focus moved is judged for the field it is typed in.
+
+   Letters with a key of their own, Option with a letter that is not dead, and keys with
+   Control, Command or Function are as before. Tests in `key_text.rs` ask the system for
+   layouts it has installed (US, German, French, US International; none has to be
+   selected): `rustc --edition 2024 --test third_party/gpui_macos/src/key_text.rs -o
+   /tmp/key_text_tests && /tmp/key_text_tests`, and `scripts/check/check-photon-secure-fields.sh`
+   runs them with the backend's other unit tests, and checks that `events.rs` takes the
+   character from that reading and that `window.rs` asks which key is dead. Not tested by a
+   key press in a running app.
+
+   One place in the shell reads a key's character itself and has no text input to combine
+   anything: the on-screen keyboard, typed on with a real keyboard
+   (`shells/photon/src/model/keyboard.rs`, `typed_by`). There, on a Mac, a dead key is typed
+   as its mark, and it and the next letter are not combined. The other platforms are as they
+   were.
 
 ## Dropping it
 

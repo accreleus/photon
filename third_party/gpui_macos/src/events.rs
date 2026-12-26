@@ -5,6 +5,7 @@ use gpui::{
     ScrollWheelEvent, TouchPhase, point, px,
 };
 
+use crate::key_text::{KeyText, key_text};
 use crate::{
     LMGetKbdType, NSStringExt, TISCopyCurrentKeyboardLayoutInputSource, TISGetInputSourceProperty,
     UCKeyTranslate, kTISPropertyUnicodeKeyLayoutData,
@@ -493,16 +494,10 @@ unsafe fn parse_keystroke(native_event: id) -> Keystroke {
                     chars_ignoring_modifiers = chars_with_cmd;
                 }
 
-                if !control && !command && !function {
-                    let mut mods = NO_MOD;
-                    if shift {
-                        mods |= SHIFT_MOD;
-                    }
-                    if alt {
-                        mods |= OPTION_MOD;
-                    }
-
-                    key_char = Some(chars_for_modified_key(native_event.keyCode(), mods));
+                // Photon delta 7 (#380): a dead key carries no character of its own. The
+                // system's text input gets it as a key and combines it with the next one.
+                if let Some(mods) = typing_modifiers(control, command, function, shift, alt) {
+                    key_char = key_text_for(native_event.keyCode(), mods).typed();
                 }
 
                 if shift
@@ -547,25 +542,19 @@ const CMD_MOD: u32 = 1;
 const SHIFT_MOD: u32 = 2;
 const OPTION_MOD: u32 = 8;
 
+/// The name of the key `code` with `modifiers`, as a shortcut names it: what it types, and
+/// for a dead key its mark.
 fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
-    // Values from: https://github.com/phracker/MacOSX-SDKs/blob/master/MacOSX10.6.sdk/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/Headers/Events.h#L126
-    // shifted >> 8 for UCKeyTranslate
-    const CG_SPACE_KEY: u16 = 49;
-    // https://github.com/phracker/MacOSX-SDKs/blob/master/MacOSX10.6.sdk/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/CarbonCore.framework/Versions/A/Headers/UnicodeUtilities.h#L278
-    #[allow(non_upper_case_globals)]
-    const kUCKeyActionDown: u16 = 0;
-    #[allow(non_upper_case_globals)]
-    const kUCKeyTranslateNoDeadKeysMask: u32 = 0;
+    key_text_for(code, modifiers).shown()
+}
 
+/// What the key `code` stands for in the keyboard layout in use, with `modifiers` held
+/// (`key_text.rs`). A key that types nothing when there is no layout to ask.
+fn key_text_for(code: CGKeyCode, modifiers: u32) -> KeyText {
     let keyboard_type = unsafe { LMGetKbdType() as u32 };
-    const BUFFER_SIZE: usize = 4;
-    let mut dead_key_state = 0;
-    let mut buffer: [u16; BUFFER_SIZE] = [0; BUFFER_SIZE];
-    let mut buffer_size: usize = 0;
-
     let keyboard = unsafe { TISCopyCurrentKeyboardLayoutInputSource() };
     if keyboard.is_null() {
-        return "".to_string();
+        return KeyText::Types(String::new());
     }
     let layout_data = unsafe {
         TISGetInputSourceProperty(keyboard, kTISPropertyUnicodeKeyLayoutData as *const c_void)
@@ -575,40 +564,103 @@ fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
         unsafe {
             let _: () = msg_send![keyboard, release];
         }
-        return "".to_string();
+        return KeyText::Types(String::new());
     }
     let keyboard_layout = unsafe { CFDataGetBytePtr(layout_data) };
-
-    unsafe {
-        UCKeyTranslate(
+    let text = unsafe {
+        key_text(
+            UCKeyTranslate,
             keyboard_layout as *const c_void,
-            code,
-            kUCKeyActionDown,
-            modifiers,
             keyboard_type,
-            kUCKeyTranslateNoDeadKeysMask,
-            &mut dead_key_state,
-            BUFFER_SIZE,
-            &mut buffer_size as *mut usize,
-            &mut buffer as *mut u16,
-        );
-        if dead_key_state != 0 {
-            UCKeyTranslate(
-                keyboard_layout as *const c_void,
-                CG_SPACE_KEY,
-                kUCKeyActionDown,
-                modifiers,
-                keyboard_type,
-                kUCKeyTranslateNoDeadKeysMask,
-                &mut dead_key_state,
-                BUFFER_SIZE,
-                &mut buffer_size as *mut usize,
-                &mut buffer as *mut u16,
-            );
-        }
+            code,
+            modifiers,
+        )
+    };
+    unsafe {
         let _: () = msg_send![keyboard, release];
     }
-    String::from_utf16(&buffer[..buffer_size]).unwrap_or_default()
+    text
+}
+
+/// The modifiers a key event types with (Shift, Option), in `key_text`'s bits: none when
+/// Control, Command or Function is held, since such a key types nothing.
+fn typing_modifiers(
+    control: bool,
+    command: bool,
+    function: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<u32> {
+    if control || command || function {
+        return None;
+    }
+    let mut mods = NO_MOD;
+    if shift {
+        mods |= SHIFT_MOD;
+    }
+    if alt {
+        mods |= OPTION_MOD;
+    }
+    Some(mods)
+}
+
+/// Whether the key event is a dead key's: one that types nothing of its own and changes the
+/// next key (Photon delta 7, #380). Its keystroke carries no character.
+///
+/// # Safety
+///
+/// `native_event` is an `NSEvent` of a key going down.
+pub(crate) unsafe fn is_dead_key(native_event: id) -> bool {
+    unsafe {
+        use cocoa::appkit::*;
+
+        let modifiers = native_event.modifierFlags();
+        let characters = native_event
+            .charactersIgnoringModifiers()
+            .to_str()
+            .to_string();
+        let first_char = characters.chars().next().map(|ch| ch as u16);
+        let function = modifiers.contains(NSEventModifierFlags::NSFunctionKeyMask)
+            && first_char
+                .is_none_or(|ch| !(NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&ch));
+        typing_modifiers(
+            modifiers.contains(NSEventModifierFlags::NSControlKeyMask),
+            modifiers.contains(NSEventModifierFlags::NSCommandKeyMask),
+            function,
+            modifiers.contains(NSEventModifierFlags::NSShiftKeyMask),
+            modifiers.contains(NSEventModifierFlags::NSAlternateKeyMask),
+        )
+        .is_some_and(|mods| key_text_for(native_event.keyCode(), mods).is_dead())
+    }
+}
+
+#[cfg(test)]
+mod typing_modifier_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_types_with_shift_and_option_only() {
+        assert_eq!(
+            typing_modifiers(false, false, false, false, false),
+            Some(NO_MOD)
+        );
+        assert_eq!(
+            typing_modifiers(false, false, false, true, false),
+            Some(SHIFT_MOD)
+        );
+        assert_eq!(
+            typing_modifiers(false, false, false, false, true),
+            Some(OPTION_MOD)
+        );
+        assert_eq!(
+            typing_modifiers(false, false, false, true, true),
+            Some(SHIFT_MOD | OPTION_MOD)
+        );
+        // With Control, Command or Function a key types nothing, whatever else is held.
+        assert_eq!(typing_modifiers(true, false, false, false, false), None);
+        assert_eq!(typing_modifiers(false, true, false, true, false), None);
+        assert_eq!(typing_modifiers(false, false, true, false, true), None);
+    }
 }
 
 #[cfg(test)]

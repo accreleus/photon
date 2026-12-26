@@ -2982,9 +2982,16 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
                 })
                 .unwrap_or(false);
 
+            // Photon delta 7 (#380): a dead key carries no character either, but it is a key
+            // that types. It goes to GPUI first, as before, so that a shortcut on it keeps its
+            // turn, and to the text input after (below), which marks it and combines it with
+            // the next key.
+            let dead_key = key_down_event.keystroke.key_char.is_none()
+                && unsafe { crate::events::is_dead_key(native_event) };
             if is_composing
                 || is_ime_printable_key
                 || (key_down_event.keystroke.key_char.is_none()
+                    && !dead_key
                     && !key_down_event.keystroke.modifiers.control
                     && !key_down_event.keystroke.modifiers.function
                     && !key_down_event.keystroke.modifiers.platform)
