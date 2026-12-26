@@ -14,7 +14,9 @@
 //! - **Start-up.** GStreamer is started from here, without its Java class, once the shell has said
 //!   where the app keeps its files ([`prepare`]). `gst::init` finds the plugins that are linked into
 //!   `libgstreamer_android.so` by itself.
-//! - **Sound** and the **microphone** are not here yet; the engine goes on without either.
+//! - **Sound** goes out through OpenSL ES, the one Android output that this GStreamer series has. The
+//!   system routes it; no device can be chosen.
+//! - **The microphone** is not here yet; the engine goes on without.
 
 use std::path::PathBuf;
 use std::sync::{LazyLock, MutexGuard, PoisonError};
@@ -117,7 +119,11 @@ pub(crate) fn unsupported_codec_report() -> Vec<(VideoCodec, Vec<&'static str>)>
 
 /// Counterpart: `linux::runtime_summary`.
 pub(crate) fn runtime_summary() -> String {
-    "decoder=mediacodec present=surfaceview audio=none".to_owned()
+    let audio = match gst::ElementFactory::find(AUDIO_SINK) {
+        Some(_) => AUDIO_SINK,
+        None => "none",
+    };
+    format!("decoder=mediacodec present=surfaceview audio=opus/{audio}")
 }
 
 /// Counterpart: `linux::observed_dependency_revision`.
@@ -601,12 +607,31 @@ pub(crate) fn rebind_presentation_surface(
 /// Counterpart: `linux::AUDIO_SINK_LABEL`.
 pub(crate) const AUDIO_SINK_LABEL: &str = "OpenSL ES";
 
-/// Counterpart: `linux::build_audio_sink`. Not yet: the engine reports it and goes on without sound.
+const AUDIO_SINK: &str = "openslessink";
+
+/// Counterpart: `linux::build_audio_sink`. A `GstAudioBaseSink`, so it takes both of the delay
+/// budget's ring terms. One segment of the ring at a time waits inside OpenSL ES: the sink hands over one
+/// at the start, and the next when that one is done (`_opensles_player_cb`), though its queue has room
+/// for half of the ring's: three at 60 ms of ring in segments of 10 ms. What the system adds after that is in no figure of ours.
+///
+/// `provide-clock=false` for the reason given on every platform: both pipelines have one shared clock,
+/// and a clock that is offered and goes with its sink posts `CLOCK_LOST`.
 pub(crate) fn build_audio_sink(
-    _device_uid: Option<&str>,
-    _depths: &AudioDepths,
+    device_uid: Option<&str>,
+    depths: &AudioDepths,
 ) -> anyhow::Result<gst::Element> {
-    Err(anyhow::anyhow!("sound is not available on Android yet"))
+    if device_uid.is_some() {
+        crate::log_line!("photon-gstreamer: the system routes the sound; no output can be chosen");
+    }
+    Ok(gst::ElementFactory::make(AUDIO_SINK)
+        .name("audio-sink")
+        .property("sync", depths.sink_sync)
+        .property("provide-clock", false)
+        .property("buffer-time", depths.sink_buffer_time_us as i64)
+        .property("latency-time", depths.sink_latency_time_us as i64)
+        // What the volume keys and the "Media" volume are for.
+        .property_from_str("stream-type", "media")
+        .build()?)
 }
 
 /// Counterpart: `linux::build_microphone_source`. Not yet: the engine reports a microphone that is

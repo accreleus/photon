@@ -35,7 +35,8 @@
 //!   `media-gstreamer-android` alone (`photon-build.sh android --gstreamer`). Without it nothing
 //!   decodes ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine` run
 //!   that is seeded or was launched to use the fake engine, whose session has a black picture;
-//! - sound and the microphone, with the engine too;
+//! - the microphone, with the engine too, and the audio focus: nobody asks for it, so a stream's sound
+//!   goes on beside another app's;
 //! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - split screen, and a window that changes form (a foldable opened or closed while the app runs,
@@ -328,7 +329,7 @@ pub fn system_text_scale() -> f32 {
 
 // --- the rest: not yet --------------------------------------------------------------------------
 
-/// Audio and mic devices: no choice of either yet, and no stream plays sound without an engine.
+/// Audio and mic devices: no choice of either yet. The engine's sound goes where the system routes it.
 ///
 /// TODO(Android, A5).
 pub fn audio() -> Arc<dyn crate::model::audio::Audio> {
