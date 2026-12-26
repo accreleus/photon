@@ -376,6 +376,9 @@ impl Render for LiveView {
         );
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
+        // The menu's shortcut while captured, or a pad's Start hold: core's router asked for the
+        // HUD.
+        self.model.take_hud_request();
         self.model.set_reduce_motion(cx.reduce_motion());
         self.model
             .set_backing_scale(f64::from(window.scale_factor()));
