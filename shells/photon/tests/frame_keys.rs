@@ -3869,6 +3869,13 @@ mod playing {
     pub struct Host {
         pub session: Cell<Option<(PlaybackPhase, usize)>>,
         pub ends: Cell<u32>,
+        /// The account's bar shows only when summoned.
+        pub bar_hidden_at_rest: Cell<bool>,
+        /// The picture cannot keep up: the model raises its banner after a while.
+        pub struggles: Cell<bool>,
+        /// The session plays this app from now on, the same session as before: a game switch
+        /// that the server has carried out.
+        pub switched_to: Cell<Option<uuid::Uuid>>,
     }
 
     pub struct Runtimes(pub Rc<Host>);
@@ -3902,7 +3909,28 @@ mod playing {
                 let mut session = active_session(items[game].id);
                 session.id = Some(uuid::Uuid::from_u128(0x5e55 + game as u128));
                 session.phase = phase;
+                if let Some(app) = self.1.switched_to.get() {
+                    session.app_id = app;
+                }
+                if self.1.struggles.get() {
+                    use quasar_client_core::health::{ClientHealth, HealthResult};
+                    session.stream_health.health = Some(HealthResult {
+                        class: ClientHealth::PresentationDegrading,
+                        reason: String::new(),
+                    });
+                }
                 state.session = Some(session);
+                if self.1.bar_hidden_at_rest.get() {
+                    use quasar_client_core::player::{
+                        SessionOverlayPreferences, StripAutoHide, UiPreferences,
+                    };
+                    state.account.ui_preferences.value = Some(UiPreferences {
+                        session_overlay: SessionOverlayPreferences {
+                            strip_auto_hide: Some(StripAutoHide::NeverVisible),
+                            ..Default::default()
+                        },
+                    });
+                }
                 published.publishes += 1_000;
                 published.changes += 1_000;
             }
@@ -4041,6 +4069,8 @@ mod end_ring {
         late: u32,
         /// The window is not the active one (a headless window never says it is).
         away: bool,
+        /// The frames draw nothing at all: no control is there to take the focus.
+        blank: bool,
         drawn: Option<Arc<FocusMap>>,
         _keys: Option<gpui::Subscription>,
     }
@@ -4084,6 +4114,9 @@ mod end_ring {
             ring.inactive = self.away;
             self.ring = ring.clone();
             self.frames += 1;
+            if self.blank {
+                return gpui::div().into_any_element();
+            }
             let ui = Ui {
                 actions: view::actions(&self.model, &screen, cx),
                 focus: self.focus.clone(),
@@ -4113,6 +4146,85 @@ mod end_ring {
     impl Session {
         /// A session that plays, with its menu open and at rest, and nothing pressed yet.
         pub fn open(kind: Kind) -> Self {
+            let mut session = Self::before(kind);
+            session.play(0);
+            session
+        }
+
+        /// A session that has just come on screen, its menu closed, with nothing pressed in it
+        /// and nothing asked of its menu. The focus was on the frame's lit navigation item,
+        /// which the session's screen does not draw.
+        pub fn started(kind: Kind) -> Self {
+            let mut session = Self::before(kind);
+            let lit = session.view(|view| match view.model.screen() {
+                Screen::Frame(frame) => elements::nav_item(frame.route.destination()),
+                _ => panic!("the frame"),
+            });
+            session.focus_given_to(lit);
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(lit),
+                "on the frame"
+            );
+            session.host.session.set(Some((Playing, 0)));
+            session.follow();
+            assert_eq!(
+                session.level(),
+                "pill",
+                "the session plays, its menu closed"
+            );
+            session
+        }
+
+        /// A session launched with the focus on the frame's Play button: its loader lies over the
+        /// picture until the session plays, with the focus still on that button, which the
+        /// session's screen does not draw. Nothing was pressed in the session, and nothing asked
+        /// of its menu.
+        pub fn launched(kind: Kind) -> Self {
+            let mut session = Self::before(kind);
+            // The library comes in: Home has a game to play.
+            session.follow();
+            session.frames();
+            session.focus_given_to(elements::HOME_HERO_LAUNCH);
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::HOME_HERO_LAUNCH),
+                "on the frame's Play button, of {:?}",
+                session.ids_with("")
+            );
+            session.model(&|model| model.activate(elements::HOME_HERO_LAUNCH).unwrap());
+            assert!(session.under_a_loader(), "the press's loader");
+            assert_eq!(
+                session.focus_drawn_on(),
+                None,
+                "under the loader nothing is given the focus"
+            );
+            session.host.session.set(Some((Playing, 0)));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while session.under_a_loader() {
+                assert!(std::time::Instant::now() < deadline, "the session plays");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                session.follow();
+                session.frames();
+            }
+            session.rest();
+            assert_eq!(
+                session.level(),
+                "pill",
+                "the session plays, its menu closed"
+            );
+            session
+        }
+
+        /// A loader lies over the session's picture, or stands alone before it.
+        pub fn under_a_loader(&mut self) -> bool {
+            self.view(|view| {
+                matches!(view.model.screen(), Screen::Session(session) if session.loader.is_some())
+            })
+        }
+
+        /// The window on the frame, before any session.
+        fn before(kind: Kind) -> Self {
             let host = Rc::new(playing::Host::default());
             let polls = Rc::new(Polls::default());
             let pads = Rc::new(Pads {
@@ -4147,6 +4259,7 @@ mod end_ring {
                             frames: 0,
                             late: 0,
                             away: false,
+                            blank: false,
                             drawn: None,
                         }
                     });
@@ -4167,7 +4280,6 @@ mod end_ring {
             };
             // The window is the key one: the model's poll reads the controller for the UI.
             session.model(&|model| model.window_key_changed(true));
-            session.play(0);
             session
         }
 
@@ -4296,6 +4408,138 @@ mod end_ring {
                     .collect()
             });
             ids.into_iter().find(|id| self.has_the_focus(id.clone()))
+        }
+
+        /// The ids of this screen's controls that begin with `prefix`.
+        pub fn ids_with(&mut self, prefix: &str) -> Vec<String> {
+            self.view(|view| {
+                elements::elements(&view.model.screen())
+                    .into_iter()
+                    .map(|element| element.id)
+                    .filter(|id| id.starts_with(prefix))
+                    .collect()
+            })
+        }
+
+        /// A game switch shows its scene over the picture.
+        pub fn switching(&mut self) -> bool {
+            self.view(|view| match view.model.screen() {
+                Screen::Session(session) => session.hud.is_some_and(|hud| hud.swap.is_some()),
+                _ => false,
+            })
+        }
+
+        /// The server has carried the switch out: the session plays `app`. Then the model follows
+        /// it until the switch's scene is over.
+        pub fn switched_to(&mut self, app: uuid::Uuid) {
+            self.host.switched_to.set(Some(app));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            self.follow();
+            while self.switching() {
+                assert!(std::time::Instant::now() < deadline, "the scene ends");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                self.follow();
+            }
+        }
+
+        /// Whether the screen draws the control `id`.
+        pub fn draws(&mut self, id: &str) -> bool {
+            self.view(|view| {
+                elements::elements(&view.model.screen())
+                    .iter()
+                    .any(|element| element.id == id)
+            })
+        }
+
+        /// The picture cannot keep up, for as long as the model takes to say so in its banner.
+        pub fn raise_the_banner(&mut self) {
+            self.host.struggles.set(true);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !self.draws(elements::HUD_ALERT_DISMISS) {
+                assert!(std::time::Instant::now() < deadline, "the banner shows");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                self.follow();
+            }
+        }
+
+        /// The focus goes to `id` by code, whether the screen draws it or not, and the frames
+        /// that follow are drawn.
+        pub fn focus_given_to(&mut self, id: impl Into<SharedString>) {
+            let id: SharedString = id.into();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = Button::focus_handle_for(id, app);
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            self.frames();
+        }
+
+        /// The focus goes to `id` by code and no frame is drawn after it.
+        pub fn cx_focus_without_a_frame(&mut self, id: &'static str) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = Button::focus_handle_for(id, app);
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+        }
+
+        /// The window asks a question of its own, drawn in the window by the toolkit: the prompt
+        /// takes the focus, and none of its elements has a key context. The window may draw a frame
+        /// for it by itself.
+        pub fn prompt(&mut self) {
+            self.cx
+                .update(|app| app.set_prompt_builder(gpui::fallback_prompt_renderer));
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let answers = [
+                        gpui::PromptButton::ok("Leave"),
+                        gpui::PromptButton::cancel("Stay"),
+                    ];
+                    // Nobody answers it here.
+                    drop(window.prompt(gpui::PromptLevel::Info, "Leave?", None, &answers, app));
+                })
+                .unwrap();
+        }
+
+        /// The window shows a prompt that the toolkit draws in it.
+        pub fn prompt_is_up(&mut self) -> bool {
+            self.cx
+                .update_window(self.window, |_, window, _| window.has_active_prompt())
+                .unwrap()
+        }
+
+        /// From now on the frames draw nothing at all.
+        pub fn draw_nothing(&mut self) {
+            let view = self.view.clone();
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    view.blank = true;
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            self.frames();
+        }
+
+        /// How many frames the window drew since it had drawn `since` of them, with none asked for:
+        /// it is left to itself, and then a key that nothing binds goes down, before which a
+        /// window draws whatever has changed.
+        pub fn frames_since(&mut self, since: u32) -> u32 {
+            self.cx.run_until_parked();
+            self.input_alone(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: Keystroke::parse("f9").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            self.frames_drawn() - since
+        }
+
+        /// The account's bar shows only when summoned, from now on.
+        pub fn hide_the_bar_at_rest(&mut self) {
+            self.host.bar_hidden_at_rest.set(true);
+            self.follow();
         }
 
         /// The menu's level: "pill" at rest, "bar", "shelf" with a section open, "hidden".
@@ -5154,6 +5398,371 @@ fn a_section_that_closes_leaves_the_keys_a_place() {
     );
 }
 
+/// The bar hidden at rest (the account shows it only when summoned): the focus the closed menu
+/// asked for is on a button no frame draws. The picture takes it, and the summon shortcut opens the
+/// menu.
+fn the_summon_shortcut_opens_a_bar_that_is_hidden_at_rest() {
+    use end_ring::{Kind, Session};
+    use photon::model::hud::HudTab;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let mut session = Session::open(Kind::Desktop);
+    session.hide_the_bar_at_rest();
+    session.key("escape");
+    session.rest();
+    assert!(!session.menu_open(), "Escape closes the menu");
+    assert_eq!(
+        session.level(),
+        "hidden",
+        "nothing of the bar is drawn at rest"
+    );
+    assert_eq!(
+        session.focus_drawn_on().as_deref(),
+        Some(elements::SESSION_VIDEO),
+        "at rest the focus is on the picture"
+    );
+    session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+    session.rest();
+    assert!(session.menu_open(), "the shortcut opens the menu");
+    assert!(
+        session.has_the_focus(elements::hud_tab(HudTab::Games)),
+        "and the menu's first button has the focus, as the model asked"
+    );
+}
+
+/// A control goes while it has the focus: a banner that is pressed away (by a click, which gives
+/// it the focus as it goes, or with the focus given to it first), or what had the focus on the
+/// frame as a session starts. The keys have a place in the frames that follow: the open menu's
+/// first button; at rest the picture, not the bar's Menu button, though that is drawn. Space and
+/// Return do nothing there and end nothing, and the shortcut opens the menu, by the keyboard
+/// alone from the session's first frame. Where the host finds a key its place as the key comes
+/// (a touch screen), no control is given the focus unasked, and the shortcut opens the menu all
+/// the same.
+fn a_control_that_goes_leaves_the_keys_a_place() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        (Kind::Desktop, "a banner clicked", "at rest"),
+        (Kind::Desktop, "a banner", "at rest"),
+        (Kind::Desktop, "a banner", "the menu open"),
+        (Kind::Tv, "a banner", "the menu open"),
+        (Kind::Touch, "a banner", "at rest"),
+        (Kind::Desktop, "a session that starts", "at rest"),
+    ];
+    each(
+        "a_control_that_goes_leaves_the_keys_a_place",
+        &cases,
+        |&(kind, way, menu)| {
+            let rest = menu == "at rest";
+            let banner = way != "a session that starts";
+            let mut session = if banner {
+                Session::open(kind)
+            } else {
+                Session::started(kind)
+            };
+            if rest && banner {
+                session.key("escape");
+                session.rest();
+                assert!(!session.menu_open(), "Escape closes the menu");
+            }
+            if banner {
+                session.raise_the_banner();
+                if way == "a banner clicked" {
+                    session.click_on(elements::HUD_ALERT_DISMISS);
+                } else {
+                    session.focus_with_no_input(elements::HUD_ALERT_DISMISS);
+                    session.model(&|model| model.activate(elements::HUD_ALERT_DISMISS).unwrap());
+                }
+                session.rest();
+                assert!(
+                    !session.draws(elements::HUD_ALERT_DISMISS),
+                    "the banner is gone"
+                );
+            }
+            let games = elements::hud_tab(HudTab::Games);
+            let place = session.focus_drawn_on();
+            println!("{kind:?}, {way}, {menu}: the focus is drawn on {place:?}");
+            match (kind, rest) {
+                (Kind::Touch, _) => assert_eq!(place, None, "no control is chosen unasked"),
+                (_, true) => {
+                    assert!(session.draws(elements::HUD_MENU), "the bar's Menu is drawn");
+                    assert_eq!(place.as_deref(), Some(elements::SESSION_VIDEO));
+                }
+                (_, false) => assert_eq!(place.as_deref(), Some(games.as_str())),
+            }
+            match (kind, rest) {
+                (Kind::Touch, _) => {
+                    session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+                    session.rest();
+                    assert!(session.menu_open(), "{way}: the shortcut opens the menu");
+                }
+                (_, true) => {
+                    for key in ["space", "enter"] {
+                        session.key(key);
+                        session.rest();
+                        assert!(
+                            !session.menu_open(),
+                            "{kind:?}, {way}: {key} is no one's on the picture"
+                        );
+                        assert_eq!(session.ends(), 0, "{kind:?}, {way}: {key} ends nothing");
+                    }
+                    session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+                    session.rest();
+                    assert!(
+                        session.menu_open(),
+                        "{kind:?}, {way}: the shortcut opens the menu"
+                    );
+                }
+                (_, false) => {
+                    session.key("right");
+                    let next = session.focus_drawn_on();
+                    assert!(
+                        next.as_ref().is_some_and(|id| *id != games),
+                        "{kind:?}, {way}: the arrow goes on from the first button: {next:?}"
+                    );
+                    session.key("escape");
+                    session.rest();
+                    assert!(
+                        !session.menu_open(),
+                        "{kind:?}, {way}: Escape closes the menu"
+                    );
+                }
+            }
+        },
+    );
+}
+
+/// A session whose menu nobody opened, and the input comes back to the person with no click (the
+/// window was left and come back to). The keys that walk from the bar's Menu button to End session
+/// and press it are meant for the game: Shift+Tab, Space and Return end nothing and open nothing,
+/// since the focus that was lost is on the picture. The shortcut opens the menu all the same.
+///
+/// The control has the focus on Menu, where the menu's own closing rests it: there the same keys
+/// do end the session, so the count is one that rises.
+fn keys_meant_for_the_game_end_no_session_that_was_left_alone() {
+    use end_ring::{each, Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        "a session that starts",
+        "a session launched under its loader",
+        "the control: the focus on Menu",
+    ];
+    each(
+        "keys_meant_for_the_game_end_no_session_that_was_left_alone",
+        &cases,
+        |&way| {
+            let control = way == "the control: the focus on Menu";
+            let mut session = if way == "a session launched under its loader" {
+                Session::launched(Kind::Desktop)
+            } else {
+                Session::started(Kind::Desktop)
+            };
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::SESSION_VIDEO),
+                "{way}: on the picture from the first frame"
+            );
+            session.capture(true);
+            assert!(
+                !session.draws(elements::HUD_MENU),
+                "{way}: captured, no bar"
+            );
+            session.capture(false);
+            session.rest();
+            assert!(session.draws(elements::HUD_MENU), "{way}: the bar is back");
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::SESSION_VIDEO),
+                "{way}: given back, the focus is on the picture"
+            );
+            if control {
+                session.focus_with_no_input(elements::HUD_MENU);
+            }
+            for key in ["shift-tab", "space", "enter"] {
+                session.key(key);
+                if control {
+                    // Its session may be over by now.
+                    continue;
+                }
+                session.rest();
+                assert_eq!(session.ends(), 0, "{way}: {key} ends nothing");
+                assert!(!session.menu_open(), "{way}: {key} opens nothing");
+                assert_eq!(
+                    session.focus_drawn_on().as_deref(),
+                    Some(elements::SESSION_VIDEO),
+                    "{way}: {key} moves nothing"
+                );
+            }
+            if control {
+                assert!(
+                    session.ends() > 0,
+                    "from Menu the same keys end the session"
+                );
+                return;
+            }
+            session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+            session.rest();
+            assert!(session.menu_open(), "{way}: the shortcut opens the menu");
+            assert_eq!(session.ends(), 0, "{way}");
+        },
+    );
+}
+
+/// While the game has the input no key is the UI's, and nothing of the bar is drawn: the focus
+/// stays on the Menu button it rested on, and is there again when the input is given back. A
+/// click on the picture, which is the game's, does not take it from there either.
+fn the_focus_rests_on_menu_while_the_game_has_the_input() {
+    use end_ring::{Kind, Session};
+    let mut session = Session::open(Kind::Desktop);
+    session.close_menu();
+    session.click(gpui::point(px(560.0), px(350.0)));
+    session.frames();
+    assert!(
+        session.has_the_focus(elements::HUD_MENU),
+        "a click on the picture leaves the focus on Menu"
+    );
+    session.capture(true);
+    assert!(!session.draws(elements::HUD_MENU), "captured: no bar");
+    assert!(session.has_the_focus(elements::HUD_MENU));
+    assert_eq!(
+        session.focus_drawn_on(),
+        None,
+        "nor a control with the focus"
+    );
+    session.capture(false);
+    session.rest();
+    assert_eq!(
+        session.focus_drawn_on().as_deref(),
+        Some(elements::HUD_MENU),
+        "given back: the focus is on Menu as before"
+    );
+}
+
+/// A game switch asked for with the keyboard. Its scene hides the bar, and the focus that the
+/// switch asked for waits on the Menu button, which no frame draws meanwhile: nothing else is
+/// given it. When the scene is over the focus is on Menu, and Space opens the menu.
+fn a_game_switch_leaves_the_focus_on_menu() {
+    use end_ring::{Kind, Session};
+    use photon::model::hud::HudTab;
+    let mut session = Session::open(Kind::Desktop);
+    assert!(session.has_the_focus(elements::hud_tab(HudTab::Games)));
+    session.key("enter");
+    session.rest();
+    assert_eq!(session.level(), "shelf", "Return opens the games");
+    let rows = session.ids_with("hud.games.");
+    assert!(!rows.is_empty(), "the games are listed");
+    // Return on a game's row; the row of the game that plays asks for nothing.
+    let mut asked = None;
+    for row in rows {
+        session.focus_given_to(row.clone());
+        session.key("enter");
+        if session.switching() {
+            asked = Some(row);
+            break;
+        }
+    }
+    let row = asked.expect("Return on another game's row asks for the switch");
+    let app = uuid::Uuid::parse_str(row.trim_start_matches("hud.games.")).expect("its id");
+    session.frames();
+    assert!(
+        !session.draws(elements::HUD_MENU),
+        "the scene hides the bar"
+    );
+    assert!(
+        session.has_the_focus(elements::HUD_MENU),
+        "the focus the switch asked for waits on Menu"
+    );
+    session.switched_to(app);
+    session.rest();
+    assert!(!session.menu_open());
+    assert_eq!(
+        session.focus_drawn_on().as_deref(),
+        Some(elements::HUD_MENU),
+        "the scene is over: the focus is on Menu"
+    );
+    session.key("space");
+    session.rest();
+    assert!(session.menu_open(), "Space on Menu opens the menu");
+}
+
+/// A prompt that the toolkit draws in the window has the focus on an element with no key context,
+/// as a control that no frame draws has. The keys are the prompt's: the focus is not taken from
+/// it for the picture, nor for the Menu button it was on, in no later frame either.
+fn a_prompt_of_the_window_keeps_the_focus() {
+    use end_ring::{Kind, Session};
+    let mut session = Session::open(Kind::Desktop);
+    session.close_menu();
+    assert_eq!(
+        session.focus_drawn_on().as_deref(),
+        Some(elements::HUD_MENU),
+        "at rest the focus is on Menu"
+    );
+    session.prompt();
+    assert!(session.prompt_is_up());
+    assert!(
+        !session.has_the_focus(elements::HUD_MENU),
+        "the prompt has the focus, not Menu"
+    );
+    assert!(
+        !session.has_the_focus(elements::SESSION_VIDEO),
+        "nor the picture, where a lost focus goes"
+    );
+    session.frames();
+    session.rest();
+    session.frames();
+    assert!(session.prompt_is_up());
+    assert!(
+        !session.has_the_focus(elements::HUD_MENU)
+            && !session.has_the_focus(elements::SESSION_VIDEO),
+        "and keeps it in the frames that follow"
+    );
+    assert!(
+        session.draws(elements::HUD_MENU),
+        "the bar is drawn under it"
+    );
+}
+
+/// A frame that draws nothing: no control is there to take the focus. The place the keys would have
+/// is asked for once, and no frame follows that: left to itself, and when the next key comes, the
+/// window has nothing to draw. (A focus that moves is seen by this test: the window draws for
+/// it.)
+fn a_frame_that_draws_nothing_asks_for_the_focus_once() {
+    use end_ring::{Kind, Session};
+    let mut session = Session::open(Kind::Desktop);
+    session.close_menu();
+    // The keyboard is the last input from here on: a key changes nothing the window draws by.
+    session.key("f8");
+    session.draw_nothing();
+    // The focus is on a control of another screen: the place is asked for, though no frame
+    // draws it.
+    session.cx_focus_without_a_frame(elements::LOADER_CANCEL);
+    session.frames();
+    assert!(
+        session.has_the_focus(elements::SESSION_VIDEO),
+        "the place was asked for: the picture, which no frame draws either"
+    );
+    let drawn = session.frames_drawn();
+    assert_eq!(
+        session.frames_since(drawn),
+        0,
+        "and nothing changed after that"
+    );
+    for _ in 0..5 {
+        session.one_frame();
+    }
+    let drawn = session.frames_drawn();
+    assert_eq!(session.frames_since(drawn), 0, "nor in later frames");
+    // The control: a focus that moves leaves a frame to draw.
+    session.cx_focus_without_a_frame(elements::LOADER_CANCEL);
+    let moved = session.frames_since(drawn);
+    println!("a focus that moved: {moved} frames drawn for it");
+    assert!(moved > 0, "a focus that moved is seen");
+    session.frames();
+    assert!(session.has_the_focus(elements::SESSION_VIDEO));
+    let drawn = session.frames_drawn();
+    assert_eq!(session.frames_since(drawn), 0, "settled again");
+}
+
 /// The press that shows the ring is not its own second press: its repeats, marked by the platform
 /// or not, end nothing until that key is let go; another key let go does not count for it, and
 /// letting Space go ends nothing either. A window that was left with the key down does not wait.
@@ -5472,6 +6081,34 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_section_that_closes_leaves_the_keys_a_place",
         a_section_that_closes_leaves_the_keys_a_place,
+    ),
+    (
+        "the_summon_shortcut_opens_a_bar_that_is_hidden_at_rest",
+        the_summon_shortcut_opens_a_bar_that_is_hidden_at_rest,
+    ),
+    (
+        "a_control_that_goes_leaves_the_keys_a_place",
+        a_control_that_goes_leaves_the_keys_a_place,
+    ),
+    (
+        "keys_meant_for_the_game_end_no_session_that_was_left_alone",
+        keys_meant_for_the_game_end_no_session_that_was_left_alone,
+    ),
+    (
+        "the_focus_rests_on_menu_while_the_game_has_the_input",
+        the_focus_rests_on_menu_while_the_game_has_the_input,
+    ),
+    (
+        "a_game_switch_leaves_the_focus_on_menu",
+        a_game_switch_leaves_the_focus_on_menu,
+    ),
+    (
+        "a_prompt_of_the_window_keeps_the_focus",
+        a_prompt_of_the_window_keeps_the_focus,
+    ),
+    (
+        "a_frame_that_draws_nothing_asks_for_the_focus_once",
+        a_frame_that_draws_nothing_asks_for_the_focus_once,
     ),
     (
         "the_press_that_shows_the_ring_is_not_the_second_one",
