@@ -1338,6 +1338,11 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
 
 /// The focus ring for this frame: on the focused element of `screen`'s focus map, after a key
 /// press or a controller's move (not after a click).
+///
+/// End session keeps the focus only while a session's frame draws it. Where it does not (the
+/// input captured, a loader or a card over the picture, a game being swapped, the bar hidden),
+/// the focus goes to where it rests ([`crate::model::hud::rest_focus`]) after this frame: the
+/// button that comes back into view is then not the one a key presses.
 pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) -> Ring {
     let end = gpui_ui_kit::Button::focus_handle_for(crate::elements::HUD_EXIT, cx);
     let end_focused = end.is_focused(window);
@@ -1349,6 +1354,18 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) ->
         focused_in(map, window, cx)
     } else {
         let elements = crate::elements::elements(screen);
+        let end_drawn = elements
+            .iter()
+            .any(|element| element.id == crate::elements::HUD_EXIT);
+        if end_focused && !end_drawn && screen.is_session() {
+            let rest = crate::model::hud::rest_focus(model.form());
+            let rest = gpui_ui_kit::Button::focus_handle_for(SharedString::from(rest), cx);
+            window.defer(cx, move |window, cx| {
+                if end.is_focused(window) {
+                    window.focus(&rest, cx);
+                }
+            });
+        }
         let buttons = elements
             .iter()
             .filter(|element| element.kind == crate::elements::ElementKind::Button)

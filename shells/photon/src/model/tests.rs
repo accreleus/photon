@@ -6104,6 +6104,51 @@ fn a_closing_hud_gives_focus_back_by_form() {
     }
 }
 
+/// Another session in this one's place, with no screen between them: the resting focus is asked
+/// for on the desktop too, where the old session's End session stays drawn and would stay chosen.
+/// (Under a loader: `loading_tests`.)
+#[test]
+fn a_session_in_anothers_place_asks_for_the_resting_focus() {
+    use super::FocusTarget;
+    let rest = Some(FocusTarget::Element(crate::elements::HUD_MENU.to_owned()));
+    let (first, other) = (uuid::Uuid::from_u128(0x5e54), uuid::Uuid::from_u128(0x5e55));
+    // A session the server has named, on the desktop, with nothing asked of the focus.
+    let named = |store: &Store| {
+        let (mut rig, runtime) = hud_rig_on(store, Form::Mac);
+        let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+        state.session.as_mut().expect("a session").id = Some(first);
+        runtime.publish(state);
+        rig.model.tick();
+        let _ = rig.model.take_focus();
+        (rig, runtime)
+    };
+
+    let store = Store::new();
+    let (mut rig, runtime) = named(&store);
+    rig.model.hud_summon().expect("summoned");
+    let _ = rig.model.take_focus();
+    let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+    state.session.as_mut().expect("a session").id = Some(other);
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(rig.model.take_focus(), rest, "the new session, at once");
+
+    // A session that goes away altogether leaves nothing for the next one, which starts.
+    let store = Store::new();
+    let (mut rig, runtime) = named(&store);
+    let playing = Arc::unwrap_or_clone(runtime.snapshot().state);
+    let mut none = playing.clone();
+    none.session = None;
+    runtime.publish(none);
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    let mut next = playing;
+    next.session.as_mut().expect("a session").id = Some(other);
+    runtime.publish(next);
+    rig.model.tick();
+    assert_ne!(rig.model.take_focus(), rest, "a session that starts");
+}
+
 /// A refused dock change shows at once, then goes back to core's confirmed value and says so.
 #[test]
 fn a_refused_hud_dock_rolls_back_and_says_so() {

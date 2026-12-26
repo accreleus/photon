@@ -3127,8 +3127,12 @@ mod end_ring {
         }
     }
 
-    /// One controller, as the model's poll reads it for the UI.
-    pub struct Pads(RefCell<GamepadSnapshot>);
+    /// One controller, as the model's poll reads it for the UI, and whether the game has the
+    /// input captured.
+    pub struct Pads {
+        pad: RefCell<GamepadSnapshot>,
+        captured: Cell<bool>,
+    }
     impl GameInput for Pads {
         fn on_attached(&self, _: Rc<dyn Fn()>) {}
         fn install(&self, _: InputSink) {}
@@ -3138,7 +3142,7 @@ mod end_ring {
         fn follow_core(&self, _: Option<(u32, u32)>) {}
         fn engage(&self) {}
         fn captured(&self) -> bool {
-            false
+            self.captured.get()
         }
         fn poll_interval(&self) -> Option<Duration> {
             None
@@ -3150,7 +3154,7 @@ mod end_ring {
             true
         }
         fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
-            vec![*self.0.borrow()]
+            vec![*self.pad.borrow()]
         }
     }
 
@@ -3240,7 +3244,10 @@ mod end_ring {
         pub fn open(kind: Kind) -> Self {
             let host = Rc::new(playing::Host::default());
             let polls = Rc::new(Polls::default());
-            let pads = Rc::new(Pads(RefCell::new(GamepadSnapshot::new(1))));
+            let pads = Rc::new(Pads {
+                pad: RefCell::new(GamepadSnapshot::new(1)),
+                captured: Cell::new(false),
+            });
             let mut cx = app();
             let model = signed_in_with(
                 Rc::new(playing::Runtimes(Rc::clone(&host))),
@@ -3321,6 +3328,35 @@ mod end_ring {
                     }
                 });
             }
+        }
+
+        /// The game takes the input, or gives it back: the session's bar is hidden meanwhile.
+        pub fn capture(&mut self, on: bool) {
+            self.pads.captured.set(on);
+            self.follow();
+        }
+
+        /// The server has another session in this one's place, with no screen between them.
+        pub fn replaced_by(&mut self, game: usize) {
+            self.host.session.set(Some((Playing, game)));
+            self.follow();
+        }
+
+        /// The model looks at the server and at the game input, and the frames that follow.
+        fn follow(&mut self) {
+            for _ in 0..3 {
+                self.model(&|model| {
+                    model.tick();
+                });
+            }
+        }
+
+        /// The session's menu, open, is closed with Escape: the focus rests on its Menu button.
+        pub fn close_menu(&mut self) {
+            self.key("escape");
+            self.rest();
+            assert!(!self.menu_open(), "Escape closes the menu");
+            assert!(self.has_the_focus(elements::HUD_MENU));
         }
 
         /// The server's session is over, and the model has seen it.
@@ -3481,10 +3517,10 @@ mod end_ring {
         /// The controller's `button` goes down and is let go: one reading for each, with the one
         /// frame the press asks for drawn in between.
         pub fn pad(&mut self, button: GamepadButton) {
-            self.pads.0.borrow_mut().buttons[button as usize] = 1.0;
+            self.pads.pad.borrow_mut().buttons[button as usize] = 1.0;
             self.poll();
             self.frames();
-            *self.pads.0.borrow_mut() = GamepadSnapshot::new(1);
+            *self.pads.pad.borrow_mut() = GamepadSnapshot::new(1);
             self.poll();
             self.frames();
         }
@@ -3934,6 +3970,71 @@ fn a_closed_menu_leaves_the_next_keys_nothing_to_end() {
     );
 }
 
+/// End session keeps the focus only while it is drawn, and only for its own session. Out of sight
+/// (the input captured) or with another session in its place, the focus goes to where it rests,
+/// the bar's Menu button on the desktop and the picture where focus follows touch, and the keys
+/// that come next for the game end nothing.
+fn end_session_out_of_sight_gives_up_the_focus() {
+    use end_ring::{each, Kind, Session};
+    let cases = [
+        (Kind::Desktop, "captured and released"),
+        (Kind::Desktop, "another session, the menu closed"),
+        (Kind::Desktop, "another session, the menu open"),
+        (Kind::Touch, "captured and released"),
+        (Kind::Touch, "another session, the menu open"),
+    ];
+    each(
+        "end_session_out_of_sight_gives_up_the_focus",
+        &cases,
+        |&(kind, case)| {
+            let mut session = Session::open(kind);
+            let rest = match kind {
+                Kind::Desktop => elements::HUD_MENU,
+                _ => elements::SESSION_VIDEO,
+            };
+            // End session has the focus, chosen under the ring: in the open menu, or on the bar
+            // at rest, one step back from its Menu button.
+            if kind == Kind::Desktop && case != "another session, the menu open" {
+                session.close_menu();
+                session.key("shift-tab");
+                assert!(session.end_has_the_focus(), "one step back from Menu");
+                assert!(session.ring_on_end());
+            } else {
+                session.tab_to_end();
+            }
+            match case {
+                "captured and released" => {
+                    session.capture(true);
+                    assert!(
+                        !session.ring_on_end(),
+                        "{kind:?}, {case}: the bar is hidden"
+                    );
+                    assert!(
+                        session.has_the_focus(rest),
+                        "{kind:?}, {case}: out of sight the focus goes to where it rests"
+                    );
+                    session.capture(false);
+                }
+                _ => session.replaced_by(1),
+            }
+            assert!(
+                !session.end_has_the_focus(),
+                "{kind:?}, {case}: the focus is not on End session"
+            );
+            assert!(
+                session.has_the_focus(rest),
+                "{kind:?}, {case}: it is where it rests"
+            );
+            assert!(!session.ring_on_end());
+            for key in ["space", "enter", "space"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{kind:?}, {case}: {key} ends nothing");
+            }
+        },
+    );
+}
+
 /// The press that shows the ring is not its own second press: its repeats, marked by the platform
 /// or not, end nothing until that key is let go; another key let go does not count for it, and
 /// letting Space go ends nothing either. A window that was left with the key down does not wait.
@@ -4180,6 +4281,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_closed_menu_leaves_the_next_keys_nothing_to_end",
         a_closed_menu_leaves_the_next_keys_nothing_to_end,
+    ),
+    (
+        "end_session_out_of_sight_gives_up_the_focus",
+        end_session_out_of_sight_gives_up_the_focus,
     ),
     (
         "the_press_that_shows_the_ring_is_not_the_second_one",

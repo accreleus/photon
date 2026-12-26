@@ -1125,6 +1125,40 @@ fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
     (rig, runtime)
 }
 
+/// Another session in this one's place during a launch, on the desktop: the loader is for the
+/// session it followed and goes with it, the new one's menu is on screen, and the resting focus is
+/// asked for on that refresh.
+#[test]
+fn a_session_in_anothers_place_during_a_launch_asks_for_the_resting_focus() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig_on(&store, home_state(&NAMES), Form::Mac);
+    let starting = LaunchProgress {
+        launch: 1,
+        ..LaunchProgress::default()
+    };
+    rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(2, PlaybackPhase::Starting, starting.clone()));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some(), "the loader is up");
+    let rest = crate::model::hud::rest_focus(rig.model.form());
+    let _ = rig.model.take_focus();
+    let mut other = loading_state(2, PlaybackPhase::Starting, starting);
+    other.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0x5e56));
+    runtime.publish(other);
+    rig.model.tick();
+    assert!(
+        matches!(rig.model.screen(), Screen::Session(session) if session.loader.is_none()),
+        "the loader went with the session it was for"
+    );
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(rest.to_owned())),
+        "the resting focus for the new session"
+    );
+}
+
 /// A sign-out leaves no failure card behind: none drawn, none to go back from.
 #[test]
 fn a_sign_out_leaves_no_card_behind() {
