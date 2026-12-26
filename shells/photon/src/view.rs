@@ -1264,6 +1264,12 @@ fn apply_ui_commands_on<V: ModelView>(
         match command {
             UiCommand::Move(direction) => {
                 if let Some(to) = move_focus_with(focus.as_ref(), &map, direction, window, cx) {
+                    // The stick chose End session: its ring, drawn by the next frame, is one the
+                    // person asked for (`screens::seen_ring`).
+                    if let Some(focus) = focus.as_ref().filter(|_| to == crate::elements::HUD_EXIT)
+                    {
+                        focus.end_ring.pad_moved_here();
+                    }
                     view.model().reveal(&to);
                     view.pad_stepped();
                     ask_hud_reveal(focus.as_ref(), &to);
@@ -1274,6 +1280,17 @@ fn apply_ui_commands_on<V: ModelView>(
                 let Some(id) = focused(window, cx) else {
                     continue;
                 };
+                // End session is pressed only under a ring the person saw (`screens::seen_ring`).
+                // The model shows the controller's ring for this press already: the frame after
+                // it draws the ring, and the next press ends the session.
+                if id == crate::elements::HUD_EXIT
+                    && !focus
+                        .as_ref()
+                        .is_none_or(|focus| focus.end_ring.pad_press())
+                {
+                    cx.notify();
+                    continue;
+                }
                 if let Err(refused) = view.model().pad_activate(&id) {
                     crate::log_line!("photon: the controller's press did nothing: {refused}");
                 }
@@ -1322,6 +1339,8 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
 /// The focus ring for this frame: on the focused element of `screen`'s focus map, after a key
 /// press or a controller's move (not after a click).
 pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) -> Ring {
+    let end = gpui_ui_kit::Button::focus_handle_for(crate::elements::HUD_EXIT, cx);
+    let end_focused = end.is_focused(window);
     // In the frame, its focus map (every focusable element there, and only those: a tile's heart
     // and Play take no focus). Elsewhere every button the screen draws: the forms' and dialogs'
     // buttons wear the ring too. Fields and checkboxes keep the kit's own focus style.
@@ -1343,6 +1362,8 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) ->
     Ring {
         focused: focused.map(SharedString::from),
         visible: window.last_input_was_keyboard() || model.pad_focus_visible(),
+        inactive: !window.is_window_active(),
+        end_focused,
         strip_faded,
         contrast: crate::theme::high_contrast(cx),
         appearance: crate::theme::appearance(cx),

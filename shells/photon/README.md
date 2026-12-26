@@ -1412,7 +1412,13 @@ the drawing in `hud_view.rs`.
   the Start hold, which still toggles the HUD; given back on close, on capture and when the
   session goes, each pad waiting for rest). The UI's poll then drives it: the d-pad and stick move
   focus, A presses, B steps back, LB / RB change section.
-- **End session** ends at once, as the web client's exit does: no confirmation.
+- **End session** ends at once, as the web client's exit does: no confirmation. So a key or a
+  controller's A presses it only where the frame the person saw drew the focus ring on it, and
+  the ring came there by a move (Tab, an arrow, the stick) or an earlier press asked for it
+  (`screens::seen_ring`): after a click, a pointer that moved, or a focus that no key gave, the
+  first Return, Space or A shows the ring and ends nothing, and the next one ends the session
+  (a held key's repeats do not count, and a key that presses nothing, as W for the game, arms
+  nothing). A click, a tap and a screen reader's own press end it at once.
 
 ## The session lifecycle
 

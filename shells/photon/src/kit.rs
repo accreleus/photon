@@ -26,6 +26,7 @@ use quasar_client_core::ui::{ActionId, LabelContext, Role, TargetKind, Tone};
 use uuid::Uuid;
 
 use super::library_view::{ringed, ringed_on};
+use super::seen_ring::SeenRing;
 use super::{Cb, Ui};
 use crate::elements;
 use crate::glyphs::Glyph;
@@ -215,6 +216,9 @@ pub struct PressPolicy {
     pub pointer: PointerPolicy,
     pub cursor_pointer: bool,
     pub hover: Option<HoverHook>,
+    /// A key presses the control only where the person saw the focus ring on it
+    /// ([`PressPolicy::only_under_ring`]).
+    pub under_ring: Option<SeenRing>,
 }
 
 impl Default for PressPolicy {
@@ -227,6 +231,7 @@ impl Default for PressPolicy {
             pointer: PointerPolicy::Click,
             cursor_pointer: true,
             hover: None,
+            under_ring: None,
         }
     }
 }
@@ -264,6 +269,16 @@ impl PressPolicy {
 
     pub fn cursor_pointer(mut self, cursor_pointer: bool) -> Self {
         self.cursor_pointer = cursor_pointer;
+        self
+    }
+
+    /// For a control that ends something with no question: Return and Space press it only if the
+    /// frame the person saw drew the focus ring on it and the ring came there by a move or by an
+    /// earlier press, as `seen` recorded. A key without that shows the ring and presses nothing;
+    /// the next one presses, once that key was let go. A pointer's press and a screen reader's are
+    /// not asked.
+    pub fn only_under_ring(mut self, seen: SeenRing) -> Self {
+        self.under_ring = Some(seen);
         self
     }
 
@@ -402,12 +417,35 @@ pub fn pressable(
             let tab = policy.tab;
             let enter = policy.enter;
             let space_activates = policy.space.activates();
+            let under_ring = policy.under_ring;
+            // A TV remote's Select has a key-down and no key-up: nothing there may wait for one.
+            let key_ups = !matches!(hud_os(), Os::TvOs);
+            if let Some(ring) = under_ring.clone() {
+                item = item.on_key_up(move |event: &gpui::KeyUpEvent, _, _| {
+                    ring.key_up(event.keystroke.key.as_str())
+                });
+            }
             item = item.track_focus_element(&handle).on_key_down(
                 move |event: &gpui::KeyDownEvent, window, cx| {
                     let modifiers = &event.keystroke.modifiers;
+                    let presses = match event.keystroke.key.as_str() {
+                        "enter" => {
+                            enter == EnterPolicy::Any || !(modifiers.platform || modifiers.control)
+                        }
+                        "space" => space_activates,
+                        _ => false,
+                    };
+                    let allowed = under_ring.as_ref().is_none_or(|ring| {
+                        ring.key_down(
+                            event.keystroke.key.as_str(),
+                            presses,
+                            event.is_held,
+                            key_ups,
+                        )
+                    });
                     // A press is the key going down, not its repeats: focus can move under a key
                     // still held (a tile's Enter opens the game's page with focus on Play, #186).
-                    let press = key_press.as_ref().filter(|_| !event.is_held);
+                    let press = key_press.as_ref().filter(|_| !event.is_held && allowed);
                     match event.keystroke.key.as_str() {
                         "enter"
                             if enter == EnterPolicy::PlainOnly
@@ -941,15 +979,22 @@ pub fn action_glyph<T: Target>(
         .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
         .child(pill);
     let fill = hover_fill(id, tokens::GLASS_CONTROL);
+    let policy = PressPolicy::default()
+        .enabled(enabled)
+        .space(SpacePolicy::hud())
+        .hover(move |style| style.bg(color(fill)));
+    // Ending a session asks no question: a key does it only under a ring the person saw.
+    let policy = if id == ActionId::SessionEnd {
+        policy.only_under_ring(ui.focus.end_ring.clone())
+    } else {
+        policy
+    };
     let body = pressable(
         body,
         element.clone(),
         PressA11y::button(name),
         Some(press),
-        PressPolicy::default()
-            .enabled(enabled)
-            .space(SpacePolicy::hud())
-            .hover(move |style| style.bg(color(fill))),
+        policy,
         cx,
     )
     .when(theme::has_pointer(ui.form), |body| {
