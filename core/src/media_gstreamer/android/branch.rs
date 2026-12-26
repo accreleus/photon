@@ -91,6 +91,9 @@ pub(in crate::media_gstreamer) fn attach_video_branch(
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
                 let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                units
+                    .stream
+                    .get_or_init(|| (codec, sample.caps().and_then(caps_profile)));
                 units.take_unit(unit_codec, &sample);
                 Ok(gst::FlowSuccess::Ok)
             })
@@ -145,6 +148,13 @@ impl TailShared {
             crate::log_line!("photon-mediacodec: nobody took the keyframe request");
         }
     }
+}
+
+/// H.264's profile in the parser's caps.
+fn caps_profile(caps: &gst::CapsRef) -> Option<String> {
+    let structure = caps.structure(0)?;
+    let h264 = structure.name() == "video/x-h264";
+    structure.get("profile").ok().filter(|_| h264)
 }
 
 /// The picture's size in the parser's caps.

@@ -332,11 +332,14 @@ struct TailShared {
     /// Where a keyframe request leaves from, once the branch is there. Weak: the pad's own probes
     /// and callbacks hold this struct.
     keyframe_pad: OnceLock<gst::glib::WeakRef<gst::Pad>>,
+    /// The codec, and H.264's profile, once a unit has come.
+    stream: OnceLock<(VideoCodec, Option<String>)>,
     latency: Arc<Mutex<LatencyInstrument>>,
     first_frame: Arc<AtomicBool>,
     observer: Arc<dyn SessionObserver>,
     telemetry: Option<CandidateTelemetry>,
     recovery: RecoveryState,
+    present_health: PresentHealth,
     fatal_tx: mpsc::UnboundedSender<FatalReason>,
 }
 
@@ -396,15 +399,21 @@ impl Host for TailShared {
         let _ = self.fatal_tx.send(video_ended(words, this_device));
     }
 
-    fn decoded(&self, _: Option<Stamp>, _: Instant) {}
-
-    fn shown(&self, _: Instant, size: Option<(u32, u32)>) {
-        self.books().shown(self, size);
+    fn decoded(&self, stamp: Option<Stamp>, now: Instant) {
+        self.books().decoded(self, stamp, now);
     }
 
-    fn interrupted(&self) {}
+    fn shown(&self, decoded_at: Instant, size: Option<(u32, u32)>) {
+        self.books().shown(self, decoded_at, size);
+    }
 
-    fn dropped(&self, _: Dropped) {}
+    fn interrupted(&self) {
+        self.books().interrupted();
+    }
+
+    fn dropped(&self, dropped: Dropped) {
+        self.books().dropped(self, dropped);
+    }
 }
 
 /// The engine's handle on the decoder. Frames are shown as they come out, and SurfaceFlinger paces
@@ -480,8 +489,6 @@ pub(crate) struct PresentPathArgs<S> {
     pub(crate) telemetry: Option<CandidateTelemetry>,
     pub(crate) fatal_tx: mpsc::UnboundedSender<FatalReason>,
     pub(crate) recovery: RecoveryState,
-    /// Not fed yet, like the other statistics.
-    #[allow(dead_code)]
     pub(crate) present_health: PresentHealth,
 }
 
@@ -506,7 +513,7 @@ where
         telemetry,
         fatal_tx,
         recovery,
-        present_health: _,
+        present_health,
     } = args;
     let decoder = match Decoder::new(sink.android_target(), &LEFT) {
         Ok(decoder) => decoder,
@@ -525,11 +532,13 @@ where
         way: Mutex::new(None),
         books: Mutex::default(),
         keyframe_pad: OnceLock::new(),
+        stream: OnceLock::new(),
         latency,
         first_frame,
         observer,
         telemetry,
         recovery,
+        present_health,
         fatal_tx,
     });
     let thread = CodecThread::start(&shared)?;
