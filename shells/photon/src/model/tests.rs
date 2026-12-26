@@ -6368,13 +6368,16 @@ fn a_section_closing_to_the_bar_asks_for_its_own_button() {
     }
 }
 
-/// Another session in this one's place, with no screen between them: the resting focus is asked
-/// for on the desktop too, where the old session's End session stays drawn and would stay chosen.
-/// (Under a loader: `loading_tests`.)
+/// Another session in this one's place, with no screen between them: the focus is asked onto its
+/// picture on the desktop too, where the old session's End session stays drawn and would stay
+/// chosen. Not onto the bar's Menu button: nobody opened this session's menu. (Under a loader:
+/// `loading_tests`.)
 #[test]
-fn a_session_in_anothers_place_asks_for_the_resting_focus() {
+fn a_session_in_anothers_place_asks_for_the_focus_on_its_picture() {
     use super::FocusTarget;
-    let rest = Some(FocusTarget::Element(crate::elements::HUD_MENU.to_owned()));
+    let rest = Some(FocusTarget::Element(
+        crate::elements::SESSION_VIDEO.to_owned(),
+    ));
     let (first, other) = (uuid::Uuid::from_u128(0x5e54), uuid::Uuid::from_u128(0x5e55));
     // A session the server has named, on the desktop, with nothing asked of the focus.
     let named = |store: &Store| {
@@ -6411,6 +6414,110 @@ fn a_session_in_anothers_place_asks_for_the_resting_focus() {
     runtime.publish(next);
     rig.model.tick();
     assert_ne!(rig.model.take_focus(), rest, "a session that starts");
+}
+
+/// As the game takes the input on the desktop the focus is asked onto the picture, once, also
+/// where the capture closes an open menu (whose closing asks for the Menu button). Nothing is
+/// asked when the input comes back, and nothing on a TV, where the focus rests on the picture.
+#[test]
+fn a_capture_asks_for_the_focus_on_the_picture_on_the_desktop() {
+    use super::FocusTarget;
+    let picture = Some(FocusTarget::Element(
+        crate::elements::SESSION_VIDEO.to_owned(),
+    ));
+    for menu_open in [false, true] {
+        let store = Store::new();
+        let (mut rig, _runtime) = hud_rig_on(&store, Form::Mac);
+        if menu_open {
+            rig.model.hud_summon().expect("summoned");
+        }
+        rig.model.tick();
+        let _ = rig.model.take_focus();
+        rig.input.captured.set(true);
+        rig.model.tick();
+        assert_eq!(rig.model.take_focus(), picture, "menu open: {menu_open}");
+        rig.model.tick();
+        assert_eq!(rig.model.take_focus(), None, "once");
+        rig.input.captured.set(false);
+        rig.model.tick();
+        assert_eq!(rig.model.take_focus(), None, "given back");
+    }
+    let store = Store::new();
+    let (mut rig, _runtime) = hud_rig_on(&store, Form::Tv);
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    rig.input.captured.set(true);
+    rig.model.tick();
+    assert_eq!(rig.model.take_focus(), None, "a TV");
+}
+
+/// A closing menu rests the focus on the bar's Menu button only in a session the game has not had
+/// the input in. Once it has, the closing rests the focus on the picture, on the desktop too, and
+/// for every menu after it: the model saw the capture, or its own summon or Show Stats released
+/// one that no refresh had seen yet. A session in its place starts over.
+#[test]
+fn a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input() {
+    use super::FocusTarget;
+    let on = |id: &str| Some(FocusTarget::Element(id.to_owned()));
+    let (menu, picture) = (crate::elements::HUD_MENU, crate::elements::SESSION_VIDEO);
+    let close = |rig: &mut Rig, escape: bool| {
+        let _ = rig.model.take_focus();
+        if escape {
+            while rig.model.hud_escape() {}
+        } else {
+            rig.model.hud_summon().expect("closed");
+        }
+        rig.model.take_focus()
+    };
+    let open_and_close = |rig: &mut Rig, escape: bool| {
+        rig.model.hud_summon().expect("summoned");
+        close(rig, escape)
+    };
+    // The game never had the input: Menu, each time.
+    let store = Store::new();
+    let (mut rig, _runtime) = hud_rig_on(&store, Form::Mac);
+    for escape in [false, true, false] {
+        assert_eq!(open_and_close(&mut rig, escape), on(menu), "never played");
+    }
+    // The model saw a capture and its release: the picture, for the second menu as for the first.
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig_on(&store, Form::Mac);
+    for captured in [true, false] {
+        rig.input.captured.set(captured);
+        rig.model.tick();
+    }
+    for escape in [false, true, false] {
+        assert_eq!(open_and_close(&mut rig, escape), on(picture), "played");
+    }
+    // Another session in its place: nobody played that one yet.
+    let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+    state.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0x5e57));
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(open_and_close(&mut rig, false), on(menu), "another session");
+    // The summon and Show Stats release a capture that no refresh has seen.
+    for stats in [false, true] {
+        let store = Store::new();
+        let (mut rig, _runtime) = hud_rig_on(&store, Form::Mac);
+        rig.input.captured.set(true);
+        if stats {
+            rig.model.hud_show_stats().expect("Stats");
+        } else {
+            rig.model.hud_summon().expect("summoned");
+        }
+        rig.input.captured.set(false);
+        rig.model.tick();
+        assert!(
+            hud_of(&rig).tab.is_some() || !stats,
+            "the Stats section is open"
+        );
+        assert_eq!(close(&mut rig, false), on(picture), "Stats: {stats}");
+        assert_eq!(
+            open_and_close(&mut rig, true),
+            on(picture),
+            "Stats: {stats}, again"
+        );
+    }
 }
 
 /// A refused dock change shows at once, then goes back to core's confirmed value and says so.
