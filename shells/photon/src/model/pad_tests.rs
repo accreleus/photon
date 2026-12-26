@@ -459,3 +459,149 @@ fn a_move_after_a_navigating_press_waits_for_the_new_screen() {
         "the put-back move first, then the newer one"
     );
 }
+
+// --- an Escape that no control used --------------------------------------------------------------
+
+/// From each page an unclaimed Escape goes back one page, exactly one per call, and to nowhere at
+/// the first. It is a key: a controller's ring does not appear.
+#[test]
+fn an_unclaimed_escape_goes_back_one_page_and_shows_no_ring() {
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let game = Route::Game(uuid::Uuid::from_u128(2));
+    for route in [Route::Library, game, Route::Account] {
+        assert!(rig.model.navigate(route));
+    }
+    for route in [game, Route::Library, Route::Home] {
+        assert!(rig.model.unclaimed_escape());
+        assert_eq!(rig.model.route(), route, "one page back");
+    }
+    assert!(!rig.model.unclaimed_escape(), "nothing to go back to");
+    assert_eq!(rig.model.route(), Route::Home);
+    assert!(!rig.model.pad_focus_visible(), "no controller, no ring");
+}
+
+/// What is open over a page closes first, one layer per Escape, and the page behind stays.
+#[test]
+fn an_unclaimed_escape_closes_what_is_over_the_page_first() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let game = Route::Game(uuid::Uuid::from_u128(1));
+    assert!(rig.model.navigate(Route::Library));
+    assert!(rig.model.navigate(game));
+
+    rig.model.activate(elements::FRAME_SEARCH).unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.unclaimed_escape());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), game, "the palette only");
+
+    rig.model.activate(elements::FRAME_ACCOUNT).unwrap();
+    assert!(rig.model.account_menu_open());
+    assert!(rig.model.unclaimed_escape());
+    assert!(!rig.model.account_menu_open());
+    assert_eq!(rig.model.route(), game, "the account menu only");
+
+    let mut state = with_menu(home_state(&NAMES), 1, rig.clock.unix_ms());
+    state.account.profile_preferences = quasar_client_core::player::AccountResource {
+        status: quasar_client_core::player::AccountStatus::Ready,
+        value: Some(Default::default()),
+        failure: None,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    rig.model.activate(elements::GAME_SETTINGS_CHANGE).unwrap();
+    assert!(rig.model.game.options.is_some());
+    assert!(rig.model.unclaimed_escape());
+    assert!(rig.model.game.options.is_none());
+    assert_eq!(rig.model.route(), game, "the launch options only");
+
+    assert!(rig.model.unclaimed_escape());
+    assert_eq!(rig.model.route(), Route::Library, "then the page");
+}
+
+/// The on-screen keyboard closes, as by its own Escape. A controller's B deletes a character there.
+#[test]
+fn an_unclaimed_escape_closes_the_on_screen_keyboard_and_deletes_nothing() {
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, home_state(&NAMES));
+    assert!(rig.model.navigate(Route::Library));
+    rig.model.pad_activate(elements::FRAME_SEARCH).unwrap();
+    rig.model
+        .keyboard_input(crate::model::keyboard::Input::Char('x'));
+    let typed = |rig: &Rig| {
+        rig.model
+            .library
+            .palette
+            .as_ref()
+            .map(|palette| palette.query.clone())
+    };
+    assert_eq!(typed(&rig).as_deref(), Some("x"));
+    assert!(rig.model.unclaimed_escape());
+    assert!(!rig.model.keyboard_open());
+    assert_eq!(typed(&rig).as_deref(), Some("x"), "the palette stays");
+    assert!(rig.model.unclaimed_escape());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Library);
+}
+
+/// On the forms it is the form's own Escape: a dialog first, then the form before; nothing at the
+/// first form, while an address is checked, and while a sign-in is in flight.
+#[test]
+fn an_unclaimed_escape_on_a_form_is_the_forms_own() {
+    // The first form, with nothing saved: the address, its check, the certificate dialog.
+    let mut rig = Rig::new(&Store::new(), TableReviewer::default().offering(A, 1));
+    let step = |rig: &Rig| match rig.screen() {
+        Screen::AddServer(add) => add.step,
+        other => panic!("not the address form: {other:?}"),
+    };
+    assert!(!rig.model.unclaimed_escape(), "the first form");
+    rig.type_address(A);
+    assert!(matches!(step(&rig), AddStep::Checking { .. }));
+    assert!(!rig.model.unclaimed_escape(), "an address being checked");
+    rig.background();
+    assert!(matches!(step(&rig), AddStep::Review(_)));
+    assert!(rig.model.unclaimed_escape());
+    assert!(matches!(step(&rig), AddStep::Entry { .. }), "the dialog");
+
+    // The sign-in: Change server, but not while one is in flight.
+    let mut rig = Rig::new(&Store::new(), TableReviewer::default().offering(A, 1));
+    rig.add(A);
+    rig.runtime(0).publish(PlayerState {
+        authentication: quasar_client_core::player::AuthenticationState::SigningIn,
+        ..PlayerState::default()
+    });
+    rig.model.tick();
+    assert!(!rig.model.unclaimed_escape());
+    assert!(matches!(rig.screen(), Screen::SignIn(ref s) if s.signing_in));
+    let mut rig = Rig::new(&Store::new(), TableReviewer::default().offering(A, 1));
+    rig.add(A);
+    assert!(matches!(rig.screen(), Screen::SignIn(ref s) if !s.signing_in));
+    assert!(rig.model.unclaimed_escape());
+    assert!(matches!(rig.screen(), Screen::AddServer(_)));
+
+    // The saved servers: the remove confirmation closes, and the list behind it stays.
+    let saved = Store::new();
+    saved.save(
+        "http://192.0.2.10:8080",
+        StoredTrust {
+            leaf_sha256: None,
+            lan_http_acknowledged: true,
+        },
+    );
+    let mut rig = Rig::new(&saved, TableReviewer::default());
+    rig.model.change_server();
+    let id = rig.model.saved_servers()[0].id;
+    rig.model.ask_remove(id);
+    assert!(rig.model.unclaimed_escape());
+    assert!(matches!(
+        rig.screen(),
+        Screen::Servers(ref servers) if servers.confirm_remove.is_none()
+    ));
+    assert_eq!(rig.model.saved_servers().len(), 1, "nothing was removed");
+    assert!(!rig.model.unclaimed_escape(), "the first form");
+    rig.model.add_server();
+    assert!(rig.model.unclaimed_escape());
+    assert!(matches!(rig.screen(), Screen::Servers(_)));
+    assert!(!rig.model.pad_focus_visible(), "no controller, no ring");
+}

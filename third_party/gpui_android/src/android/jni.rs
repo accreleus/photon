@@ -91,6 +91,9 @@ use jni::objects::{Global, JIntArray, JObject, JString, JValue};
 
 // ── JNI helpers (safe `jni` crate wrappers) ──────────────────────────────────
 
+/// The `jni` crate this backend is built with, for a host's own calls through [`with_env`].
+pub use ::jni as jni_crate;
+
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 
 /// Get or create the static `JavaVM` wrapper.
@@ -647,9 +650,11 @@ fn process_input_events(app: &AndroidApp) {
                                 meta_state as i32,
                             );
 
+                            let repeat = key_event.repeat_count() > 0;
                             let key_event = crate::android::AndroidKeyEvent {
                                 key_code: key_code as i32,
                                 action,
+                                repeat,
                                 meta_state: meta_state as i32,
                                 unicode_char,
                             };
@@ -1629,24 +1634,27 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeIsInitialized(
     }
 }
 
-/// JNI bridge: receive a deeplink URL from `GpuiActivity.onNewIntent()`.
+/// JNI bridge: receive a deeplink URL from `GpuiActivity`: `onCreate()`, for the
+/// one that started the app, or `onNewIntent()`, for one opened while it runs.
 ///
-/// When the app is already running and a deeplink is opened (e.g. via
-/// `adb shell am start -d gpui://video_player`), the Java side calls
-/// this to notify the Rust deeplink handler.
+/// In `onCreate()` the native thread may not have stored the `AndroidApp` yet,
+/// so this uses the caller's own environment, not [`with_env`].
 ///
 /// # Safety
 /// Must only be called from the JVM on a valid JNI thread with a valid `url` jobject.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     url: *mut std::ffi::c_void,
 ) {
-    // We already have a JVM attached on this thread (UI thread).
-    // Use with_env to get a properly wrapped Env handle.
+    if env.is_null() || url.is_null() {
+        return;
+    }
     let url_raw = url as jni::sys::jobject;
-    let _ = with_env(|env| {
+    // SAFETY: the JVM's environment for this call and this thread.
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env as *mut jni::sys::JNIEnv) };
+    let _ = env.with_env(|env| -> Result<(), jni::errors::Error> {
         let url_obj = unsafe { JObject::from_raw(env, url_raw) };
         let url_string = get_string(env, &url_obj);
         // Don't let the JObject be dropped (it's owned by the JNI call frame).
@@ -1918,12 +1926,14 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     connection: i64,
     key_code: i32,
     down: u8,
+    repeat: u8,
     meta: i32,
     unicode: i32,
 ) -> u8 {
     let key = Key {
         code: key_code,
         down: down != 0,
+        repeat: repeat != 0,
         meta,
         // Negative: a dead key's accent.
         unicode: unicode.max(0).unsigned_abs(),

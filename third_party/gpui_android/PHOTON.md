@@ -106,10 +106,22 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    not reported as Alt. The space key is named `space`, as elsewhere, where buttons look for it. A key
    without a name here is called after its character; it was dropped. An input method that commits a
    lone line break for its Enter key, as AOSP's does in a field with no action, sends Enter.
+   Back is Escape to GPUI, and `text_input::escape_press` tells a host which of the two it is, and
+   whether it is held, while that one key is dispatched. A Back that an input method sends through its
+   connection is the system's as well.
+18. **The deep link that starts the app is delivered** (`src/android/jni.rs`, `src/packages.rs`,
+   feature `deeplink`). It comes from the activity's `onCreate`, before the native thread has stored
+   the `AndroidApp` or the app has registered a handler, and was dropped. The bridge uses the
+   caller's own JNI environment, and the first link waits for a handler. Test:
+   `the_first_url_waits_for_a_handler_and_is_delivered_once`.
+19. **A deep link is delivered once** (`GpuiActivity.java`). An activity restored by the system or
+   reopened from Recents gets its old intent again; its link is not opened a second time.
+20. **`jni_crate`** (`src/android/jni.rs`): the `jni` crate is re-exported, for a host's own calls
+   through `with_env`.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
-Android 15's edge-to-edge opt-out (A3); Android 15 ships its system font as one variable file, of
+Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
 which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
 (COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called;
 the characters of a hardware keyboard come from Android's virtual key map and not from the keyboard's
@@ -131,7 +143,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 17 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 20 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

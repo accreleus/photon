@@ -227,16 +227,48 @@ fn field<V: ModelView>(
     Rc::new(move |text, window, app| listener(text, window, app))
 }
 
-/// Window-scoped Escape fallback for the palette (issues #100, #121): when no GPUI element has
-/// focus in `window`, Escape is dispatched at the window root with an empty context stack, outside
-/// `PhotonPalette` and `PhotonFrame`, so no binding takes it. This keystroke observer runs after
+/// What an Escape that no control used does in a window ([`install_unclaimed_escape`]). This is the
+/// one place a host chooses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnclaimedEscape {
+    /// It closes a visible palette, and only while nothing has focus (issue #100).
+    Palette,
+    /// It goes to the model as one step back on whatever is drawn
+    /// ([`AppModel::unclaimed_escape`]), wherever focus is. For a host where Escape is the
+    /// system's own way back, which has to work with no control focused.
+    Everything,
+}
+
+/// [`install_unclaimed_escape`] for the palette alone.
+#[must_use = "the fallback lives as long as this subscription: keep it on the view"]
+pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) -> Subscription {
+    install_unclaimed_escape(UnclaimedEscape::Palette, window, cx)
+}
+
+/// Window-scoped fallback for an Escape that no control used (issues #100, #121). When no GPUI
+/// element has focus in `window`, or the one that has it is no longer drawn, Escape is dispatched
+/// at the window root with an empty context stack, outside `PhotonPalette`, `PhotonFrame` and every
+/// other context that binds it, so no binding takes it. This keystroke observer runs after
 /// GPUI has dispatched the key: also after a binding consumed it (then `event.action` is
 /// `Some(action)`, which the guard below skips), but not after an interceptor or a raw key handler
-/// stopped it. It closes a visible palette for an unmodified Escape that no binding claimed
-/// (`event.action` is `None`), that came from
-/// `window`, and with `window.focused(cx)` equal to `None`, and consumes the key only when
-/// `escape_palette` closed one. A focused control's own Escape binding runs first and claims the
-/// key (or, when it lets it through, focus is not `None`), so the fallback never preempts it.
+/// stopped it. It takes an unmodified Escape that no binding claimed (`event.action` is `None`) and
+/// that came from `window`, does with it what `answer` says, and consumes the key only when that
+/// did something.
+///
+/// A focused control's own Escape runs first and claims the key, so the fallback never preempts it
+/// and one press is never two steps: a dialog with focus inside closes by its own `Cancel`, and
+/// nothing behind it moves. With no focus to claim the key, `Palette` closes the palette alone, and
+/// `Everything` leaves the order to the model, which closes the top layer first.
+///
+/// `Everything` does not ask whether something has focus: `window.focused(cx)` also answers with a
+/// control that is no longer drawn, such as the tile a tap has just opened a page from. No drawn
+/// control is passed over by that. Every context that holds a focusable control binds Escape, and
+/// no handler in the screens or the kit lets it through (none calls `cx.propagate()`). The one
+/// context that leaves it unbound is a session's, where the model does nothing. A control that does
+/// let Escape through one day gets the model's one step back.
+///
+/// Install one per window. GPUI calls every keystroke observer for a key, even after one has
+/// stopped it, so `Palette` beside `Everything` would take two steps for one press.
 ///
 /// No binding or app-wide listener is involved, so nothing is left armed between keystrokes
 /// (a programmatic `PaletteClose`, or GPUI replaying pending keystrokes, finds no stale state),
@@ -247,7 +279,11 @@ fn field<V: ModelView>(
 /// A keystroke GPUI resolved as character input (`InputPreference::CharacterInput`) skipped the
 /// bindings; it is a text field's, not the fallback's.
 #[must_use = "the fallback lives as long as this subscription: keep it on the view"]
-pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) -> Subscription {
+pub fn install_unclaimed_escape<V: ModelView>(
+    answer: UnclaimedEscape,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Subscription {
     let target = window.window_handle();
     cx.observe_keystrokes(move |view, event, window, cx| {
         let keystroke = &event.keystroke;
@@ -255,10 +291,16 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
             && event.input_preference == InputPreference::KeyBindings
             && keystroke.key == "escape"
             && !keystroke.modifiers.modified();
-        if !unclaimed_escape || window.window_handle() != target || window.focused(cx).is_some() {
+        if !unclaimed_escape || window.window_handle() != target {
             return;
         }
-        if view.model().escape_palette() {
+        let stepped = match answer {
+            UnclaimedEscape::Palette => {
+                window.focused(cx).is_none() && view.model().escape_palette()
+            }
+            UnclaimedEscape::Everything => view.model().unclaimed_escape(),
+        };
+        if stepped {
             cx.notify();
             cx.stop_propagation();
         }
@@ -305,7 +347,7 @@ fn covered(frame: &crate::screens::Frame) -> bool {
 /// frame binds (an arrow, a shortcut) does the same and then goes on from there. In a session's menu
 /// and on its loader or card the first control stands for it, and for the session's chords the picture
 /// ([`crate::screens::Keys`]). On a form, Tab goes to its first control. Every other key stays unused,
-/// also with a modifier: it may be the system's. Escape has its own rule ([`install_palette_escape`]),
+/// also with a modifier: it may be the system's. Escape has its own rule ([`install_unclaimed_escape`]),
 /// but for the picture: an iPad's Escape opens the session's menu.
 #[must_use = "it lives as long as this subscription: keep it on the view"]
 pub fn install_keys_without_focus<V: ModelView>(
@@ -406,6 +448,75 @@ pub fn install_keys_without_focus<V: ModelView>(
     })
 }
 
+/// A press of what GPUI calls Escape, on a system whose own Back arrives as the same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscapePress {
+    /// The system's Back, not a keyboard's Escape.
+    pub back: bool,
+    /// A repeat of a key that is held down, not a press of its own.
+    pub held: bool,
+}
+
+/// Escape before anything on screen sees it, for a host whose system has a Back that arrives as
+/// Escape. `pressed` says, while a key is dispatched, which of the two it is, and `None` is an
+/// Escape pressed anew; `leave` takes the person out of the app. In order:
+///
+/// 1. Either key held down does nothing more: one press is one step, and never on out of the app.
+/// 2. A keyboard's Escape while a text field has focus is the field's, on every screen.
+/// 3. Where nothing in the app is left to go back to ([`AppModel::back_leaves_app`]: never in a
+///    session, nor with anything open), either key leaves the app.
+/// 4. A Back while a text field has focus is the model's one step back
+///    ([`AppModel::unclaimed_escape`]), and never the field's own Escape, which clears a search or
+///    keeps the key for the field. The field lets go of the focus; where the step leads to another
+///    screen, the model says what gets it. The text is left as it is.
+/// 5. Anything else goes on as Escape: to the focused control's own binding, a dialog's Cancel
+///    say, or to [`install_unclaimed_escape`], which such a host has too.
+///
+/// It is an interceptor, so what it takes
+/// reaches no binding and no observer, and one press is never two steps. For a host with one
+/// window: it hears the keys of every window.
+#[must_use = "Back is heard as long as this subscription lives: keep it on the view"]
+pub fn install_system_back<V: ModelView>(
+    pressed: impl Fn() -> Option<EscapePress> + 'static,
+    leave: impl Fn() + 'static,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let view = cx.weak_entity();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(view) = view.upgrade() else {
+            return;
+        };
+        let (back, held) = pressed().map_or((false, false), |press| (press.back, press.held));
+        if held {
+            cx.stop_propagation();
+            return;
+        }
+        let (screen, focus) =
+            view.update(cx, |view, _| (view.model().screen(), view.focus().cloned()));
+        let in_a_field = focus.is_some_and(|focus| text_field_focused(&screen, &focus, window, cx));
+        if in_a_field && !back {
+            return;
+        }
+        if view.update(cx, |view, _| view.model().back_leaves_app()) {
+            cx.stop_propagation();
+            leave();
+            return;
+        }
+        if !in_a_field {
+            return;
+        }
+        cx.stop_propagation();
+        window.blur(cx);
+        view.update(cx, |view, cx| {
+            view.model().unclaimed_escape();
+            cx.notify();
+        });
+    })
+}
+
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live
 /// runtime as it is now (`AppModel::runtime_actions`); the video region reports its layout
 /// through `AppModel::video_hook`, which a layout may call.
@@ -435,7 +546,9 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
     actions.remember_changed = remember;
     actions.submit_address = cb(cx, AppModel::submit_address);
     actions.back = cb(cx, AppModel::back);
-    actions.form_back = cb(cx, AppModel::form_escape);
+    actions.form_back = cb(cx, |model| {
+        model.form_escape();
+    });
     actions.sign_in = cb(cx, AppModel::sign_in);
     actions.change_server = cb(cx, AppModel::change_server);
     actions.sign_out = cb(cx, AppModel::sign_out);

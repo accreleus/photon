@@ -32,9 +32,9 @@
 //! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | not yet: none (`NoGameInput`) | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
 //! | gamepad backend | `Gamepads::poll`, `connected_gamepads` | GameController (`apple_gamepad`) | GameController (`apple_gamepad`, shared); tvOS's UIKit navigation left to UIKit | not yet: none | gilrs over evdev (`linux::gamepad`) | none |
 //! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
-//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | not yet: secrets are refused, so no sign-in is kept (`android_rules::NoSecrets`) | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
+//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | one file per item, sealed by an Android Keystore key (`android_vault`); refused without a Keystore | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
 //! | list file I/O | `fs::{open_list, open_named, create_private_dir, create_new_private, rename_exclusive, open_lock, Folder}` | `unix_fs` | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` | `portable_fs` (`std::fs`) |
-//! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | not yet: refused | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
+//! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | `FLAG_KEEP_SCREEN_ON` through the host's switch (counted holds) | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
 //! | app menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design: the command palette covers them | none: reach them in the window |
 //! | device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`; phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; accessibility settings not yet (defaults) | `Form::Desktop`; `/etc/os-release` and GPUI's display; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys) | unknown, `Form::Desktop`, defaults |
 //! | PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`macos::pyrowave`) | not yet | not yet | not yet | none |
@@ -47,7 +47,8 @@
 //! set_controllers_to_system}` for the iOS/tvOS host. Neither is
 //! part of the contract, since a port's host is its own. The Linux host (`linux_app.rs`) makes the
 //! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`,
-//! and the Android host (`android/`) calls `platform::android::{set_directories, form_for}`.
+//! and the Android host (`android/`) calls `platform::android::{set_directories, set_keystore,
+//! set_keep_screen_on, form_for}`.
 //!
 //! [`keys`] is pure and compiles for every backend: the model may read chord labels from it and
 //! stay platform-free.
@@ -90,8 +91,8 @@ pub mod apple_gamepad;
 #[cfg(photon_stub)]
 pub mod portable_fs;
 
-/// The in-memory vault: the stub's secure storage, and where Android's keeps a server's trust.
-#[cfg(any(photon_android, photon_stub))]
+/// The in-memory vault: the stub's secure storage.
+#[cfg(photon_stub)]
 pub mod memory_vault;
 
 #[cfg(any(photon_apple_mobile, photon_android, photon_linux, photon_stub))]
@@ -110,6 +111,10 @@ use apple_mobile as backend;
 /// What the Android backend decides without Android, tested on every target.
 #[cfg(any(photon_android, test))]
 mod android_rules;
+
+/// Android's secure storage, less the Keystore calls themselves, tested on every target.
+#[cfg(any(photon_android, test))]
+mod android_vault;
 
 #[cfg(photon_android)]
 pub mod android;

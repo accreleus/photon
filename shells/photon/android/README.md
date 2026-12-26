@@ -5,10 +5,11 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 
 | Piece | Where |
 |---|---|
-| The window host: `android_main`, the view, the software keyboard, the safe area | `src/lib.rs` |
+| The window host: `android_main`, the view, the software keyboard, the safe area, Back | `src/lib.rs` |
+| `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
-| The APK | `gradle/` |
+| The APK, and the Keystore's Java (`KeystoreVault`) | `gradle/` |
 
 It is a member of the `shells/photon` workspace, so it shares that `Cargo.lock` (one `gpui`), but not
 a default member: `cargo build` in `shells/photon` stays the macOS shell.
@@ -30,7 +31,8 @@ avdmanager create avd -n photon -k "system-images;android-35;google_apis;arm64-v
 ```
 
 The package is `dev.accreleus.photon.debug`, `arm64-v8a`, Android 9 (API 28) and later, linked for
-16 KB pages. Photon's log lines are under the logcat tag `RustStdoutStderr`, GPUI's under
+16 KB pages. `PHOTON_ANDROID_ID_SUFFIX=.two` in Gradle's environment adds to the package's name, to
+install one build beside another. Photon's log lines are under the logcat tag `RustStdoutStderr`, GPUI's under
 `gpui-android`.
 
 ## Seeds
@@ -72,10 +74,51 @@ checked this way and what still needs a real server or a device.
 - **When the activity is destroyed** the session is ended, storage is drained, and the process exits:
   gpui-android's handles are set once per process. The manifest lists every configuration change the
   activity takes in place, so a rotation or a font-size change does not get there.
-- **Back** is Escape: it closes what is open or goes back a screen. At the first screen it does
-  nothing yet (A3).
+- **Back** is Escape: it closes what is open or goes back a screen, one step per press, whether or
+  not a control has focus. At the first screen, or at Home with nothing to go back to, it leaves the
+  app, which stays in Recents and keeps running; at Home with a history it goes to the page before,
+  as on tvOS. With the on-screen keyboard up, Android's keyboard takes the first Back and hides;
+  the next is a step back from the field, which keeps its text. A hardware keyboard's Escape in a
+  field is the field's (it clears a search), and a Back held down is one step. In a session it does neither yet (A2): the game is not left by a stray Back.
+- **The display** stays on while a stream plays (`FLAG_KEEP_SCREEN_ON`).
+- **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
+  by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).
+  Reopening the app from Recents does not open its link again. The log shows a link's scheme and host
+  only.
 - **Split screen** is not offered yet: the activity is not resizable, because the display's size and
   the phone or tablet form are read once, when the window opens.
-- **Signing in** lasts as long as the process: without the Keystore (A3) no token or password is
-  kept, and the app says so. The trust given to a self-signed certificate goes too, while the server
-  stays listed: remove it and add it again.
+
+## What is kept
+
+| What | Where, in the app's private storage |
+|---|---|
+| The server list and the preferences | `files/photon-dev/` |
+| The device key, tokens, remembered passwords, trusted certificates, plain-HTTP acknowledgements | `no_backup/com.quasar.photon.gpui.dev/`, each file sealed by an Android Keystore key |
+| Artwork | `cache/photon-dev/artwork/` |
+
+(A release build's directories have no `-dev` or `.dev`.) Nothing is backed up or moved to another
+phone. [`docs/security/android-secret-storage.md`](../../../docs/security/android-secret-storage.md)
+has the design and its limits.
+
+### Checking the secret storage
+
+[`tests/walk-storage.md`](tests/walk-storage.md) is the whole check on an emulator, step by step. In short:
+
+The file format and the rules are tested on any machine: `cargo test --lib platform::android_vault`
+in `shells/photon`. The Keystore itself needs an emulator with the app installed:
+
+```sh
+cd shells/photon/android/gradle && ./gradlew assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w --no-hidden-api-checks \
+    dev.accreleus.photon.debug.test/dev.accreleus.photon.KeystoreChecks
+```
+
+It prints a line for each check, then `OK` or `FAILED`, and uses a key of its own. (One check makes the
+Keystore's own exceptions, whose constructor is not public: hence the flag.) To see what losing
+the app's key does, delete it and start the app, which should ask for a sign-in:
+
+```sh
+adb shell am instrument -w -e forget com.quasar.photon.gpui.dev.vault \
+    dev.accreleus.photon.debug.test/dev.accreleus.photon.KeystoreChecks
+```

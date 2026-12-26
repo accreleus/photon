@@ -11,18 +11,25 @@
 //! (`photon::platform::android`), whose documentation lists what is not there yet. This file is
 //! the window host around it:
 //!
-//! - the app's private directories, named to the backend before anything opens storage;
+//! - the app's private directories and the Android Keystore ([`keystore`]), handed to the backend
+//!   before anything opens storage;
 //! - the bundled faces, compiled in ([`FACES`]): a package's files are not on a file system;
 //! - device facts: Android's version and the display;
 //! - the safe area: what the system's bars and the display's cutout cover, from the activity's
 //!   content rectangle;
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
+//! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
+//! - the system's Back: Escape to the screens; one step back in the app from a text field
+//!   (`photon::view::install_system_back`) and where no control used it
+//!   (`photon::view::UnclaimedEscape`); and where nothing in the app is left to go back to, out of
+//!   the app, which keeps running ([`activity::leave`]);
+//! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
 //! - controllers and touch reach the game only once the backend has game input.
 //!
-//! Not here yet (ADR-0008's A3 and A6): deep links, the system Back at the app's root, the
-//! accessibility settings, and what leaving the foreground does to a session (the model is told
-//! that the window stopped being active, but not that the app is in the background).
+//! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
+//! a session (the model is told that the window stopped being active, but not that the app is in the
+//! background).
 //!
 //! Debug builds with the `seed` feature read the launch intent's `photon.seed` extra
 //! (`am start … --es photon.seed library`): the model is then built over fixture capabilities and
@@ -41,6 +48,9 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 #[path = "../../apple-mobile/src/seed.rs"]
 mod seed;
 
+mod activity;
+mod keystore;
+mod links;
 mod taps;
 
 use std::borrow::Cow;
@@ -50,7 +60,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use android_activity::AndroidApp;
+use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
     prelude::*, px, App, Application, Context, Edges, Pixels, Subscription, Task, Window,
     WindowOptions,
@@ -60,13 +70,14 @@ use gpui_android::KeyboardType;
 use photon::awake::KeepAwake;
 use photon::device::{DeviceFacts, Form};
 use photon::elements::Keyboard;
+use photon::launch_link::LaunchRequest;
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
 use photon::model::spatial::FocusMap;
 use photon::model::{AppModel, Lifecycle, Platform};
 use photon::platform::android as platform;
 use photon::screens::{self, Chrome, Focus, Screen, Ui};
 use photon::theme::len;
-use photon::view::{self, GpuiHost, ModelView};
+use photon::view::{self, EscapePress, GpuiHost, ModelView, UnclaimedEscape};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};
 
 /// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
@@ -109,8 +120,11 @@ fn fake_engine_opted_in() -> bool {
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     host::install_panic_hook();
-    name_directories(&app);
+    links::follow_activity();
     host::init_platform(&app);
+    // After `init_platform`, which is what makes the activity reachable through JNI.
+    name_directories(&app);
+    platform::set_keystore(Arc::new(keystore::AndroidKeystore));
     let Some(shared) = host::shared_platform() else {
         photon::log_line!("photon-android: GPUI has no platform; nothing to run");
         return;
@@ -140,7 +154,8 @@ fn name_directories(app: &AndroidApp) {
     match app.internal_data_path() {
         Some(files) => {
             let cache = files.parent().unwrap_or(Path::new("/")).join("cache");
-            platform::set_directories(&files, &cache);
+            let no_backup = activity::no_backup_directory();
+            platform::set_directories(&files, &cache, no_backup.as_deref());
         }
         None => photon::log_line!("photon-android: the activity named no files directory"),
     }
@@ -234,7 +249,7 @@ struct AndroidView {
     keyboards: taps::Keyboards,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
-    /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
+    /// The display kept awake while a stream plays (`photon::awake`).
     awake: Rc<RefCell<KeepAwake<platform::WakeAssertion>>>,
     #[cfg(feature = "seed")]
     seed: Option<seed::Seed>,
@@ -245,9 +260,13 @@ struct AndroidView {
     _woken: Task<()>,
     _activation: Subscription,
     _appearance: Subscription,
-    /// Escape (the system's Back) with nothing focused closes a visible palette.
-    _palette_escape: Subscription,
+    /// The system's Back where no control on screen used it: one step back in the app.
+    _unclaimed_escape: Subscription,
     _keys_without_focus: Subscription,
+    /// The system's Back where it leaves the app, and in a text field.
+    _back: Subscription,
+    /// Opens each `photon://` link as it arrives.
+    _links: Task<()>,
 }
 
 impl ModelView for AndroidView {
@@ -269,8 +288,12 @@ impl AndroidView {
         cx.set_reduce_motion(platform::reduce_motion());
         cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
         let focus = Focus::new(cx);
-        let palette_escape = view::install_palette_escape(window, cx);
+        // Back has to work with no control focused, as after a tap. This closes the palette too, so
+        // the palette's own fallback is not installed beside it: one press would do both.
+        let unclaimed_escape =
+            view::install_unclaimed_escape(UnclaimedEscape::Everything, window, cx);
         let keys_without_focus = view::install_keys_without_focus(window, cx);
+        let back = leave_on_back(cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let active = window.is_window_active();
@@ -318,6 +341,10 @@ impl AndroidView {
             present: Default::default(),
         };
 
+        // The link that started the app opens the saved server it names. A seed has no saved server
+        // to open first, and takes it as one that came later.
+        let (request, link) = links::startup(seeded);
+
         #[cfg(feature = "seed")]
         let mut model = match &seed {
             Some(seed) => {
@@ -334,10 +361,10 @@ impl AndroidView {
                     Ok(seed.storage()),
                 )
             }
-            None => kept_model(platform),
+            None => kept_model(platform, request),
         };
         #[cfg(not(feature = "seed"))]
-        let mut model = kept_model(platform);
+        let mut model = kept_model(platform, request);
 
         // A seed advances on a timer of its own, as iOS's does.
         #[cfg(feature = "seed")]
@@ -373,6 +400,10 @@ impl AndroidView {
             }
         });
 
+        if let Some(app) = host::android_app() {
+            platform::set_keep_screen_on(move |on| keep_screen_on(&app, on));
+        }
+
         // The activity is being destroyed: end the session and drain the storage queue first.
         let quit = model.quit_handle();
         let awake = Rc::new(RefCell::new(KeepAwake::new(platform::WakeAssertion)));
@@ -399,16 +430,69 @@ impl AndroidView {
             _woken: woken,
             _activation: activation,
             _appearance: appearance,
-            _palette_escape: palette_escape,
+            _unclaimed_escape: unclaimed_escape,
             _keys_without_focus: keys_without_focus,
+            _back: back,
+            _links: open_links(link, cx),
         }
     }
 }
 
-/// The model over the app's own storage, with this device's preferences.
-fn kept_model(mut platform: Platform) -> AppModel {
+/// Set or clear `FLAG_KEEP_SCREEN_ON`. The native activity does it on Android's UI thread, which is
+/// the only one that may touch the window.
+fn keep_screen_on(app: &AndroidApp, on: bool) {
+    let (set, clear) = if on {
+        (
+            WindowManagerFlags::KEEP_SCREEN_ON,
+            WindowManagerFlags::empty(),
+        )
+    } else {
+        (
+            WindowManagerFlags::empty(),
+            WindowManagerFlags::KEEP_SCREEN_ON,
+        )
+    };
+    app.set_window_flags(set, clear);
+}
+
+/// The system's Back, which reaches GPUI as Escape, before anything on screen sees it: out of the
+/// app where nothing in it is left to go back to, and one step back from a focused text field
+/// (`view::install_system_back`). The keyboard takes the Back that hides it, so one that gets here
+/// is never for the keyboard.
+fn leave_on_back(cx: &mut Context<AndroidView>) -> Subscription {
+    let pressed = || {
+        let press = gpui_android::text_input::escape_press()?;
+        Some(EscapePress {
+            back: press.back,
+            held: press.held,
+        })
+    };
+    view::install_system_back(pressed, activity::leave, cx)
+}
+
+/// Open `first`, then every `photon://` link that arrives while the app runs.
+fn open_links(first: Option<String>, cx: &mut Context<AndroidView>) -> Task<()> {
+    let mut next = first;
+    cx.spawn(async move |this, cx| loop {
+        let Some(link) = next.take().or_else(links::take) else {
+            links::arrived().await;
+            continue;
+        };
+        let alive = this.update(cx, |view, cx| {
+            view.model.open_link(&link);
+            cx.notify();
+        });
+        if alive.is_err() {
+            return;
+        }
+    })
+}
+
+/// The model over the app's own storage, with this device's preferences, started for `request` when
+/// a link asked for a game.
+fn kept_model(mut platform: Platform, request: Option<LaunchRequest>) -> AppModel {
     platform.artwork = Some(view::artwork(photon::storage::artwork_cache_dir()));
-    let mut model = AppModel::new(platform, photon::storage::open());
+    let mut model = AppModel::new_launching(platform, photon::storage::open(), request);
     match photon::storage::preferences_store() {
         Ok(store) => model.set_preferences_store(Box::new(store)),
         Err(error) => photon::log_line!("photon-android: preferences not kept: {error}"),

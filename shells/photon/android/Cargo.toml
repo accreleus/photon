@@ -43,7 +43,8 @@ quasar-client-core = { path = "../../../core", default-features = false, feature
 gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
 # The Android backend: NativeActivity event loop, wgpu (Vulkan, GLES) renderer, touch, keys and IME.
 # Same rev as the kit; `[patch]` in `shells/photon/Cargo.toml` points it at the vendored copy.
-gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+# `deeplink`: a `photon://` link reaches the host (`links` in `src/lib.rs`).
+gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", features = ["deeplink"] }
 # `android_main`'s argument type, as gpui-android takes it.
 android-activity = { version = "0.6", features = ["native-activity"] }
 # Android's version, from its system property. Already in the graph; no new crate is compiled.

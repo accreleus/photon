@@ -19,6 +19,7 @@ use super::ui_input::UiInput;
 use super::{AppModel, Event, FocusTarget};
 use crate::elements::{self, Target};
 use crate::epoch::Tagged;
+use crate::screens::Screen;
 
 /// Where a fresh sign-in lands: Home, as the web client lands on `/app`.
 pub const START_ROUTE: Route = Route::Home;
@@ -187,6 +188,40 @@ impl AppModel {
             self.route_changed(before);
         }
         moved
+    }
+
+    /// An Escape that no control used: one step back, as a controller's B does on the screen that
+    /// is drawn. Returns whether it did anything.
+    ///
+    /// It closes the top layer first, so with a dialog, a menu or the palette open it closes that
+    /// and nothing behind it moves. It differs from B in what makes it a key and not a controller:
+    ///
+    /// - no focus ring appears;
+    /// - the on-screen keyboard closes, as its own Escape does (B deletes a character there);
+    /// - a sign-in in flight keeps its screen ([`Self::form_escape`]);
+    /// - a failure card that has just appeared is not dismissed yet, as by its own Escape
+    ///   (`card_armed`): the key may have been meant for the game.
+    ///
+    /// In a session, past its loader and with no failure card, it does nothing: Escape is the
+    /// game's there, or the host's to give a meaning to.
+    pub fn unclaimed_escape(&mut self) -> bool {
+        if self.keyboard_open() {
+            self.keyboard_input(super::keyboard::Input::Close);
+            return true;
+        }
+        if self.form_showing() {
+            return self.form_escape();
+        }
+        if self.frame_showing() {
+            return self.go_back();
+        }
+        match self.screen() {
+            Screen::Session(session) if session.failure.is_some() => {
+                self.card_armed().is_ok() && self.failure_back()
+            }
+            Screen::Session(session) if session.loader.is_some() => self.cancel_launch(),
+            _ => false,
+        }
     }
 
     /// Forward one route (⌘]). Returns whether there was one.

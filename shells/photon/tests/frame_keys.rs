@@ -1181,6 +1181,816 @@ mod palette_rig {
     }
 }
 
+/// The real screens over a model whose runtime publishes what a case hands it (nothing runs on a
+/// worker), with an Escape that no control used going to the model
+/// (`view::UnclaimedEscape::Everything`).
+mod unclaimed_rig {
+    use super::*;
+    use gpui::{Entity, Subscription};
+    use photon::device::{Decoders, DeviceFacts};
+    use photon::model::platform::RuntimeFactory;
+    use photon::model::AppModel;
+    use photon::runtime::{Published, Runtime, WorkerJob};
+    use photon::view::{self, EscapePress, ModelView, UnclaimedEscape};
+    use quasar_client_core::control_http::TransportFailure;
+    use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+    use quasar_client_core::player::{
+        Account, AccountResource, AccountStatus, AppProfiles, AuthenticationState, DeviceRecord,
+        InputSink, LibraryItem, LibraryItemKind, LibraryState, PlayerAction, PlayerState,
+        TokenExpiry,
+    };
+    use quasar_client_core::storage::StoreError;
+    use quasar_client_core::timing::{Duration, Instant};
+    use uuid::Uuid;
+
+    /// The library's game whose page the cases open.
+    pub const GAME: Uuid = Uuid::from_u128(1);
+
+    /// The account's other device.
+    pub const DEVICE: Uuid = Uuid::from_u128(3);
+
+    /// A runtime that publishes the state it is given and does nothing with what it is asked. What
+    /// it publishes is the answer to every launch sent before.
+    pub struct Told {
+        published: RefCell<Published>,
+        starts_sent: std::cell::Cell<u64>,
+    }
+
+    impl Told {
+        fn new() -> Self {
+            Told {
+                published: RefCell::new(Published {
+                    state: Arc::new(PlayerState::default()),
+                    publishes: 1,
+                    changes: 1,
+                    starts_finished: 0,
+                    at: Instant::now(),
+                    steps_at: Default::default(),
+                    advertised: None,
+                }),
+                starts_sent: Default::default(),
+            }
+        }
+
+        fn publish(&self, state: PlayerState) {
+            let mut published = self.published.borrow_mut();
+            published.starts_finished = self.starts_sent.get();
+            published.state = Arc::new(state);
+            published.publishes += 1;
+            published.changes += 1;
+        }
+    }
+
+    impl Runtime for Told {
+        fn base_url(&self) -> &str {
+            palette_rig::SERVER
+        }
+        fn snapshot(&self) -> Published {
+            self.published.borrow().clone()
+        }
+        fn starts_sent(&self) -> u64 {
+            self.starts_sent.get()
+        }
+        fn dispatch(&self, action: PlayerAction) {
+            self.starts_sent
+                .set(self.starts_sent.get() + u64::from(action.starts_session()));
+        }
+        fn with_player(&self, _: WorkerJob) {}
+        fn report_capabilities(&self, _: DeviceFacts, _: Decoders) {}
+        fn last_transport_failure(&self) -> Option<TransportFailure> {
+            None
+        }
+        fn take_input_sink(&self) -> Option<InputSink> {
+            None
+        }
+        fn attach_surface(&self, _: NativeSurface) {}
+        fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+        fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn present_tick(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel_launch(&self) {}
+        fn begin_shutdown(&self) {}
+        fn is_finished(&self) -> bool {
+            true
+        }
+        fn wait_finished(&self, _: Duration) -> bool {
+            true
+        }
+    }
+
+    struct One(Rc<Told>);
+    impl RuntimeFactory for One {
+        fn open(
+            &self,
+            _: &str,
+            _: TrustPolicy,
+            _: Option<String>,
+        ) -> Result<Rc<dyn Runtime>, String> {
+            Ok(Rc::clone(&self.0) as Rc<dyn Runtime>)
+        }
+        fn media_engine(&self) -> bool {
+            true
+        }
+    }
+
+    /// Signed in, two games in the library, and [`GAME`]'s launch options answered.
+    pub fn signed_in() -> PlayerState {
+        let game = |id: Uuid, name: &str| LibraryItem {
+            id,
+            name: name.to_owned(),
+            description: String::new(),
+            cover_url: None,
+            hero_url: None,
+            logo_url: None,
+            advertised_stream: None,
+            favourite: false,
+            kind: LibraryItemKind::Game,
+            genres: Vec::new(),
+            added_at_unix_ms: None,
+            external_source: String::new(),
+            parent_app_id: None,
+            details: Default::default(),
+        };
+        let mut state = PlayerState {
+            authentication: AuthenticationState::SignedIn {
+                account: Account {
+                    id: Uuid::nil(),
+                    email: "alex@example.com".into(),
+                    username: "alex".into(),
+                },
+                expires_at_unix_ms: None,
+                expiry: TokenExpiry::Fresh,
+            },
+            library: LibraryState::Ready {
+                items: vec![
+                    game(GAME, "Rally Forever"),
+                    game(Uuid::from_u128(2), "Orbital Garden"),
+                ],
+                loaded_at_unix_ms: 1,
+            },
+            ..PlayerState::default()
+        };
+        state.app_profiles.insert(
+            GAME,
+            AppProfiles {
+                status: AccountStatus::Ready,
+                profiles: Some(photon::fixtures::fake_profiles()),
+                requested_at_unix_ms: 1,
+                network_measured: Some(true),
+            },
+        );
+        state.account.profile_preferences = AccountResource {
+            status: AccountStatus::Ready,
+            value: Some(Default::default()),
+            failure: None,
+        };
+        state.account.devices = AccountResource {
+            status: AccountStatus::Ready,
+            value: Some(vec![DeviceRecord {
+                id: DEVICE,
+                name: Some("Tablet".to_owned()),
+                device_key: None,
+                current: false,
+                trusted: false,
+                first_seen_at_unix_ms: 0,
+                last_seen_at_unix_ms: 0,
+                active_session_id: None,
+            }]),
+            failure: None,
+        };
+        state
+    }
+
+    /// The Search page's field with "rally" in it and focus on it; the library is the page before.
+    pub fn searching() -> Rig {
+        let mut rig = Rig::signed_in().with_a_system_back();
+        assert!(rig.model(|model| model.navigate(Route::Library)));
+        assert!(rig.model(|model| model.navigate(Route::Search)));
+        rig.model(|model| model.library_query_changed("rally"));
+        rig.focus(elements::LIBRARY_SEARCH);
+        assert_eq!(rig.focus_is(), (true, true), "the field is drawn");
+        rig
+    }
+
+    /// What the search field holds.
+    pub fn searched(rig: &mut Rig) -> String {
+        rig.model(|model| model.library_choices().query.clone())
+    }
+
+    pub struct LiveView {
+        model: AppModel,
+        focus: Focus,
+        _unclaimed_escape: Subscription,
+        _system_back: Option<Subscription>,
+    }
+
+    impl ModelView for LiveView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+
+    impl Render for LiveView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    /// The view first: it has to go before the app that holds it.
+    pub struct Rig {
+        view: Entity<LiveView>,
+        told: Rc<Told>,
+        /// What the host says of the key being dispatched ([`Rig::back`]).
+        pressed: Rc<Cell<Option<EscapePress>>>,
+        /// How often the host was asked to leave the app.
+        pub left: Rc<Cell<usize>>,
+        pub cx: HeadlessAppContext,
+        pub window: AnyWindowHandle,
+    }
+
+    impl Rig {
+        /// The certificate dialog over the address form: the first screens, with no server yet.
+        pub fn on_the_certificate_dialog() -> Self {
+            let told = Rc::new(Told::new());
+            let mut model = AppModel::new(
+                palette_rig::platform(Rc::new(One(Rc::clone(&told)))),
+                Err(StoreError("no storage in this test".into())),
+            );
+            model.address_changed(palette_rig::SERVER);
+            model.submit_address();
+            model.drain();
+            let mut cx = palette_rig::app();
+            let entity: Rc<RefCell<Option<Entity<LiveView>>>> = Default::default();
+            let slot = Rc::clone(&entity);
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+                    let focus = Focus::new(app);
+                    let view = app.new(|cx| LiveView {
+                        _unclaimed_escape: view::install_unclaimed_escape(
+                            UnclaimedEscape::Everything,
+                            window,
+                            cx,
+                        ),
+                        _system_back: None,
+                        model,
+                        focus,
+                    });
+                    *slot.borrow_mut() = Some(view.clone());
+                    view
+                })
+                .unwrap()
+                .into();
+            let view = entity.borrow().clone().unwrap();
+            palette_rig::draw(&mut cx, window);
+            Rig {
+                cx,
+                window,
+                view,
+                told,
+                pressed: Rc::default(),
+                left: Rc::default(),
+            }
+        }
+
+        /// The same window on a host whose system has a Back (`view::install_system_back`).
+        pub fn with_a_system_back(mut self) -> Self {
+            let (view, pressed) = (self.view.clone(), Rc::clone(&self.pressed));
+            let left = Rc::clone(&self.left);
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    view._system_back = Some(view::install_system_back(
+                        move || pressed.get(),
+                        move || left.set(left.get() + 1),
+                        cx,
+                    ));
+                });
+            });
+            self
+        }
+
+        /// One press of the system's Back, or a repeat of one that is `held`.
+        pub fn back(&mut self, held: bool) {
+            self.pressed.set(Some(EscapePress { back: true, held }));
+            self.escape();
+            self.pressed.set(None);
+        }
+
+        /// A repeat of a keyboard's Escape that is held down.
+        pub fn held_escape(&mut self) {
+            self.pressed.set(Some(EscapePress {
+                back: false,
+                held: true,
+            }));
+            self.escape();
+            self.pressed.set(None);
+        }
+
+        /// The sign-in's e-mail field has focus.
+        pub fn focus_email(&mut self) {
+            let view = self.view.clone();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = view.read(app).focus.email.clone();
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// The address form's field has focus.
+        pub fn focus_address(&mut self) {
+            let view = self.view.clone();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = view.read(app).focus.address.clone();
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// Signed in, on Home.
+        pub fn signed_in() -> Self {
+            let mut rig = Self::on_the_certificate_dialog();
+            rig.model(|model| {
+                model.activate(elements::CERTIFICATE_TRUST).unwrap();
+                model.drain();
+            });
+            rig.publish(signed_in());
+            assert_eq!(rig.route(), Route::Home);
+            assert!(matches!(rig.screen(), Screen::Frame(_)));
+            rig
+        }
+
+        /// Do `act` to the model, then draw.
+        pub fn model<R>(&mut self, act: impl FnOnce(&mut AppModel) -> R) -> R {
+            let view = self.view.clone();
+            let done = self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    let done = act(&mut view.model);
+                    cx.notify();
+                    done
+                })
+            });
+            palette_rig::draw(&mut self.cx, self.window);
+            done
+        }
+
+        pub fn publish(&mut self, state: PlayerState) {
+            self.told.publish(state);
+            self.model(|model| model.tick());
+        }
+
+        pub fn screen(&mut self) -> Screen {
+            self.model(|model| model.screen())
+        }
+
+        pub fn route(&mut self) -> Route {
+            self.model(|model| model.route())
+        }
+
+        /// Home, the library, [`GAME`]'s page and Account, in that order, Account on screen.
+        pub fn visit_every_page(&mut self) {
+            for route in [Route::Library, Route::Game(GAME), Route::Account] {
+                assert!(self.model(|model| model.navigate(route)));
+            }
+        }
+
+        /// Account's page on `section`.
+        pub fn show_section(&mut self, section: photon::model::account::Section) {
+            self.model(|model| model.activate(&section.id())).unwrap();
+        }
+
+        /// Nothing has focus, as after a tap outside every control.
+        pub fn blur(&mut self) {
+            palette_rig::blur(&mut self.cx, self.window);
+        }
+
+        /// The control `id` has focus.
+        pub fn focus(&mut self, id: &str) {
+            let id = SharedString::from(id.to_owned());
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = Button::focus_handle_for(id, app);
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// Whether GPUI has a focused control, and whether it is one inside a drawn screen's keys.
+        pub fn focus_is(&mut self) -> (bool, bool) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    (
+                        window.focused(app).is_some(),
+                        window
+                            .context_stack()
+                            .iter()
+                            .any(|context| context.contains("PhotonFrame")),
+                    )
+                })
+                .unwrap()
+        }
+
+        /// One Escape: whether anything used it.
+        pub fn escape(&mut self) -> bool {
+            palette_rig::press(&mut self.cx, self.window, "escape")
+        }
+    }
+}
+
+/// With nothing focused, an Escape that no control used goes back one page from Account, a game's
+/// page and the library, exactly one per press, and is left unused where there is no page before.
+/// One with a modifier, and one in another window, do nothing here.
+fn an_unclaimed_escape_goes_back_one_page_with_nothing_focused() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    let other = palette_rig::open_empty_window(&mut rig.cx);
+    rig.visit_every_page();
+    rig.blur();
+    palette_rig::press(&mut rig.cx, other, "escape");
+    let window = rig.window;
+    palette_rig::press(&mut rig.cx, window, "shift-escape");
+    assert_eq!(rig.route(), Route::Account);
+    for route in [Route::Game(GAME), Route::Library, Route::Home] {
+        rig.blur();
+        assert!(rig.escape(), "the key is used");
+        assert_eq!(rig.route(), route, "one page back");
+    }
+    rig.blur();
+    assert!(!rig.escape(), "no page before: the key is left");
+    assert_eq!(rig.route(), Route::Home);
+}
+
+/// What is open over the page closes first and the page behind it stays: the palette, the account
+/// menu, the launch options, a dialog on Account.
+fn an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page() {
+    use photon::model::account::Section;
+    use unclaimed_rig::*;
+    fn game_options_open(rig: &mut Rig) -> bool {
+        matches!(
+            rig.screen(),
+            Screen::Frame(Frame { page: Page::Game(game), .. }) if game.options_open
+        )
+    }
+    fn account_dialog_open(rig: &mut Rig) -> bool {
+        matches!(
+            rig.screen(),
+            Screen::Frame(Frame { page: Page::Account(page), .. }) if page.dialog.is_some()
+        )
+    }
+    fn palette_open(rig: &mut Rig) -> bool {
+        rig.model(|model| model.palette_open())
+    }
+    fn account_menu_open(rig: &mut Rig) -> bool {
+        rig.model(|model| model.account_menu_open())
+    }
+    type Open = fn(&mut Rig) -> bool;
+    let layers: [(Route, &str, Open); 4] = [
+        (Route::Library, elements::FRAME_SEARCH, palette_open),
+        (Route::Library, elements::FRAME_ACCOUNT, account_menu_open),
+        (
+            Route::Game(GAME),
+            elements::GAME_SETTINGS_CHANGE,
+            game_options_open,
+        ),
+        (
+            Route::Account,
+            photon::model::account::STREAMING_DEFAULT,
+            account_dialog_open,
+        ),
+    ];
+    for (route, opener, open) in layers {
+        let mut rig = Rig::signed_in();
+        assert!(rig.model(|model| model.navigate(route)));
+        if route == Route::Account {
+            rig.show_section(Section::Streaming);
+        }
+        rig.model(|model| model.activate(opener)).unwrap();
+        assert!(open(&mut rig), "{opener} opened it");
+        rig.blur();
+        assert!(rig.escape(), "{opener}");
+        assert!(!open(&mut rig), "{opener}: closed");
+        assert_eq!(rig.route(), route, "{opener}: the page stays");
+        rig.blur();
+        assert!(rig.escape(), "{opener}");
+        assert_eq!(rig.route(), Route::Home, "{opener}: then the page before");
+    }
+}
+
+/// The control that has focus may have gone with the page before, as a tile does once a tap on it
+/// has opened its game: GPUI still names it as focused, and Escape goes back one page all the same.
+fn an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    let tile = elements::app_open(GAME);
+    rig.focus(&tile);
+    assert_eq!(rig.focus_is(), (true, true), "the tile is drawn");
+    rig.model(|model| model.activate(&tile)).unwrap();
+    assert_eq!(rig.route(), Route::Game(GAME));
+    assert_eq!(
+        rig.focus_is(),
+        (true, false),
+        "focused still, and not drawn"
+    );
+    assert!(rig.escape());
+    assert_eq!(rig.route(), Route::Library, "one page back");
+}
+
+/// A drawn control's own Escape takes the key, and the fallback adds no second step: one page back
+/// from the bar, and in a dialog the dialog alone.
+fn a_drawn_controls_escape_is_one_step_not_two() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    rig.visit_every_page();
+    for route in [Route::Game(GAME), Route::Library, Route::Home] {
+        rig.focus(elements::NAV_HOME);
+        assert_eq!(rig.focus_is(), (true, true));
+        assert!(rig.escape());
+        assert_eq!(rig.route(), route, "one page back");
+    }
+
+    let dialog = |rig: &mut Rig| match rig.screen() {
+        Screen::Frame(Frame {
+            page: Page::Account(page),
+            ..
+        }) => page.dialog,
+        other => panic!("not Account: {other:?}"),
+    };
+    assert!(rig.model(|model| model.navigate(Route::Account)));
+    rig.show_section(photon::model::account::Section::Streaming);
+    rig.model(|model| model.activate(photon::model::account::STREAMING_DEFAULT))
+        .unwrap();
+    let inside = dialog(&mut rig).expect("the dialog").focus;
+    rig.focus(&inside);
+    assert_eq!(rig.focus_is(), (true, true), "{inside} is drawn");
+    assert!(rig.escape());
+    assert!(dialog(&mut rig).is_none(), "the dialog closed");
+    assert_eq!(rig.route(), Route::Account, "and nothing behind it moved");
+}
+
+/// On a form and on the loader it is their own way back.
+fn an_unclaimed_escape_on_a_form_and_on_the_loader() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let step = |rig: &mut Rig| match rig.screen() {
+        Screen::AddServer(AddServer { step, .. }) => step,
+        other => panic!("not the address form: {other:?}"),
+    };
+    let mut rig = Rig::on_the_certificate_dialog();
+    assert!(matches!(step(&mut rig), AddStep::Review(_)));
+    rig.blur();
+    assert!(rig.escape());
+    assert!(matches!(step(&mut rig), AddStep::Entry { .. }));
+    rig.blur();
+    assert!(!rig.escape(), "the first form: the key is left");
+    assert!(matches!(step(&mut rig), AddStep::Entry { .. }));
+
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(&elements::app_launch(GAME)))
+        .unwrap();
+    assert!(matches!(rig.screen(), Screen::Session(session) if session.loader.is_some()));
+    rig.blur();
+    assert!(rig.escape());
+    assert!(matches!(rig.screen(), Screen::Frame(_)), "cancelled");
+    assert_eq!(rig.route(), Route::Library, "where it was pressed");
+}
+
+/// In a session the key is left alone, with the HUD at rest and open: a host may give it a meaning
+/// there in an observer of its own.
+fn an_unclaimed_escape_in_a_session_is_left_alone() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(&elements::app_launch(GAME)))
+        .unwrap();
+    let mut playing = signed_in();
+    playing.session = Some(photon::model::fixture::active_session(GAME));
+    rig.publish(playing);
+    let hud = |rig: &mut Rig| match rig.screen() {
+        Screen::Session(session) => session.hud.map(|hud| hud.level),
+        other => panic!("not the session: {other:?}"),
+    };
+    let at_rest = hud(&mut rig);
+    assert!(at_rest.is_some(), "past the loader");
+    rig.blur();
+    assert!(!rig.escape(), "the key is left");
+    assert_eq!(hud(&mut rig), at_rest);
+
+    rig.model(|model| model.hud_summon()).unwrap();
+    let open = hud(&mut rig);
+    assert_ne!(open, at_rest);
+    rig.blur();
+    assert!(!rig.escape(), "the key is left");
+    assert_eq!(hud(&mut rig), open);
+}
+
+/// The system's Back in the search field: one page back, and the text is still there on the way
+/// back to it.
+fn a_system_back_in_the_search_field_goes_back_and_keeps_the_text() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    rig.back(false);
+    assert_eq!(rig.route(), Route::Library, "one page back");
+    assert_eq!(searched(&mut rig), "rally", "the text stays");
+    assert!(!rig.focus_is().0, "the field let go of the focus");
+    assert!(rig.model(|model| model.navigate(Route::Search)));
+    assert_eq!(searched(&mut rig), "rally");
+}
+
+/// A keyboard's Escape in the search field clears it, as on every host, and the page stays.
+fn a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    assert!(rig.escape());
+    assert_eq!(searched(&mut rig), "", "Escape clears the search");
+    assert_eq!(rig.route(), Route::Search);
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// Held down, Back is one step: neither the pages before nor the way out of the app follow. The
+/// next press is a step again.
+fn a_system_back_held_down_is_one_step() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    rig.back(false);
+    for _ in 0..3 {
+        rig.back(true);
+    }
+    assert_eq!(rig.route(), Route::Library);
+    rig.back(false);
+    assert_eq!(rig.route(), Route::Home);
+    rig.back(true);
+    assert_eq!(rig.left.get(), 0, "held at Home it does not leave");
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "a press of its own does");
+    assert_eq!(rig.route(), Route::Home);
+}
+
+/// In a field over the page (the palette's, a dialog's on Account), and on a dialog's own control,
+/// Back closes what is open, once, and the page behind it stays.
+fn a_system_back_in_a_layers_field_closes_the_layer_alone() {
+    use photon::model::account;
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in().with_a_system_back();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(elements::FRAME_SEARCH))
+        .unwrap();
+    rig.model(|model| model.palette_query_changed("rally"));
+    rig.focus(elements::PALETTE_SEARCH);
+    rig.back(false);
+    assert!(!rig.model(|model| model.palette_open()));
+    assert_eq!(rig.route(), Route::Library);
+
+    let dialog = |rig: &mut Rig| match rig.screen() {
+        Screen::Frame(Frame {
+            page: Page::Account(page),
+            ..
+        }) => page.dialog,
+        other => panic!("not Account: {other:?}"),
+    };
+    assert!(rig.model(|model| model.navigate(Route::Account)));
+    for (section, opener) in [
+        (
+            account::Section::Devices,
+            account::device_id(DEVICE, "rename"),
+        ),
+        (
+            account::Section::Streaming,
+            account::STREAMING_DEFAULT.to_owned(),
+        ),
+    ] {
+        rig.show_section(section);
+        rig.model(|model| model.activate(&opener)).unwrap();
+        let inside = dialog(&mut rig).expect("the dialog").focus;
+        rig.focus(&inside);
+        assert_eq!(rig.focus_is(), (true, true), "{inside} is drawn");
+        rig.back(false);
+        assert!(dialog(&mut rig).is_none(), "{opener}: closed");
+        assert_eq!(rig.route(), Route::Account, "{opener}: the page stays");
+    }
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// In the field of the first form there is nothing to go back to: Back leaves the app at once, not
+/// first the field, and what was typed is there on the return.
+fn a_system_back_in_the_first_forms_field_leaves_the_app() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let entry = |rig: &mut Rig| match rig.screen() {
+        Screen::AddServer(AddServer {
+            address,
+            step: AddStep::Entry { .. },
+            ..
+        }) => address,
+        other => panic!("not the address form: {other:?}"),
+    };
+    let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+    rig.blur();
+    rig.back(false);
+    let typed = entry(&mut rig);
+    assert!(!typed.is_empty());
+    rig.focus_address();
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "the app is left with this press");
+    assert_eq!(entry(&mut rig), typed, "the address stays");
+}
+
+/// A keyboard's Escape in the first form's field is the field's: the app stays, though it has
+/// nothing to go back to. With no field focused it leaves, once however long it is held.
+fn a_keyboards_escape_leaves_the_app_from_no_field_and_once() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+    rig.blur();
+    rig.back(false);
+    rig.focus_address();
+    rig.escape();
+    assert_eq!(rig.left.get(), 0, "it stays in the field");
+    assert!(matches!(
+        rig.screen(),
+        Screen::AddServer(AddServer {
+            step: AddStep::Entry { .. },
+            ..
+        })
+    ));
+    rig.blur();
+    rig.escape();
+    for _ in 0..3 {
+        rig.held_escape();
+    }
+    assert_eq!(rig.left.get(), 1);
+
+    // From a page further in it is one step, and never on out of the app.
+    let mut rig = Rig::signed_in().with_a_system_back();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.blur();
+    rig.escape();
+    rig.held_escape();
+    assert_eq!(rig.route(), Route::Home);
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// In a form's field Back is the form's own: not while a sign-in is in flight, then to the form
+/// before, and from the first one out of the app. A keyboard's Escape in a field stays there.
+fn a_system_back_in_a_form_field_is_the_forms_own() {
+    use quasar_client_core::player::{AuthenticationState, PlayerState};
+    use unclaimed_rig::*;
+    let signing_in = |rig: &mut Rig| match rig.screen() {
+        Screen::SignIn(sign_in) => Some(sign_in.signing_in),
+        _ => None,
+    };
+    let at_the_sign_in = || {
+        let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+        rig.model(|model| {
+            model.activate(elements::CERTIFICATE_TRUST).unwrap();
+            model.drain();
+        });
+        rig
+    };
+    let mut rig = at_the_sign_in();
+    rig.focus_email();
+    rig.escape();
+    assert_eq!(signing_in(&mut rig), Some(false), "Escape is the field's");
+    rig.focus_email();
+    rig.back(false);
+    assert!(matches!(rig.screen(), Screen::AddServer(_)));
+    assert_eq!(rig.left.get(), 0);
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "nothing before the first form");
+
+    let mut rig = at_the_sign_in();
+    rig.publish(PlayerState {
+        authentication: AuthenticationState::SigningIn,
+        ..PlayerState::default()
+    });
+    rig.focus_email();
+    rig.back(false);
+    assert_eq!(signing_in(&mut rig), Some(true), "it keeps its screen");
+    assert!(!rig.focus_is().0, "the field let go of the focus");
+    assert_eq!(rig.left.get(), 0);
+}
+
 /// Issue #100 review: the Escape fallback must (1) close a visible palette only when
 /// `window.focused(cx)` is `None`, so it never preempts an enclosing context's Escape binding when
 /// a `ToolkitButton` has focus, and (2) be scoped to the window it came from so Escape in another
@@ -4368,6 +5178,58 @@ const CASES: &[(&str, fn())] = &[
     (
         "palette_escape_fallback_drops_with_its_view",
         palette_escape_fallback_drops_with_its_view,
+    ),
+    (
+        "an_unclaimed_escape_goes_back_one_page_with_nothing_focused",
+        an_unclaimed_escape_goes_back_one_page_with_nothing_focused,
+    ),
+    (
+        "an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page",
+        an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page,
+    ),
+    (
+        "an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn",
+        an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn,
+    ),
+    (
+        "a_drawn_controls_escape_is_one_step_not_two",
+        a_drawn_controls_escape_is_one_step_not_two,
+    ),
+    (
+        "an_unclaimed_escape_on_a_form_and_on_the_loader",
+        an_unclaimed_escape_on_a_form_and_on_the_loader,
+    ),
+    (
+        "an_unclaimed_escape_in_a_session_is_left_alone",
+        an_unclaimed_escape_in_a_session_is_left_alone,
+    ),
+    (
+        "a_system_back_in_the_search_field_goes_back_and_keeps_the_text",
+        a_system_back_in_the_search_field_goes_back_and_keeps_the_text,
+    ),
+    (
+        "a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back",
+        a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back,
+    ),
+    (
+        "a_system_back_held_down_is_one_step",
+        a_system_back_held_down_is_one_step,
+    ),
+    (
+        "a_system_back_in_a_layers_field_closes_the_layer_alone",
+        a_system_back_in_a_layers_field_closes_the_layer_alone,
+    ),
+    (
+        "a_system_back_in_the_first_forms_field_leaves_the_app",
+        a_system_back_in_the_first_forms_field_leaves_the_app,
+    ),
+    (
+        "a_keyboards_escape_leaves_the_app_from_no_field_and_once",
+        a_keyboards_escape_leaves_the_app_from_no_field_and_once,
+    ),
+    (
+        "a_system_back_in_a_form_field_is_the_forms_own",
+        a_system_back_in_a_form_field_is_the_forms_own,
     ),
     (
         "the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them",

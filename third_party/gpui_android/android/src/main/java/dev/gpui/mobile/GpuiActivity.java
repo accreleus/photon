@@ -79,7 +79,7 @@ public class GpuiActivity extends NativeActivity {
             long connection, int start, int end, String text, int cursor);
     private static native boolean nativeSetSelection(long connection, int start, int end);
     private static native boolean nativeSendKey(
-            long connection, int keyCode, boolean down, int metaState, int unicode);
+            long connection, int keyCode, boolean down, boolean repeat, int metaState, int unicode);
     private static native String nativeTextBeforeCursor(long connection, int length);
     private static native String nativeTextAfterCursor(long connection, int length);
     private static native String nativeSelectedText(long connection);
@@ -99,7 +99,15 @@ public class GpuiActivity extends NativeActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT);
         params.gravity = Gravity.BOTTOM | Gravity.END;
         addContentView(inputView, params);
-        dispatchDeepLink(getIntent());
+        // A link opens once: not again when the system restores the activity, or
+        // when it is reopened from Recents, which both hand over the old intent.
+        boolean reopened = state != null
+                || (getIntent() != null
+                        && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+                                != 0);
+        if (!reopened) {
+            dispatchDeepLink(getIntent());
+        }
     }
 
     /**
@@ -463,7 +471,8 @@ public class GpuiActivity extends NativeActivity {
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
                 return false;
             }
-            return nativeSendKey(connection, event.getKeyCode(), action == KeyEvent.ACTION_DOWN,
+            return nativeSendKey(connection, event.getKeyCode(),
+                    action == KeyEvent.ACTION_DOWN, event.getRepeatCount() > 0,
                     event.getMetaState(), event.getUnicodeChar());
         }
 
