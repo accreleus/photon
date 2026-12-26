@@ -913,8 +913,8 @@ mod palette_rig {
         }
     }
 
-    struct Mac;
-    impl Device for Mac {
+    struct Machine(Form);
+    impl Device for Machine {
         fn facts(&self) -> Option<DeviceFacts> {
             None
         }
@@ -925,7 +925,7 @@ mod palette_rig {
             PyroWaveDecoder::NotYet
         }
         fn form(&self) -> Form {
-            Form::Mac
+            self.0
         }
     }
 
@@ -975,7 +975,7 @@ mod palette_rig {
             reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
             video: Rc::new(NoVideo),
             input: Rc::new(NoGameInput),
-            device: Rc::new(Mac),
+            device: Rc::new(Machine(Form::Mac)),
             lifecycle: Lifecycle::MACOS,
             dev_login: false,
             artwork: None,
@@ -986,15 +986,19 @@ mod palette_rig {
 
     /// A model signed in to the fake server, on the frame.
     pub fn signed_in_model() -> AppModel {
-        signed_in_over(Rc::new(FixtureRuntimes))
+        signed_in_on(platform(Rc::new(FixtureRuntimes)))
     }
 
-    /// The same, over `runtimes`.
-    pub fn signed_in_over(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
-        let mut model = AppModel::new(
-            platform(runtimes),
-            Err(StoreError("no storage in this test".into())),
-        );
+    /// The same on a tablet, over `runtimes`.
+    pub fn signed_in_tablet(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
+        signed_in_on(Platform {
+            device: Rc::new(Machine(Form::Pad)),
+            ..platform(runtimes)
+        })
+    }
+
+    fn signed_in_on(platform: Platform) -> AppModel {
+        let mut model = AppModel::new(platform, Err(StoreError("no storage in this test".into())));
         model.address_changed(SERVER);
         model.submit_address();
         model.drain();
@@ -2148,7 +2152,10 @@ mod touched {
             let ui = Ui {
                 actions: view::actions(&self.model, &screen, cx),
                 focus: self.focus.clone(),
-                chrome: screens::Chrome::macos(),
+                chrome: screens::Chrome {
+                    tap_blurs: true,
+                    ..screens::Chrome::macos()
+                },
                 form: self.model.form(),
                 ring: screens::Ring::none(),
                 art: Default::default(),
@@ -2421,16 +2428,16 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
 /// The same in a session, once its menu is open: the keys are not the game's then, and a chord, an arrow
 /// and Tab start at the first control there is. At rest no control takes a key.
 fn keys_with_nothing_focused_in_a_session_start_at_its_first_control() {
-    use palette_rig::{app, blur, draw, press, signed_in_over};
+    use palette_rig::{app, blur, draw, press, signed_in_tablet};
     use photon::model::hud::HudTab;
     use photon::model::AppModel;
     use photon::platform::keys::{keystroke, Chord, Os};
     use quasar_client_core::player::PlaybackPhase;
     use touched::{focused, nothing, open};
 
-    let playing = Rc::new(Cell::new(None));
+    let host = Rc::new(playing::Host::default());
     let mut cx = app();
-    let model = signed_in_over(Rc::new(playing::Runtimes(Rc::clone(&playing))));
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
     let (window, view) = open(&mut cx, model);
     let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
         cx.update(|app| {
@@ -2442,7 +2449,7 @@ fn keys_with_nothing_focused_in_a_session_start_at_its_first_control() {
         });
         draw(cx, window);
     };
-    playing.set(Some(PlaybackPhase::Playing));
+    host.session.set(Some((PlaybackPhase::Playing, 0)));
     model(&mut cx, &|model| {
         model.tick();
         assert!(matches!(model.screen(), Screen::Session(_)));
@@ -2485,11 +2492,135 @@ fn keys_with_nothing_focused_in_a_session_start_at_its_first_control() {
     let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
     assert!(press(&mut cx, window, &summon));
     model(&mut cx, &|model| assert!(!open_menu(model), "the chord"));
-    // And at rest again.
-    nobodys(&mut cx);
+
+    // The chord at rest opens the menu, and Tab goes on in it.
+    blur(&mut cx, window);
+    assert!(press(&mut cx, window, &summon));
+    model(&mut cx, &|model| assert!(open_menu(model), "the chord"));
+    assert!(focused(&mut cx, window, &games), "the menu has the keys");
+    press(&mut cx, window, "tab");
+    assert!(!nothing(&mut cx, window) && !focused(&mut cx, window, &games));
+    // Closed from End session, that has them no longer: Return would end the session.
+    cx.update_window(window, |_, window, app| {
+        let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+        window.focus(&end, app);
+    })
+    .unwrap();
+    draw(&mut cx, window);
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| assert!(!open_menu(model), "Escape"));
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    for key in ["enter", "space", "tab", "right"] {
+        press(&mut cx, window, key);
+        assert!(focused(&mut cx, window, elements::SESSION_VIDEO), "{key}");
+    }
+    // An iPad's Escape opens it, also with nothing focused.
+    cx.update(|app| app.bind_keys(screens::key_bindings(Os::IOs)));
+    blur(&mut cx, window);
+    assert!(press(&mut cx, window, "escape"));
+    model(&mut cx, &|model| assert!(open_menu(model), "Escape"));
+    assert!(focused(&mut cx, window, &games));
 }
 
-/// The fixture's runtimes, with a session in the phase that the cell names.
+/// Whatever closes a session's menu, no control of it gets the next key: Return on End session would end
+/// the session that plays on, or the next one.
+fn a_closed_menus_controls_get_no_key() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::ui_input::UiInput;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+    for way in [
+        "the chord",
+        "Escape",
+        "its button",
+        "the menu item",
+        "B",
+        "a swap",
+        "the end",
+    ] {
+        let host = Rc::new(playing::Host::default());
+        let mut cx = app();
+        let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+        let (window, view) = open(&mut cx, model);
+        let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            draw(cx, window);
+            draw(cx, window);
+        };
+        let open_menu = |model: &AppModel| match model.screen() {
+            Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+            _ => false,
+        };
+        let no_key = |cx: &mut HeadlessAppContext| {
+            for key in ["enter", "space"] {
+                press(cx, window, key);
+                assert_eq!(host.ends.get(), 0, "{way}: {key} ends the session");
+            }
+            model(cx, &|model| {
+                // On Home, after the end, A is Home's.
+                if matches!(model.screen(), Screen::Session(_)) {
+                    model.ui_input(UiInput::Activate);
+                    assert!(!model.has_ui_commands(), "{way}: A");
+                }
+                assert!(!open_menu(model), "{way}: closed");
+            });
+        };
+
+        host.session.set(Some((Playing, 0)));
+        model(&mut cx, &|model| {
+            model.tick();
+            model.hud_summon().unwrap();
+            assert!(open_menu(model), "{way}");
+        });
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        match way {
+            "the chord" => assert!(press(&mut cx, window, &summon)),
+            "Escape" => assert!(press(&mut cx, window, "escape")),
+            "its button" => model(&mut cx, &|model| {
+                model.pad_activate(elements::HUD_CLOSE).unwrap()
+            }),
+            "the menu item" => model(&mut cx, &|model| model.hud_summon().unwrap()),
+            "B" => model(&mut cx, &|model| model.ui_input(UiInput::Back)),
+            "a swap" => host.session.set(Some((Playing, 1))),
+            "the end" => host.session.set(None),
+            _ => unreachable!(),
+        }
+        model(&mut cx, &|model| {
+            model.tick();
+            assert!(!open_menu(model), "{way} closes it");
+        });
+        no_key(&mut cx);
+        if way == "the end" {
+            // The next session, with nothing touched in between.
+            host.session.set(Some((Playing, 1)));
+            model(&mut cx, &|model| {
+                model.tick();
+            });
+            no_key(&mut cx);
+        }
+        assert!(
+            focused(&mut cx, window, elements::SESSION_VIDEO),
+            "{way}: the picture has the keys"
+        );
+    }
+}
+
+/// The fixture's runtimes, with the session that [`playing::Host`] names.
 mod playing {
     use photon::device::{Decoders, DeviceFacts};
     use photon::model::fixture::{active_session, FixtureRuntimes};
@@ -2503,9 +2634,15 @@ mod playing {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    type Phase = Rc<Cell<Option<PlaybackPhase>>>;
+    /// The session on the server (its phase, and which of the library's games it plays), and how often
+    /// the model asked for its end.
+    #[derive(Default)]
+    pub struct Host {
+        pub session: Cell<Option<(PlaybackPhase, usize)>>,
+        pub ends: Cell<u32>,
+    }
 
-    pub struct Runtimes(pub Phase);
+    pub struct Runtimes(pub Rc<Host>);
     impl RuntimeFactory for Runtimes {
         fn open(
             &self,
@@ -2521,19 +2658,20 @@ mod playing {
         }
     }
 
-    struct Playing(Rc<dyn Runtime>, Phase);
+    struct Playing(Rc<dyn Runtime>, Rc<Host>);
     impl Runtime for Playing {
         fn base_url(&self) -> &str {
             self.0.base_url()
         }
         fn snapshot(&self) -> Published {
             let mut published = self.0.snapshot();
-            if let Some(phase) = self.1.get() {
+            if let Some((phase, game)) = self.1.session.get() {
                 let state = Arc::make_mut(&mut published.state);
                 let LibraryState::Ready { items, .. } = &state.library else {
                     panic!("the library is there")
                 };
-                let mut session = active_session(items[0].id);
+                let mut session = active_session(items[game].id);
+                session.id = Some(uuid::Uuid::from_u128(0x5e55 + game as u128));
                 session.phase = phase;
                 state.session = Some(session);
                 published.publishes += 1_000;
@@ -2542,6 +2680,9 @@ mod playing {
             published
         }
         fn dispatch(&self, action: PlayerAction) {
+            if matches!(action, PlayerAction::Stop) {
+                self.1.ends.set(self.1.ends.get() + 1);
+            }
             self.0.dispatch(action);
         }
         fn starts_sent(&self) -> u64 {
@@ -2583,6 +2724,10 @@ mod playing {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_closed_menus_controls_get_no_key",
+        a_closed_menus_controls_get_no_key,
+    ),
     (
         "keys_with_nothing_focused_in_a_session_start_at_its_first_control",
         keys_with_nothing_focused_in_a_session_start_at_its_first_control,

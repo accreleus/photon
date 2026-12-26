@@ -268,11 +268,16 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
 /// Whether a host whose focus follows touch moves the focus where the model asks. Into a dialog, always.
 /// Into a text field it would raise the software keyboard unasked, so only into the palette's, and only
 /// where a key opened the palette (#367): that person types on, and the focus would stay behind it.
+/// In a session, into its menu as that opens and to the picture as it closes: else a key would still go
+/// to what had the focus before, and Return end the session from a menu that is closed.
 pub fn touch_takes_focus(target: &FocusTarget, window: &Window) -> bool {
+    use crate::elements::{HUD_TAB_PREFIX, PALETTE_SEARCH, SESSION_VIDEO};
     match target {
         FocusTarget::Dialog => true,
         FocusTarget::Element(id) => {
-            id == crate::elements::PALETTE_SEARCH && window.last_input_was_keyboard()
+            id == SESSION_VIDEO
+                || id.starts_with(HUD_TAB_PREFIX)
+                || (id == PALETTE_SEARCH && window.last_input_was_keyboard())
         }
         _ => false,
     }
@@ -300,7 +305,8 @@ fn covered(frame: &crate::screens::Frame) -> bool {
 /// frame binds (an arrow, a shortcut) does the same and then goes on from there. In a session's menu
 /// and on its loader or card the first control stands for it, and for the session's chords the picture
 /// ([`crate::screens::Keys`]). On a form, Tab goes to its first control. Every other key stays unused,
-/// also with a modifier: it may be the system's. Escape has its own rule ([`install_palette_escape`]).
+/// also with a modifier: it may be the system's. Escape has its own rule ([`install_palette_escape`]),
+/// but for the picture: an iPad's Escape opens the session's menu.
 #[must_use = "it lives as long as this subscription: keep it on the view"]
 pub fn install_keys_without_focus<V: ModelView>(
     window: &Window,
@@ -316,7 +322,12 @@ pub fn install_keys_without_focus<V: ModelView>(
         }
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let tab = key == "tab" && !(held.platform || held.control || held.alt);
-        if key == "escape" {
+        // Nothing binds it anywhere, as most of what is typed: no screen is asked for.
+        if !tab
+            && cx
+                .all_bindings_for_input(std::slice::from_ref(&event.keystroke))
+                .is_empty()
+        {
             return;
         }
         let Ok((screen, keyboard)) = view.update(cx, |view, _| {
@@ -332,7 +343,12 @@ pub fn install_keys_without_focus<V: ModelView>(
         if matches!(&screen, Screen::Frame(frame) if covered(frame)) {
             return;
         }
-        let Some(keys) = crate::screens::Keys::of(&screen) else {
+        let keys = crate::screens::Keys::of(&screen);
+        let picture = |keys: &crate::screens::Keys| keys.control == crate::elements::SESSION_VIDEO;
+        if key == "escape" && !keys.as_ref().is_some_and(picture) {
+            return;
+        }
+        let Some(keys) = keys else {
             // A form.
             if tab {
                 cx.stop_propagation();
