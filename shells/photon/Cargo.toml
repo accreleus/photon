@@ -60,6 +60,13 @@ path = "tests/caret_place.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A text longer than its field moves with its caret, in the app's own fields and font (#429).
+[[test]]
+name = "field_scroll"
+path = "tests/field_scroll.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Click-to-capture, the release chord, Cmd-Q, and UI keys versus game keys, through the screens
 # and `game_input` (headless; one process per case like `keyboard`).
 [[test]]
