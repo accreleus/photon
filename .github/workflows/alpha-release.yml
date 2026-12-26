@@ -415,7 +415,7 @@ jobs:
             jq -r '.patched_plugins.applemedia.source | "| \(.package) (patched applemedia) | \(.version) | LGPL-2.1-or-later | \(.url) |"' \
               docs/licenses/gstreamer-macos-release-lock.json
             echo
-            echo "\`libgstapplemedia.dylib\` is modified: the patches are in"
+            echo "\`libgstapplemedia.dylib\` is modified, by Photon on 2026-09-03: the patches are in"
             echo "[\`third_party/patches/gst-plugins-bad\`](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME/third_party/patches/gst-plugins-bad)"
             echo "and [\`scripts/build/build-gstreamer-patched-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-gstreamer-patched-macos.sh)"
             echo "rebuilds it (both are also in the source archive above)."

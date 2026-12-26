@@ -131,7 +131,8 @@ After a version bump, look at the changed source files again before the new text
 ## Modified LGPL binaries: the patched `applemedia` plugin
 
 Photon can ship `libgstapplemedia.dylib` built from patched `gst-plugins-bad` sources instead of
-Homebrew's. It is **opt-in** — `PHOTON_PATCHED_APPLEMEDIA=1` when staging, which `photon-macos-app.sh` sets
+Homebrew's. **That plugin is modified:** Photon changed `sys/applemedia/vtdec.c` and
+`sys/applemedia/vtdec.h` on 2026-09-03, with the patches below. It is **opt-in** — `PHOTON_PATCHED_APPLEMEDIA=1` when staging, which `photon-macos-app.sh` sets
 by default for dev bundles and `package-macos.sh` does not — and a bundle built without it contains the unmodified
 bottle. Four patches, all in `third_party/patches/gst-plugins-bad/`:
 
@@ -204,7 +205,8 @@ from the load commands and the signature that staging rewrites, and the SBOM cal
   `f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a`.
 - **Change:** `third_party/patches/libidn2/0001-gl-leave-progname-out-of-the-library.patch` takes
   `gl/progname.c` and `gl/progname.h` off the list of sources, in `gl/Makefile.am` and `gl/Makefile.in`. Both
-  say at their top that Photon modified them on 2026-12-26. No other file is changed.
+  say at their top that Photon modified them on 2026-12-26. The build script then deletes `gl/progname.c` and
+  `gl/progname.h` from the source tree. No other file is changed or deleted.
 - **Build:** `scripts/build/build-libidn2-macos.sh` checks both SHA-256 values, builds only the library, with
   the options and the deployment target of Homebrew's, and compares the interface of the two. It installs
   nothing.
