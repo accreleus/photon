@@ -156,8 +156,20 @@ impl EditState {
         // Preserve uncommitted edits when the parent value did not change.
         // A changed parent value can come from external undo, import, or reset.
         if previous != current && self.editing && self.text != current {
+            // Photon delta 13: a caret at the end (in an empty text too) goes to the new text's
+            // end, so that what is typed next follows it (#301). Any other caret keeps its
+            // place, or the end of a shorter text. Asked before the text goes: a secure
+            // state's is overwritten.
+            let at_end = self.cursor >= self.text.chars().count();
             self.load_text(current);
-            self.cursor = self.cursor.min(self.text.chars().count());
+            let length = self.text.chars().count();
+            self.cursor = if at_end {
+                length
+            } else {
+                self.cursor.min(length)
+            };
+            // And a drag that is still running ends: it began in the text that is gone.
+            self.is_dragging = false;
             self.marked_range = None;
             self.clear_selection();
             // Photon delta 4: the parent's value is authoritative now. Undo must not bring back

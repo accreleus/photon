@@ -1,5 +1,6 @@
 //! Clicks and taps in a single-line field, and what is typed after them, in a window of gpui's
-//! test platform (nothing is drawn on a screen). Issues #326 and #341.
+//! test platform (nothing is drawn on a screen). Issues #326 and #341, and #301: what is typed
+//! after the owner gave the field another value.
 
 use super::{FOCUS_HANDLES, INPUT_ENTITIES, Input};
 use gpui::prelude::*;
@@ -88,6 +89,17 @@ impl<'a> Rig<'a> {
             window.draw(cx).clear(cx);
         });
         self.cx.run_until_parked();
+    }
+
+    /// The owner gives `field` the value `text`, and a frame is drawn.
+    fn owner_sets(&mut self, field: &str, text: &str) {
+        let value = if field == PLAIN {
+            &self.owner.plain
+        } else {
+            &self.owner.secret
+        };
+        text.clone_into(&mut value.borrow_mut());
+        self.draw();
     }
 
     fn holds(&self, field: &str) -> String {
@@ -521,6 +533,107 @@ fn a_paste_after_select_all_in_an_empty_field_stays(cx: &mut TestAppContext) {
         assert_eq!(rig.holds(field), held, "{field}");
         rig.type_text("d");
         assert_eq!(rig.holds(field), format!("{held}d"), "{field}");
+    }
+}
+
+/// The owner empties `field` while it is edited, as Escape does, and fills it again.
+fn refill(cx: &mut TestAppContext, field: &'static str) {
+    let mut rig = Rig::holding(cx, "Old");
+    rig.focus(field);
+    rig.type_text("x");
+    assert_eq!(rig.holds(field), "Oldx", "it is edited");
+    rig.owner_sets(field, "");
+    rig.owner_sets(field, "Old");
+    rig.type_text("z");
+    assert_eq!(rig.holds(field), "Oldz");
+}
+
+#[gpui::test]
+fn what_is_typed_after_a_cleared_field_was_refilled_follows_the_text(cx: &mut TestAppContext) {
+    refill(cx, PLAIN);
+}
+
+#[gpui::test]
+fn what_is_typed_after_a_cleared_password_was_refilled_follows_it(cx: &mut TestAppContext) {
+    refill(cx, SECRET);
+}
+
+/// `field` is edited, with the caret before the third of its letters "abcd".
+fn in_the_middle<'a>(cx: &'a mut TestAppContext, field: &'static str) -> Rig<'a> {
+    let mut rig = Rig::holding(cx, "abcd");
+    rig.focus(field);
+    rig.ask_for_selection(field);
+    rig.cx.simulate_keystrokes("left left");
+    rig.draw();
+    rig
+}
+
+fn replace_around_the_caret(cx: &mut TestAppContext, field: &'static str) {
+    let mut rig = in_the_middle(cx, field);
+    rig.owner_sets(field, "efgh");
+    rig.type_text("w");
+    assert_eq!(rig.holds(field), "efwgh");
+}
+
+#[gpui::test]
+fn a_caret_in_the_middle_stays_there_when_the_owner_replaces_the_text(cx: &mut TestAppContext) {
+    replace_around_the_caret(cx, PLAIN);
+}
+
+#[gpui::test]
+fn a_caret_in_a_password_stays_there_when_the_owner_replaces_it(cx: &mut TestAppContext) {
+    replace_around_the_caret(cx, SECRET);
+}
+
+/// `field` is pressed behind its text; the owner's value comes; the pointer moves on to before
+/// the third letter (in the password field, two letters' width) and is let go.
+fn replace_during_a_drag(cx: &mut TestAppContext, field: &'static str) {
+    let mut rig = Rig::holding(cx, "abcd");
+    let to = if field == PLAIN {
+        rig.before_letter(2)
+    } else {
+        rig.behind(field, 16.0)
+    };
+    let from = rig.behind(field, 0.0);
+    rig.press(from, 1);
+    rig.owner_sets(field, "abcde");
+    rig.drag(to);
+    rig.release(to, 1);
+    rig.type_text("w");
+    assert_eq!(rig.holds(field), "abcdew");
+}
+
+#[gpui::test]
+fn a_drag_ends_when_the_owner_replaces_the_text(cx: &mut TestAppContext) {
+    replace_during_a_drag(cx, PLAIN);
+}
+
+#[gpui::test]
+fn a_drag_ends_when_the_owner_replaces_the_password(cx: &mut TestAppContext) {
+    replace_during_a_drag(cx, SECRET);
+}
+
+#[gpui::test]
+fn an_owner_that_gives_back_what_is_typed_moves_nothing(cx: &mut TestAppContext) {
+    // Every letter comes back as the field's value with the next frame. The caret stays in the
+    // middle, and the last letter can still be taken back.
+    let mut rig = in_the_middle(cx, PLAIN);
+    for (letter, held) in [("x", "abxcd"), ("y", "abxycd")] {
+        rig.type_text(letter);
+        assert_eq!(rig.holds(PLAIN), held);
+    }
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.draw();
+    assert_eq!(rig.holds(PLAIN), "abxcd", "the history is kept");
+}
+
+#[gpui::test]
+fn an_owner_that_gives_back_a_password_as_it_is_typed_moves_nothing(cx: &mut TestAppContext) {
+    // As above, without a history: a secure text field keeps none (Photon delta 9).
+    let mut rig = in_the_middle(cx, SECRET);
+    for (letter, held) in [("x", "abxcd"), ("y", "abxycd")] {
+        rig.type_text(letter);
+        assert_eq!(rig.holds(SECRET), held);
     }
 }
 

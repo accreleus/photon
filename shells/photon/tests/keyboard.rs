@@ -1106,6 +1106,23 @@ fn account_busy_password_fields_are_not_tab_stops() {
     }
 }
 
+/// #301: the name field, cleared by Escape and filled again while it stays on screen, is typed in
+/// behind the name.
+fn a_rename_field_refilled_in_place_is_typed_in_at_its_end() {
+    use photon::model::account::RENAME_FIELD;
+    let mut rig = rig(account_rename_screen_with_draft("Old"));
+    let field = rig.button(RENAME_FIELD);
+    rig.focus(&field);
+    rig.press("x escape");
+    rig.show(account_rename_screen_with_draft(""));
+    rig.show(account_rename_screen_with_draft("Old"));
+    rig.press("z");
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().last(),
+        Some(&(RENAME_FIELD.to_owned(), "Oldz".to_owned()))
+    );
+}
+
 /// #224: in the rename dialog, Escape in the name field clears it, and Escape in the then empty
 /// field is the frame's Back, which closes the dialog (`AppModel::go_back`, as from its buttons).
 /// A field of the page itself keeps Escape: empty, it never goes back.
@@ -1332,6 +1349,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "escape_clears_the_rename_field_then_leaves_the_dialog",
         escape_clears_the_rename_field_then_leaves_the_dialog,
+    ),
+    (
+        "a_rename_field_refilled_in_place_is_typed_in_at_its_end",
+        a_rename_field_refilled_in_place_is_typed_in_at_its_end,
     ),
     (
         "account_field_tab_order_matches_visual_order",

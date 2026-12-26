@@ -59,6 +59,13 @@ impl<'a> Rig<'a> {
         self.cx.run_until_parked();
     }
 
+    /// The owner gives the field the value `text`, and a frame is drawn.
+    fn owner_sets(&mut self, text: &str) {
+        text.clone_into(&mut self.value.borrow_mut());
+        self.cx.update(|window, _| window.refresh());
+        self.draw();
+    }
+
     fn handler<R>(
         &mut self,
         call: impl FnOnce(&mut InputEntity, &mut Window, &mut Context<InputEntity>) -> R,
@@ -301,6 +308,37 @@ fn a_marked_accent_after_a_letter_is_replaced_alone(cx: &mut TestAppContext) {
     assert_eq!(rig.shows(), "e\u{308}");
     rig.insert("\u{308}");
     assert_eq!(rig.shows(), "e\u{308}");
+}
+
+#[gpui::test]
+fn a_composition_goes_on_when_the_owner_gives_back_the_same_text(cx: &mut TestAppContext) {
+    let mut rig = Rig::holding(cx, "abXY");
+    rig.caret(2);
+    for marked in ["k", "か", "かn"] {
+        rig.mark(marked, None);
+        rig.owner_sets(&format!("ab{marked}XY"));
+        assert_eq!(rig.marked(), Some(2..2 + marked.chars().count()));
+        let end = 2 + marked.chars().count();
+        assert_eq!(rig.selection(), end..end);
+    }
+    rig.insert("かな");
+    assert_eq!(rig.shows(), "abかなXY");
+    assert_eq!(rig.selection(), 4..4);
+}
+
+#[gpui::test]
+fn a_composition_ends_when_the_owner_gives_another_text(cx: &mut TestAppContext) {
+    // What is composed after it goes to the caret, which stayed at the text's end (#301), and
+    // takes nothing of the new text with it.
+    let mut rig = Rig::holding(cx, "ab");
+    rig.mark("n", None);
+    rig.owner_sets("Old name");
+    assert_eq!(rig.marked(), None);
+    assert_eq!(rig.selection(), 8..8);
+    rig.mark("k", None);
+    assert_eq!(rig.shows(), "Old namek");
+    rig.insert("か");
+    assert_eq!(rig.shows(), "Old nameか");
 }
 
 #[test]

@@ -130,6 +130,79 @@ fn external_values_update_active_edits_without_erasing_uncommitted_typing() {
     assert_eq!(state.selection_anchor, Some(0));
 }
 
+/// An open edit of `text` with the caret after `cursor` characters, ordinary or secure.
+fn edit_of(text: &str, cursor: usize, secure: bool) -> EditState {
+    let mut state = EditState::begin(text, secure);
+    state.clear_selection();
+    state.cursor = cursor;
+    state
+}
+
+#[test]
+fn a_caret_at_the_end_stays_at_the_end_of_an_external_value() {
+    // (the text, the owner's new value, the caret in it). Every wrong one is reported.
+    let mut wrong = Vec::new();
+    for (text, value, end) in [
+        ("", "Old", 3),
+        ("ab", "abcd", 4),
+        ("abcd", "ab", 2),
+        ("abcd", "", 0),
+        // Counted in characters, not in bytes.
+        ("é", "\u{1F600}né", 3),
+    ] {
+        for secure in [false, true] {
+            let mut state = edit_of(text, text.chars().count(), secure);
+            state.sync_external_value(text, value);
+            assert_eq!(state.text, value);
+            if state.cursor != end {
+                wrong.push((text, value, secure, state.cursor));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(text, value, secure, caret): {wrong:?}");
+}
+
+#[test]
+fn a_caret_at_the_end_stays_there_while_the_owner_is_late() {
+    // The owner gives back "a" when "ab" is typed already, and "ab" after it.
+    let mut state = edit_of("ab", 2, false);
+    state.sync_external_value("", "a");
+    assert_eq!((state.text.as_str(), state.cursor), ("a", 1));
+    state.sync_external_value("a", "ab");
+    assert_eq!((state.text.as_str(), state.cursor), ("ab", 2));
+}
+
+#[test]
+fn a_caret_in_the_middle_keeps_its_place_in_an_external_value() {
+    let mut wrong = Vec::new();
+    for (value, cursor) in [("wxyz", 2), ("w", 1), ("", 0)] {
+        for secure in [false, true] {
+            let mut state = edit_of("abcd", 2, secure);
+            state.sync_external_value("abcd", value);
+            if state.cursor != cursor {
+                wrong.push((value, secure, state.cursor));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(value, secure, caret): {wrong:?}");
+    let mut state = edit_of("abcd", 0, false);
+    state.sync_external_value("abcd", "wxyz");
+    assert_eq!(state.cursor, 0, "the start of a text is not its end");
+}
+
+#[test]
+fn an_external_value_ends_a_drag_and_an_echo_does_not() {
+    let mut state = edit_of("abcd", 4, false);
+    state.start_selection(4);
+    state.update_selection(2);
+    state.sync_external_value("abc", "abcd");
+    assert!(state.is_dragging, "the owner gives back the same text");
+    assert_eq!((state.selection_anchor, state.cursor), (Some(4), 2));
+    state.sync_external_value("abcd", "wxyz");
+    assert!(!state.is_dragging);
+    assert_eq!((state.selection_anchor, state.cursor), (None, 2));
+}
+
 #[test]
 fn ime_composition_sequence_retains_marked_range_until_commit() {
     // Simulates the EntityInputHandler composition flow with the same

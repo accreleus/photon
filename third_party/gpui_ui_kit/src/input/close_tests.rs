@@ -481,3 +481,21 @@ fn focus_that_leaves_a_secure_field_as_it_goes_clears_the_flag(cx: &mut TestAppC
     });
     assert!(!secure_text_input(window));
 }
+
+#[gpui::test]
+fn a_cleared_field_that_closes_and_opens_refilled_is_typed_in_at_its_end(cx: &mut TestAppContext) {
+    // A dialog's name field (#301): cleared, the dialog left, and opened again with the name.
+    let mut rig = Rig::new(cx);
+    rig.focus(|form| &form.name);
+    rig.type_text("Oldx");
+    rig.owner.name.borrow_mut().clear();
+    rig.show(true, |_, _, _| {});
+    assert_eq!(rig.kept(NAME), (true, String::new()), "cleared, and edited");
+    rig.show(false, |_, _, _| {});
+    rig.show(true, |form, _, _| {
+        "Old".clone_into(&mut form.owner.name.borrow_mut());
+    });
+    rig.focus(|form| &form.name);
+    rig.type_text("z");
+    assert_eq!(*rig.owner.name.borrow(), "Oldz");
+}
