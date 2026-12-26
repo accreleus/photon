@@ -31,9 +31,11 @@
 //! What Android does not have yet. Each is an explicit "not yet" here, never the stub's, so the
 //! slice that brings it (ADR-0008's A2 to A6) replaces it in this file:
 //!
-//! - video: no media engine, so nothing decodes ([`DeviceInfo::decoders`]) and the library offers
-//!   no Launch outside a `fake-engine` run that is seeded or was launched to use the fake engine,
-//!   whose session has a black picture;
+//! - video in an ordinary build: core's GStreamer engine is linked with the feature
+//!   `media-gstreamer-android` alone (`photon-build.sh android --gstreamer`). Without it nothing
+//!   decodes ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine` run
+//!   that is seeded or was launched to use the fake engine, whose session has a black picture;
+//! - sound and the microphone, with the engine too;
 //! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - split screen, and a window that changes form (a foldable opened or closed while the app runs,
@@ -168,12 +170,23 @@ impl Device for DeviceInfo {
         Some(self.facts.clone())
     }
 
-    /// Nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why), or
+    /// With core's engine (`media-gstreamer-android`), and outside a seeded run, what MediaCodec has
+    /// decoded. Without it nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why), or
     /// one launched to be tested against `fake-quasar` ([`DeviceInfo::synthetic_decoders`]) with no
     /// server open but one on this machine.
-    ///
-    /// TODO(Android, A5): MediaCodec through core's GStreamer engine (`gstreamer-android`).
     fn decoders(&self) -> Decoders {
+        // The fake engine plays every session of a build that has it, whatever else is linked.
+        #[cfg(all(feature = "media-gstreamer-android", not(feature = "fake-engine")))]
+        if !self.seeded {
+            return Decoders::MediaCodec(crate::device::MediaCodecReport {
+                first: |facts, measured| {
+                    mediacodec_report(facts, measured, &engine::decode_support())
+                },
+                again: |facts, measured| {
+                    mediacodec_report(facts, measured, &engine::decode_support_again())
+                },
+            });
+        }
         super::android_rules::decoders(
             cfg!(feature = "fake-engine"),
             self.seeded || self.synthetic.may_claim(),
@@ -187,6 +200,26 @@ impl Device for DeviceInfo {
     fn form(&self) -> Form {
         self.form
     }
+}
+
+#[cfg(all(feature = "media-gstreamer-android", not(feature = "fake-engine")))]
+use quasar_client_core::media_gstreamer::android as engine;
+
+/// The report of core's engine: the decoders it proved. On the worker.
+#[cfg(all(feature = "media-gstreamer-android", not(feature = "fake-engine")))]
+fn mediacodec_report(
+    facts: DeviceFacts,
+    measured: quasar_client_core::capability::Measurements,
+    decode: &quasar_client_core::capability::AndroidDecode,
+) -> quasar_client_core::capability::Capabilities {
+    quasar_client_core::capability::Capabilities::android_mediacodec(
+        facts.client_name,
+        facts.os,
+        facts.display,
+        measured,
+        Vec::new(),
+        decode,
+    )
 }
 
 // --- secure storage -----------------------------------------------------------------------------

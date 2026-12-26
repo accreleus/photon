@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, PoisonError};
 
+use quasar_client_core::capability::{Capabilities, Measurements};
 use quasar_client_core::control::{HttpTransport, TransportBaseUrl};
 #[cfg(not(target_family = "wasm"))]
 use quasar_client_core::control_http::ControlTransport;
@@ -39,7 +40,8 @@ use quasar_client_core::control_http::TransportFailure;
 use quasar_client_core::media_candidate::{MediaCandidate, NativeSurface, TrustPolicy};
 use quasar_client_core::player::SessionToken;
 use quasar_client_core::player::{
-    CancellationToken, HostHold, InputSink, Player, PlayerAction, PlayerState, PresentSink,
+    AuthenticationState, CancellationToken, HostHold, InputSink, Player, PlayerAction, PlayerState,
+    PresentSink,
 };
 use quasar_client_core::server_player::{build_player, PlayerSetup};
 use quasar_client_core::storage::{Attempt, SignInPort};
@@ -563,7 +565,7 @@ pub struct PlayerRuntime {
     /// The UI's wake-up, raised by the worker after each publish ([`Runtime::set_wake`]).
     wake: Arc<Mutex<Option<Wake>>>,
     /// [`Runtime::starts_sent`].
-    starts_sent: AtomicU64,
+    starts_sent: Arc<AtomicU64>,
 }
 
 impl PlayerRuntime {
@@ -639,6 +641,8 @@ impl PlayerRuntime {
         let worker_published = Arc::clone(&published);
         let worker_transport = Arc::clone(&transport);
         let worker_wake = Arc::clone(&wake);
+        let starts_sent = Arc::<AtomicU64>::default();
+        let worker_starts_sent = Arc::clone(&starts_sent);
         let worker = worker_thread::Builder::new()
             .name("photon-player".into())
             .spawn(move || {
@@ -648,6 +652,7 @@ impl PlayerRuntime {
                     worker_published,
                     worker_transport,
                     worker_wake,
+                    worker_starts_sent,
                 );
                 let _ = finished_tx.send(());
             })
@@ -665,7 +670,7 @@ impl PlayerRuntime {
             worker: RefCell::new(Some(worker)),
             artwork: None,
             wake,
-            starts_sent: AtomicU64::new(0),
+            starts_sent,
         })
     }
 
@@ -876,12 +881,33 @@ impl Drop for PlayerRuntime {
     }
 }
 
+/// The capability report handed to core last, to be made again when the device turns out to decode
+/// something else (`Decoders::changed_report`).
+struct Reported {
+    facts: DeviceFacts,
+    decoders: Decoders,
+    report: Capabilities,
+}
+
+/// Whether the worker may take the time to ask the device's decoders again: someone is signed in, no
+/// session is there, and none is asked for, not even in the queue. One that has ended stays in the state
+/// until the next one or the sign-out, and is none here, as for core (`Player::session_is_live`).
+fn at_rest(state: &PlayerState, starts_sent: u64, starts_finished: u64) -> bool {
+    matches!(state.authentication, AuthenticationState::SignedIn { .. })
+        && state
+            .session
+            .as_ref()
+            .is_none_or(|session| session.phase.is_terminal())
+        && starts_sent == starts_finished
+}
+
 fn run_worker(
     mut player: Player,
     inbox: mpsc::Receiver<Job>,
     published: Arc<RwLock<Published>>,
     transport: Arc<dyn ControlPlane>,
     wake: Arc<Mutex<Option<Wake>>>,
+    starts_sent: Arc<AtomicU64>,
 ) {
     let started = Instant::now();
     let stamps = RefCell::new(StepStamps::default());
@@ -904,6 +930,16 @@ fn run_worker(
         }
     };
     let cancel = player.cancellation();
+    // No sized endpoint to time throughput against, so downlink stays unmeasured rather than
+    // invented (as the macOS shell reports it).
+    let measure = || Measurements::new(transport.measure_warm_rtt_ms(), None);
+    let advertise = |report: &Capabilities| {
+        published
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .advertised = Some(report.codecs());
+    };
+    let mut reported: Option<Reported> = None;
 
     // The heartbeat runs on its own clock: a job between two beats does not put the next one off
     // (a steady stream of jobs would otherwise starve it, and with it the engine's events, which
@@ -926,21 +962,14 @@ fn run_worker(
                 publish(state, player.starts_finished());
             }
             Ok(Job::ReportCapabilities(facts, decoders)) => {
-                let capabilities = decoders.report(
+                let report = decoders.report(facts.clone(), measure());
+                advertise(&report);
+                reported = Some(Reported {
                     facts,
-                    quasar_client_core::capability::Measurements::new(
-                        transport.measure_warm_rtt_ms(),
-                        // No sized endpoint to time throughput against, so downlink stays
-                        // unmeasured rather than invented (as the macOS shell reports it).
-                        None,
-                    ),
-                );
-                published
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .advertised = Some(capabilities.codecs());
-                let state =
-                    player.dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities)));
+                    decoders,
+                    report: report.clone(),
+                });
+                let state = player.dispatch(PlayerAction::ReportCapabilities(Box::new(report)));
                 publish(state, player.starts_finished());
             }
             Ok(Job::AttachSurface(surface)) => player.attach_surface(surface),
@@ -961,6 +990,22 @@ fn run_worker(
                     now_unix_ms: unix_ms(),
                 });
                 publish(state, player.starts_finished());
+                let sent = starts_sent.load(Ordering::Relaxed);
+                if !at_rest(player.state(), sent, player.starts_finished()) {
+                    continue;
+                }
+                let changed = reported.as_mut().and_then(|last| {
+                    let report =
+                        last.decoders
+                            .changed_report(&last.facts, &last.report, measure)?;
+                    last.report = report.clone();
+                    Some(report)
+                });
+                if let Some(report) = changed {
+                    advertise(&report);
+                    let state = player.dispatch(PlayerAction::UpdateCapabilities(Box::new(report)));
+                    publish(state, player.starts_finished());
+                }
             }
         }
     }
@@ -1241,6 +1286,376 @@ mod tests {
         assert_eq!(seen, ["GET /v1/me"], "nothing after the shutdown: {seen:?}");
     }
 
+    /// Android's decoders answer only the third time they are asked: that goes to the server, once.
+    /// (The heartbeat without a session is two seconds.)
+    #[test]
+    fn a_later_answer_of_the_decoders_reaches_the_server_exactly_once() {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        fn known(facts: DeviceFacts, measured: Measurements) -> Capabilities {
+            let hardware = quasar_client_core::capability::HardwareDecode {
+                h264: ASKED.load(Ordering::SeqCst) >= 2,
+                hevc: false,
+                av1: false,
+                max_height: 1080,
+            };
+            let DeviceFacts {
+                client_name,
+                os,
+                display,
+            } = facts;
+            Capabilities::linux_gstreamer(client_name, os, display, measured, vec![], hardware)
+        }
+        let decoders = Decoders::MediaCodec(crate::device::MediaCodecReport {
+            first: known,
+            again: |facts, measured| {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+                known(facts, measured)
+            },
+        });
+        let (base, seen) = server_answering_me(Duration::ZERO, "200 OK", ME);
+        let runtime = PlayerRuntime::new(&base, lan(), Some("device-1".into())).unwrap();
+        let until_asked = |times: u64| {
+            let started = Instant::now();
+            while ASKED.load(Ordering::SeqCst) < times {
+                assert!(started.elapsed() < Duration::from_secs(20), "{times}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let posts = || {
+            let seen = seen.lock().unwrap();
+            let posts = seen.iter().filter(|seen| *seen == "POST /v1/me/devices");
+            posts.count()
+        };
+        restore(&runtime);
+        runtime.report_capabilities(facts(), decoders);
+        until_asked(1);
+        assert_eq!(posts(), 1, "the first report, and none for the same answer");
+        assert!(!runtime.snapshot().advertised.unwrap().h264);
+        // The second look is told H.264 (and a third call builds the report that is sent). Two looks
+        // later there was nothing more to send.
+        until_asked(5);
+        assert_eq!(posts(), 2);
+        assert!(runtime.snapshot().advertised.unwrap().h264);
+        assert_eq!(runtime.snapshot().state.problem, None);
+        runtime.begin_shutdown();
+        assert!(runtime.wait_finished(Duration::from_secs(10)));
+    }
+
+    // --- Play while the decoders are asked ------------------------------------------------------
+
+    use crate::model::fixture::{FixtureControl, APPS};
+    use quasar_client_core::control::exchange::Exchange;
+    use quasar_client_core::control::{ApiError, HttpMethod, HttpRequest, HttpResponse};
+    use quasar_client_core::media_candidate::{
+        CandidateCommand, CandidateFailure, CandidateIdentity, CandidateOutput, CandidateRuntime,
+        NoMediaEngine,
+    };
+    use std::collections::BTreeMap;
+
+    /// A question to the decoders that a test holds. H.264 is the answer it lets go.
+    struct HeldQuestion {
+        hold: Option<mpsc::Receiver<()>>,
+        asking: bool,
+        answered: bool,
+    }
+
+    /// By the client name in the facts of the test's report: the decoders are plain functions.
+    static HELD: Mutex<BTreeMap<String, HeldQuestion>> = Mutex::new(BTreeMap::new());
+
+    fn held<T>(name: &str, look: impl FnOnce(&mut HeldQuestion) -> T) -> T {
+        look(HELD.lock().unwrap().get_mut(name).unwrap())
+    }
+
+    fn known_of_held(facts: DeviceFacts, measured: Measurements) -> Capabilities {
+        let hardware = quasar_client_core::capability::HardwareDecode {
+            h264: held(&facts.client_name, |question| question.answered),
+            hevc: false,
+            av1: false,
+            max_height: 1080,
+        };
+        let name = facts.client_name;
+        Capabilities::linux_gstreamer(name, facts.os, facts.display, measured, vec![], hardware)
+    }
+
+    fn ask_held(facts: DeviceFacts, measured: Measurements) -> Capabilities {
+        let hold = held(&facts.client_name, |question| {
+            question.asking |= question.hold.is_some();
+            question.hold.take()
+        });
+        if let Some(hold) = hold {
+            let _ = hold.recv();
+            held(&facts.client_name, |question| question.answered = true);
+        }
+        known_of_held(facts, measured)
+    }
+
+    /// A fixture server that notes, in order, each report with what it says of H.264, and each session
+    /// made and ended.
+    struct NotingServer {
+        inner: FixtureControl,
+        noted: Mutex<Vec<String>>,
+    }
+
+    impl HttpTransport for NotingServer {
+        fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+            let note = match (&request.method, request.path.as_str()) {
+                (HttpMethod::Post, "/v1/me/devices") => request
+                    .body
+                    .as_ref()
+                    .map(|body| format!("H.264: {}", body["capabilities"]["codecs"]["h264"])),
+                (HttpMethod::Post, "/v1/sessions") => Some("session made".to_owned()),
+                (HttpMethod::Delete, path) if path.starts_with("/v1/sessions/") => {
+                    Some("session ended".to_owned())
+                }
+                _ => None,
+            };
+            self.noted.lock().unwrap().extend(note);
+            self.inner.execute(request)
+        }
+        fn exchange(&self, request: HttpRequest) -> Exchange {
+            Exchange::from_executed(self.execute(request))
+        }
+    }
+
+    impl TransportBaseUrl for NotingServer {
+        fn transport_base_url(&self) -> String {
+            self.inner.transport_base_url()
+        }
+    }
+
+    impl ControlPlane for NotingServer {
+        fn base_url(&self) -> String {
+            ControlPlane::base_url(&self.inner)
+        }
+        fn last_failure(&self) -> Option<TransportFailure> {
+            None
+        }
+        fn measure_warm_rtt_ms(&self) -> Option<i64> {
+            None
+        }
+    }
+
+    /// An engine that takes every command and never shows anything, so that a session stays up until it
+    /// is ended.
+    struct SilentEngine;
+
+    impl MediaCandidate for SilentEngine {
+        fn identity(&self) -> CandidateIdentity {
+            NoMediaEngine.identity()
+        }
+        fn configure(&mut self, _: CandidateRuntime) -> Result<(), CandidateFailure> {
+            Ok(())
+        }
+        fn execute(&mut self, _: CandidateCommand) -> Result<(), CandidateFailure> {
+            Ok(())
+        }
+        fn drain(&mut self) -> CandidateOutput {
+            CandidateOutput::default()
+        }
+    }
+
+    /// The worker asks the decoders and is held in it, and then Play is pressed. `let_go` answers.
+    struct PlayPressed {
+        runtime: PlayerRuntime,
+        server: Arc<NotingServer>,
+        let_go: mpsc::Sender<()>,
+    }
+
+    impl PlayPressed {
+        fn while_asking(name: &str) -> Self {
+            let (let_go, hold) = mpsc::channel();
+            let question = HeldQuestion {
+                hold: Some(hold),
+                asking: false,
+                answered: false,
+            };
+            HELD.lock().unwrap().insert(name.to_owned(), question);
+            let mut facts = facts();
+            facts.client_name = name.to_owned();
+            let decoders = Decoders::MediaCodec(crate::device::MediaCodecReport {
+                first: known_of_held,
+                again: ask_held,
+            });
+            let play = PlayPressed {
+                let_go,
+                ..PlayPressed::over(facts, decoders)
+            };
+            play.until("asking", || held(name, |question| question.asking));
+            play.play();
+            // What the loader is shown by: a start that was sent and is not finished.
+            assert_eq!(play.runtime.starts_sent(), 1);
+            assert_eq!(play.runtime.snapshot().starts_finished, 0);
+            assert_eq!(play.noted(), ["H.264: false"], "nothing goes out meanwhile");
+            play
+        }
+
+        /// Signed in, and the first report is on its way.
+        fn over(facts: DeviceFacts, decoders: Decoders) -> Self {
+            let server = Arc::new(NotingServer {
+                inner: FixtureControl::new("http://127.0.0.1:9", &lan()).unwrap(),
+                noted: Mutex::default(),
+            });
+            let control = Arc::clone(&server);
+            let key = Some("device-1".into());
+            let runtime =
+                PlayerRuntime::over_with(control, lan(), key, Box::new(SilentEngine)).unwrap();
+            restore(&runtime);
+            runtime.report_capabilities(facts, decoders);
+            PlayPressed {
+                runtime,
+                server,
+                let_go: mpsc::channel().0,
+            }
+        }
+
+        fn play(&self) {
+            self.runtime.dispatch(PlayerAction::Launch {
+                app_id: APPS[0].0.parse().unwrap(),
+                profile_id: None,
+                microphone: false,
+            });
+        }
+
+        fn noted(&self) -> Vec<String> {
+            self.server.noted.lock().unwrap().clone()
+        }
+
+        fn until(&self, what: &str, done: impl Fn() -> bool) {
+            let started = Instant::now();
+            while !done() {
+                let noted = self.noted();
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "{what}: {noted:?}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn close(self) {
+            self.runtime.begin_shutdown();
+            assert!(self.runtime.wait_finished(Duration::from_secs(10)));
+        }
+    }
+
+    /// The launch waits for the answer and no longer (how long that may take is
+    /// `capability::android::CHOICE_LIMIT`), and the server plans it from the newer report.
+    #[test]
+    fn play_while_the_decoders_are_asked_goes_on_with_the_new_answer() {
+        let play = PlayPressed::while_asking("play");
+        play.let_go.send(()).unwrap();
+        play.until("launched", || play.runtime.snapshot().starts_finished == 1);
+        let session = play.runtime.snapshot().state.session.clone();
+        assert!(session.is_some_and(|session| session.phase.is_live()));
+        assert_eq!(
+            play.noted(),
+            ["H.264: false", "H.264: true", "session made"]
+        );
+        play.close();
+    }
+
+    /// Cancel as the loader does it, before the worker has taken the launch.
+    #[test]
+    fn cancel_while_the_decoders_are_asked_leaves_no_session() {
+        let play = PlayPressed::while_asking("cancel");
+        play.runtime.cancel_launch();
+        play.runtime.dispatch(PlayerAction::Stop);
+        play.let_go.send(()).unwrap();
+        play.until("ended", || {
+            let published = play.runtime.snapshot();
+            let session = published.state.session.as_ref();
+            published.starts_finished == 1
+                && session.is_none_or(|session| session.phase.is_terminal())
+        });
+        let made = play
+            .noted()
+            .iter()
+            .filter(|note| *note == "session made")
+            .count();
+        let ended = play
+            .noted()
+            .iter()
+            .filter(|note| *note == "session ended")
+            .count();
+        assert_eq!(made, ended, "{:?}", play.noted());
+        assert_eq!(play.runtime.snapshot().state.problem, None);
+        play.close();
+    }
+
+    #[test]
+    fn the_decoders_are_not_asked_again_beside_a_session_or_a_start() {
+        use quasar_client_core::player::PlaybackPhase;
+        let mut state = PlayerState::default();
+        assert!(!at_rest(&state, 0, 0), "nobody is signed in");
+        state.authentication = AuthenticationState::SignedIn {
+            account: Account {
+                id: uuid::Uuid::nil(),
+                email: "player@example.com".into(),
+                username: "player".into(),
+            },
+            expires_at_unix_ms: None,
+            expiry: TokenExpiry::Fresh,
+        };
+        assert!(at_rest(&state, 3, 3));
+        assert!(!at_rest(&state, 4, 3), "a launch waits in the queue");
+        let ended = [
+            PlaybackPhase::Stopped,
+            PlaybackPhase::Failed,
+            PlaybackPhase::Rejected,
+            PlaybackPhase::TakenOver,
+        ];
+        for phase in PlaybackPhase::ALL {
+            let mut session = crate::model::fixture::active_session(uuid::Uuid::from_u128(1));
+            session.phase = phase;
+            state.session = Some(session);
+            assert_eq!(at_rest(&state, 3, 3), ended.contains(&phase), "{phase:?}");
+            assert!(!at_rest(&state, 4, 3), "{phase:?}, and a launch waits");
+        }
+    }
+
+    /// The start of a session asks the decoders, and one that was busy at the sign-in is there now. The
+    /// server hears of it after the session, though the ended session is still in the state.
+    #[test]
+    fn a_decoder_found_at_a_session_s_start_is_reported_after_its_end() {
+        use std::sync::atomic::AtomicBool;
+        static FOUND: AtomicBool = AtomicBool::new(false);
+        fn known(facts: DeviceFacts, measured: Measurements) -> Capabilities {
+            let hardware = quasar_client_core::capability::HardwareDecode {
+                h264: FOUND.load(Ordering::SeqCst),
+                hevc: false,
+                av1: false,
+                max_height: 1080,
+            };
+            let DeviceFacts {
+                client_name,
+                os,
+                display,
+            } = facts;
+            Capabilities::linux_gstreamer(client_name, os, display, measured, vec![], hardware)
+        }
+        let decoders = Decoders::MediaCodec(crate::device::MediaCodecReport {
+            first: known,
+            again: known,
+        });
+        let run = PlayPressed::over(facts(), decoders);
+        run.until("reported", || run.noted() == ["H.264: false"]);
+        run.play();
+        run.until("made", || run.runtime.snapshot().starts_finished == 1);
+        FOUND.store(true, Ordering::SeqCst);
+        // The launch posted the old report once more.
+        let made = run.noted();
+        assert_eq!(made, ["H.264: false", "H.264: false", "session made"]);
+        // Two beats, and a little.
+        std::thread::sleep(3 * quasar_client_core::player::SESSION_HEARTBEAT_INTERVAL);
+        assert_eq!(run.noted(), made);
+        run.runtime.dispatch(PlayerAction::Stop);
+        run.until("reported again", || run.noted().len() == made.len() + 2);
+        assert_eq!(run.noted()[made.len()..], ["session ended", "H.264: true"]);
+        let session = run.runtime.snapshot().state.session.clone();
+        assert!(session.is_some_and(|session| session.phase.is_terminal()));
+        run.close();
+    }
+
     /// Dropping a runtime does not block either; the teardown carries on on the worker.
     #[test]
     fn dropping_a_runtime_never_waits_for_the_worker() {
@@ -1259,7 +1674,7 @@ mod tests {
 
     // --- storage on the worker -----------------------------------------------------------------
 
-    use quasar_client_core::player::{AuthenticationState, SessionToken};
+    use quasar_client_core::player::{Account, SessionToken, TokenExpiry};
     use quasar_client_core::storage::{
         Attempt, Credentials, ListStore, NewServer, Restored, SecretVault, SignInPort, SignedIn,
         Storage, StoreError, StoredTrust, VaultError, VaultItem,

@@ -1707,9 +1707,27 @@ fn the_capability_report_decodes_what_the_device_says() {
             max_height,
         }
     }
+    /// Android's report is core's to make, on Android alone: here it stands for one of 720 lines.
+    fn at_720(
+        facts: DeviceFacts,
+        measured: Measurements,
+    ) -> quasar_client_core::capability::Capabilities {
+        quasar_client_core::capability::Capabilities::linux_gstreamer(
+            facts.client_name,
+            facts.os,
+            facts.display,
+            measured,
+            Vec::new(),
+            h264_only(720),
+        )
+    }
     for decoders in [
         Decoders::Nothing,
         Decoders::VideoToolbox,
+        Decoders::MediaCodec(crate::device::MediaCodecReport {
+            first: at_720,
+            again: at_720,
+        }),
         Decoders::Hardware(crate::device::HardwareProbe(h264_only)),
         Decoders::Browser(crate::device::BrowserCodecs::default()),
     ] {
@@ -1742,6 +1760,11 @@ fn the_capability_report_decodes_what_the_device_says() {
             Decoders::VideoToolbox | Decoders::Hardware(_) => {
                 assert!(report.codecs().h264);
                 assert_eq!(report.decode_heights()[0], 2160);
+            }
+            // What the device proved, and no height of the shell's own.
+            Decoders::MediaCodec(_) => {
+                assert!(report.codecs().h264);
+                assert_eq!(report.decode_heights()[0], 720);
             }
             Decoders::Browser(_) => {
                 assert!(report.codecs().h264);
