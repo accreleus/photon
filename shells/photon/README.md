@@ -1290,7 +1290,10 @@ the drawing in `hud_view.rs`.
   (`GameInput::take_hud_request`, read on the next frame); released, GPUI's binding toggles it; a
   pad's Start hold summons too. Escape steps back (shelf to bar, bar to rest) and never ends a
   session. At rest the focus is on the pill's Menu button on the desktop and on the picture
-  elsewhere, never on End session: the next Space, Return or A is meant for the game. The summoned bar's hint line lists ⌃⌥⇧Q (closes), ⌃⌥⇧Z (captures and releases; a
+  elsewhere, never on End session: the next Space, Return or A is meant for the game. The bar's
+  chevron is one button with two names (Menu at rest, Close while open): a focus that rests on it
+  stays on it as the menu opens or closes, in the frame that draws the change, so a key that comes
+  before the next frame still has the menu around it. The summoned bar's hint line lists ⌃⌥⇧Q (closes), ⌃⌥⇧Z (captures and releases; a
   summon while captured released input) and Esc. ⇧S while released opens Stats. ⌃⌘F toggles full screen. ⌃⌥⇧Z while released captures.
 - **Owner review 2026-11-26.** *Sound under the loader*: Play and Continue playing hold the
   host's sound (core's `HoldStreamAudio`, before anything attaches) until the loader hands over

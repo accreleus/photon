@@ -1551,6 +1551,25 @@ mod session_menu {
             self.up(key);
         }
 
+        /// The model changes and `key` goes down with no frame and nothing else between them, as
+        /// a pilot sends them: the frame the key meets is the one drawn for it.
+        pub fn at_once(&mut self, act: &dyn Fn(&mut AppModel), key: &str) {
+            let view = self.view.clone();
+            let down = Self::down(key);
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    view.update(app, |view, cx| {
+                        act(&mut view.model);
+                        cx.notify();
+                    })
+                    .unwrap();
+                    window.dispatch_event(down, app);
+                })
+                .unwrap();
+            self.frames();
+            self.up(key);
+        }
+
         /// The pointer goes to the button `id` and clicks it.
         pub fn click_on(&mut self, id: &str) {
             let place = |id: &str| {
@@ -1606,6 +1625,26 @@ fn a_closed_menu_leaves_the_next_keys_nothing_to_end(way: &str) {
     }
 }
 
+/// A key with no frame after the menu opens still counts. The focus rests on the Menu button; the
+/// menu is summoned and Escape goes down before any frame is drawn: the frame drawn for the key
+/// has Close where Menu was, the focus is on it, and Escape closes the menu.
+fn a_key_with_no_frame_after_the_menu_opens_still_counts() {
+    let mut session = session_menu::Session::open();
+    session.key("escape");
+    session.rest();
+    assert!(!session.menu_open(), "Escape closes the menu");
+    assert!(
+        session.has_the_focus(elements::HUD_MENU),
+        "at rest the focus is on Menu"
+    );
+    session.at_once(&|model| model.hud_summon().unwrap(), "escape");
+    session.rest();
+    assert!(
+        !session.menu_open(),
+        "Escape with no frame after the summon closes the menu"
+    );
+}
+
 fn a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end() {
     a_closed_menu_leaves_the_next_keys_nothing_to_end("Escape");
 }
@@ -1615,6 +1654,10 @@ fn a_menu_closed_by_the_mouse_leaves_the_next_keys_nothing_to_end() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_key_with_no_frame_after_the_menu_opens_still_counts",
+        a_key_with_no_frame_after_the_menu_opens_still_counts,
+    ),
     (
         "a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end",
         a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end,
