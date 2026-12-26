@@ -230,6 +230,9 @@ fn main() {
         // The kit's theme and geometry from the repo's design tokens, and the form keys.
         photon::theme::install(cx);
         photon::screens::bind_keys(cx);
+        // Secure text fields: the kit says when one has keyboard focus, and the macOS backend
+        // then holds the system's secure event input (the kit's `input/secure.rs` has the rule).
+        gpui_macos::set_secure_text_input_source(gpui_ui_kit::secure_text_input);
         // The art skeleton's pulse and any other repeating animation draw still when the person
         // asked macOS to reduce motion (read again whenever the window becomes key: app.rs).
         cx.set_reduce_motion(photon::platform::reduce_motion());

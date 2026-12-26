@@ -532,7 +532,7 @@ impl AppModel {
 
     /// The press whose launch is discarded before it is followed (a toast or a card held at once,
     /// a waiting press refused when sent): its note of where it was pressed goes with it.
-    fn forget_pressed(&mut self) {
+    pub(super) fn forget_pressed(&mut self) {
         let now = self.live.presses.get();
         if self
             .loading

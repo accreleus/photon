@@ -211,7 +211,7 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
     let bar = bar
         .flex_none()
         .when(open && dock.horizontal(), |bar| bar.w_full());
-    let shelf = open.then(|| shelf(hud, room.frame.grow, ui, cx));
+    let shelf = open.then(|| shelf(hud, laid_width(hud, room, ui), room.frame.grow, ui, cx));
     // One surface: the bar and the shelf share the glass, the radius only on the inward corners
     // (`REST_RADIUS`), none open on the docked edge.
     let r = len(m::RADIUS);
@@ -382,7 +382,9 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
     // A side bar is glyphs only: a refused change's notice, else the focused control's name,
     // stands in the hint slot on the bar's inward side, outside the band (a top or bottom bar
     // shows it in its own hint slot).
-    let chip = if dock.horizontal() {
+    // Where focus follows touch every bar shows it there. In the bar it makes room for itself, and goes with
+    // the focus ring as a finger comes down: the buttons moved under the finger, and it pressed another.
+    let chip = if dock.horizontal() && !ui.chrome.tap_blurs {
         None
     } else {
         match (&hud.notice, focused_tip) {
@@ -392,17 +394,15 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         }
     };
     let chip = chip.map(|chip| {
-        let host = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .flex()
-            .items_center()
-            .child(chip);
-        match dock {
-            Dock::Left => host.left(len(shown)),
-            _ => host.right(len(shown)),
-        }
+        let host = div().absolute().flex().items_center();
+        let host = match dock {
+            Dock::Left => host.top_0().bottom_0().left(len(shown)),
+            Dock::Right => host.top_0().bottom_0().right(len(shown)),
+            Dock::Top => across(host).top(len(shown)).pt(len(tokens::S2)),
+            Dock::Bottom => across(host).bottom(len(shown)).pb(len(tokens::S2)),
+        };
+        host.when(dock.horizontal(), |host| host.justify_center())
+            .child(chip)
     });
     div()
         .absolute()
@@ -414,8 +414,8 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         .into_any_element()
 }
 
-/// The hint slot of a side dock: a refused change's notice (an alert, in the warning text) or the
-/// focused glyph's name, as a small glass label.
+/// The hint slot of a side dock, and of every dock where focus follows touch: a refused change's notice
+/// (an alert, in the warning text) or the focused glyph's name, as a small glass label.
 fn hint_chip(text: SharedString, notice: bool) -> gpui::Stateful<gpui::Div> {
     super::kit::glass_chip(text, notice.then_some(super::kit::NoticeTone::Warning))
         .id("hud-hint-chip")
@@ -621,8 +621,14 @@ fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>
         // focus), a refused change's notice, else the chords. One line, cut short before it wraps.
         // The focused control's name and its chord keep their room: the readout gives way to them
         // (council round 1), only the chord reminder is cut short.
-        let reserve = hud.notice.is_some() || focused_tip.is_some();
-        let (text, tone, alert) = match (&hud.notice, focused_tip) {
+        // Neither where focus follows touch: beside the bar, where they move nothing (`docked`).
+        let (notice, tip) = if ui.chrome.tap_blurs {
+            (None, None)
+        } else {
+            (hud.notice.as_ref(), focused_tip)
+        };
+        let reserve = notice.is_some() || tip.is_some();
+        let (text, tone, alert) = match (notice, tip) {
             // A refused change's notice holds the slot for as long as it lasts, as an alert.
             (Some(notice), _) => (
                 Some(SharedString::from(notice.clone())),
@@ -990,6 +996,18 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'stat
     (button, tip)
 }
 
+/// How wide the box is that a top or bottom HUD spans, window points: the region less the safe area
+/// at its sides. A pane's width (a screen folded upright, or the pad's when split) is inside the
+/// safe area already.
+fn laid_width(hud: &HudView, room: &super::SessionRoom, ui: &Ui) -> Option<gpui::Pixels> {
+    let region = px(hud.region_w? as f32);
+    if room.hud_span.is_some() || hud.below {
+        return Some(region);
+    }
+    let safe = super::overlay_safe(ui.form, ui.chrome.safe_area);
+    Some(region - safe.left - safe.right)
+}
+
 /// The shelf: one section at a time (`Shelf.tsx`), as deep as its content on a top or bottom dock
 /// (council round 2: a fixed depth cut the Display help, the menu's layout row and the stats
 /// verdict), at most its share of the region (`room::hud_depth_fit`); the content is measured as
@@ -997,13 +1015,19 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'stat
 /// a short note on the leading side, its controls beside them; on a side dock they stack. The
 /// shelf sits straight on the HUD's glass (no inner panel: with the picture out from under the
 /// HUD, a second tint only darkened it); content that does not fit scrolls. `grow` fades it in as
-/// the picture makes room for it.
-fn shelf(hud: &HudView, grow: f32, ui: &Ui, cx: &mut App) -> gpui::Div {
+/// the picture makes room for it; `width` is [`laid_width`].
+fn shelf(
+    hud: &HudView,
+    width: Option<gpui::Pixels>,
+    grow: f32,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
     let dock = hud.dock();
     let content = match hud.tab {
         Some(HudTab::Games) => games(hud, ui, cx),
         Some(HudTab::Input) => input(hud, ui, cx),
-        Some(HudTab::Stats) => stats(hud, ui, cx),
+        Some(HudTab::Stats) => stats(hud, width, ui, cx),
         Some(HudTab::Display) => display(hud, ui, cx),
         None => div(),
     };
@@ -1542,7 +1566,8 @@ fn switch_row(
 
 /// Stats (`StatsPane`): Simple (four cards and the plain verdict) or Detailed (every reading, in
 /// columns, and the server's verdict beside them). The lead holds the Simple/Detailed choice.
-fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
+/// `width`: [`laid_width`].
+fn stats(hud: &HudView, width: Option<gpui::Pixels>, ui: &Ui, cx: &mut App) -> gpui::Div {
     let dock = hud.dock();
     let segments = super::kit::segmented(
         &[
@@ -1638,6 +1663,39 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         for chunk in hud.rows.chunks(per_column.max(1)) {
             readings = readings.child(rows(chunk).flex_none());
         }
+        // How the session reaches its host, under the readings and over their whole width: beside
+        // the verdict's explanation it made the shelf taller, and its end was cut (#356). On a HUD
+        // too narrow for the readings, which run past its edge, the text wraps in what shows.
+        let mut around = tokens::S4 + tokens::S4;
+        if beside(hud) {
+            around += m::SHELF_COL_W + tokens::S4;
+        }
+        let shows = width
+            .filter(|_| dock.horizontal())
+            .map(|width| (width - len(around)).max(px(0.0)));
+        let connection = (!hud.connection.is_empty()).then(|| {
+            let mut lines = div()
+                .flex()
+                .flex_wrap()
+                .gap_x(len(tokens::S5))
+                .when_some(shows, |lines, width| lines.max_w(width));
+            for text in &hud.connection {
+                let line = note(text.clone()).min_w_0();
+                #[cfg(any(feature = "automation", feature = "snapshots"))]
+                let line = line
+                    .relative()
+                    .child(theme::place_marker(&elements::hud_connection(text)));
+                lines = lines.child(line);
+            }
+            lines
+        });
+        let readings = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(len(tokens::S1))
+            .child(readings.flex_none())
+            .children(connection);
         div()
             .flex()
             .gap(len(if dock.horizontal() {
@@ -1646,7 +1704,7 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                 tokens::S4
             }))
             .when(!dock.horizontal(), |columns| columns.flex_col())
-            .child(readings.flex_none())
+            .child(readings)
             .child(
                 div()
                     .flex_1()
@@ -1658,10 +1716,7 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                         theme::TypeRole::GlassKicker,
                         "Server verdict",
                     ))
-                    .child(verdict)
-                    // How the session reaches its host. Beside the readings, not one of them: a
-                    // relay's name is a sentence, and a row of its own would widen every column.
-                    .children(hud.connection.iter().cloned().map(note)),
+                    .child(verdict),
             )
     } else {
         // The four cards: a row on a top or bottom dock, one column on a side one (a 2x2 grid

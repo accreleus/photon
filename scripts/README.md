@@ -49,7 +49,10 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
 | `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
+| `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with and without its debug features. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
+| `check-photon-secure-fields.sh` | Secure text fields: the unit tests of the vendored kit's input, the macOS backend's secure event input guard and the web backend's rules for its hidden text element. No window, no browser. |
+| `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-protocol-pin-history.py` | Against the base branch: every commit's gitlink matches `protocol.pin`, the pin only moves forward, and a move is marked (`test_check_protocol_pin_history.py` tests it). |
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |

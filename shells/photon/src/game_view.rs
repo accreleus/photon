@@ -14,6 +14,7 @@ use super::home_view::{rail, stage, stage_art, stage_title};
 use super::library_view::{control, ringed};
 use super::{kit, play_view, problem, warning, Game, GameStatus, Ui, CANNOT_PLAY_TITLE};
 use crate::elements;
+use crate::glyphs::Glyph;
 use crate::model::game::{SettingsAction, Tone, SECTION_GAP, SECTION_MIN_W};
 use crate::model::launch_options::OptionRow;
 use crate::theme::PointerHover as _;
@@ -217,14 +218,11 @@ fn hero(game: &Game, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     actions = actions.child(pill(
         elements::GAME_FAVOURITE,
         heart_label,
-        div()
-            .text_size(text_len(tokens::T_LG))
-            .text_color(color(if game.favourite {
-                tokens::DANGER_TEXT
-            } else {
-                tokens::D_INK_STRONG
-            }))
-            .child(if game.favourite { "♥" } else { "♡" }),
+        if game.favourite {
+            theme::text_glyph(Glyph::HeartFull, tokens::T_LG, tokens::DANGER_TEXT)
+        } else {
+            theme::text_glyph(Glyph::Heart, tokens::T_LG, tokens::D_INK_STRONG)
+        },
         live,
         ui,
         cx,
@@ -803,9 +801,14 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                 .bg(color(tokens::GLASS_CONTROL))
                 .border_1()
                 .border_color(color(tokens::GLASS_BORDER))
-                .text_color(color(tokens::TEXT))
                 .hover_pointer(|s| s.bg(color(tokens::SURF_CONTROL)))
-                .child("✕"),
+                // The button keeps its size at every text size, and so does its mark.
+                .child(theme::glyph(
+                    Glyph::Close,
+                    tokens::T_BASE,
+                    theme::hud::ICON_STROKE,
+                    tokens::TEXT,
+                )),
             false,
             true,
             &cycle,
@@ -880,14 +883,19 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
     let res_hints: Vec<&String> = columns.resolution_hint.iter().collect();
-    let body = div()
-        .id("game.options.columns")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&ui.focus.options_scroll)
+    // As tall as the tallest column: beside each other they would else be stretched to the list's
+    // view, which then takes them for a list that fits and does not scroll.
+    let beside = div()
+        .flex_none()
+        .w_full()
         .flex()
-        .when(narrow, |body| body.flex_col())
+        .map(|columns| {
+            if narrow {
+                columns.flex_col()
+            } else {
+                columns.min_h_full()
+            }
+        })
         .child(option_column(
             "Codec",
             &columns.codec,
@@ -924,6 +932,15 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             ui,
             cx,
         ));
+    let body = div()
+        .id("game.options.columns")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&ui.focus.options_scroll)
+        .flex()
+        .flex_col()
+        .child(beside);
     let verdict = div()
         .flex()
         .items_start()

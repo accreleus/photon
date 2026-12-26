@@ -76,6 +76,11 @@ impl Os {
     }
 }
 
+// In a browser no font has the modifier glyphs, so its hints must be the PC's words, on a Mac too
+// (scripts/check/check-web-glyphs.py counts on it).
+#[cfg(target_family = "wasm")]
+const _: () = assert!(!Os::current().is_apple());
+
 /// Every chord the app binds or shows: the app's own commands, not a control's own key (Return,
 /// Escape, the arrows, Tab).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -434,6 +439,17 @@ mod tests {
             "Also View > Couch Mode or a controller's Home button."
         );
         assert_eq!(without_chords("Nothing to take"), "Nothing to take");
+    }
+
+    /// What a browser shows ([`Os::Linux`]): plain letters, which every font has (#212).
+    #[test]
+    fn a_pc_label_is_ascii() {
+        for os in [Os::Linux, Os::Windows] {
+            for chord in Chord::ALL {
+                let label = label(chord, os).unwrap_or_default();
+                assert!(label.is_ascii(), "{chord:?} on {os:?}: {label}");
+            }
+        }
     }
 
     /// The Mac's chords are exactly what the app bound before the platform layer: no change on

@@ -21,7 +21,8 @@ use std::sync::Arc;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Context, HeadlessAppContext,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Platform as _, PlatformInput, Point, Render, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
+    Platform as _, PlatformInput, Point, PointerDevice, PointerEvent, PointerPhase, Render,
+    ScrollDelta, ScrollWheelEvent, SharedString, TouchPhase, Window,
 };
 use gpui_ui_kit::Button;
 use photon::elements;
@@ -32,11 +33,22 @@ use photon::screens::{self, Actions, Focus, Frame, Page, Ring, Screen, Ui};
 struct View {
     screen: Screen,
     ui: Ui,
+    seen: Rc<RefCell<Vec<String>>>,
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         photon::theme::forget_placed();
+        // As in the app, the session's ring is on what has the focus, until a click.
+        if matches!(self.screen, Screen::Session(_)) {
+            let clicked = self.seen.borrow().iter().any(|seen| seen == POINTER);
+            self.ui.ring.visible &= !clicked;
+            for id in [elements::HUD_EXIT, elements::HUD_MENU] {
+                if Button::focus_handle_for(id, cx).is_focused(window) {
+                    self.ui.ring.focused = Some(id.into());
+                }
+            }
+        }
         screens::render(&self.screen, &self.ui, cx)
     }
 }
@@ -44,13 +56,18 @@ impl Render for View {
 /// What a rig reports for `Actions::pointer_used`.
 const POINTER: &str = "pointer used";
 
-/// The frame the fixture `name` draws.
-fn frame_of(name: &str) -> Frame {
-    let fixture = fixtures::all()
+/// The screen of the fixture `name`.
+fn screen_of(name: &str) -> Screen {
+    fixtures::all()
         .into_iter()
         .find(|fixture| fixture.name == name)
-        .unwrap_or_else(|| panic!("no fixture {name}"));
-    match fixture.screen {
+        .unwrap_or_else(|| panic!("no fixture {name}"))
+        .screen
+}
+
+/// The frame the fixture `name` draws.
+fn frame_of(name: &str) -> Frame {
+    match screen_of(name) {
         Screen::Frame(frame) => frame,
         _ => panic!("{name} is not a frame"),
     }
@@ -109,6 +126,15 @@ fn rig_on(
     chrome: screens::Chrome,
     ring: Ring,
 ) -> Rig {
+    rig_of(Screen::Frame(frame), keyboard, chrome, ring)
+}
+
+fn rig_of(
+    screen: Screen,
+    keyboard: Option<KeyboardView>,
+    chrome: screens::Chrome,
+    ring: Ring,
+) -> Rig {
     gpui_ui_kit::input::clear_all_input_states();
     let platform = gpui_macos::MacPlatform::new(true);
     let text_system = platform.text_system();
@@ -120,10 +146,14 @@ fn rig_on(
     });
     let seen: Rc<RefCell<Vec<String>>> = Default::default();
     let (pressed, routes, pointer) = (Rc::clone(&seen), Rc::clone(&seen), Rc::clone(&seen));
+    let (ended, drawn) = (Rc::clone(&seen), Rc::clone(&seen));
     let window = cx
         .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
             let mut actions = Actions::inert();
             actions.activate = Rc::new(move |id, _, _| pressed.borrow_mut().push(id.to_owned()));
+            actions.end_session = Rc::new(move |_, _| {
+                ended.borrow_mut().push(elements::HUD_EXIT.to_owned());
+            });
             actions.navigate = Rc::new(move |route, _, _| {
                 routes.borrow_mut().push(format!("route:{route:?}"));
             });
@@ -140,8 +170,9 @@ fn rig_on(
                 keyboard,
             };
             app.new(|_| View {
-                screen: Screen::Frame(frame),
+                screen,
                 ui,
+                seen: drawn,
             })
         })
         .unwrap()
@@ -389,6 +420,130 @@ fn a_press_on_a_card_still_ends_typing_and_hides_the_ring() {
     }
 }
 
+/// With the ring showing, a finger that comes down on a tile moves no focus there: the tile would
+/// draw its Play under the finger, and the tap's click, sent as it lifts, would start the game
+/// (#363). The click moves the focus and opens the tile.
+fn a_finger_moves_no_focus_before_its_click() {
+    let ring = Ring::on(elements::FRAME_ACCOUNT);
+    let mut rig = rig_on(library(), None, touch(), ring);
+    let tile = tiles_of(library()).remove(0);
+    let bounds = placed(&tile);
+    // Beside the Play disc, which a desktop's tile always has.
+    let position = point(bounds.center().x, bounds.bottom() - px(24.0));
+    let (stayed, seen) = tap(&mut rig, &tile, position);
+    assert_eq!(seen, [POINTER, &tile], "the click opens it");
+    assert!(stayed, "the focus stays until then");
+}
+
+/// The same in a session, where the ring may still be on the tile that started it: the bar makes
+/// room for the name of the focused control, on a side dock a chip beside it, and the click would
+/// press what came under the finger.
+fn a_finger_moves_no_focus_in_a_session_before_its_click() {
+    for name in [
+        "hud-pill-bottom",
+        "hud-pill-top",
+        "hud-pill-left",
+        "hud-pill-right",
+    ] {
+        for id in [elements::HUD_EXIT, elements::HUD_MENU] {
+            let screen = screen_of(name);
+            assert!(matches!(screen, Screen::Session(_)));
+            let ring = Ring::on("library.app.gone");
+            let mut rig = rig_of(screen, None, touch(), ring);
+            let position = placed(id).center();
+            let (stayed, seen) = tap(&mut rig, id, position);
+            assert_eq!(
+                seen,
+                [POINTER, id],
+                "{name}: the click presses what was touched"
+            );
+            assert!(stayed, "{name}: the focus stays until then");
+        }
+    }
+}
+
+/// The ring goes as soon as a finger moves a little, before it lifts. Nothing of a session's menu may move
+/// with it: the click would press what came under the finger. On every dock, with the menu closed, open and
+/// with a section, the buttons are where they are with the ring on one of them and with none.
+fn a_sessions_buttons_stay_where_they_are_when_the_ring_goes() {
+    let mut tried = 0;
+    for fixture in fixtures::all() {
+        let name = fixture.name;
+        if !matches!(&fixture.screen, Screen::Session(session) if session.hud.is_some()) {
+            continue;
+        }
+        let ids: Vec<String> = elements::elements(&fixture.screen)
+            .into_iter()
+            .map(|element| element.id)
+            .collect();
+        let places = |ring: Ring| {
+            let _rig = rig_of(screen_of(name), None, touch(), ring);
+            ids.iter()
+                .map(|id| (id.clone(), photon::theme::placed(id)))
+                .collect::<Vec<_>>()
+        };
+        let still = places(Ring::none());
+        if !still
+            .iter()
+            .any(|(id, at)| id == elements::HUD_EXIT && at.is_some())
+        {
+            continue;
+        }
+        for chosen in [elements::HUD_EXIT, elements::HUD_MIC] {
+            let ringed = places(Ring::on(chosen));
+            assert_eq!(ringed, still, "{name}: with the ring on {chosen}");
+        }
+        tried += 1;
+    }
+    assert!(tried > 8, "sessions with the menu's buttons: {tried}");
+}
+
+/// And with no ring: the launch options scroll to the row that has the focus either way.
+fn a_finger_moves_no_focus_in_the_launch_options_before_its_click() {
+    let row = "game.options.res.720";
+    let mut rig = rig_of(screen_of("options-solid"), None, touch(), Ring::none());
+    let position = placed(row).center();
+    let (stayed, seen) = tap(&mut rig, row, position);
+    assert_eq!(seen, [row], "the click chooses it");
+    assert!(stayed, "the focus stays until then");
+}
+
+/// The chrome of a host whose focus follows touch.
+fn touch() -> screens::Chrome {
+    screens::Chrome {
+        tap_blurs: true,
+        ..screens::Chrome::macos()
+    }
+}
+
+/// A finger's tap on `id` at `position`, as the mobile platforms send one. Whether the focus stayed
+/// where it was until the click, and what the screen reported.
+fn tap(rig: &mut Rig, id: &str, position: Point<Pixels>) -> (bool, Vec<String>) {
+    let focused = |rig: &mut Rig| {
+        let id = SharedString::from(id.to_owned());
+        rig.cx
+            .update_window(rig.window, |_, window, app| {
+                Button::focus_handle_for(id, app).is_focused(window)
+            })
+            .unwrap()
+    };
+    let mut stayed = true;
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rig.send(PlatformInput::Pointer(PointerEvent {
+            phase,
+            device: PointerDevice::Touch,
+            pointer_id: 0,
+            timestamp_ns: 0,
+            position,
+            pressure: None,
+            buttons: Vec::new(),
+            modifiers: Modifiers::default(),
+        }));
+        stayed &= !focused(rig);
+    }
+    (stayed, rig.click(position))
+}
+
 /// The wheel over a card still scrolls the page under it.
 fn the_page_scrolls_under_a_card() {
     for (name, control) in [
@@ -512,6 +667,22 @@ fn the_on_screen_keyboard_presses_nothing_behind_it() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_finger_moves_no_focus_before_its_click",
+        a_finger_moves_no_focus_before_its_click,
+    ),
+    (
+        "a_finger_moves_no_focus_in_a_session_before_its_click",
+        a_finger_moves_no_focus_in_a_session_before_its_click,
+    ),
+    (
+        "a_sessions_buttons_stay_where_they_are_when_the_ring_goes",
+        a_sessions_buttons_stay_where_they_are_when_the_ring_goes,
+    ),
+    (
+        "a_finger_moves_no_focus_in_the_launch_options_before_its_click",
+        a_finger_moves_no_focus_in_the_launch_options_before_its_click,
+    ),
     (
         "dismiss_summary_presses_nothing_behind_it",
         dismiss_summary_presses_nothing_behind_it,

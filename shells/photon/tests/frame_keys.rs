@@ -888,7 +888,7 @@ mod palette_rig {
     use photon::model::fixture::{FixtureRuntimes, TableReviewer};
     use photon::model::library::PaletteCommand;
     use photon::model::platform::{
-        Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface,
+        Device, Host, Job, NoGameInput, Rect, RuntimeFactory, SystemClock, VideoSurface,
     };
     use photon::model::{AppModel, Lifecycle, Platform};
     use photon::view::{self, ModelView};
@@ -897,7 +897,7 @@ mod palette_rig {
     use quasar_client_core::timing::Duration;
     use std::any::Any;
 
-    const SERVER: &str = "https://quasar.example:8443";
+    pub const SERVER: &str = "https://quasar.example:8443";
 
     struct InlineHost;
     impl Host for InlineHost {
@@ -921,8 +921,8 @@ mod palette_rig {
         }
     }
 
-    struct Mac;
-    impl Device for Mac {
+    struct Machine(Form);
+    impl Device for Machine {
         fn facts(&self) -> Option<DeviceFacts> {
             None
         }
@@ -933,7 +933,7 @@ mod palette_rig {
             PyroWaveDecoder::NotYet
         }
         fn form(&self) -> Form {
-            Form::Mac
+            self.0
         }
     }
 
@@ -974,25 +974,39 @@ mod palette_rig {
         }
     }
 
+    /// The model's platform here, over `runtimes`.
+    pub fn platform(runtimes: Rc<dyn RuntimeFactory>) -> Platform {
+        Platform {
+            host: Rc::new(InlineHost),
+            clock: Arc::new(SystemClock),
+            runtimes,
+            reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
+            video: Rc::new(NoVideo),
+            input: Rc::new(NoGameInput),
+            device: Rc::new(Machine(Form::Mac)),
+            lifecycle: Lifecycle::MACOS,
+            dev_login: false,
+            artwork: None,
+            audio: Arc::new(photon::model::audio::FakeAudio::default()),
+            present: Default::default(),
+        }
+    }
+
     /// A model signed in to the fake server, on the frame.
     pub fn signed_in_model() -> AppModel {
-        let mut model = AppModel::new(
-            Platform {
-                host: Rc::new(InlineHost),
-                clock: Arc::new(SystemClock),
-                runtimes: Rc::new(FixtureRuntimes),
-                reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
-                video: Rc::new(NoVideo),
-                input: Rc::new(NoGameInput),
-                device: Rc::new(Mac),
-                lifecycle: Lifecycle::MACOS,
-                dev_login: false,
-                artwork: None,
-                audio: Arc::new(photon::model::audio::FakeAudio::default()),
-                present: Default::default(),
-            },
-            Err(StoreError("no storage in this test".into())),
-        );
+        signed_in_on(platform(Rc::new(FixtureRuntimes)))
+    }
+
+    /// The same on a tablet, over `runtimes`.
+    pub fn signed_in_tablet(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
+        signed_in_on(Platform {
+            device: Rc::new(Machine(Form::Pad)),
+            ..platform(runtimes)
+        })
+    }
+
+    fn signed_in_on(platform: Platform) -> AppModel {
+        let mut model = AppModel::new(platform, Err(StoreError("no storage in this test".into())));
         model.address_changed(SERVER);
         model.submit_address();
         model.drain();
@@ -2264,7 +2278,980 @@ fn account_picker_button_pin() {
     assert!(rig.seen.activated.borrow().is_empty());
 }
 
+/// A view as the hosts have it whose focus follows touch, and what the cases ask of its window.
+mod touched {
+    use super::palette_rig::{blur, draw};
+    use super::*;
+    use photon::model::AppModel;
+    use photon::view::{self, ModelView};
+
+    pub struct Touched {
+        pub model: AppModel,
+        pub focus: Focus,
+        _keys: gpui::Subscription,
+    }
+    impl ModelView for Touched {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+    impl Render for Touched {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            // As the touch hosts do.
+            if let Some(target) = self
+                .model
+                .take_focus()
+                .filter(|target| view::touch_takes_focus(target, window))
+            {
+                let handle = view::focus_handle(&self.focus, target, cx);
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome {
+                    tap_blurs: true,
+                    ..screens::Chrome::macos()
+                },
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+    pub fn open(
+        cx: &mut HeadlessAppContext,
+        model: AppModel,
+    ) -> (AnyWindowHandle, gpui::WeakEntity<Touched>) {
+        let slot: Rc<RefCell<Option<gpui::WeakEntity<Touched>>>> = Default::default();
+        let kept = Rc::clone(&slot);
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+                let focus = Focus::new(app);
+                let view = app.new(|cx| Touched {
+                    _keys: view::install_keys_without_focus(window, cx),
+                    model,
+                    focus,
+                });
+                *kept.borrow_mut() = Some(view.downgrade());
+                view
+            })
+            .unwrap()
+            .into();
+        draw(cx, window);
+        blur(cx, window);
+        let view = slot.borrow().clone().unwrap();
+        (window, view)
+    }
+
+    pub fn focused(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(window, |_, window, app| {
+            Button::focus_handle_for(id, app).is_focused(window)
+        })
+        .unwrap()
+    }
+
+    pub fn nothing(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> bool {
+        cx.update_window(window, |_, window, app| window.focused(app).is_none())
+            .unwrap()
+    }
+}
+
+/// A hardware keyboard on a phone or a tablet, where nothing has the focus until something is touched
+/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and every key the frame
+/// does not bind does nothing. What lies over the page keeps its keys, the palette a key opened has them
+/// at once, and a form's Tab finds its first control.
+fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
+    use palette_rig::{app, blur, draw, platform, press, signed_in_model, SERVER};
+    use photon::model::fixture::FixtureRuntimes;
+    use photon::model::library::PaletteCommand;
+    use photon::model::AppModel;
+    use touched::{focused, nothing, open};
+
+    let mut cx = app();
+    // The first input there is.
+    let (window, _view) = open(&mut cx, signed_in_model());
+    press(&mut cx, window, "cmd-k");
+    assert!(focused(&mut cx, window, elements::PALETTE_SEARCH));
+
+    let (window, view) = open(&mut cx, signed_in_model());
+    let home = elements::nav_item(photon::model::nav::Destination::Home);
+    for key in [
+        "enter",
+        "space",
+        "f",
+        "escape",
+        "cmd-space",
+        "ctrl-space",
+        "ctrl-tab",
+        "alt-tab",
+        "cmd-j",
+        "cmd-c",
+        "alt-up",
+    ] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    // Bound with no context, so they need no focus.
+    for key in ["cmd-q", "ctrl-cmd-c", "ctrl-cmd-f"] {
+        press(&mut cx, window, key);
+        assert!(nothing(&mut cx, window), "{key} moves no focus");
+    }
+    // Space as the mobile platforms name it.
+    cx.update_window(window, |_, window, app| {
+        let mut space = Keystroke::parse("cmd-space").unwrap();
+        space.key = " ".into();
+        assert!(!window.dispatch_keystroke(space, app));
+        assert!(window.focused(app).is_none());
+    })
+    .unwrap();
+    assert!(press(&mut cx, window, "tab"), "the key is used");
+    assert!(focused(&mut cx, window, home), "Tab: the lit item");
+    press(&mut cx, window, "tab");
+    assert!(!focused(&mut cx, window, home), "and on from there");
+
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+    };
+    blur(&mut cx, window);
+    press(&mut cx, window, "right");
+    let library = elements::nav_item(photon::model::nav::Destination::Library);
+    assert!(
+        focused(&mut cx, window, library),
+        "an arrow goes on from it"
+    );
+
+    // A shortcut, Apple's and Android's: the palette opens, what is typed next is its field's, and Return
+    // its row's.
+    cx.update(|app| {
+        app.bind_keys(screens::key_bindings(photon::platform::keys::Os::Linux));
+    });
+    for chord in ["cmd-k", "ctrl-k"] {
+        model(&mut cx, &|model| {
+            model.navigate(Route::Home);
+        });
+        blur(&mut cx, window);
+        press(&mut cx, window, chord);
+        assert!(focused(&mut cx, window, elements::PALETTE_SEARCH));
+        for key in ["r", "a", "l", "l", "y"] {
+            press(&mut cx, window, key);
+        }
+        model(&mut cx, &|model| {
+            let Screen::Frame(frame) = model.screen() else {
+                panic!("the frame")
+            };
+            let palette = frame.palette.expect("a shortcut opens it");
+            assert_eq!(palette.query, "rally", "{chord}");
+        });
+        press(&mut cx, window, "enter");
+        model(&mut cx, &|model| {
+            assert!(!model.palette_open());
+            assert!(matches!(model.route(), Route::Game(_)), "{chord}: the row");
+        });
+    }
+    model(&mut cx, &|model| {
+        model.navigate(Route::Home);
+    });
+    blur(&mut cx, window);
+    for key in ["cmd-space", "ctrl-space", "ctrl-tab", "alt-tab"] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    press(&mut cx, window, "ctrl-k");
+    // A tap in it takes that focus, and Tab stays out of the page behind it.
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(nothing(&mut cx, window), "nothing behind the palette");
+    model(&mut cx, &|model| {
+        model.palette_command(PaletteCommand::Close)
+    });
+
+    // Opened by a tap, its field has no focus: the software keyboard would come unasked.
+    blur(&mut cx, window);
+    let search = photon::theme::placed(elements::FRAME_SEARCH)
+        .expect("the strip's search")
+        .center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    for event in [
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button,
+            position: search,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position: search,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window, |_, window, app| window.dispatch_event(event, app))
+            .unwrap();
+        draw(&mut cx, window);
+    }
+    model(&mut cx, &|model| assert!(model.palette_open(), "a tap"));
+    assert!(!focused(&mut cx, window, elements::PALETTE_SEARCH));
+    model(&mut cx, &|model| {
+        model.palette_command(PaletteCommand::Close)
+    });
+
+    // The account menu has keys of its own.
+    model(&mut cx, &|model| {
+        model.activate(elements::FRAME_ACCOUNT).unwrap()
+    });
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(nothing(&mut cx, window), "nothing behind the menu");
+    model(&mut cx, &|model| assert!(model.close_account_menu()));
+
+    // A tile that opened its game's page has gone with the page before, and is focused still.
+    model(&mut cx, &|model| assert!(model.navigate(Route::Library)));
+    let first = "photon-test.gone";
+    cx.update_window(window, |_, window, app| {
+        let handle = Button::focus_handle_for(first, app);
+        window.focus(&handle, app);
+    })
+    .unwrap();
+    draw(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(focused(&mut cx, window, library), "not from what is gone");
+
+    let mut form = AppModel::new(
+        platform(Rc::new(FixtureRuntimes)),
+        Err(quasar_client_core::storage::StoreError(
+            "no storage in this test".into(),
+        )),
+    );
+    form.address_changed(SERVER);
+    let (window, view) = open(&mut cx, form);
+    press(&mut cx, window, "down");
+    assert!(nothing(&mut cx, window), "a form has no arrows");
+    // A controller's on-screen keyboard is modal.
+    let mut form = |act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(&mut cx, window);
+    };
+    form(&|model| model.pad_activate(elements::ADD_SERVER_ADDRESS).unwrap());
+    form(&|model| assert!(model.keyboard_open()));
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(nothing(&mut cx, window), "nothing behind the keyboard");
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.model
+                .keyboard_input(photon::model::keyboard::Input::Close);
+            assert!(!view.model.keyboard_open());
+            cx.notify();
+        })
+        .unwrap();
+    });
+    draw(&mut cx, window);
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    let address = cx
+        .update_window(window, |_, window, app| {
+            view.upgrade()
+                .unwrap()
+                .read(app)
+                .focus
+                .address
+                .is_focused(window)
+        })
+        .unwrap();
+    assert!(address, "a form's first control");
+    blur(&mut cx, window);
+    press(&mut cx, window, "shift-tab");
+    assert!(!nothing(&mut cx, window), "and its last");
+}
+
+/// The same in a session, once its menu is open: the keys are not the game's then, and a chord, an arrow
+/// and Tab start at the first control there is. At rest no control takes a key.
+fn keys_with_nothing_focused_in_a_session_start_at_its_first_control() {
+    use palette_rig::{app, blur, draw, press, signed_in_tablet};
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase;
+    use touched::{focused, nothing, open};
+
+    let host = Rc::new(playing::Host::default());
+    let mut cx = app();
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+    };
+    host.session.set(Some((PlaybackPhase::Playing, 0)));
+    model(&mut cx, &|model| {
+        model.tick();
+        assert!(matches!(model.screen(), Screen::Session(_)));
+    });
+    // At rest no control takes a key: what the host does not hand to the game does nothing.
+    let nobodys = |cx: &mut HeadlessAppContext| {
+        blur(cx, window);
+        for key in [
+            "tab", "right", "up", "enter", "space", "w", "escape", "cmd-1", "cmd-k",
+        ] {
+            assert!(!press(cx, window, key), "{key} is not used");
+            assert!(nothing(cx, window), "{key} does nothing");
+        }
+    };
+    nobodys(&mut cx);
+
+    model(&mut cx, &|model| model.hud_summon().unwrap());
+    let games = elements::hud_tab(HudTab::Games);
+    let open_menu = |model: &mut AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+        _ => panic!("the session"),
+    };
+    model(&mut cx, &|model| assert!(open_menu(model)));
+
+    blur(&mut cx, window);
+    for key in ["escape", "enter", "f", "cmd-j"] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    assert!(press(&mut cx, window, "tab"));
+    assert!(focused(&mut cx, window, &games), "Tab: the first control");
+    blur(&mut cx, window);
+    press(&mut cx, window, "right");
+    assert!(!nothing(&mut cx, window), "an arrow goes on from it");
+    assert!(
+        !focused(&mut cx, window, &games),
+        "an arrow goes on from it"
+    );
+    blur(&mut cx, window);
+    let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+    assert!(press(&mut cx, window, &summon));
+    model(&mut cx, &|model| assert!(!open_menu(model), "the chord"));
+
+    // The chord at rest opens the menu, and Tab goes on in it.
+    blur(&mut cx, window);
+    assert!(press(&mut cx, window, &summon));
+    model(&mut cx, &|model| assert!(open_menu(model), "the chord"));
+    assert!(focused(&mut cx, window, &games), "the menu has the keys");
+    press(&mut cx, window, "tab");
+    assert!(!nothing(&mut cx, window) && !focused(&mut cx, window, &games));
+    // Closed from End session, that has them no longer: Return would end the session.
+    cx.update_window(window, |_, window, app| {
+        let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+        window.focus(&end, app);
+    })
+    .unwrap();
+    draw(&mut cx, window);
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| assert!(!open_menu(model), "Escape"));
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    for key in ["enter", "space", "tab", "right"] {
+        press(&mut cx, window, key);
+        assert!(focused(&mut cx, window, elements::SESSION_VIDEO), "{key}");
+    }
+    // An iPad's Escape opens it, also with nothing focused.
+    cx.update(|app| app.bind_keys(screens::key_bindings(Os::IOs)));
+    blur(&mut cx, window);
+    assert!(press(&mut cx, window, "escape"));
+    model(&mut cx, &|model| assert!(open_menu(model), "Escape"));
+    assert!(focused(&mut cx, window, &games));
+}
+
+/// Whatever closes a session's menu, no control of it gets the next key: Return on End session would end
+/// the session that plays on, or the next one.
+fn a_closed_menus_controls_get_no_key() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::ui_input::UiInput;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+    for way in [
+        "the chord",
+        "Escape",
+        "its button",
+        "the menu item",
+        "B",
+        "a swap",
+        "the end",
+    ] {
+        let host = Rc::new(playing::Host::default());
+        let mut cx = app();
+        let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+        let (window, view) = open(&mut cx, model);
+        let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            draw(cx, window);
+            draw(cx, window);
+        };
+        let open_menu = |model: &AppModel| match model.screen() {
+            Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+            _ => false,
+        };
+        let no_key = |cx: &mut HeadlessAppContext| {
+            for key in ["enter", "space"] {
+                press(cx, window, key);
+                assert_eq!(host.ends.get(), 0, "{way}: {key} ends the session");
+            }
+            model(cx, &|model| {
+                // On Home, after the end, A is Home's.
+                if matches!(model.screen(), Screen::Session(_)) {
+                    model.ui_input(UiInput::Activate);
+                    assert!(!model.has_ui_commands(), "{way}: A");
+                }
+                assert!(!open_menu(model), "{way}: closed");
+            });
+        };
+
+        host.session.set(Some((Playing, 0)));
+        model(&mut cx, &|model| {
+            model.tick();
+            model.hud_summon().unwrap();
+            assert!(open_menu(model), "{way}");
+        });
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        match way {
+            "the chord" => assert!(press(&mut cx, window, &summon)),
+            "Escape" => assert!(press(&mut cx, window, "escape")),
+            "its button" => model(&mut cx, &|model| {
+                model.pad_activate(elements::HUD_CLOSE).unwrap()
+            }),
+            "the menu item" => model(&mut cx, &|model| model.hud_summon().unwrap()),
+            "B" => model(&mut cx, &|model| model.ui_input(UiInput::Back)),
+            "a swap" => host.session.set(Some((Playing, 1))),
+            "the end" => host.session.set(None),
+            _ => unreachable!(),
+        }
+        model(&mut cx, &|model| {
+            model.tick();
+            assert!(!open_menu(model), "{way} closes it");
+        });
+        no_key(&mut cx);
+        if way == "the end" {
+            // The next session, with nothing touched in between.
+            host.session.set(Some((Playing, 1)));
+            model(&mut cx, &|model| {
+                model.tick();
+            });
+            no_key(&mut cx);
+        }
+        assert!(
+            focused(&mut cx, window, elements::SESSION_VIDEO),
+            "{way}: the picture has the keys"
+        );
+    }
+}
+
+/// Return right after the key that closed the menu, with no frame drawn in between: the focus is still
+/// at End session, and the session plays on. The same where it stayed there for longer.
+fn a_key_before_the_closed_menus_frame_ends_nothing() {
+    use palette_rig::{app, draw, signed_in_tablet};
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    for (close, key) in [
+        (Some("escape"), "enter"),
+        (Some("escape"), "space"),
+        (None, "enter"),
+        (None, "space"),
+        (None, "tab"),
+    ] {
+        let host = Rc::new(playing::Host::default());
+        let mut cx = app();
+        let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+        let (window, view) = open(&mut cx, model);
+        let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            draw(cx, window);
+            draw(cx, window);
+        };
+        host.session.set(Some((Playing, 0)));
+        model(&mut cx, &|model| {
+            model.tick();
+            if close.is_some() {
+                model.hud_summon().unwrap();
+            }
+        });
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        cx.update_window(window, |_, window, app| {
+            assert!(!window.context_stack().is_empty(), "End session is drawn");
+            for key in close.into_iter().chain([key]) {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(&mut cx, window);
+        assert_eq!(host.ends.get(), 0, "{close:?}, {key}: the session plays on");
+        assert!(
+            focused(&mut cx, window, elements::SESSION_VIDEO),
+            "{close:?}, {key}: the picture has the keys"
+        );
+    }
+}
+
+/// A tap on an empty place of the open menu takes the ring away, and the focus with it, and a scroll takes
+/// End session's: Return and Space then press nothing. With the menu closed, a shortcut of every screen works with a button focused.
+fn a_tap_beside_the_menus_buttons_leaves_none_to_press() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, nothing, open};
+
+    let couch = keystroke(Chord::Couch, Os::MacOs).unwrap();
+    let host = Rc::new(playing::Host::default());
+    let mut cx = app();
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+        draw(cx, window);
+    };
+    let choose_end = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(cx, window);
+    };
+    let open_menu = |model: &AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+        _ => false,
+    };
+    host.session.set(Some((Playing, 0)));
+    model(&mut cx, &|model| {
+        model.tick();
+        model.hud_summon().unwrap();
+    });
+    choose_end(&mut cx);
+    // Until the bar or a section has come in.
+    let settle = |cx: &mut HeadlessAppContext| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let moving = Cell::new(true);
+        while moving.get() {
+            assert!(std::time::Instant::now() < deadline, "the menu stands");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            model(cx, &|model| {
+                model.tick();
+                if let Screen::Session(session) = model.screen() {
+                    moving.set(session.room.frame.moving);
+                }
+            });
+        }
+    };
+    settle(&mut cx);
+    let tap = |cx: &mut HeadlessAppContext, position: gpui::Point<gpui::Pixels>| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                app,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                app,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Everywhere on the screen but on a button, with the bar alone and with a section open.
+    for section in [None, Some(HudTab::Games), Some(HudTab::Stats)] {
+        if let Some(tab) = section {
+            model(&mut cx, &|model| {
+                model.activate(&elements::hud_tab(tab)).unwrap();
+            });
+            settle(&mut cx);
+        }
+        let mut buttons = Vec::new();
+        cx.update(|app| {
+            view.update(app, |view, _| {
+                for element in elements::elements(&view.model.screen()) {
+                    buttons.push(element.id);
+                }
+            })
+            .unwrap();
+        });
+        let mut on_the_menu = 0;
+        // From below the strip that drags a Mac's window.
+        for (x, y) in (70..700)
+            .step_by(14)
+            .flat_map(|y| (4..1120).step_by(56).map(move |x| (x, y)))
+        {
+            let position = gpui::point(px(x as f32), px(y as f32));
+            // Where the buttons are now, with the room around what is drawn that a finger has as well.
+            choose_end(&mut cx);
+            if buttons
+                .iter()
+                .filter_map(|id| photon::theme::placed(id))
+                .any(|at| at.dilate(px(12.0)).contains(&position))
+            {
+                continue;
+            }
+            tap(&mut cx, position);
+            assert!(
+                !focused(&mut cx, window, elements::HUD_EXIT),
+                "{section:?}: a tap at {position:?} leaves End session to the next Return"
+            );
+            on_the_menu += u32::from(nothing(&mut cx, window));
+        }
+        assert!(on_the_menu > 5, "{section:?}: some taps were on the menu");
+    }
+    assert_eq!(host.ends.get(), 0);
+    model(&mut cx, &|model| {
+        model.activate(&elements::hud_tab(HudTab::Stats)).unwrap();
+    });
+    model(&mut cx, &|model| {
+        assert!(open_menu(model), "the menu is still open")
+    });
+
+    // A finger's scroll: a pointer that moves, and no tap. End session loses the focus, another button not.
+    for (id, keeps) in [
+        (elements::HUD_EXIT.to_owned(), false),
+        (elements::hud_tab(HudTab::Games), true),
+    ] {
+        cx.update_window(window, |_, window, app| {
+            let chosen = Button::focus_handle_for(SharedString::from(id.clone()), app);
+            window.focus(&chosen, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        for y in [650.0, 640.0] {
+            cx.update_window(window, |_, window, app| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: gpui::point(px(500.0), px(y)),
+                        pressed_button: None,
+                        modifiers: gpui::Modifiers::default(),
+                    }),
+                    app,
+                );
+            })
+            .unwrap();
+        }
+        assert_eq!(focused(&mut cx, window, &id), keeps, "{id} after a scroll");
+        draw(&mut cx, window);
+        // With a key the person finds the way back: to the first button, or on from the one that is left.
+        press(&mut cx, window, "tab");
+        let next = if keeps { HudTab::Input } else { HudTab::Games };
+        assert!(
+            focused(&mut cx, window, &elements::hud_tab(next)),
+            "Tab after a scroll from {id}"
+        );
+    }
+    // A finger that comes down on End session and slides off is no press, and gives it no focus.
+    cx.update_window(window, |_, window, app| window.blur(app))
+        .unwrap();
+    draw(&mut cx, window);
+    let end = photon::theme::placed(elements::HUD_EXIT)
+        .expect("End session is drawn")
+        .center();
+    cx.update_window(window, |_, window, app| {
+        window.dispatch_event(
+            gpui::PlatformInput::Pointer(gpui::PointerEvent {
+                phase: gpui::PointerPhase::Down,
+                device: gpui::PointerDevice::Touch,
+                pointer_id: 0,
+                timestamp_ns: 0,
+                position: end,
+                pressure: None,
+                buttons: Vec::new(),
+                modifiers: gpui::Modifiers::default(),
+            }),
+            app,
+        );
+    })
+    .unwrap();
+    assert!(
+        nothing(&mut cx, window),
+        "a finger came down on End session"
+    );
+
+    // A tap on a button presses it and gives it the focus, and Escape goes on from there.
+    choose_end(&mut cx);
+    let input = elements::hud_tab(HudTab::Input);
+    let at = photon::theme::placed(&input).expect("the button is drawn");
+    tap(&mut cx, at.center());
+    draw(&mut cx, window);
+    model(&mut cx, &|model| {
+        assert!(!open_menu(model), "the section is open");
+    });
+    assert!(focused(&mut cx, window, &input));
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| {
+        assert!(open_menu(model), "back to the bar")
+    });
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| assert!(!open_menu(model), "closed"));
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+
+    choose_end(&mut cx);
+    press(&mut cx, window, &couch);
+    assert!(
+        focused(&mut cx, window, elements::HUD_EXIT),
+        "a shortcut of every screen is not taken away"
+    );
+    press(&mut cx, window, "ctrl-tab");
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO), "Tab");
+}
+
+/// A loader that comes over the picture while that has the focus, as after a session: Tab goes to its
+/// Cancel, and Return then presses it.
+fn a_loader_over_the_picture_has_the_keys() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    let host = Rc::new(playing::Host::default());
+    let mut cx = app();
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+        draw(cx, window);
+    };
+    let loader = |model: &AppModel| matches!(model.screen(), Screen::Session(session) if session.loader.is_some());
+    host.session.set(Some((Playing, 0)));
+    model(&mut cx, &|model| {
+        model.tick();
+    });
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    host.session.set(None);
+    model(&mut cx, &|model| {
+        model.tick();
+        model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+        assert!(loader(model), "the press's loader");
+    });
+    // Until the launch is out the loader is alone on the screen; then it lies over the picture.
+    let over = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window, |_, window, _| !window.context_stack().is_empty())
+            .unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !over(&mut cx) {
+        assert!(std::time::Instant::now() < deadline, "the picture is drawn");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        model(&mut cx, &|model| {
+            model.tick();
+            assert!(loader(model), "the loader stays");
+        });
+    }
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    assert!(press(&mut cx, window, "tab"));
+    assert!(focused(&mut cx, window, elements::LOADER_CANCEL), "Tab");
+    press(&mut cx, window, "enter");
+    model(&mut cx, &|model| assert!(!loader(model), "cancelled"));
+}
+
+/// The fixture's runtimes, with the session that [`playing::Host`] names.
+mod playing {
+    use photon::device::{Decoders, DeviceFacts};
+    use photon::model::fixture::{active_session, FixtureRuntimes};
+    use photon::model::platform::RuntimeFactory;
+    use photon::runtime::{Published, Runtime, WorkerJob};
+    use quasar_client_core::control_http::TransportFailure;
+    use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+    use quasar_client_core::player::{InputSink, LibraryState, PlaybackPhase, PlayerAction};
+    use quasar_client_core::timing::Duration;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    /// The session on the server (its phase, and which of the library's games it plays), and how often
+    /// the model asked for its end.
+    #[derive(Default)]
+    pub struct Host {
+        pub session: Cell<Option<(PlaybackPhase, usize)>>,
+        pub ends: Cell<u32>,
+    }
+
+    pub struct Runtimes(pub Rc<Host>);
+    impl RuntimeFactory for Runtimes {
+        fn open(
+            &self,
+            server: &str,
+            trust: TrustPolicy,
+            key: Option<String>,
+        ) -> Result<Rc<dyn Runtime>, String> {
+            let inner = FixtureRuntimes.open(server, trust, key)?;
+            Ok(Rc::new(Playing(inner, Rc::clone(&self.0))))
+        }
+        fn media_engine(&self) -> bool {
+            true
+        }
+    }
+
+    struct Playing(Rc<dyn Runtime>, Rc<Host>);
+    impl Runtime for Playing {
+        fn base_url(&self) -> &str {
+            self.0.base_url()
+        }
+        fn snapshot(&self) -> Published {
+            let mut published = self.0.snapshot();
+            if let Some((phase, game)) = self.1.session.get() {
+                let state = Arc::make_mut(&mut published.state);
+                let LibraryState::Ready { items, .. } = &state.library else {
+                    panic!("the library is there")
+                };
+                let mut session = active_session(items[game].id);
+                session.id = Some(uuid::Uuid::from_u128(0x5e55 + game as u128));
+                session.phase = phase;
+                state.session = Some(session);
+                published.publishes += 1_000;
+                published.changes += 1_000;
+            }
+            published
+        }
+        fn dispatch(&self, action: PlayerAction) {
+            if matches!(action, PlayerAction::Stop) {
+                self.1.ends.set(self.1.ends.get() + 1);
+            }
+            self.0.dispatch(action);
+        }
+        fn starts_sent(&self) -> u64 {
+            self.0.starts_sent()
+        }
+        fn with_player(&self, job: WorkerJob) {
+            self.0.with_player(job);
+        }
+        fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+            self.0.report_capabilities(facts, decoders);
+        }
+        fn last_transport_failure(&self) -> Option<TransportFailure> {
+            self.0.last_transport_failure()
+        }
+        fn take_input_sink(&self) -> Option<InputSink> {
+            None
+        }
+        fn attach_surface(&self, _: NativeSurface) {}
+        fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+        fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn present_tick(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel_launch(&self) {
+            self.0.cancel_launch();
+        }
+        fn begin_shutdown(&self) {
+            self.0.begin_shutdown();
+        }
+        fn is_finished(&self) -> bool {
+            self.0.is_finished()
+        }
+        fn wait_finished(&self, limit: Duration) -> bool {
+            self.0.wait_finished(limit)
+        }
+    }
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_tap_beside_the_menus_buttons_leaves_none_to_press",
+        a_tap_beside_the_menus_buttons_leaves_none_to_press,
+    ),
+    (
+        "a_key_before_the_closed_menus_frame_ends_nothing",
+        a_key_before_the_closed_menus_frame_ends_nothing,
+    ),
+    (
+        "a_loader_over_the_picture_has_the_keys",
+        a_loader_over_the_picture_has_the_keys,
+    ),
+    (
+        "a_closed_menus_controls_get_no_key",
+        a_closed_menus_controls_get_no_key,
+    ),
+    (
+        "keys_with_nothing_focused_in_a_session_start_at_its_first_control",
+        keys_with_nothing_focused_in_a_session_start_at_its_first_control,
+    ),
+    (
+        "keys_with_nothing_focused_start_at_the_lit_navigation_item",
+        keys_with_nothing_focused_start_at_the_lit_navigation_item,
+    ),
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
         escape_with_nothing_focused_closes_visible_palette_and_consumes_key,

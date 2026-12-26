@@ -1,7 +1,7 @@
 //! Clicks and taps in a single-line field, and what is typed after them, in a window of gpui's
 //! test platform (nothing is drawn on a screen). Issues #326 and #341.
 
-use super::{FOCUS_HANDLES, INPUT_ENTITIES, Input, TEXT_ORIGINS};
+use super::{FOCUS_HANDLES, INPUT_ENTITIES, Input};
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, ElementId, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent,
@@ -66,7 +66,6 @@ impl<'a> Rig<'a> {
     }
 
     fn with_inset(cx: &'a mut TestAppContext, text: &str, inset: f32) -> Self {
-        TEXT_ORIGINS.with(|origins| origins.borrow_mut().clear());
         let owner = Rc::new(Owner {
             plain: RefCell::new(text.to_owned()),
             secret: RefCell::new(text.to_owned()),
@@ -106,6 +105,35 @@ impl<'a> Rig<'a> {
         let bounds = self.cx.debug_bounds(field).expect("the field is drawn");
         let at = point(bounds.right().floor() - px(40.0 + left), bounds.center().y);
         assert!(at.x > bounds.left() + px(200.0), "the field is wide enough");
+        at
+    }
+
+    /// Where the ordinary field draws the boundary before its letter `index`: the caret is
+    /// put there as a platform's text input puts it, and looked at. Then the field is left
+    /// for the other one, so that what follows begins in a field that is not being edited.
+    fn before_letter(&mut self, index: usize) -> Point<Pixels> {
+        self.focus(PLAIN);
+        let entity = INPUT_ENTITIES
+            .with(|entities| {
+                entities
+                    .borrow()
+                    .get(&ElementId::Name(SharedString::from(PLAIN)))
+                    .and_then(gpui::WeakEntity::upgrade)
+            })
+            .expect("the field is drawn");
+        self.cx.update(|window, cx| {
+            entity.update(cx, |input, cx| {
+                EntityInputHandler::set_selected_text_range(input, index..index, window, cx);
+            });
+        });
+        self.draw();
+        let caret = self
+            .cx
+            .debug_bounds("click-test-plain-cursor")
+            .expect("the caret is drawn");
+        let at = point(caret.left(), caret.center().y);
+        let other = self.behind(SECRET, 0.0);
+        self.click(other);
         at
     }
 
@@ -283,10 +311,17 @@ fn a_click_behind_a_password_typed_again_goes_to_its_end(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_drag_selects_from_where_it_began(cx: &mut TestAppContext) {
-    // From behind the text two letters' width to the left, at 8 px a letter.
+    // From behind the text to before its third letter. In the password field the press goes
+    // to the end and the drag selects by the distance it travels: two letters' width.
     let mut rig = Rig::holding(cx, "abcd");
+    let before_c = rig.before_letter(2);
     for field in [PLAIN, SECRET] {
-        let (from, to) = (rig.behind(field, 0.0), rig.behind(field, 16.0));
+        let from = rig.behind(field, 0.0);
+        let to = if field == PLAIN {
+            before_c
+        } else {
+            rig.behind(field, 16.0)
+        };
         rig.press(from, 1);
         rig.drag(to);
         rig.release(to, 1);
@@ -298,7 +333,8 @@ fn a_drag_selects_from_where_it_began(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_click_left_of_the_last_one_in_an_unchanged_text_moves_the_caret(cx: &mut TestAppContext) {
     let mut rig = Rig::holding(cx, "abcd");
-    let (end, middle) = (rig.behind(PLAIN, 0.0), rig.behind(PLAIN, 16.0));
+    let middle = rig.before_letter(2);
+    let end = rig.behind(PLAIN, 0.0);
     rig.click(end);
     rig.click(middle);
     rig.type_text("w");
@@ -333,10 +369,10 @@ fn a_click_after_the_field_was_entered_by_keyboard_goes_to_its_end(cx: &mut Test
     assert_eq!(rig.holds(PLAIN), "abcdw");
 }
 
-/// Twenty letters: more than fit between the window's edge and [`close_to_the_edge`] at 8 px.
+/// Twenty letters: its mask reaches further right than [`close_to_the_edge`].
 const LONG: &str = "abcdefghijklmnopqrst";
 
-/// A place in the password field 96 px (twelve letters of 8 px) from the window's left edge.
+/// A place in the password field 96 px from the window's left edge, on the mask of [`LONG`].
 fn close_to_the_edge(rig: &mut Rig<'_>) -> Point<Pixels> {
     let bounds = rig.cx.debug_bounds(SECRET).expect("the field is drawn");
     let at = point(px(96.0), bounds.center().y);
@@ -383,9 +419,14 @@ fn letters_typed_with_the_button_held_stay_in_order(cx: &mut TestAppContext) {
 fn a_selection_is_replaced_once_while_the_button_is_held(cx: &mut TestAppContext) {
     // Two letters are selected by a drag; the pointer moves a little between the two typed.
     let mut rig = Rig::holding(cx, "abcd");
+    let before_c = rig.before_letter(2);
     for field in [PLAIN, SECRET] {
-        let (from, to) = (rig.behind(field, 0.0), rig.behind(field, 16.0));
-        let moved = rig.behind(field, 15.0);
+        let from = rig.behind(field, 0.0);
+        let (to, moved) = if field == PLAIN {
+            (before_c, point(before_c.x + px(1.0), before_c.y))
+        } else {
+            (rig.behind(field, 16.0), rig.behind(field, 15.0))
+        };
         rig.press(from, 1);
         rig.drag(to);
         rig.type_text("x");
@@ -404,7 +445,8 @@ fn a_selection_is_replaced_once_while_the_button_is_held(cx: &mut TestAppContext
 #[gpui::test]
 fn a_letter_deleted_with_the_button_held_takes_no_other_with_it(cx: &mut TestAppContext) {
     let mut rig = Rig::holding(cx, "abcd");
-    let (end, middle) = (rig.behind(PLAIN, 0.0), rig.behind(PLAIN, 16.0));
+    let middle = rig.before_letter(2);
+    let end = rig.behind(PLAIN, 0.0);
     rig.click(end);
     rig.press(middle, 1);
     rig.cx.simulate_keystrokes("backspace");
@@ -462,18 +504,56 @@ fn an_empty_field_entered_by_keyboard_loses_no_letter(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_paste_after_select_all_in_an_empty_field_stays(cx: &mut TestAppContext) {
     let mut rig = Rig::holding(cx, "");
-    let at = rig.behind(SECRET, 0.0);
-    rig.click(at);
+    for field in [PLAIN, SECRET] {
+        let at = rig.behind(field, 0.0);
+        rig.click(at);
+        rig.cx
+            .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("ab".to_owned())));
+        rig.cx.simulate_keystrokes("cmd-a cmd-v");
+        rig.draw();
+        rig.type_text("c");
+        assert_eq!(rig.holds(field), "abc", "{field}");
+        // And after an undo. An ordinary field takes its last letter back; a secure text
+        // field keeps no history (Photon delta 9) and holds what it held.
+        rig.cx.simulate_keystrokes("cmd-z");
+        rig.draw();
+        let held = if field == SECRET { "abc" } else { "ab" };
+        assert_eq!(rig.holds(field), held, "{field}");
+        rig.type_text("d");
+        assert_eq!(rig.holds(field), format!("{held}d"), "{field}");
+    }
+}
+
+/// What the clipboard holds as text.
+fn clipboard(rig: &mut Rig<'_>) -> Option<String> {
     rig.cx
-        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("ab".to_owned())));
-    rig.cx.simulate_keystrokes("cmd-a cmd-v");
-    rig.draw();
-    rig.type_text("c");
-    assert_eq!(rig.holds(SECRET), "abc");
-    // And after the last letter was undone.
-    rig.cx.simulate_keystrokes("cmd-z");
-    rig.draw();
-    assert_eq!(rig.holds(SECRET), "ab");
-    rig.type_text("d");
-    assert_eq!(rig.holds(SECRET), "abd");
+        .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[gpui::test]
+fn copy_and_cut_take_nothing_from_a_secure_text_field(cx: &mut TestAppContext) {
+    // An ordinary field's selection goes to the clipboard, and Cut removes it. A secure text
+    // field's does neither (Photon delta 9): the clipboard and the field stay as they were.
+    let mut rig = Rig::holding(cx, "");
+    for field in [PLAIN, SECRET] {
+        let secure = field == SECRET;
+        rig.focus(field);
+        rig.type_text("abc");
+
+        for (keys, left) in [("cmd-a cmd-c", "abc"), ("cmd-a cmd-x", "")] {
+            rig.cx.update(|_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+            });
+            rig.cx.simulate_keystrokes(keys);
+            rig.draw();
+            let taken = if secure { "before" } else { "abc" };
+            assert_eq!(
+                clipboard(&mut rig).as_deref(),
+                Some(taken),
+                "{field}, {keys}"
+            );
+            let held = if secure { "abc" } else { left };
+            assert_eq!(rig.holds(field), held, "{field}, {keys}");
+        }
+    }
 }

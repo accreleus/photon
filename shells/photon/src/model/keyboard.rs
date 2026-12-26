@@ -331,6 +331,29 @@ pub struct KeyboardView {
     pub rows: Vec<Vec<KeyCap>>,
 }
 
+/// What a key press types into the keyboard's field. `key_char`: the character the press
+/// carries, which is what is typed when there is one.
+///
+/// A dead key carries none (´ ` ^ ¨ ~ on many layouts: it types nothing by itself and changes
+/// the next key), and here no text input has the focus to combine it with a letter. Where the
+/// platform names such a key by its mark (`named_by_its_mark`: the Mac does), the mark is
+/// typed: the key's name, when that is one single character and no modifier that makes a
+/// shortcut of the key is held (`shortcut_modifier`: Option, Function, Control or Command).
+///
+/// Elsewhere a key without a character types nothing, as before. Its name says something
+/// else there: Linux names a dead key by the US key at its place and combines the letter
+/// itself, and the browser gives some letters a name and no character.
+pub fn typed_by<'a>(
+    key: &'a str,
+    key_char: Option<&'a str>,
+    shortcut_modifier: bool,
+    named_by_its_mark: bool,
+) -> Option<&'a str> {
+    key_char.or_else(|| {
+        (named_by_its_mark && !shortcut_modifier && key.chars().count() == 1).then_some(key)
+    })
+}
+
 /// The view's keys while the keyboard is open, as its inputs.
 pub fn key_input(key: &str, typed: Option<&str>) -> Option<Input> {
     Some(match key {
@@ -435,6 +458,61 @@ mod tests {
         assert_eq!(keyboard.input(Input::Back), Outcome::Closed);
         assert_eq!(keyboard.input(Input::Done), Outcome::Done);
         assert_eq!(keyboard.input(Input::Close), Outcome::Closed);
+    }
+
+    #[test]
+    fn a_dead_key_is_typed_as_its_mark_where_the_platform_names_it_so() {
+        // A dead key from a Mac's keyboard: no character, and its mark as its name.
+        for mark in ["^", "\u{b4}", "`", "~", "'"] {
+            let typed = typed_by(mark, None, false, true);
+            assert_eq!(typed, Some(mark));
+            assert_eq!(
+                key_input(mark, typed),
+                Some(Input::Char(mark.chars().next().expect("a mark")))
+            );
+        }
+        // With a modifier that makes a shortcut of it, nothing.
+        assert_eq!(typed_by("^", None, true, true), None);
+        assert_eq!(key_input("e", typed_by("e", None, true, true)), None);
+        // A key with a longer name types nothing.
+        for key in ["tab", "f1", "home", "escape"] {
+            assert_eq!(typed_by(key, None, false, true), None, "{key}");
+            assert!(
+                !matches!(
+                    key_input(key, typed_by(key, None, false, true)),
+                    Some(Input::Char(_))
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_without_a_character_types_nothing_where_its_name_is_not_its_mark() {
+        // Linux: the French circumflex is named "[", the US key at its place, and the letter
+        // after it arrives combined. The browser: "Ö" has the name "ö" and no character.
+        for name in ["[", "`", "'", "\u{f6}", "^"] {
+            assert_eq!(typed_by(name, None, false, false), None, "{name}");
+            assert_eq!(key_input(name, typed_by(name, None, false, false)), None);
+        }
+    }
+
+    #[test]
+    fn a_character_the_key_carries_is_typed_on_every_platform() {
+        for named_by_its_mark in [true, false] {
+            assert_eq!(
+                typed_by("e", Some("\u{ea}"), false, named_by_its_mark),
+                Some("\u{ea}")
+            );
+            assert_eq!(
+                typed_by("a", Some("\u{e5}"), true, named_by_its_mark),
+                Some("\u{e5}")
+            );
+            assert_eq!(
+                key_input("a", typed_by("a", Some("a"), false, named_by_its_mark)),
+                Some(Input::Char('a'))
+            );
+        }
     }
 
     /// Council round 3: the keyboard has a key that closes it (what Guide and Escape do), next to

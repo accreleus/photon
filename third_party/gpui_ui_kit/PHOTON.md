@@ -112,28 +112,172 @@ The licence files here:
    to whole characters, so a marked accent took its letter with it), leaves no mark when
    that text is empty (a cancelled dead key), and counts the selection that comes with it
    from the start of that text. Tests: `src/input/composing_tests.rs`, the calls as a Mac
-   and a browser make them.
+   and a browser make them. Since item 10 the two calls are rules of their own in
+   `src/input/platform_edit.rs`.
 
-8. **`Input`: a click uses no outdated guess of the text's place, and no typed letter is lost
-   to an empty selection (2026-12-26, issues #326 and #341).** A
+8. **`Input`: a click in a password field goes to the end, and no typed letter is lost to an
+   empty selection (2026-12-26, issues #326 and #341).** Upstream, a
    single-line field takes a letter as 8 px wide and works out the text's left edge from a
-   click and the number of letters. That edge was kept for good, so one taken from the empty
-   field, from another text or in an earlier edit could send a click behind the text to its
-   start or middle. Now (`src/input.rs`, `src/input/edit_state.rs`):
+   click and the number of letters, and keeps that edge for good. Item 11 replaced that guess
+   for every field; what stays of this item (`src/input.rs`, `src/input/edit_state.rs`):
    - in a password field every click puts the caret at the end, and a drag selects from there;
-   - in an ordinary field the edge is used only within the edit it was taken in
-     (`EditState::clicked`) and while the text is as long (`kept_text_origin`);
    - an edit of the text ends a drag, and a selection with nothing in it ends with the edit
      too (`EditState::begin_text_edit`). A press leaves such a selection, and so do "select
      all" and a double click in an empty field; it grew over what was typed or pasted next, and
      the letter after that replaced it. A selection with letters in it is replaced as before.
 
-   Still a guess: a first click in an ordinary field whose text reaches further right than
-   8 px a letter from the window's edge, a click in the middle of a text, and, while an
-   unchanged text is being edited, a second click further left than the one before, also when
-   it is behind the text. Measuring the drawn text is the rest of #326. Multi-line fields use
-   the laid-out text, as before. Tests: `src/input/click_tests.rs`; the tests in
-   `src/input/misc.rs` store the edge with the edit it was taken in.
+   Multi-line fields use the laid-out text, as before. Tests: `src/input/click_tests.rs`.
+
+9. **`Input`: a password field is a secure text field (2026-12-25).** `src/input/secure.rs`
+   holds the rule in one place, for the kit and for every platform backend, under the name
+   `secure_text_input`. Files: `src/input/secure.rs` (new: the rule and the flag),
+   `src/input.rs` (the builder, the handler, the paint that sets the flag),
+   `src/input/edit_state.rs` (a secure state: no history, its buffer overwritten),
+   `src/input/cleanup.rs` and `src/input/misc.rs` (a removed field's state is overwritten and
+   its flag cleared), `src/input/close.rs` (a secure field that no frame draws any more is not
+   the window's secure text input, wherever focus is), `src/input/tests.rs` (tests) and
+   `src/lib.rs` (the exports). For a
+   `password(true)` field:
+   - its input handler answers `text_for_range` with `None` and answers positions (the selected
+     and marked ranges, the bounds of a range, the index at a point), so the caret, deletion and
+     selection stay consistent;
+   - it keeps no edit history: `EditState::begin_text_edit` records nothing for a secure state,
+     and undo and redo do nothing;
+   - the kit's edit buffer is overwritten (`edit_state::wipe`) when an edit ends without being
+     handed to the owner, when the owner replaces the value, when the text outgrows the buffer
+     (a secure state moves the text itself and overwrites the buffer it leaves) and when the
+     field's state is removed (`cleanup_input_state`, `cleanup_stale_input_states`,
+     `clear_all_input_states`, eviction). This is the kit's own buffer only: the value the owner
+     passes in (`Input::value`, kept in the field's properties), the one handed to
+     `on_edit_end`, and clipboard and key-event strings are not the kit's to overwrite;
+   - new `secure_text_input(window)` (exported from the crate root) says whether the text input
+     with keyboard focus in a window is a secure text field that accepts input. A backend takes
+     it as its `set_secure_text_input_source`, so that it can tell the system the input is a
+     password;
+   - new `Input::new_password(true)` and `new_password_input(window)`: whether that field takes
+     a password being chosen and not one there already is, for a backend whose system tells the
+     two apart;
+   - the handler answers `text_length_utf16` (for every field): a position, which a backend
+     needs to keep a native password control of the same length in step.
+
+   Ordinary fields are unchanged. Tests: `input::secure::tests`,
+   `input::edit_state::secure_state_tests`, `input::cleanup::tests` and the last eight of
+   `input::tests` (one pins the masked accessibility value; the last
+   draws a password field and an ordinary one in a test window and checks the flag and each
+   one's installed handler); `scripts/check/check-photon-secure-fields.sh` runs them.
+
+10. **`Input`: what a platform's text input asks for (`src/input/platform_edit.rs`, new;
+   2026-12-25, issue #283).** GPUI's input handler protocol is AppKit's `NSTextInputClient`,
+   and every backend (macOS, web, iOS, Android) calls it the same way. The field now follows
+   it, a secure text field and an ordinary one alike:
+   - `replace_text_in_range` with no range replaces the text being composed when there is
+     some, and otherwise the selection (item 7);
+   - `replace_and_mark_text_in_range` replaces the same, marks the new text, and counts the
+     selection it is given from the start of that text (item 7); marking nothing ends the
+     composition;
+   - a range that ends inside a character covers that character;
+   - new `set_selected_text_range`: the platform may move the caret and the selection, on
+     grapheme boundaries;
+   - an edit that does not come through these calls (a key, a paste) ends the composition:
+     `EditState::begin_text_edit` clears the marked range, so what was marked stays as text
+     and the platform's next replacement goes to the selection. A click alone ends nothing;
+   - the marked range is exactly what the platform marked: `EditState::set_marked_range`
+     clamps it to the text and no longer moves it to cluster boundaries, so a combining mark
+     is composed without the character before it.
+
+   When a platform marks a dead key, it and its letter give one character; a composition is
+   refined in place, and a
+   caret the platform moves is where the next character goes. Files:
+   `src/input/platform_edit.rs` (new: the rules and their tests), `src/input.rs` (the handler
+   calls them, and has `set_selected_text_range`; a secure field's text that nobody takes at
+   the end of an edit is overwritten and its emptied buffer kept in the field's state),
+   `src/input/edit_state.rs` (`begin_text_edit` and `set_marked_range` as above; the upstream
+   test `marked_range_is_retained_clamped_and_cleared` now expects the clamp alone; one
+   comment on the edit history corrected) and `src/input/window_tests.rs` (new: a window that
+   is only deactivated keeps its focused field's flag; the handler's own calls with a range,
+   a selection and a marked selection; the overwritten buffer). The check script runs the
+   tests.
+
+11. **`Input`: a click, a tap or a drag goes to the letter it is on
+   (`src/input/text_place.rs`, new; 2026-12-26, issue #326).** Upstream, a single-line field
+   never knows where its text is. It takes every letter as 8 px wide and works the text's
+   left edge out from the click itself, counted from the window's edge. So a click further
+   than 8 px a letter from the window's left edge went to the end of the text, wherever in
+   the text it was, and one nearer went to the letter "x divided by 8": in a wide window
+   nearly every click went to the end, and on a phone, where a field begins near the edge and
+   a search or an address is long, the caret followed the finger's place in the window
+   instead of the text. Now the field records, each time it is painted, where every character
+   boundary of its text is on screen, from the same text layouts that draw the letters
+   (`TextPlace`), and a click, a tap, a drag and the two questions a platform's text input
+   asks (`bounds_for_range`, `character_index_for_point`) go by that record: the boundary
+   painted nearest to the pointer. So it follows the font, the field's size, the text size
+   setting, and wherever the field is when it is painted.
+   - The record is of one text (`TextPlace::is_of`, a fingerprint): with nothing painted yet,
+     or a text that changed since the last paint (typing, a value the app or an assistive app
+     set), a click goes to the end and a drag leaves the selection as it is, until the field
+     is painted again.
+   - Only whole characters have boundaries (grapheme clusters): none inside a letter with a
+     combining mark or an emoji made of several code points.
+   - A password field is as in item 8: every click goes to the end. Its drag follows the
+     painted mask.
+   - The 8 px guess, the kept edge (`TEXT_ORIGINS`, `kept_text_origin`) and
+     `EditState::clicked` are gone; `input_state_count` counts the two maps that are left.
+   - The single-line text is drawn through `StyledText`, piece by piece as before (before the
+     caret, behind it; or before, in and behind the selection), so that each piece's layout
+     can be asked at paint. The drawing is the same.
+
+   - Of two boundaries painted at one place the last wins: a font that draws two letters as
+     one glyph ("fi") reports the boundary between them where the glyph ends, so a click
+     behind such a pair goes behind it, and none goes between the two letters.
+   - A platform that marks text and asks where it is before the next frame is drawn
+     (`bounds_for_range`) is told where the range begins, a caret wide, as long as the text
+     before it is as it was painted (`TextPlace::x_of_unmoved`); a record made in the other
+     state (secure or plain) answers nothing. Failing that, a range that begins inside the
+     marked text or at its end (X11 asks for the caret behind what it has just marked) is
+     told where the marked text begins. A click with an outdated record still goes to the
+     end.
+   - No record is made of a text longer than 2,000 characters
+     (`text_place::LONGEST_RECORDED`): finding its boundaries takes time that grows with the
+     square of its length, on every paint. A click on such a text goes to its end, a drag
+     selects nothing by place, and an input method's window stands at the field's corner.
+
+   Not solved here: a click on text drawn from right to left is not supported; and a text
+   longer than its field still runs past the field's edge, as upstream (a single-line field
+   does not scroll its text). Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
+   `src/input.rs`, `src/input/edit_state.rs`, `src/input/misc.rs`; tests in a test window:
+   `src/input/place_tests.rs` (they find the letters on screen from the drawn caret, click on
+   them with a mouse and a finger, and check the caret and the typed text; the test platform
+   has no real fonts). Meant for upstream.
+
+12. **`Card`, `HStack`, `VStack`, `Wizard`: an id that is the same in every frame (2026-12-26,
+   issue #399).** Each took its element id from a counter, so it had a new one every time it
+   was built, which is every frame. Where that id reaches the element tree, everything inside
+   had a new place in the tree each frame, and the toolkit keeps what it knows of an element
+   (its scroll position, whether it is hovered or pressed) by that place:
+   - a card's content in a "mobile" window (narrower than the design's
+     `vertical_threshold`, and every window on iOS and Android) is a scroll container named
+     after the card's id. Its scroll position was lost with each frame, and a text field
+     inside it was told "hovered" by every paint and "not hovered" at the end of the next
+     frame, each telling asking for another frame: with the pointer resting on a field (where
+     a finger last touched) the window was drawn again without end;
+   - a stack's scroll container on such a window is named the same way;
+   - a wizard names its steps and its buttons after its id, on every platform.
+
+   Now the id is the place in the code that calls `new()` (`#[track_caller]`,
+   `ElementId::CodeLocation`). It is the same in every frame, and two different lines give two
+   ids. **Several made by one line share it**: cards or stacks made in a loop, or by a helper
+   function or a closure (the id is then the line inside the helper), under the same parent.
+   Two such cards share one scroll position, two such wizards the state of their buttons.
+   Give each its own with `id(...)`, as before. The id reaches the tree only as said above: a
+   card or a stack that does not scroll (a wide window off iOS and Android, or
+   `scrollable_on_mobile(false)`) takes no id into the tree at all.
+   Files: `src/card.rs`, `src/stack/hstack.rs`, `src/stack/vstack.rs`, `src/wizard/mod.rs`
+   (the constructors, and tests: one line gives one id; a card's scroll keeps its place over
+   the frames that follow; two cards of one line scroll apart with ids of their own and
+   together without), `src/input/hover_tests.rs` (new, registered in `src/input.rs`: a field
+   in a scrolling card stays hovered over the frames that follow, and the window settles).
+   In the shell, `tests/hover_settles.rs` draws a phone's and a tablet's
+   sign-in and add-server forms with the pointer resting on a field.
 
 ## Dropping it
 
@@ -142,6 +286,9 @@ When the toolkit carries both changes, delete the `[patch]` entry and this direc
 `rev` means re-vendoring this crate from the new commit and re-applying the delta.
 
 ## Upstream report (not filed)
+
+Items 9 and 10 are meant for upstream as well (there the flag belongs on gpui's `InputHandler`, where a
+backend can read it without the app's help). Nothing has been filed.
 
 > **gpui-ui-kit: `Input` is always `TextInput` and ignores `SetValue`**
 >

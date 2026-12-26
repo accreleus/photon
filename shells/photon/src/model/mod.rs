@@ -1487,6 +1487,15 @@ impl AppModel {
     /// task.
     pub fn entered_background(&mut self) -> Backgrounding {
         let session_deadline = Instant::now() + self.lifecycle.background.session;
+        // A launch that waits would be sent from behind, by the refresh that finds nothing in its way:
+        // a Play for the ended session to go, a link's for its library. Each ends here, as a
+        // launch that went out does below.
+        self.drop_held_launch("the app was left");
+        let waiting = self.live.pending.borrow_mut().cancel_queued();
+        if waiting.is_some() {
+            self.forget_pressed();
+            self.edits += 1;
+        }
         let mut session = None;
         let mut detached = None;
         if let Some(runtime) = self.runtime() {
