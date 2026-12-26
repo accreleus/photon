@@ -535,7 +535,7 @@ scripts/build/photon-macos-app.sh --release  # build/photon-macos/Photon.app
 
 A self-contained bundle: `scripts/build/stage-gstreamer-macos.sh` copies the curated GStreamer
 plugins, their libraries and the plugin scanner in and rewrites every Homebrew path to `@rpath`;
-the first statement of `main` points GStreamer at them (`prepare_media_runtime`). The script then
+`main` points GStreamer at them before it starts any thread (`prepare_media_runtime`). The script then
 signs it and runs `Photon --probe-media-runtime`, which builds every decode branch (H.264, H.265,
 AV1, Opus, the Metal tail) from the bundled runtime and fails the build if one does not.
 
@@ -801,8 +801,8 @@ Needs a kit change upstream (an `accessibility_id` pass-through). The frame adds
 
 ### Events and timings
 
-Every `t_ms` is milliseconds since the `Instant` `main` takes (after `prepare_media_runtime`,
-its first statement), and never goes backwards in the order events are sent. An event whose own
+Every `t_ms` is milliseconds since the `Instant` `main` takes (after
+`prepare_media_runtime`), and never goes backwards in the order events are sent. An event whose own
 time is earlier than one already sent (an `act` is stamped when the socket thread read it, an
 `art_paint` when the hook was called) goes out with the stream's time as `t_ms` and its own as
 `source_t_ms`.

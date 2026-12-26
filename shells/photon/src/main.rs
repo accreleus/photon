@@ -137,7 +137,9 @@ mod scroll_synth;
 fn main() {
     use std::rc::Rc;
 
-    // First statement (MED-13): inside Photon.app, point GStreamer at the bundled plugins and
+    // Before anything opens a file or starts a thread.
+    photon::platform::macos::open_files::raise_limit();
+    // Next (MED-13): inside Photon.app, point GStreamer at the bundled plugins and
     // scanner. It calls `setenv`, which races any concurrent `getenv`, so it runs before GPUI or
     // any Photon thread exists. A no-op outside a bundle.
     quasar_client_core::ffi_media::prepare_media_runtime();

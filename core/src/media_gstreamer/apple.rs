@@ -570,12 +570,12 @@ pub(crate) fn set_microphone_device(source: &gst::Element, device_id: &str) {
 /// # Safety / ordering (MED-13)
 ///
 /// This calls [`std::env::set_var`], which races any concurrent `getenv`. It runs as early as
-/// the shell can arrange — [`crate::ffi_media::prepare_media_runtime`] is the first statement of
-/// `QuasarClientApp.init()`, before AppKit is started, before the tokio runtime exists, and
+/// the shell can arrange — [`crate::ffi_media::prepare_media_runtime`] is called at the start of
+/// the app's `main`, before AppKit is started, before the tokio runtime exists, and
 /// before any Photon thread is spawned. [`initialize_gstreamer`] calls it too, behind the same
 /// `OnceLock`, so a test binary or the `--probe-media-runtime` path is never left unconfigured.
 ///
-/// What this does **not** claim is a single-threaded process. By the time Swift reaches `init()`
+/// What this does **not** claim is a single-threaded process. By the time `main` runs,
 /// the Objective-C runtime, dyld and libdispatch have already brought up threads of their own,
 /// and nothing in the app can run before them. The residual window is therefore small and
 /// no-Photon-code-wide rather than zero. Removing it entirely means not using `setenv` at all —
