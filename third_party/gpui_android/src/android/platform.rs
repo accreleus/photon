@@ -602,6 +602,9 @@ impl AndroidPlatform {
                 "/system/fonts/NotoSansArabic-Regular.ttf",
                 "/system/fonts/NotoSansHebrew-Regular.ttf",
                 "/system/fonts/NotoSansThai-Regular.ttf",
+                // Symbols a text face lacks (♡ is in the first, ♥ in the second)
+                "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+                "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
                 // Emoji fonts — loaded so glyphs like 🦀 ✅ ❤️ render.
                 // NOTE: On Android 13+ (API 33+) the system NotoColorEmoji.ttf
                 // uses COLR v1 color outlines which swash cannot render.  We
@@ -683,9 +686,22 @@ impl AndroidPlatform {
                 log::warn!("no compatible emoji font loaded — emoji glyphs may not render");
             }
 
+            // From Android 12 Roboto is one variable file, of which only the
+            // default weight is drawn: the heavier ones become faces of their own.
+            if let Ok(roboto) = std::fs::read("/system/fonts/Roboto-Regular.ttf") {
+                let started = Instant::now();
+                let faces = crate::font_weight::heavier_faces(&roboto);
+                log::info!(
+                    "Roboto: {} heavier faces made in {:?}",
+                    faces.len(),
+                    started.elapsed()
+                );
+                owned_font_data.extend(faces.into_iter().map(std::borrow::Cow::Owned));
+            }
+
             if !owned_font_data.is_empty() {
                 if let Err(e) = text_system.add_fonts(owned_font_data) {
-                    log::warn!("failed to add bundled emoji font: {e:#}");
+                    log::warn!("failed to add fonts: {e:#}");
                 }
             }
         }
@@ -2030,7 +2046,7 @@ mod tests {
     fn off_thread_drop_defers_callback_registry_cleanup_to_owner() {
         let platform = Arc::new(headless());
         let callback_id = platform.callback_id;
-        let dispatcher = platform.foreground_dispatcher();
+        let dispatcher = platform.dispatcher();
         assert!(PLATFORM_CALLBACKS.with(|callbacks| callbacks.borrow().contains_key(&callback_id)));
 
         std::thread::spawn(move || drop(platform)).join().unwrap();
@@ -2134,6 +2150,7 @@ mod tests {
     // ── clipboard ─────────────────────────────────────────────────────────────
 
     #[test]
+    #[ignore = "the clipboard needs an activity"]
     fn clipboard_round_trip() {
         let p = headless();
         assert!(p.read_from_clipboard().is_none());
@@ -2142,6 +2159,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the clipboard needs an activity"]
     fn clipboard_overwrite() {
         let p = headless();
         p.write_to_clipboard("first".to_string());
@@ -2152,6 +2170,7 @@ mod tests {
     // ── credentials ───────────────────────────────────────────────────────────
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_round_trip() {
         let p = headless();
         p.write_credentials("svc", "user", b"pass123").unwrap();
@@ -2160,6 +2179,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_delete() {
         let p = headless();
         p.write_credentials("svc", "user", b"pass").unwrap();
@@ -2168,6 +2188,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_missing_returns_none() {
         let p = headless();
         assert!(

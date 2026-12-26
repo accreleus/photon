@@ -146,7 +146,9 @@ impl AppModel {
                 self.ui_commands.push(UiCommand::Move(Direction::Down));
             }
             UiInput::Activate => self.ui_commands.push(UiCommand::Activate),
-            UiInput::Back => self.form_back(),
+            UiInput::Back => {
+                self.form_back();
+            }
             UiInput::PreviousSection
             | UiInput::NextSection
             | UiInput::Play
@@ -157,32 +159,34 @@ impl AppModel {
     }
 
     /// Escape on a form. The same Back as B, except that a sign-in in flight keeps its screen
-    /// (the view also ignores Escape while a field has focus: there it is the field's).
-    pub fn form_escape(&mut self) {
+    /// (the view also ignores Escape while a field has focus: there it is the field's). Returns
+    /// whether it did anything.
+    pub fn form_escape(&mut self) -> bool {
         if matches!(self.screen(), Screen::SignIn(sign_in) if sign_in.signing_in) {
-            return;
+            return false;
         }
-        self.form_back();
+        self.form_back()
     }
 
     /// B on a form: what its Back does: the certificate dialog's and the LAN warning's Back, the
     /// address form's way to the saved servers (when there are some), the sign-in's Change
     /// server. Escape is the same call from a form's buttons (`form_escape`), and the dialogs'
-    /// own Escape is their Back.
-    pub fn form_back(&mut self) {
+    /// own Escape is their Back. Returns whether there was anything to go back from.
+    pub fn form_back(&mut self) -> bool {
         match self.screen() {
             Screen::Servers(servers) if servers.confirm_remove.is_some() => self.cancel_remove(),
             Screen::AddServer(add) => match add.step {
                 AddStep::Review(_) | AddStep::LanWarning { .. } => self.back(),
                 AddStep::Entry { .. } if add.has_saved_servers => self.change_server(),
                 AddStep::Checking { .. } | AddStep::OtherServer { .. } => {
-                    self.cancel_held_launch();
+                    return self.cancel_held_launch();
                 }
-                AddStep::Entry { .. } => {}
+                AddStep::Entry { .. } => return false,
             },
             Screen::SignIn(_) => self.change_server(),
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// A on the focused element `id` of a form: a button is pressed as its click does; a field

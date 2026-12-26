@@ -362,8 +362,8 @@ The licence files here:
    issue #449).** Linux (Wayland and X11) and Android do not ask where the caret is: the app has
    to say that it moved, or the window with an input method's candidates stands in the wrong
    place. gpui passes it on in `Window::invalidate_character_coordinates`, and nobody called
-   that. (On Android the place still does not arrive: the backend here fails on its way to the
-   system without a word, until the change of #317.) Now the line does (`Line::settled`,
+   that. (On Android the backend hands the place on to the system since item 43 of
+   `third_party/gpui_android/PHOTON.md`.) Now the line does (`Line::settled`,
    `src/input/line.rs`), in the paint that settles its place, for the field with the focus and
    only when one of these has changed since its last call:
    - the text, the caret, or where the caret is in the window, seen or not (the line moves under

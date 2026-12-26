@@ -158,6 +158,7 @@ pub mod jni;
 pub mod keyboard;
 pub mod platform;
 pub mod platform_view;
+pub mod video_surface;
 pub mod window;
 
 // ── public re-exports ─────────────────────────────────────────────────────────
@@ -215,14 +216,34 @@ impl std::fmt::Display for AndroidBackend {
 /// Maps the subset of Android `KeyEvent` fields that GPUI needs.
 #[derive(Clone, Debug)]
 pub struct AndroidKeyEvent {
+    /// The keyboard it is on (`getDeviceId()`).
+    pub device: i32,
     /// Android key-code (`android.view.KeyEvent.KEYCODE_*`).
     pub key_code: i32,
     /// `ACTION_DOWN = 0`, `ACTION_UP = 1`.
     pub action: i32,
+    /// Pressed again only because it is held (`getRepeatCount() > 0`).
+    pub repeat: bool,
     /// Modifier bitmask (`META_SHIFT_ON`, `META_CTRL_ON`, …).
     pub meta_state: i32,
     /// Unicode character produced (0 if none).
     pub unicode_char: u32,
+    /// The accent a dead key puts on the next character (0 on any other key).
+    pub accent: u32,
+    /// The character or accent the key produces with nothing held (0 if not known).
+    pub plain_char: u32,
+}
+
+/// One step of a mouse whose cursor shows, for GPUI (`raw_input::Mouse`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AndroidMouseEvent {
+    pub step: crate::raw_input::MouseStep,
+    /// Where the cursor is, physical pixels.
+    pub position: (f32, f32),
+    /// The buttons it holds after the step (`MotionEvent.BUTTON_*`).
+    pub buttons: u32,
+    /// Modifier bitmask (`META_SHIFT_ON`, `META_CTRL_ON`, …).
+    pub meta_state: i32,
 }
 
 /// The input tool that produced an Android motion contact.

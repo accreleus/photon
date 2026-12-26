@@ -9,7 +9,7 @@
 #   scripts/build/photon-build.sh linux [--install] [--bundle]    the Flatpak (Wayland)
 #   scripts/build/photon-build.sh tvos  [--simulator] [--release] Apple TV: build, install, launch
 #   scripts/build/photon-build.sh ios   [--simulator] [--release] iPhone/iPad: build, install, launch
-#   scripts/build/photon-build.sh android [--no-install]          Android emulator: debug APK, install, launch
+#   scripts/build/photon-build.sh android [--no-install | --fake-quasar | --video-probe[=codec]]   Android emulator: debug APK, install, launch
 #
 # A thin front door over the scripts that do the work (each documents itself):
 #   macos  scripts/build/photon-macos-app.sh. The default is a development bundle, which takes
@@ -25,7 +25,12 @@
 #          (Android has no media engine yet, ADR-0008), signed with the machine's debug key,
 #          installed on the running emulator and launched. --no-install stops at the APK.
 #          PHOTON_ANDROID_SERIAL picks one of several emulators, PHOTON_ANDROID_SEED launches
-#          into a seed (library, launch, … : android/README.md).
+#          into a seed (library, launch, … : android/README.md). --fake-quasar launches it to be
+#          used against a fake-quasar already running on this machine: it forwards the emulator's
+#          127.0.0.1:47443 to it (PHOTON_FAKE_QUASAR_PORT for another port), lets the fake engine
+#          play, and prints the address to type. It does not start fake-quasar.
+#          --video-probe launches into the video-surface probe instead of the app: moving bars, or
+#          with =codec a decoded clip (android/tests/walk-video-surface.md).
 #
 # Run `doctor` first: it prints the command for everything missing.
 set -euo pipefail
@@ -118,8 +123,10 @@ doctor_linux() {
 }
 
 # The Android SDK's packages, as `sdkmanager` names them, and the API level the library is linked
-# for (the APK's minSdk).
-ANDROID_NDK=27.2.12479018
+# for (the APK's minSdk). The NDK is r29, which GStreamer's Android binaries are built with: every
+# native library in the APK shares one `libc++_shared.so`. CI and Gradle read
+# this line.
+ANDROID_NDK=29.0.14206865
 ANDROID_PLATFORM=android-35
 ANDROID_BUILD_TOOLS=35.0.0
 ANDROID_API=28
@@ -271,14 +278,33 @@ build_mobile() {
 }
 
 build_android() {
-    local install=1 serial="${PHOTON_ANDROID_SERIAL:-}" seed="${PHOTON_ANDROID_SEED:-}"
+    local install=1 fake=0 probe="" serial="${PHOTON_ANDROID_SERIAL:-}" seed="${PHOTON_ANDROID_SEED:-}"
+    # scripts/dev/fake-catalogue.sh's default port.
+    local port="${PHOTON_FAKE_QUASAR_PORT:-47443}"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --no-install) install=0 ;;
+            --fake-quasar) fake=1 ;;
+            --video-probe) probe=1 ;;
+            --video-probe=codec) probe=codec ;;
             *) usage ;;
         esac
         shift
     done
+    if [[ -n "$probe" && ( "$install" == 0 || "$fake" == 1 ) ]]; then
+        echo "photon-build.sh: --video-probe launches the probe, not the app; drop --no-install" >&2
+        echo "  and --fake-quasar" >&2
+        exit 2
+    fi
+    if [[ "$fake" == 1 && ( "$install" == 0 || -n "$seed" ) ]]; then
+        echo "photon-build.sh: --fake-quasar launches the app without a seed; drop --no-install" >&2
+        echo "  and PHOTON_ANDROID_SEED" >&2
+        exit 2
+    fi
+    if [[ "$fake" == 1 && ! ( "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ) ]]; then
+        echo "photon-build.sh: PHOTON_FAKE_QUASAR_PORT is not a port (1 to 65535): $port" >&2
+        exit 2
+    fi
     [[ -d "${ANDROID_HOME:-}/ndk/$ANDROID_NDK" ]] || {
         echo "photon-build.sh: ANDROID_HOME has no NDK $ANDROID_NDK (run: photon-build.sh doctor android)" >&2
         exit 1
@@ -321,11 +347,27 @@ build_android() {
     [[ "$install" == 1 ]] || return 0
     local adb=("$ANDROID_HOME/platform-tools/adb" -s "$serial") extras=()
     "${adb[@]}" install -r "$apk"
-    [[ -n "$seed" ]] && extras=(--es photon.seed "$seed")
+    [[ -n "$seed" ]] && extras+=(--es photon.seed "$seed")
+    if [[ -n "$probe" ]]; then
+        echo "==> WARNING: launching the video probe, not the app" >&2
+        extras+=(--es photon.video_probe "$probe")
+    fi
+    if [[ "$fake" == 1 ]]; then
+        "${adb[@]}" reverse "tcp:$port" "tcp:$port" >/dev/null
+        extras+=(--es photon.fake_engine 1)
+    fi
     # -S: a running Photon is stopped first, so the new build (and the seed) is what starts.
-    "${adb[@]}" shell am start -S -W -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
+    # As the launcher starts it: the app reads the extras from no other intent.
+    "${adb[@]}" shell am start -S -W -a android.intent.action.MAIN \
+        -c android.intent.category.LAUNCHER -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
         ${extras[@]+"${extras[@]}"}
     echo "==> installed and launched on $serial"
+    [[ "$fake" == 1 ]] || return 0
+    echo "==> server address to type: https://127.0.0.1:$port"
+    echo "    sign in: player@fake-quasar.example / fake-password (fake-quasar's test account)"
+    echo "    trust the certificate only if its fingerprint is the one fake-quasar printed"
+    (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null \
+        || echo "    nothing listens on 127.0.0.1:$port yet: scripts/dev/fake-catalogue.sh --port $port"
 }
 
 case "${1:-}" in

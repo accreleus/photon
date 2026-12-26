@@ -122,7 +122,15 @@ struct View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As in the app: after a key the ring is on what has the focus. End session takes a key
+        // only under a ring that a key brought there (`screens::seen_ring`).
+        let end = Button::focus_handle_for(photon::elements::SESSION_END, cx).is_focused(window);
+        self.ui.ring = photon::screens::Ring {
+            focused: end.then(|| photon::elements::SESSION_END.into()),
+            visible: window.last_input_was_keyboard(),
+            ..photon::screens::Ring::none()
+        };
         let captured = self.input.borrow().capture_state() != CaptureState::Released;
         let screen = match self.kind {
             Kind::Session => Screen::Session(Session {
@@ -522,8 +530,13 @@ fn the_release_chord_releases_and_the_overlay_is_reachable_again() {
             .any(|e| matches!(e, InputEvent::Key { code: 44, .. })),
         "Z never reaches the game: {sent:?}"
     );
+    // To End session with a key, as a person gets there (from the Menu button beside it, one step
+    // back): under the ring that brings, one Return ends the session.
+    let menu = rig.button(photon::elements::HUD_MENU);
+    rig.focus(&menu);
+    rig.press("shift-tab");
     let end = rig.button(photon::elements::SESSION_END);
-    rig.focus(&end);
+    assert!(rig.focused(&end), "one step back from Menu is End session");
     rig.press("enter");
     assert_eq!(rig.counts.end_session.get(), 1, "End session works again");
     assert!(rig.sent().is_empty());

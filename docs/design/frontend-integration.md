@@ -142,4 +142,8 @@ Pegasus  extension: photon
 
 Deferred: removing files of games that left the library, artwork, a Pegasus metadata file, Linux
 `.desktop` entries, opening a `.photon` file from Finder (a document type), Linux and Windows
-registration, iOS and tvOS. Android intents are out of scope: there is no Android client.
+registration, iOS and tvOS.
+
+Android (ADR-0008) takes the link through an intent filter, at a cold start and while the app runs,
+by the same rules (`shells/photon/android/src/links.rs`). It has no command line, and the export of
+launcher files is not offered for it yet.

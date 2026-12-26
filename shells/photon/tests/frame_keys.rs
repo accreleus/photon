@@ -997,6 +997,22 @@ mod palette_rig {
         signed_in_on(platform(Rc::new(FixtureRuntimes)))
     }
 
+    /// The same on `form`, over `runtimes`, with the model's host and its game input given: for
+    /// a test that needs the hosts' own host and a controller.
+    pub fn signed_in_with(
+        runtimes: Rc<dyn RuntimeFactory>,
+        form: Form,
+        host: Rc<dyn Host>,
+        input: Rc<dyn photon::model::platform::GameInput>,
+    ) -> AppModel {
+        signed_in_on(Platform {
+            device: Rc::new(Machine(form)),
+            host,
+            input,
+            ..platform(runtimes)
+        })
+    }
+
     /// The same on a tablet, over `runtimes`.
     pub fn signed_in_tablet(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
         signed_in_on(Platform {
@@ -1171,6 +1187,816 @@ mod palette_rig {
         });
         draw(cx, w);
     }
+}
+
+/// The real screens over a model whose runtime publishes what a case hands it (nothing runs on a
+/// worker), with an Escape that no control used going to the model
+/// (`view::UnclaimedEscape::Everything`).
+mod unclaimed_rig {
+    use super::*;
+    use gpui::{Entity, Subscription};
+    use photon::device::{Decoders, DeviceFacts};
+    use photon::model::platform::RuntimeFactory;
+    use photon::model::AppModel;
+    use photon::runtime::{Published, Runtime, WorkerJob};
+    use photon::view::{self, EscapePress, ModelView, UnclaimedEscape};
+    use quasar_client_core::control_http::TransportFailure;
+    use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+    use quasar_client_core::player::{
+        Account, AccountResource, AccountStatus, AppProfiles, AuthenticationState, DeviceRecord,
+        InputSink, LibraryItem, LibraryItemKind, LibraryState, PlayerAction, PlayerState,
+        TokenExpiry,
+    };
+    use quasar_client_core::storage::StoreError;
+    use quasar_client_core::timing::{Duration, Instant};
+    use uuid::Uuid;
+
+    /// The library's game whose page the cases open.
+    pub const GAME: Uuid = Uuid::from_u128(1);
+
+    /// The account's other device.
+    pub const DEVICE: Uuid = Uuid::from_u128(3);
+
+    /// A runtime that publishes the state it is given and does nothing with what it is asked. What
+    /// it publishes is the answer to every launch sent before.
+    pub struct Told {
+        published: RefCell<Published>,
+        starts_sent: std::cell::Cell<u64>,
+    }
+
+    impl Told {
+        fn new() -> Self {
+            Told {
+                published: RefCell::new(Published {
+                    state: Arc::new(PlayerState::default()),
+                    publishes: 1,
+                    changes: 1,
+                    starts_finished: 0,
+                    at: Instant::now(),
+                    steps_at: Default::default(),
+                    advertised: None,
+                }),
+                starts_sent: Default::default(),
+            }
+        }
+
+        fn publish(&self, state: PlayerState) {
+            let mut published = self.published.borrow_mut();
+            published.starts_finished = self.starts_sent.get();
+            published.state = Arc::new(state);
+            published.publishes += 1;
+            published.changes += 1;
+        }
+    }
+
+    impl Runtime for Told {
+        fn base_url(&self) -> &str {
+            palette_rig::SERVER
+        }
+        fn snapshot(&self) -> Published {
+            self.published.borrow().clone()
+        }
+        fn starts_sent(&self) -> u64 {
+            self.starts_sent.get()
+        }
+        fn dispatch(&self, action: PlayerAction) {
+            self.starts_sent
+                .set(self.starts_sent.get() + u64::from(action.starts_session()));
+        }
+        fn with_player(&self, _: WorkerJob) {}
+        fn report_capabilities(&self, _: DeviceFacts, _: Decoders) {}
+        fn last_transport_failure(&self) -> Option<TransportFailure> {
+            None
+        }
+        fn take_input_sink(&self) -> Option<InputSink> {
+            None
+        }
+        fn attach_surface(&self, _: NativeSurface) {}
+        fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+        fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn present_tick(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel_launch(&self) {}
+        fn begin_shutdown(&self) {}
+        fn is_finished(&self) -> bool {
+            true
+        }
+        fn wait_finished(&self, _: Duration) -> bool {
+            true
+        }
+    }
+
+    struct One(Rc<Told>);
+    impl RuntimeFactory for One {
+        fn open(
+            &self,
+            _: &str,
+            _: TrustPolicy,
+            _: Option<String>,
+        ) -> Result<Rc<dyn Runtime>, String> {
+            Ok(Rc::clone(&self.0) as Rc<dyn Runtime>)
+        }
+        fn media_engine(&self) -> bool {
+            true
+        }
+    }
+
+    /// Signed in, two games in the library, and [`GAME`]'s launch options answered.
+    pub fn signed_in() -> PlayerState {
+        let game = |id: Uuid, name: &str| LibraryItem {
+            id,
+            name: name.to_owned(),
+            description: String::new(),
+            cover_url: None,
+            hero_url: None,
+            logo_url: None,
+            advertised_stream: None,
+            favourite: false,
+            kind: LibraryItemKind::Game,
+            genres: Vec::new(),
+            added_at_unix_ms: None,
+            external_source: String::new(),
+            parent_app_id: None,
+            details: Default::default(),
+        };
+        let mut state = PlayerState {
+            authentication: AuthenticationState::SignedIn {
+                account: Account {
+                    id: Uuid::nil(),
+                    email: "alex@example.com".into(),
+                    username: "alex".into(),
+                },
+                expires_at_unix_ms: None,
+                expiry: TokenExpiry::Fresh,
+            },
+            library: LibraryState::Ready {
+                items: vec![
+                    game(GAME, "Rally Forever"),
+                    game(Uuid::from_u128(2), "Orbital Garden"),
+                ],
+                loaded_at_unix_ms: 1,
+            },
+            ..PlayerState::default()
+        };
+        state.app_profiles.insert(
+            GAME,
+            AppProfiles {
+                status: AccountStatus::Ready,
+                profiles: Some(photon::fixtures::fake_profiles()),
+                requested_at_unix_ms: 1,
+                network_measured: Some(true),
+            },
+        );
+        state.account.profile_preferences = AccountResource {
+            status: AccountStatus::Ready,
+            value: Some(Default::default()),
+            failure: None,
+        };
+        state.account.devices = AccountResource {
+            status: AccountStatus::Ready,
+            value: Some(vec![DeviceRecord {
+                id: DEVICE,
+                name: Some("Tablet".to_owned()),
+                device_key: None,
+                current: false,
+                trusted: false,
+                first_seen_at_unix_ms: 0,
+                last_seen_at_unix_ms: 0,
+                active_session_id: None,
+            }]),
+            failure: None,
+        };
+        state
+    }
+
+    /// The Search page's field with "rally" in it and focus on it; the library is the page before.
+    pub fn searching() -> Rig {
+        let mut rig = Rig::signed_in().with_a_system_back();
+        assert!(rig.model(|model| model.navigate(Route::Library)));
+        assert!(rig.model(|model| model.navigate(Route::Search)));
+        rig.model(|model| model.library_query_changed("rally"));
+        rig.focus(elements::LIBRARY_SEARCH);
+        assert_eq!(rig.focus_is(), (true, true), "the field is drawn");
+        rig
+    }
+
+    /// What the search field holds.
+    pub fn searched(rig: &mut Rig) -> String {
+        rig.model(|model| model.library_choices().query.clone())
+    }
+
+    pub struct LiveView {
+        model: AppModel,
+        focus: Focus,
+        _unclaimed_escape: Subscription,
+        _system_back: Option<Subscription>,
+    }
+
+    impl ModelView for LiveView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+
+    impl Render for LiveView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    /// The view first: it has to go before the app that holds it.
+    pub struct Rig {
+        view: Entity<LiveView>,
+        told: Rc<Told>,
+        /// What the host says of the key being dispatched ([`Rig::back`]).
+        pressed: Rc<Cell<Option<EscapePress>>>,
+        /// How often the host was asked to leave the app.
+        pub left: Rc<Cell<usize>>,
+        pub cx: HeadlessAppContext,
+        pub window: AnyWindowHandle,
+    }
+
+    impl Rig {
+        /// The certificate dialog over the address form: the first screens, with no server yet.
+        pub fn on_the_certificate_dialog() -> Self {
+            let told = Rc::new(Told::new());
+            let mut model = AppModel::new(
+                palette_rig::platform(Rc::new(One(Rc::clone(&told)))),
+                Err(StoreError("no storage in this test".into())),
+            );
+            model.address_changed(palette_rig::SERVER);
+            model.submit_address();
+            model.drain();
+            let mut cx = palette_rig::app();
+            let entity: Rc<RefCell<Option<Entity<LiveView>>>> = Default::default();
+            let slot = Rc::clone(&entity);
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+                    let focus = Focus::new(app);
+                    let view = app.new(|cx| LiveView {
+                        _unclaimed_escape: view::install_unclaimed_escape(
+                            UnclaimedEscape::Everything,
+                            window,
+                            cx,
+                        ),
+                        _system_back: None,
+                        model,
+                        focus,
+                    });
+                    *slot.borrow_mut() = Some(view.clone());
+                    view
+                })
+                .unwrap()
+                .into();
+            let view = entity.borrow().clone().unwrap();
+            palette_rig::draw(&mut cx, window);
+            Rig {
+                cx,
+                window,
+                view,
+                told,
+                pressed: Rc::default(),
+                left: Rc::default(),
+            }
+        }
+
+        /// The same window on a host whose system has a Back (`view::install_system_back`).
+        pub fn with_a_system_back(mut self) -> Self {
+            let (view, pressed) = (self.view.clone(), Rc::clone(&self.pressed));
+            let left = Rc::clone(&self.left);
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    view._system_back = Some(view::install_system_back(
+                        move || pressed.get(),
+                        move || left.set(left.get() + 1),
+                        cx,
+                    ));
+                });
+            });
+            self
+        }
+
+        /// One press of the system's Back, or a repeat of one that is `held`.
+        pub fn back(&mut self, held: bool) {
+            self.pressed.set(Some(EscapePress { back: true, held }));
+            self.escape();
+            self.pressed.set(None);
+        }
+
+        /// A repeat of a keyboard's Escape that is held down.
+        pub fn held_escape(&mut self) {
+            self.pressed.set(Some(EscapePress {
+                back: false,
+                held: true,
+            }));
+            self.escape();
+            self.pressed.set(None);
+        }
+
+        /// The sign-in's e-mail field has focus.
+        pub fn focus_email(&mut self) {
+            let view = self.view.clone();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = view.read(app).focus.email.clone();
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// The address form's field has focus.
+        pub fn focus_address(&mut self) {
+            let view = self.view.clone();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = view.read(app).focus.address.clone();
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// Signed in, on Home.
+        pub fn signed_in() -> Self {
+            let mut rig = Self::on_the_certificate_dialog();
+            rig.model(|model| {
+                model.activate(elements::CERTIFICATE_TRUST).unwrap();
+                model.drain();
+            });
+            rig.publish(signed_in());
+            assert_eq!(rig.route(), Route::Home);
+            assert!(matches!(rig.screen(), Screen::Frame(_)));
+            rig
+        }
+
+        /// Do `act` to the model, then draw.
+        pub fn model<R>(&mut self, act: impl FnOnce(&mut AppModel) -> R) -> R {
+            let view = self.view.clone();
+            let done = self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    let done = act(&mut view.model);
+                    cx.notify();
+                    done
+                })
+            });
+            palette_rig::draw(&mut self.cx, self.window);
+            done
+        }
+
+        pub fn publish(&mut self, state: PlayerState) {
+            self.told.publish(state);
+            self.model(|model| model.tick());
+        }
+
+        pub fn screen(&mut self) -> Screen {
+            self.model(|model| model.screen())
+        }
+
+        pub fn route(&mut self) -> Route {
+            self.model(|model| model.route())
+        }
+
+        /// Home, the library, [`GAME`]'s page and Account, in that order, Account on screen.
+        pub fn visit_every_page(&mut self) {
+            for route in [Route::Library, Route::Game(GAME), Route::Account] {
+                assert!(self.model(|model| model.navigate(route)));
+            }
+        }
+
+        /// Account's page on `section`.
+        pub fn show_section(&mut self, section: photon::model::account::Section) {
+            self.model(|model| model.activate(&section.id())).unwrap();
+        }
+
+        /// Nothing has focus, as after a tap outside every control.
+        pub fn blur(&mut self) {
+            palette_rig::blur(&mut self.cx, self.window);
+        }
+
+        /// The control `id` has focus.
+        pub fn focus(&mut self, id: &str) {
+            let id = SharedString::from(id.to_owned());
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = Button::focus_handle_for(id, app);
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            palette_rig::draw(&mut self.cx, self.window);
+        }
+
+        /// Whether GPUI has a focused control, and whether it is one inside a drawn screen's keys.
+        pub fn focus_is(&mut self) -> (bool, bool) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    (
+                        window.focused(app).is_some(),
+                        window
+                            .context_stack()
+                            .iter()
+                            .any(|context| context.contains("PhotonFrame")),
+                    )
+                })
+                .unwrap()
+        }
+
+        /// One Escape: whether anything used it.
+        pub fn escape(&mut self) -> bool {
+            palette_rig::press(&mut self.cx, self.window, "escape")
+        }
+    }
+}
+
+/// With nothing focused, an Escape that no control used goes back one page from Account, a game's
+/// page and the library, exactly one per press, and is left unused where there is no page before.
+/// One with a modifier, and one in another window, do nothing here.
+fn an_unclaimed_escape_goes_back_one_page_with_nothing_focused() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    let other = palette_rig::open_empty_window(&mut rig.cx);
+    rig.visit_every_page();
+    rig.blur();
+    palette_rig::press(&mut rig.cx, other, "escape");
+    let window = rig.window;
+    palette_rig::press(&mut rig.cx, window, "shift-escape");
+    assert_eq!(rig.route(), Route::Account);
+    for route in [Route::Game(GAME), Route::Library, Route::Home] {
+        rig.blur();
+        assert!(rig.escape(), "the key is used");
+        assert_eq!(rig.route(), route, "one page back");
+    }
+    rig.blur();
+    assert!(!rig.escape(), "no page before: the key is left");
+    assert_eq!(rig.route(), Route::Home);
+}
+
+/// What is open over the page closes first and the page behind it stays: the palette, the account
+/// menu, the launch options, a dialog on Account.
+fn an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page() {
+    use photon::model::account::Section;
+    use unclaimed_rig::*;
+    fn game_options_open(rig: &mut Rig) -> bool {
+        matches!(
+            rig.screen(),
+            Screen::Frame(Frame { page: Page::Game(game), .. }) if game.options_open
+        )
+    }
+    fn account_dialog_open(rig: &mut Rig) -> bool {
+        matches!(
+            rig.screen(),
+            Screen::Frame(Frame { page: Page::Account(page), .. }) if page.dialog.is_some()
+        )
+    }
+    fn palette_open(rig: &mut Rig) -> bool {
+        rig.model(|model| model.palette_open())
+    }
+    fn account_menu_open(rig: &mut Rig) -> bool {
+        rig.model(|model| model.account_menu_open())
+    }
+    type Open = fn(&mut Rig) -> bool;
+    let layers: [(Route, &str, Open); 4] = [
+        (Route::Library, elements::FRAME_SEARCH, palette_open),
+        (Route::Library, elements::FRAME_ACCOUNT, account_menu_open),
+        (
+            Route::Game(GAME),
+            elements::GAME_SETTINGS_CHANGE,
+            game_options_open,
+        ),
+        (
+            Route::Account,
+            photon::model::account::STREAMING_DEFAULT,
+            account_dialog_open,
+        ),
+    ];
+    for (route, opener, open) in layers {
+        let mut rig = Rig::signed_in();
+        assert!(rig.model(|model| model.navigate(route)));
+        if route == Route::Account {
+            rig.show_section(Section::Streaming);
+        }
+        rig.model(|model| model.activate(opener)).unwrap();
+        assert!(open(&mut rig), "{opener} opened it");
+        rig.blur();
+        assert!(rig.escape(), "{opener}");
+        assert!(!open(&mut rig), "{opener}: closed");
+        assert_eq!(rig.route(), route, "{opener}: the page stays");
+        rig.blur();
+        assert!(rig.escape(), "{opener}");
+        assert_eq!(rig.route(), Route::Home, "{opener}: then the page before");
+    }
+}
+
+/// The control that has focus may have gone with the page before, as a tile does once a tap on it
+/// has opened its game: GPUI still names it as focused, and Escape goes back one page all the same.
+fn an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    let tile = elements::app_open(GAME);
+    rig.focus(&tile);
+    assert_eq!(rig.focus_is(), (true, true), "the tile is drawn");
+    rig.model(|model| model.activate(&tile)).unwrap();
+    assert_eq!(rig.route(), Route::Game(GAME));
+    assert_eq!(
+        rig.focus_is(),
+        (true, false),
+        "focused still, and not drawn"
+    );
+    assert!(rig.escape());
+    assert_eq!(rig.route(), Route::Library, "one page back");
+}
+
+/// A drawn control's own Escape takes the key, and the fallback adds no second step: one page back
+/// from the bar, and in a dialog the dialog alone.
+fn a_drawn_controls_escape_is_one_step_not_two() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    rig.visit_every_page();
+    for route in [Route::Game(GAME), Route::Library, Route::Home] {
+        rig.focus(elements::NAV_HOME);
+        assert_eq!(rig.focus_is(), (true, true));
+        assert!(rig.escape());
+        assert_eq!(rig.route(), route, "one page back");
+    }
+
+    let dialog = |rig: &mut Rig| match rig.screen() {
+        Screen::Frame(Frame {
+            page: Page::Account(page),
+            ..
+        }) => page.dialog,
+        other => panic!("not Account: {other:?}"),
+    };
+    assert!(rig.model(|model| model.navigate(Route::Account)));
+    rig.show_section(photon::model::account::Section::Streaming);
+    rig.model(|model| model.activate(photon::model::account::STREAMING_DEFAULT))
+        .unwrap();
+    let inside = dialog(&mut rig).expect("the dialog").focus;
+    rig.focus(&inside);
+    assert_eq!(rig.focus_is(), (true, true), "{inside} is drawn");
+    assert!(rig.escape());
+    assert!(dialog(&mut rig).is_none(), "the dialog closed");
+    assert_eq!(rig.route(), Route::Account, "and nothing behind it moved");
+}
+
+/// On a form and on the loader it is their own way back.
+fn an_unclaimed_escape_on_a_form_and_on_the_loader() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let step = |rig: &mut Rig| match rig.screen() {
+        Screen::AddServer(AddServer { step, .. }) => step,
+        other => panic!("not the address form: {other:?}"),
+    };
+    let mut rig = Rig::on_the_certificate_dialog();
+    assert!(matches!(step(&mut rig), AddStep::Review(_)));
+    rig.blur();
+    assert!(rig.escape());
+    assert!(matches!(step(&mut rig), AddStep::Entry { .. }));
+    rig.blur();
+    assert!(!rig.escape(), "the first form: the key is left");
+    assert!(matches!(step(&mut rig), AddStep::Entry { .. }));
+
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(&elements::app_launch(GAME)))
+        .unwrap();
+    assert!(matches!(rig.screen(), Screen::Session(session) if session.loader.is_some()));
+    rig.blur();
+    assert!(rig.escape());
+    assert!(matches!(rig.screen(), Screen::Frame(_)), "cancelled");
+    assert_eq!(rig.route(), Route::Library, "where it was pressed");
+}
+
+/// In a session the key is left alone, with the HUD at rest and open: a host may give it a meaning
+/// there in an observer of its own.
+fn an_unclaimed_escape_in_a_session_is_left_alone() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(&elements::app_launch(GAME)))
+        .unwrap();
+    let mut playing = signed_in();
+    playing.session = Some(photon::model::fixture::active_session(GAME));
+    rig.publish(playing);
+    let hud = |rig: &mut Rig| match rig.screen() {
+        Screen::Session(session) => session.hud.map(|hud| hud.level),
+        other => panic!("not the session: {other:?}"),
+    };
+    let at_rest = hud(&mut rig);
+    assert!(at_rest.is_some(), "past the loader");
+    rig.blur();
+    assert!(!rig.escape(), "the key is left");
+    assert_eq!(hud(&mut rig), at_rest);
+
+    rig.model(|model| model.hud_summon()).unwrap();
+    let open = hud(&mut rig);
+    assert_ne!(open, at_rest);
+    rig.blur();
+    assert!(!rig.escape(), "the key is left");
+    assert_eq!(hud(&mut rig), open);
+}
+
+/// The system's Back in the search field: one page back, and the text is still there on the way
+/// back to it.
+fn a_system_back_in_the_search_field_goes_back_and_keeps_the_text() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    rig.back(false);
+    assert_eq!(rig.route(), Route::Library, "one page back");
+    assert_eq!(searched(&mut rig), "rally", "the text stays");
+    assert!(!rig.focus_is().0, "the field let go of the focus");
+    assert!(rig.model(|model| model.navigate(Route::Search)));
+    assert_eq!(searched(&mut rig), "rally");
+}
+
+/// A keyboard's Escape in the search field clears it, as on every host, and the page stays.
+fn a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    assert!(rig.escape());
+    assert_eq!(searched(&mut rig), "", "Escape clears the search");
+    assert_eq!(rig.route(), Route::Search);
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// Held down, Back is one step: neither the pages before nor the way out of the app follow. The
+/// next press is a step again.
+fn a_system_back_held_down_is_one_step() {
+    use unclaimed_rig::*;
+    let mut rig = searching();
+    rig.back(false);
+    for _ in 0..3 {
+        rig.back(true);
+    }
+    assert_eq!(rig.route(), Route::Library);
+    rig.back(false);
+    assert_eq!(rig.route(), Route::Home);
+    rig.back(true);
+    assert_eq!(rig.left.get(), 0, "held at Home it does not leave");
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "a press of its own does");
+    assert_eq!(rig.route(), Route::Home);
+}
+
+/// In a field over the page (the palette's, a dialog's on Account), and on a dialog's own control,
+/// Back closes what is open, once, and the page behind it stays.
+fn a_system_back_in_a_layers_field_closes_the_layer_alone() {
+    use photon::model::account;
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in().with_a_system_back();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.model(|model| model.activate(elements::FRAME_SEARCH))
+        .unwrap();
+    rig.model(|model| model.palette_query_changed("rally"));
+    rig.focus(elements::PALETTE_SEARCH);
+    rig.back(false);
+    assert!(!rig.model(|model| model.palette_open()));
+    assert_eq!(rig.route(), Route::Library);
+
+    let dialog = |rig: &mut Rig| match rig.screen() {
+        Screen::Frame(Frame {
+            page: Page::Account(page),
+            ..
+        }) => page.dialog,
+        other => panic!("not Account: {other:?}"),
+    };
+    assert!(rig.model(|model| model.navigate(Route::Account)));
+    for (section, opener) in [
+        (
+            account::Section::Devices,
+            account::device_id(DEVICE, "rename"),
+        ),
+        (
+            account::Section::Streaming,
+            account::STREAMING_DEFAULT.to_owned(),
+        ),
+    ] {
+        rig.show_section(section);
+        rig.model(|model| model.activate(&opener)).unwrap();
+        let inside = dialog(&mut rig).expect("the dialog").focus;
+        rig.focus(&inside);
+        assert_eq!(rig.focus_is(), (true, true), "{inside} is drawn");
+        rig.back(false);
+        assert!(dialog(&mut rig).is_none(), "{opener}: closed");
+        assert_eq!(rig.route(), Route::Account, "{opener}: the page stays");
+    }
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// In the field of the first form there is nothing to go back to: Back leaves the app at once, not
+/// first the field, and what was typed is there on the return.
+fn a_system_back_in_the_first_forms_field_leaves_the_app() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let entry = |rig: &mut Rig| match rig.screen() {
+        Screen::AddServer(AddServer {
+            address,
+            step: AddStep::Entry { .. },
+            ..
+        }) => address,
+        other => panic!("not the address form: {other:?}"),
+    };
+    let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+    rig.blur();
+    rig.back(false);
+    let typed = entry(&mut rig);
+    assert!(!typed.is_empty());
+    rig.focus_address();
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "the app is left with this press");
+    assert_eq!(entry(&mut rig), typed, "the address stays");
+}
+
+/// A keyboard's Escape in the first form's field is the field's: the app stays, though it has
+/// nothing to go back to. With no field focused it leaves, once however long it is held.
+fn a_keyboards_escape_leaves_the_app_from_no_field_and_once() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+    rig.blur();
+    rig.back(false);
+    rig.focus_address();
+    rig.escape();
+    assert_eq!(rig.left.get(), 0, "it stays in the field");
+    assert!(matches!(
+        rig.screen(),
+        Screen::AddServer(AddServer {
+            step: AddStep::Entry { .. },
+            ..
+        })
+    ));
+    rig.blur();
+    rig.escape();
+    for _ in 0..3 {
+        rig.held_escape();
+    }
+    assert_eq!(rig.left.get(), 1);
+
+    // From a page further in it is one step, and never on out of the app.
+    let mut rig = Rig::signed_in().with_a_system_back();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.blur();
+    rig.escape();
+    rig.held_escape();
+    assert_eq!(rig.route(), Route::Home);
+    assert_eq!(rig.left.get(), 0);
+}
+
+/// In a form's field Back is the form's own: not while a sign-in is in flight, then to the form
+/// before, and from the first one out of the app. A keyboard's Escape in a field stays there.
+fn a_system_back_in_a_form_field_is_the_forms_own() {
+    use quasar_client_core::player::{AuthenticationState, PlayerState};
+    use unclaimed_rig::*;
+    let signing_in = |rig: &mut Rig| match rig.screen() {
+        Screen::SignIn(sign_in) => Some(sign_in.signing_in),
+        _ => None,
+    };
+    let at_the_sign_in = || {
+        let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+        rig.model(|model| {
+            model.activate(elements::CERTIFICATE_TRUST).unwrap();
+            model.drain();
+        });
+        rig
+    };
+    let mut rig = at_the_sign_in();
+    rig.focus_email();
+    rig.escape();
+    assert_eq!(signing_in(&mut rig), Some(false), "Escape is the field's");
+    rig.focus_email();
+    rig.back(false);
+    assert!(matches!(rig.screen(), Screen::AddServer(_)));
+    assert_eq!(rig.left.get(), 0);
+    rig.back(false);
+    assert_eq!(rig.left.get(), 1, "nothing before the first form");
+
+    let mut rig = at_the_sign_in();
+    rig.publish(PlayerState {
+        authentication: AuthenticationState::SigningIn,
+        ..PlayerState::default()
+    });
+    rig.focus_email();
+    rig.back(false);
+    assert_eq!(signing_in(&mut rig), Some(true), "it keeps its screen");
+    assert!(!rig.focus_is().0, "the field let go of the focus");
+    assert_eq!(rig.left.get(), 0);
 }
 
 /// Issue #100 review: the Escape fallback must (1) close a visible palette only when
@@ -3124,6 +3950,67 @@ fn a_loader_over_the_picture_has_the_keys() {
     model(&mut cx, &|model| assert!(!loader(model), "cancelled"));
 }
 
+/// The Android host's Back in a session (`android/src/back.rs`), asked at once after the model has
+/// changed, with no frame between: it opens and closes the menu, does nothing while the game is switched,
+/// and is the app's step back as soon as the session is over.
+fn androids_back_goes_by_the_model_and_leaves_a_switch_alone() {
+    use palette_rig::signed_in_tablet;
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+
+    /// Whether the press was used, and whether it asked for the menu.
+    fn back(model: &mut AppModel) -> (bool, bool) {
+        let mut summoned = false;
+        let used = android_back::step(model, || summoned = true);
+        (used, summoned)
+    }
+    let hud = |model: &AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.expect("past the loader"),
+        _ => panic!("the session"),
+    };
+    let host = Rc::new(playing::Host::default());
+    let mut model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    model.tick();
+    assert!(model.navigate(Route::Library));
+
+    host.session.set(Some((Playing, 0)));
+    model.tick();
+    assert_eq!(back(&mut model), (true, true), "the menu, not a page back");
+
+    model.hud_summon().unwrap();
+    model.activate(&elements::hud_tab(HudTab::Games)).unwrap();
+    assert_eq!(back(&mut model), (true, false));
+    assert_eq!(hud(&model).level.name(), "bar", "the section closes first");
+
+    model.activate(&elements::hud_tab(HudTab::Games)).unwrap();
+    let games: Vec<_> = hud(&model).games.iter().map(|game| game.id()).collect();
+    assert!(
+        games.iter().any(|game| model.activate(game).is_ok()),
+        "one that is not playing"
+    );
+    for _ in 0..2 {
+        assert!(hud(&model).swap.is_some(), "the switch");
+        assert_eq!(back(&mut model), (true, false), "nothing, and not the menu");
+    }
+    host.session.set(Some((Playing, 1)));
+    model.tick();
+    let level = hud(&model).level.name();
+    assert!(
+        level != "bar" && level != "shelf",
+        "{level}: no menu is left"
+    );
+    assert_eq!(host.ends.get(), 0, "and the session plays on");
+
+    host.session.set(None);
+    model.tick();
+    assert_eq!(back(&mut model), (true, false));
+    assert_eq!(model.route(), Route::Home, "one page back");
+}
+
+#[path = "../android/src/back.rs"]
+mod android_back;
+
 /// The fixture's runtimes, with the session that [`playing::Host`] names.
 mod playing {
     use photon::device::{Decoders, DeviceFacts};
@@ -3227,7 +4114,1333 @@ mod playing {
     }
 }
 
+/// A session with its menu open, in a window that draws the ring as every host does (`view::ring`),
+/// with the model on the hosts' own `GpuiHost::in_window` and a controller its poll reads, for End
+/// session's rule: a key or a controller's button presses it only where the person saw the ring on
+/// it and chose it.
+mod end_ring {
+    use super::palette_rig::{app, draw, signed_in_with};
+    use super::*;
+    use photon::device::Form;
+    use photon::model::platform::{GameInput, Host, Job, Rect};
+    use photon::model::spatial::FocusMap;
+    use photon::model::ui_input::UiInput;
+    use photon::model::AppModel;
+    use photon::view::{self, ModelView};
+    use quasar_client_core::input::{GamepadButton, GamepadSnapshot};
+    use quasar_client_core::player::InputSink;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use quasar_client_core::timing::Duration;
+
+    /// What differs between the hosts for the ring.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// The Mac, Linux and the browser: a pointer, and the focus stays where it was after a click.
+        Desktop,
+        /// A phone or a tablet: focus follows touch.
+        Touch,
+        /// A TV: the ring is always drawn.
+        Tv,
+    }
+
+    /// The model's host: the hosts' own `GpuiHost::in_window` once the window is there, with every
+    /// wait held back until the test lets it pass (`Session::poll`). What the model asks to run in
+    /// the background runs at once, as in this file's other rigs.
+    #[derive(Default)]
+    pub struct Polls {
+        real: RefCell<Option<view::GpuiHost<Shell>>>,
+        waiting: RefCell<Vec<Job>>,
+    }
+    impl Host for Polls {
+        fn background(&self, job: Job) {
+            job();
+        }
+        fn after(&self, _: Duration, job: Job) {
+            self.waiting.borrow_mut().push(job);
+        }
+    }
+
+    /// One controller, as the model's poll reads it for the UI, and whether the game has the
+    /// input captured.
+    pub struct Pads {
+        pad: RefCell<GamepadSnapshot>,
+        captured: Cell<bool>,
+    }
+    impl GameInput for Pads {
+        fn on_attached(&self, _: Rc<dyn Fn()>) {}
+        fn install(&self, _: InputSink) {}
+        fn detach(&self) {}
+        fn video_placed(&self, _: Rect, _: f64) {}
+        fn set_window_key(&self, _: bool) {}
+        fn follow_core(&self, _: Option<(u32, u32)>) {}
+        fn engage(&self) {}
+        fn captured(&self) -> bool {
+            self.captured.get()
+        }
+        fn poll_interval(&self) -> Option<Duration> {
+            None
+        }
+        fn poll_gamepads(&self) -> Option<Duration> {
+            None
+        }
+        fn reads_ui_pads(&self) -> bool {
+            true
+        }
+        fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
+            vec![*self.pad.borrow()]
+        }
+    }
+
+    pub struct Shell {
+        model: AppModel,
+        focus: Focus,
+        kind: Kind,
+        /// The ring the last frame drew, and how many frames were drawn.
+        ring: screens::Ring,
+        frames: u32,
+        /// Frames after which a controller's command was still waiting: carried out after the
+        /// frame, not as the poll's events were drained.
+        late: u32,
+        /// The window is not the active one (a headless window never says it is).
+        away: bool,
+        drawn: Option<Arc<FocusMap>>,
+        _keys: Option<gpui::Subscription>,
+    }
+    impl ModelView for Shell {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+        fn drawn_map(&self) -> Option<&FocusMap> {
+            self.drawn.as_deref()
+        }
+    }
+    impl Render for Shell {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let touch = self.kind == Kind::Touch;
+            if let Some(target) = self
+                .model
+                .take_focus()
+                .filter(|target| !touch || view::touch_takes_focus(target, window))
+            {
+                let handle = view::focus_handle(&self.focus, target, cx);
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
+            // As the hosts do: what a controller asked for and the drain could not carry out is
+            // carried out after this frame.
+            self.drawn = Some(self.model.focus_map(&screen));
+            if self.model.has_ui_commands() {
+                self.late += 1;
+                cx.defer_in(window, |view, window, cx| {
+                    view::apply_ui_commands(view, window, cx)
+                });
+            }
+            let mut ring = view::ring(&self.model, &screen, window, cx);
+            if self.kind == Kind::Tv {
+                ring.visible = true;
+            }
+            ring.inactive = self.away;
+            self.ring = ring.clone();
+            self.frames += 1;
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome {
+                    tap_blurs: touch,
+                    ..screens::Chrome::macos()
+                },
+                form: self.model.form(),
+                ring,
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    /// The window, the session on its server and what the tests do to them.
+    pub struct Session {
+        cx: HeadlessAppContext,
+        window: AnyWindowHandle,
+        view: gpui::WeakEntity<Shell>,
+        host: Rc<playing::Host>,
+        polls: Rc<Polls>,
+        pads: Rc<Pads>,
+    }
+
+    impl Session {
+        /// A session that plays, with its menu open and at rest, and nothing pressed yet.
+        pub fn open(kind: Kind) -> Self {
+            let host = Rc::new(playing::Host::default());
+            let polls = Rc::new(Polls::default());
+            let pads = Rc::new(Pads {
+                pad: RefCell::new(GamepadSnapshot::new(1)),
+                captured: Cell::new(false),
+            });
+            let mut cx = app();
+            let model = signed_in_with(
+                Rc::new(playing::Runtimes(Rc::clone(&host))),
+                match kind {
+                    Kind::Desktop => Form::Mac,
+                    Kind::Touch | Kind::Tv => Form::Pad,
+                },
+                Rc::clone(&polls) as Rc<dyn Host>,
+                Rc::clone(&pads) as Rc<dyn GameInput>,
+            );
+            let slot: Rc<RefCell<Option<gpui::WeakEntity<Shell>>>> = Default::default();
+            let kept = Rc::clone(&slot);
+            let real = Rc::clone(&polls);
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+                    let focus = Focus::new(app);
+                    let view = app.new(|cx| {
+                        *real.real.borrow_mut() = Some(view::GpuiHost::in_window(window, cx));
+                        Shell {
+                            _keys: (kind == Kind::Touch)
+                                .then(|| view::install_keys_without_focus(window, cx)),
+                            model,
+                            focus,
+                            kind,
+                            ring: screens::Ring::none(),
+                            frames: 0,
+                            late: 0,
+                            away: false,
+                            drawn: None,
+                        }
+                    });
+                    *kept.borrow_mut() = Some(view.downgrade());
+                    view
+                })
+                .unwrap()
+                .into();
+            draw(&mut cx, window);
+            let view = slot.borrow().clone().unwrap();
+            let mut session = Session {
+                cx,
+                window,
+                view,
+                host,
+                polls,
+                pads,
+            };
+            // The window is the key one: the model's poll reads the controller for the UI.
+            session.model(&|model| model.window_key_changed(true));
+            session.play(0);
+            session
+        }
+
+        /// The server's session plays game `game`, and its menu is opened and comes to rest.
+        pub fn play(&mut self, game: usize) {
+            self.host.session.set(Some((Playing, game)));
+            self.model(&|model| {
+                model.tick();
+                assert!(matches!(model.screen(), Screen::Session(_)), "a session");
+                model.hud_summon().unwrap();
+            });
+            self.rest();
+            assert!(self.menu_open(), "the menu is open");
+            // The menu has the controller from here: its first reading finds it at rest.
+            self.poll();
+        }
+
+        /// Until the menu has come in or gone.
+        pub fn rest(&mut self) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let moving = Cell::new(true);
+            while moving.get() {
+                assert!(std::time::Instant::now() < deadline, "the menu stands");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                self.model(&|model| {
+                    model.tick();
+                    if let Screen::Session(session) = model.screen() {
+                        moving.set(session.room.frame.moving);
+                    }
+                });
+            }
+        }
+
+        /// The game takes the input, or gives it back: the session's bar is hidden meanwhile.
+        pub fn capture(&mut self, on: bool) {
+            self.pads.captured.set(on);
+            self.follow();
+        }
+
+        /// The server has another session in this one's place, with no screen between them.
+        pub fn replaced_by(&mut self, game: usize) {
+            self.host.session.set(Some((Playing, game)));
+            self.follow();
+        }
+
+        /// The model looks at the server and at the game input, and the frames that follow.
+        fn follow(&mut self) {
+            for _ in 0..3 {
+                self.model(&|model| {
+                    model.tick();
+                });
+            }
+        }
+
+        /// The session's menu, open, is closed with Escape: the focus rests on its Menu button.
+        pub fn close_menu(&mut self) {
+            self.key("escape");
+            self.rest();
+            assert!(!self.menu_open(), "Escape closes the menu");
+            assert!(self.has_the_focus(elements::HUD_MENU));
+        }
+
+        /// The server's session is over, and the model has seen it.
+        pub fn over(&mut self) {
+            self.host.session.set(None);
+            self.model(&|model| {
+                model.tick();
+            });
+            self.model(&|model| assert!(!matches!(model.screen(), Screen::Session(_))));
+        }
+
+        pub fn model(&mut self, act: &dyn Fn(&mut AppModel)) {
+            let view = self.view.clone();
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            self.frames();
+        }
+
+        fn view<T>(&mut self, read: impl FnOnce(&mut Shell) -> T) -> T {
+            let view = self.view.clone();
+            self.cx
+                .update(|app| view.update(app, |view, _| read(view)))
+                .unwrap()
+        }
+
+        /// A frame, if anything asks for one, as a display draws it.
+        pub fn frames(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                draw(&mut self.cx, self.window);
+            }
+        }
+
+        /// How many frames were drawn so far.
+        pub fn frames_drawn(&mut self) -> u32 {
+            self.view(|view| view.frames)
+        }
+
+        /// How often a controller's command waited for the frame instead of being carried out as
+        /// the poll's events were drained.
+        pub fn carried_out_late(&mut self) -> u32 {
+            self.view(|view| view.late)
+        }
+
+        /// The session's menu is open: its bar, or a section.
+        pub fn menu_open(&mut self) -> bool {
+            self.view(|view| match view.model.screen() {
+                Screen::Session(session) => session
+                    .hud
+                    .is_some_and(|hud| matches!(hud.level.name(), "bar" | "shelf")),
+                _ => false,
+            })
+        }
+
+        /// The control of this screen that has the focus, if the screen draws it.
+        pub fn focus_drawn_on(&mut self) -> Option<String> {
+            let ids: Vec<String> = self.view(|view| {
+                elements::elements(&view.model.screen())
+                    .into_iter()
+                    .map(|element| element.id)
+                    .collect()
+            });
+            ids.into_iter().find(|id| self.has_the_focus(id.clone()))
+        }
+
+        /// The menu's level: "pill" at rest, "bar", "shelf" with a section open, "hidden".
+        pub fn level(&mut self) -> &'static str {
+            self.view(|view| match view.model.screen() {
+                Screen::Session(session) => session.hud.map_or("none", |hud| hud.level.name()),
+                _ => "none",
+            })
+        }
+
+        /// The model changes and `key` goes down with no frame and nothing else between them, as
+        /// a pilot sends them: the frame the key meets is the one drawn for it.
+        pub fn at_once(&mut self, act: &dyn Fn(&mut AppModel), key: &str) {
+            let view = self.view.clone();
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    view.update(app, |view, cx| {
+                        act(&mut view.model);
+                        cx.notify();
+                    })
+                    .unwrap();
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        app,
+                    );
+                })
+                .unwrap();
+            self.frames();
+            self.up(key);
+        }
+
+        /// An input with no frame asked for after it.
+        pub fn input_alone(&mut self, event: gpui::PlatformInput) {
+            self.input(event);
+        }
+
+        /// One frame, as a display draws the next one.
+        pub fn one_frame(&mut self) {
+            self.cx.run_until_parked();
+            draw(&mut self.cx, self.window);
+            self.cx.run_until_parked();
+        }
+
+        /// How often the model asked the server to end the session.
+        pub fn ends(&self) -> u32 {
+            self.host.ends.get()
+        }
+
+        pub fn has_the_focus(&mut self, id: impl Into<SharedString>) -> bool {
+            let id: SharedString = id.into();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    Button::focus_handle_for(id, app).is_focused(window)
+                })
+                .unwrap()
+        }
+
+        pub fn end_has_the_focus(&mut self) -> bool {
+            self.has_the_focus(elements::HUD_EXIT)
+        }
+
+        /// The ring the last frame drew.
+        pub fn ring(&mut self) -> screens::Ring {
+            self.view(|view| view.ring.clone())
+        }
+
+        /// The last frame drew the ring on `id`.
+        pub fn ring_on(&mut self, id: &str) -> bool {
+            let ring = self.ring();
+            ring.visible && ring.focused.as_deref() == Some(id)
+        }
+
+        /// The last frame drew the ring on End session.
+        pub fn ring_on_end(&mut self) -> bool {
+            self.ring_on(elements::HUD_EXIT)
+        }
+
+        fn input(&mut self, event: gpui::PlatformInput) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_event(event, app);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+
+        /// `key` goes down; `repeat`: as the platform's repeat of a key that is held.
+        pub fn down(&mut self, key: &str, repeat: bool) {
+            self.input(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: repeat,
+                prefer_character_input: false,
+            }));
+            self.frames();
+        }
+
+        /// `key` is let go.
+        pub fn up(&mut self, key: &str) {
+            self.input(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            }));
+            self.frames();
+        }
+
+        /// `key` pressed and let go.
+        pub fn key(&mut self, key: &str) {
+            self.down(key, false);
+            self.up(key);
+        }
+
+        /// The window stops being the active one, with whatever key is down, and comes back.
+        pub fn window_leaves_and_comes_back(&mut self) {
+            for away in [true, false] {
+                let view = self.view.clone();
+                self.cx.update(|app| {
+                    view.update(app, |view, cx| {
+                        view.away = away;
+                        cx.notify();
+                    })
+                    .unwrap();
+                });
+                self.frames();
+            }
+        }
+
+        /// The model's waits pass, through the hosts' own `GpuiHost`: its poll reads the controller,
+        /// and what that asks of the UI is carried out as the events are drained, before any
+        /// frame. No frame is drawn here.
+        pub fn poll(&mut self) {
+            let waiting: Vec<Job> = self.polls.waiting.borrow_mut().drain(..).collect();
+            assert!(!waiting.is_empty(), "the model's poll runs");
+            for job in waiting {
+                self.polls
+                    .real
+                    .borrow()
+                    .as_ref()
+                    .expect("the window's host")
+                    .after(Duration::ZERO, job);
+            }
+            self.cx.run_until_parked();
+        }
+
+        /// The controller's `button` goes down and is let go: one reading for each, with the one
+        /// frame the press asks for drawn in between.
+        pub fn pad(&mut self, button: GamepadButton) {
+            self.pads.pad.borrow_mut().buttons[button as usize] = 1.0;
+            self.poll();
+            self.frames();
+            *self.pads.pad.borrow_mut() = GamepadSnapshot::new(1);
+            self.poll();
+            self.frames();
+        }
+
+        /// A controller's input given to the model with no poll, and carried out after the next
+        /// frame: the way a command takes when the screen has changed under it.
+        pub fn pad_after_the_frame(&mut self, input: UiInput) {
+            self.model(&|model| {
+                model.ui_input(input);
+                assert!(model.has_ui_commands(), "the menu has the controller");
+            });
+        }
+
+        /// A mouse button, or a finger, down and up at `position`.
+        pub fn click(&mut self, position: gpui::Point<gpui::Pixels>) {
+            let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+            self.input(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }));
+            self.input(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }));
+            self.frames();
+        }
+
+        /// The pointer moves a little, over the picture's lower part.
+        pub fn pointer_moves(&mut self) {
+            for y in [650.0, 640.0] {
+                self.pointer_to(gpui::point(px(500.0), px(y)));
+            }
+        }
+
+        /// The pointer moves to `position`.
+        pub fn pointer_to(&mut self, position: gpui::Point<gpui::Pixels>) {
+            self.input(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: gpui::Modifiers::default(),
+            }));
+            self.frames();
+        }
+
+        /// The pointer goes to the button `id` and clicks it.
+        pub fn click_on(&mut self, id: &str) {
+            let place = |id: &str| {
+                photon::theme::placed(id)
+                    .unwrap_or_else(|| panic!("{id} is drawn"))
+                    .center()
+            };
+            self.pointer_to(place(id));
+            // The Mac's bar names the chosen button beside the others, which stand elsewhere once
+            // the ring has gone with the pointer's move.
+            self.click(place(id));
+        }
+
+        /// `id` gets the focus with no input at all: what a screen reader's cursor asks of the
+        /// toolkit (`Action::Focus`), and what any code may do.
+        pub fn focus_with_no_input(&mut self, id: &'static str) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    let handle = Button::focus_handle_for(id, app);
+                    window.focus(&handle, app);
+                })
+                .unwrap();
+            self.frames();
+            assert!(self.has_the_focus(id));
+        }
+
+        pub fn focus_end_with_no_input(&mut self) {
+            self.focus_with_no_input(elements::HUD_EXIT);
+        }
+
+        /// Tab until End session has the focus: the ring is on it then.
+        pub fn tab_to_end(&mut self) {
+            for _ in 0..40 {
+                if self.end_has_the_focus() {
+                    break;
+                }
+                self.key("tab");
+            }
+            assert!(self.end_has_the_focus(), "Tab gets to End session");
+            assert!(
+                self.ring_on_end(),
+                "and the ring is on it: {:?}",
+                self.ring()
+            );
+        }
+
+        /// The controller's d-pad until End session has the focus.
+        pub fn stick_to_end(&mut self) {
+            for button in [GamepadButton::DpadRight, GamepadButton::DpadLeft] {
+                for _ in 0..20 {
+                    if self.end_has_the_focus() {
+                        break;
+                    }
+                    self.pad(button);
+                }
+            }
+            assert!(self.end_has_the_focus(), "the d-pad gets to End session");
+            assert!(
+                self.ring_on_end(),
+                "and the ring is on it: {:?}",
+                self.ring()
+            );
+        }
+
+        /// Where the last frame drew End session.
+        pub fn end_place(&mut self) -> gpui::Bounds<gpui::Pixels> {
+            photon::theme::placed(elements::HUD_EXIT).expect("End session is drawn")
+        }
+
+        /// The places beside the menu's buttons, nearest to End session first: inside the box around
+        /// all of them, and a little around it.
+        pub fn places_beside_the_buttons(&mut self) -> Vec<gpui::Point<gpui::Pixels>> {
+            let ids: Vec<String> = self.view(|view| {
+                elements::elements(&view.model.screen())
+                    .into_iter()
+                    .map(|element| element.id)
+                    .collect()
+            });
+            let buttons: Vec<gpui::Bounds<gpui::Pixels>> = ids
+                .iter()
+                .filter(|id| id.starts_with("hud.") || id.as_str() == elements::HUD_EXIT)
+                .filter_map(|id| photon::theme::placed(id))
+                .collect();
+            let end = self.end_place();
+            let around = buttons
+                .iter()
+                .fold(end, |all, button| all.union(button))
+                .dilate(px(6.0));
+            let (left, top) = (f32::from(around.left()), f32::from(around.top()));
+            let (right, bottom) = (f32::from(around.right()), f32::from(around.bottom()));
+            let mut places = Vec::new();
+            let mut y = top;
+            while y <= bottom {
+                let mut x = left;
+                while x <= right {
+                    let place = gpui::point(px(x), px(y));
+                    if !buttons
+                        .iter()
+                        .any(|button| button.dilate(px(2.0)).contains(&place))
+                    {
+                        places.push(place);
+                    }
+                    x += 3.0;
+                }
+                y += 3.0;
+            }
+            let far = |place: &gpui::Point<gpui::Pixels>| {
+                let (dx, dy) = (
+                    f32::from(place.x - end.center().x),
+                    f32::from(place.y - end.center().y),
+                );
+                dx * dx + dy * dy
+            };
+            places.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            places
+        }
+    }
+
+    /// `case` for each of `items`, every one tried and each in a process of its own. The kit keeps a
+    /// button's focus handle for the whole process (`BUTTON_FOCUS_HANDLES`), so a second app in it
+    /// is handed the first one's, and `view::ring` then finds no focused button: a test that opens
+    /// two apps in one process cannot see a ring. `name` is the case as `CASES` lists it. The ones
+    /// that failed, named together.
+    pub fn each<T: std::fmt::Debug>(name: &str, items: &[T], case: impl Fn(&T)) {
+        const ITEM: &str = "PHOTON_FRAME_KEYS_ITEM";
+        if let Ok(chosen) = std::env::var(ITEM) {
+            let index: usize = chosen.parse().expect("an index");
+            return case(&items[index]);
+        }
+        let exe = std::env::current_exe().unwrap();
+        let failed: Vec<&T> = items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                let status = std::process::Command::new(&exe)
+                    .arg(name)
+                    .env(ITEM, index.to_string())
+                    .status()
+                    .unwrap();
+                !status.success()
+            })
+            .map(|(_, item)| item)
+            .collect();
+        assert!(failed.is_empty(), "{name} failed for {failed:?}");
+    }
+
+    /// The ways into the fault: End session has the focus and the last frame drew no ring on it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Way {
+        /// A screen reader's cursor on a touch screen.
+        ReadersCursor,
+        /// The focus given by code, with nothing pressed since the window opened.
+        NoInput,
+        /// Tab to it, then a click on an empty place of the menu.
+        ClickBeside,
+        /// Tab to it, then a pointer that moves.
+        PointerMoves,
+    }
+
+    impl Way {
+        pub const ALL: [Way; 4] = [
+            Way::ReadersCursor,
+            Way::NoInput,
+            Way::ClickBeside,
+            Way::PointerMoves,
+        ];
+
+        /// A session in which End session has the focus, unseen.
+        pub fn session(self) -> Session {
+            let mut session = Session::open(match self {
+                Way::ReadersCursor => Kind::Touch,
+                _ => Kind::Desktop,
+            });
+            match self {
+                Way::ReadersCursor | Way::NoInput => session.focus_end_with_no_input(),
+                Way::ClickBeside => {
+                    session.tab_to_end();
+                    let places = session.places_beside_the_buttons();
+                    assert!(!places.is_empty(), "there is room beside the buttons");
+                    let mut found = false;
+                    for place in places.into_iter().take(400) {
+                        session.click(place);
+                        if !session.menu_open() {
+                            break;
+                        }
+                        if session.end_has_the_focus() && !session.ring_on_end() {
+                            found = true;
+                            break;
+                        }
+                        // Not a place that leaves it so: back under the ring, and on.
+                        session.tab_to_end();
+                    }
+                    assert!(
+                        found,
+                        "a click beside the buttons hides the ring and leaves the focus"
+                    );
+                }
+                Way::PointerMoves => {
+                    session.tab_to_end();
+                    session.pointer_moves();
+                }
+            }
+            assert!(session.menu_open(), "{self:?}: the menu is open");
+            assert!(session.end_has_the_focus(), "{self:?}: the focus is there");
+            assert!(!session.ring_on_end(), "{self:?}: no ring shows it");
+            assert_eq!(session.ends(), 0);
+            session
+        }
+    }
+}
+
+/// End session has the focus and nothing shows it: Return and Space show the ring and end nothing,
+/// and the next press ends the session. By each way into it.
+fn a_key_on_an_unseen_end_session_shows_the_ring_first() {
+    use end_ring::{each, Way};
+    let cases: Vec<(Way, &str)> = Way::ALL
+        .into_iter()
+        .flat_map(|way| ["enter", "space"].map(|key| (way, key)))
+        .collect();
+    each(
+        "a_key_on_an_unseen_end_session_shows_the_ring_first",
+        &cases,
+        |&(way, key)| {
+            let mut session = way.session();
+            session.key(key);
+            assert_eq!(session.ends(), 0, "{way:?}: {key} ends nothing");
+            assert!(session.end_has_the_focus(), "{way:?}, {key}: it is chosen");
+            assert!(
+                session.ring_on_end(),
+                "{way:?}, {key}: and the ring says so"
+            );
+            session.key(key);
+            assert_eq!(session.ends(), 1, "{way:?}: the second {key} ends it");
+        },
+    );
+}
+
+/// The same for a controller's A, read by the model's poll on the hosts' own host: the press is
+/// carried out as the poll's events are drained, before the frame that shows its ring, and with
+/// that one frame between them the second press ends the session.
+fn a_controllers_press_on_an_unseen_end_session_shows_the_ring_first() {
+    use end_ring::{each, Way};
+    use quasar_client_core::input::GamepadButton::South;
+    each(
+        "a_controllers_press_on_an_unseen_end_session_shows_the_ring_first",
+        &Way::ALL,
+        |&way| {
+            let mut session = way.session();
+            let frames = session.frames_drawn();
+            session.pad(South);
+            assert_eq!(session.ends(), 0, "{way:?}: A ends nothing");
+            assert!(session.end_has_the_focus(), "{way:?}: it is chosen");
+            assert!(session.ring_on_end(), "{way:?}: and the ring says so");
+            assert_eq!(
+                session.frames_drawn(),
+                frames + 1,
+                "{way:?}: one frame, the one that shows the ring"
+            );
+            session.pad(South);
+            assert_eq!(session.ends(), 1, "{way:?}: the second A ends it");
+            assert_eq!(
+                session.carried_out_late(),
+                0,
+                "{way:?}: both were carried out as the poll was drained"
+            );
+        },
+    );
+}
+
+/// A controller's press that is carried out after the frame, as when the screen changed under it:
+/// the same two presses.
+fn a_controllers_press_after_its_frame_shows_the_ring_first() {
+    use end_ring::{each, Way};
+    use photon::model::ui_input::UiInput;
+    each(
+        "a_controllers_press_after_its_frame_shows_the_ring_first",
+        &[Way::NoInput, Way::ReadersCursor],
+        |&way| {
+            let mut session = way.session();
+            session.pad_after_the_frame(UiInput::Activate);
+            assert_eq!(session.ends(), 0, "{way:?}: A ends nothing");
+            assert!(session.ring_on_end(), "{way:?}: and the ring says so");
+            session.pad_after_the_frame(UiInput::Activate);
+            assert_eq!(session.ends(), 1, "{way:?}: the second A ends it");
+            assert!(session.carried_out_late() >= 2, "after the frame");
+        },
+    );
+}
+
+/// With the ring on End session, and brought there by a move, one press ends the session, as before:
+/// after Tab, after the controller's d-pad (also where the ring was hidden until that move), and on
+/// a TV, where the ring is always drawn.
+fn under_the_ring_one_press_ends_the_session() {
+    use end_ring::{each, Kind, Session};
+    use quasar_client_core::input::GamepadButton::{DpadRight, South};
+    let cases = [
+        "Return after Tab",
+        "Space after Tab",
+        "Return after the d-pad",
+        "A after the d-pad",
+        "A after one move with the ring hidden",
+        "Return on a TV",
+    ];
+    each(
+        "under_the_ring_one_press_ends_the_session",
+        &cases,
+        |&case| {
+            let mut session = Session::open(match case {
+                "Return on a TV" => Kind::Tv,
+                _ => Kind::Desktop,
+            });
+            match case {
+                "Return after Tab" | "Space after Tab" => session.tab_to_end(),
+                "Return after the d-pad" | "A after the d-pad" => session.stick_to_end(),
+                // The button before End session has the focus and nothing shows it; the d-pad's
+                // one step is carried out before the frame that first draws the ring, on End.
+                "A after one move with the ring hidden" => {
+                    session.focus_with_no_input(elements::HUD_FULLSCREEN);
+                    assert!(!session.ring().visible, "no ring yet");
+                    let frames = session.frames_drawn();
+                    session.pad(DpadRight);
+                    assert!(session.end_has_the_focus(), "one step to End session");
+                    assert!(session.ring_on_end(), "and the ring is on it");
+                    assert_eq!(session.frames_drawn(), frames + 1, "in one frame");
+                    assert_eq!(session.carried_out_late(), 0, "as the poll was drained");
+                }
+                // A remote's first step, from the picture, which wears no ring.
+                "Return on a TV" => {
+                    session.focus_with_no_input(elements::SESSION_VIDEO);
+                    session.focus_end_with_no_input();
+                    assert!(session.ring_on_end(), "a TV draws the ring with no key");
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(session.ends(), 0);
+            match case {
+                "Space after Tab" => session.key("space"),
+                "A after the d-pad" | "A after one move with the ring hidden" => session.pad(South),
+                _ => session.key("enter"),
+            }
+            assert_eq!(session.ends(), 1, "{case}: one press");
+        },
+    );
+}
+
+/// A key that presses nothing shows the ring where the focus was left, and does not make the next
+/// press count: W for the game, then Space, ends nothing.
+fn a_key_for_the_game_does_not_arm_end_session() {
+    use end_ring::{each, Way};
+    each(
+        "a_key_for_the_game_does_not_arm_end_session",
+        &Way::ALL,
+        |&way| {
+            let mut session = way.session();
+            session.key("w");
+            assert!(session.ring_on_end(), "{way:?}: W shows where the focus is");
+            assert_eq!(session.ends(), 0);
+            // The game goes on, and frames with it.
+            for _ in 0..3 {
+                session.model(&|model| {
+                    model.tick();
+                });
+            }
+            session.key("space");
+            assert_eq!(session.ends(), 0, "{way:?}: Space after W ends nothing");
+            session.key("space");
+            assert_eq!(session.ends(), 1, "{way:?}: the second Space does");
+        },
+    );
+}
+
+/// The menu closed, by Escape or by the mouse on its Close button: the focus rests on the bar's
+/// Menu button, not on End session, and the keys that come next for the game end nothing.
+fn a_closed_menu_leaves_the_next_keys_nothing_to_end() {
+    use end_ring::{each, Kind, Session};
+    each(
+        "a_closed_menu_leaves_the_next_keys_nothing_to_end",
+        &["Escape", "the mouse"],
+        |&way| {
+            let mut session = Session::open(Kind::Desktop);
+            match way {
+                "Escape" => session.key("escape"),
+                _ => session.click_on(elements::HUD_CLOSE),
+            }
+            session.rest();
+            assert!(!session.menu_open(), "{way}: the menu is closed");
+            assert!(
+                session.has_the_focus(elements::HUD_MENU),
+                "{way}: the focus rests on the Menu button"
+            );
+            assert!(!session.end_has_the_focus());
+            for key in ["w", "space", "enter", "space"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{way}: {key} ends nothing");
+            }
+        },
+    );
+}
+
+/// End session keeps the focus only while it is drawn, and only for its own session. Out of sight
+/// (the input captured) or with another session in its place, the focus goes to where it rests,
+/// the bar's Menu button on the desktop and the picture where focus follows touch, and the keys
+/// that come next for the game end nothing.
+fn end_session_out_of_sight_gives_up_the_focus() {
+    use end_ring::{each, Kind, Session};
+    let cases = [
+        (Kind::Desktop, "captured and released"),
+        (Kind::Desktop, "another session, the menu closed"),
+        (Kind::Desktop, "another session, the menu open"),
+        (Kind::Touch, "captured and released"),
+        (Kind::Touch, "another session, the menu open"),
+    ];
+    each(
+        "end_session_out_of_sight_gives_up_the_focus",
+        &cases,
+        |&(kind, case)| {
+            let mut session = Session::open(kind);
+            let rest = match kind {
+                Kind::Desktop => elements::HUD_MENU,
+                _ => elements::SESSION_VIDEO,
+            };
+            // End session has the focus, chosen under the ring: in the open menu, or on the bar
+            // at rest, one step back from its Menu button.
+            if kind == Kind::Desktop && case != "another session, the menu open" {
+                session.close_menu();
+                session.key("shift-tab");
+                assert!(session.end_has_the_focus(), "one step back from Menu");
+                assert!(session.ring_on_end());
+            } else {
+                session.tab_to_end();
+            }
+            match case {
+                "captured and released" => {
+                    session.capture(true);
+                    assert!(
+                        !session.ring_on_end(),
+                        "{kind:?}, {case}: the bar is hidden"
+                    );
+                    assert!(
+                        session.has_the_focus(rest),
+                        "{kind:?}, {case}: out of sight the focus goes to where it rests"
+                    );
+                    session.capture(false);
+                }
+                _ => session.replaced_by(1),
+            }
+            assert!(
+                !session.end_has_the_focus(),
+                "{kind:?}, {case}: the focus is not on End session"
+            );
+            assert!(
+                session.has_the_focus(rest),
+                "{kind:?}, {case}: it is where it rests"
+            );
+            assert!(!session.ring_on_end());
+            for key in ["space", "enter", "space"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{kind:?}, {case}: {key} ends nothing");
+            }
+        },
+    );
+}
+
+/// A key that arrives before the next frame is drawn, right after the menu opened or closed, as a
+/// pilot sends it: the frame is drawn for that key, and the focus that rested on the bar's chevron
+/// (Menu at rest, Close while open: one button with two names) is still on it, so the key has the
+/// session's menu around it. The plan's own steps: summon, a section, Escape, Escape.
+fn a_key_with_no_frame_after_the_menu_changes_still_counts() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    each(
+        "a_key_with_no_frame_after_the_menu_changes_still_counts",
+        &["the menu opens, Escape", "the menu closes, Space"],
+        |&case| {
+            let mut session = Session::open(Kind::Desktop);
+            match case {
+                "the menu opens, Escape" => {
+                    session.close_menu();
+                    let stats = elements::hud_tab(HudTab::Stats);
+                    session.at_once(
+                        &|model| {
+                            model.hud_summon().unwrap();
+                            model.activate(&stats).unwrap();
+                            assert!(matches!(model.screen(), Screen::Session(_)));
+                        },
+                        "escape",
+                    );
+                    session.rest();
+                    assert_eq!(session.level(), "bar", "the first Escape: shelf to bar");
+                    session.key("escape");
+                    session.rest();
+                    assert_eq!(session.level(), "pill", "the second: bar to rest");
+                    assert_eq!(session.ends(), 0);
+                }
+                _ => {
+                    session.focus_with_no_input(elements::HUD_CLOSE);
+                    session.at_once(&|model| model.hud_summon().unwrap(), "space");
+                    session.rest();
+                    assert!(
+                        session.menu_open(),
+                        "Space on the chevron, now Menu, opens the menu again"
+                    );
+                    assert_eq!(session.ends(), 0);
+                }
+            }
+        },
+    );
+}
+
+/// A person's key, one frame after the menu opened by its shortcut or by a click on Menu: Escape,
+/// an arrow and Tab all count.
+fn a_key_one_frame_after_the_menu_opens_counts() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases: Vec<(&str, &str)> = ["the shortcut", "a click on Menu"]
+        .into_iter()
+        .flat_map(|way| ["escape", "right", "tab"].map(|key| (way, key)))
+        .collect();
+    each(
+        "a_key_one_frame_after_the_menu_opens_counts",
+        &cases,
+        |&(way, key)| {
+            let mut session = Session::open(Kind::Desktop);
+            session.close_menu();
+            let frames = session.frames_drawn();
+            let down = |keystroke: Keystroke| {
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                })
+            };
+            match way {
+                "the shortcut" => {
+                    let chord = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+                    session.input_alone(down(Keystroke::parse(&chord).unwrap()));
+                }
+                // A mouse gets to the button before it clicks; the ring goes as it moves, and the
+                // Mac's bar, which names the chosen button, stands differently then.
+                _ => {
+                    let place = || {
+                        photon::theme::placed(elements::HUD_MENU)
+                            .expect("Menu is drawn")
+                            .center()
+                    };
+                    session.pointer_to(place());
+                    let at = place();
+                    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+                    session.input_alone(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }));
+                    session.input_alone(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                    }));
+                }
+            }
+            session.one_frame();
+            assert!(session.menu_open(), "{way}: the menu is open");
+            let between = session.frames_drawn() - frames;
+            println!("{way}, {key}: {between} frame(s) between the summon and the key");
+            let games = elements::hud_tab(HudTab::Games);
+            assert!(
+                session.has_the_focus(games.clone()),
+                "{way}: the focus is on the first section"
+            );
+            session.input_alone(down(Keystroke::parse(key).unwrap()));
+            session.rest();
+            match key {
+                "escape" => assert_eq!(session.level(), "pill", "{way}: Escape closes the bar"),
+                _ => {
+                    assert!(session.menu_open(), "{way}: {key} leaves the menu open");
+                    assert!(
+                        !session.has_the_focus(games),
+                        "{way}: {key} moves the focus on from the first section"
+                    );
+                }
+            }
+        },
+    );
+}
+
+/// A section closes back to the bar while a control inside it has the focus: the focus goes to the
+/// section's own button, and the keys that follow have a place. Escape closes the bar, an arrow and
+/// Tab go on from that button. By Escape, by a press on the section's button, and by a
+/// controller's B.
+fn a_section_that_closes_leaves_the_keys_a_place() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    use quasar_client_core::input::GamepadButton;
+    let cases = [
+        (Kind::Desktop, "Escape", "escape"),
+        (Kind::Desktop, "Escape", "right"),
+        (Kind::Desktop, "Escape", "tab"),
+        (Kind::Touch, "Escape", "escape"),
+        (Kind::Tv, "Escape", "right"),
+        (Kind::Desktop, "its button pressed", "escape"),
+        (Kind::Desktop, "a controller's B", "escape"),
+    ];
+    each(
+        "a_section_that_closes_leaves_the_keys_a_place",
+        &cases,
+        |&(kind, way, key)| {
+            let mut session = Session::open(kind);
+            let stats = elements::hud_tab(HudTab::Stats);
+            session.model(&|model| model.activate(&stats).unwrap());
+            session.rest();
+            assert_eq!(session.level(), "shelf", "the section is open");
+            assert!(session.has_the_focus(stats.clone()), "on its button");
+            session.key("down");
+            let inside = session.focus_drawn_on();
+            assert!(
+                inside.as_ref().is_some_and(|id| *id != stats),
+                "{kind:?}: Down goes to a control inside the section: {inside:?}"
+            );
+            match way {
+                "Escape" => session.key("escape"),
+                "its button pressed" => session.model(&|model| model.activate(&stats).unwrap()),
+                _ => session.pad(GamepadButton::East),
+            }
+            session.rest();
+            assert_eq!(
+                session.level(),
+                "bar",
+                "{kind:?}, {way}: the section is closed"
+            );
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(stats.as_str()),
+                "{kind:?}, {way}: the focus is on the section's button"
+            );
+            session.key(key);
+            session.rest();
+            if key != "escape" {
+                assert!(
+                    session.has_the_focus(elements::hud_tab(HudTab::Display)),
+                    "{kind:?}, {way}: {key} goes on to the next section's button"
+                );
+            }
+            if key == "escape" {
+                assert!(!session.menu_open(), "{kind:?}, {way}: the menu is closed");
+            }
+        },
+    );
+}
+
+/// The press that shows the ring is not its own second press: its repeats, marked by the platform
+/// or not, end nothing until that key is let go; another key let go does not count for it, and
+/// letting Space go ends nothing either. A window that was left with the key down does not wait.
+fn the_press_that_shows_the_ring_is_not_the_second_one() {
+    use end_ring::{each, Way};
+    let cases = [
+        ("enter", "held"),
+        ("space", "held"),
+        ("enter", "another key let go"),
+        ("enter", "the window left"),
+        ("enter", "no key-up comes"),
+    ];
+    each(
+        "the_press_that_shows_the_ring_is_not_the_second_one",
+        &cases,
+        |&(key, case)| {
+            // A TV remote's Select goes down and never up: nothing there waits for it.
+            if case == "no key-up comes" {
+                screens::kit::SpacePolicy::set_hud_os(photon::platform::keys::Os::TvOs);
+            }
+            let mut session = Way::NoInput.session();
+            session.down(key, false);
+            assert_eq!(session.ends(), 0, "{key}: the ring first");
+            match case {
+                "no key-up comes" => {}
+                "held" => {
+                    for marked in [true, true, false, false] {
+                        session.down(key, marked);
+                        assert_eq!(session.ends(), 0, "{key} held, a repeat (marked: {marked})");
+                    }
+                    session.up(key);
+                    assert_eq!(session.ends(), 0, "{key} let go");
+                    assert!(session.ring_on_end() && session.end_has_the_focus());
+                    session.down(key, true);
+                    assert_eq!(session.ends(), 0, "a marked repeat never presses");
+                }
+                "another key let go" => {
+                    session.key("w");
+                    session.up("space");
+                    session.down(key, false);
+                    assert_eq!(session.ends(), 0, "{key} is still down");
+                    session.up(key);
+                }
+                "the window left" => {
+                    session.window_leaves_and_comes_back();
+                    assert!(session.ring_on_end() && session.end_has_the_focus());
+                }
+                _ => unreachable!(),
+            }
+            session.down(key, false);
+            assert_eq!(session.ends(), 1, "{key} pressed again, {case}");
+        },
+    );
+}
+
+/// A click and a tap end the session at once, ring or no ring. So does a screen reader's press, which
+/// the button answers itself (`kit::pressable`) and no click stands for; it is not tried here.
+fn a_click_on_end_session_needs_no_ring() {
+    use end_ring::{each, Kind, Session};
+    let cases = [
+        (Kind::Desktop, false),
+        (Kind::Desktop, true),
+        (Kind::Touch, false),
+        (Kind::Touch, true),
+    ];
+    each(
+        "a_click_on_end_session_needs_no_ring",
+        &cases,
+        |&(kind, after_a_key)| {
+            let mut session = Session::open(kind);
+            if after_a_key {
+                session.focus_end_with_no_input();
+                session.key("enter");
+                assert_eq!(session.ends(), 0, "{kind:?}: the ring first");
+            } else {
+                assert!(!session.ring_on_end());
+            }
+            // A mouse gets there before it clicks; a finger does not.
+            if kind == Kind::Desktop {
+                session.click_on(elements::HUD_EXIT);
+            } else {
+                let end = session.end_place().center();
+                session.click(end);
+            }
+            assert_eq!(
+                session.ends(),
+                1,
+                "{kind:?}: a click, after a key: {after_a_key}"
+            );
+        },
+    );
+}
+
+/// What one session showed does not count in the next: End session pressed under its ring, a new
+/// game, its menu opened with no key, and the first Return there ends nothing.
+fn the_ring_of_one_session_is_not_the_next_ones() {
+    use end_ring::{each, Kind, Session};
+    each(
+        "the_ring_of_one_session_is_not_the_next_ones",
+        &[Kind::Desktop, Kind::Touch],
+        |&kind| {
+            let mut session = Session::open(kind);
+            session.tab_to_end();
+            session.key("enter");
+            assert_eq!(session.ends(), 1, "{kind:?}: the first session");
+            session.over();
+            // The pointer, then the next game: its menu opens with no key pressed.
+            session.pointer_moves();
+            session.play(1);
+            session.focus_end_with_no_input();
+            assert!(!session.ring_on_end(), "{kind:?}: nothing shows it");
+            session.key("enter");
+            assert_eq!(session.ends(), 1, "{kind:?}: Return ends nothing there");
+            assert!(session.ring_on_end());
+            session.key("enter");
+            assert_eq!(session.ends(), 2, "{kind:?}: the second does");
+        },
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "androids_back_goes_by_the_model_and_leaves_a_switch_alone",
+        androids_back_goes_by_the_model_and_leaves_a_switch_alone,
+    ),
     (
         "a_tap_beside_the_menus_buttons_leaves_none_to_press",
         a_tap_beside_the_menus_buttons_leaves_none_to_press,
@@ -3267,6 +5480,58 @@ const CASES: &[(&str, fn())] = &[
     (
         "palette_escape_fallback_drops_with_its_view",
         palette_escape_fallback_drops_with_its_view,
+    ),
+    (
+        "an_unclaimed_escape_goes_back_one_page_with_nothing_focused",
+        an_unclaimed_escape_goes_back_one_page_with_nothing_focused,
+    ),
+    (
+        "an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page",
+        an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page,
+    ),
+    (
+        "an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn",
+        an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn,
+    ),
+    (
+        "a_drawn_controls_escape_is_one_step_not_two",
+        a_drawn_controls_escape_is_one_step_not_two,
+    ),
+    (
+        "an_unclaimed_escape_on_a_form_and_on_the_loader",
+        an_unclaimed_escape_on_a_form_and_on_the_loader,
+    ),
+    (
+        "an_unclaimed_escape_in_a_session_is_left_alone",
+        an_unclaimed_escape_in_a_session_is_left_alone,
+    ),
+    (
+        "a_system_back_in_the_search_field_goes_back_and_keeps_the_text",
+        a_system_back_in_the_search_field_goes_back_and_keeps_the_text,
+    ),
+    (
+        "a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back",
+        a_keyboards_escape_in_the_search_field_clears_it_beside_a_system_back,
+    ),
+    (
+        "a_system_back_held_down_is_one_step",
+        a_system_back_held_down_is_one_step,
+    ),
+    (
+        "a_system_back_in_a_layers_field_closes_the_layer_alone",
+        a_system_back_in_a_layers_field_closes_the_layer_alone,
+    ),
+    (
+        "a_system_back_in_the_first_forms_field_leaves_the_app",
+        a_system_back_in_the_first_forms_field_leaves_the_app,
+    ),
+    (
+        "a_keyboards_escape_leaves_the_app_from_no_field_and_once",
+        a_keyboards_escape_leaves_the_app_from_no_field_and_once,
+    ),
+    (
+        "a_system_back_in_a_form_field_is_the_forms_own",
+        a_system_back_in_a_form_field_is_the_forms_own,
     ),
     (
         "the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them",
@@ -3334,6 +5599,58 @@ const CASES: &[(&str, fn())] = &[
     ("play_buttons_pin", play_buttons_pin),
     ("toast_primary_compact_pin", toast_primary_compact_pin),
     ("account_picker_button_pin", account_picker_button_pin),
+    (
+        "a_key_on_an_unseen_end_session_shows_the_ring_first",
+        a_key_on_an_unseen_end_session_shows_the_ring_first,
+    ),
+    (
+        "a_controllers_press_on_an_unseen_end_session_shows_the_ring_first",
+        a_controllers_press_on_an_unseen_end_session_shows_the_ring_first,
+    ),
+    (
+        "a_controllers_press_after_its_frame_shows_the_ring_first",
+        a_controllers_press_after_its_frame_shows_the_ring_first,
+    ),
+    (
+        "under_the_ring_one_press_ends_the_session",
+        under_the_ring_one_press_ends_the_session,
+    ),
+    (
+        "a_key_for_the_game_does_not_arm_end_session",
+        a_key_for_the_game_does_not_arm_end_session,
+    ),
+    (
+        "a_closed_menu_leaves_the_next_keys_nothing_to_end",
+        a_closed_menu_leaves_the_next_keys_nothing_to_end,
+    ),
+    (
+        "end_session_out_of_sight_gives_up_the_focus",
+        end_session_out_of_sight_gives_up_the_focus,
+    ),
+    (
+        "a_key_with_no_frame_after_the_menu_changes_still_counts",
+        a_key_with_no_frame_after_the_menu_changes_still_counts,
+    ),
+    (
+        "a_key_one_frame_after_the_menu_opens_counts",
+        a_key_one_frame_after_the_menu_opens_counts,
+    ),
+    (
+        "a_section_that_closes_leaves_the_keys_a_place",
+        a_section_that_closes_leaves_the_keys_a_place,
+    ),
+    (
+        "the_press_that_shows_the_ring_is_not_the_second_one",
+        the_press_that_shows_the_ring_is_not_the_second_one,
+    ),
+    (
+        "a_click_on_end_session_needs_no_ring",
+        a_click_on_end_session_needs_no_ring,
+    ),
+    (
+        "the_ring_of_one_session_is_not_the_next_ones",
+        the_ring_of_one_session_is_not_the_next_ones,
+    ),
 ];
 
 fn main() {

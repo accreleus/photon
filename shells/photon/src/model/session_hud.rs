@@ -64,6 +64,11 @@ pub(super) struct HudState {
     /// This session has been on screen, and the focus was asked for its picture
     /// ([`AppModel::follow_hud`]).
     focus_asked: bool,
+    /// This session took another's place with no screen between them, and has not been on screen
+    /// since: the resting focus is asked for on every form once it is. Kept from one refresh to
+    /// the next, because the change can fall behind a loader: a relaunch after a resume whose host
+    /// is gone has no id for a while, and the loader stays over it until the new session comes.
+    replaced: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -178,6 +183,11 @@ impl AppModel {
             if tab == HudTab::Stats {
                 self.hud.verdict_due_ms = 0;
             }
+        }
+        // A section that closes to the bar: its own button. What had the focus in it is drawn no
+        // longer, and a key would go nowhere from there.
+        if let (Some(Open::Shelf(tab)), Some(Open::Bar)) = (was, open) {
+            self.want_focus = Some(super::FocusTarget::Element(elements::hud_tab(tab)));
         }
         if open.is_none() && was.is_some() {
             self.want_focus = Some(super::FocusTarget::Element(
@@ -808,16 +818,24 @@ impl AppModel {
         };
         let mut changed = false;
         if self.hud.session != session.id {
+            // Another session in this one's place, with no screen between them. Kept until the
+            // new one is on screen: a loader may cover it on this refresh and on later ones (a
+            // relaunch behind the loader has no id for a while).
+            let replaced = self.hud.session.is_some() || self.hud.replaced;
             self.reset_hud(session.id);
+            self.hud.replaced = replaced;
             changed = true;
         }
         // A session comes on screen with its menu closed, also where another one's was open: a swap from
         // the server, or an end. The focus is still at what was pressed last, End session perhaps, and
-        // the next Return would end this one. On the desktop a person's focus stays where it is.
+        // the next Return would end this one. On the desktop a person's focus stays where it is when a
+        // session starts, but not when it takes another's place: End session is drawn all the while
+        // there, and what was chosen for the old session is not chosen for the new one.
         if !self.hud.focus_asked && self.hud_on_screen() {
             self.hud.focus_asked = true;
+            let replaced = std::mem::take(&mut self.hud.replaced);
             let form = self.form();
-            if self.hud.open.is_none() && !form.is_desktop() {
+            if self.hud.open.is_none() && (replaced || !form.is_desktop()) {
                 self.want_focus.get_or_insert_with(|| {
                     super::FocusTarget::Element(hud::rest_focus(form).to_owned())
                 });

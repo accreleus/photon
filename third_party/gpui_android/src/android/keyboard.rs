@@ -17,6 +17,7 @@
 //! `AKeyEvent_getMetaState()` returns a bitmask of
 //! `AMETA_*` flags defined in `<android/input.h>`.
 
+use crate::text_input::Key;
 use gpui::{Keystroke, Modifiers};
 
 // ── Android meta-state flags (from <android/input.h>) ────────────────────────
@@ -234,7 +235,8 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<&'static str> {
         // Punctuation / symbols
         AKEYCODE_COMMA => ",",
         AKEYCODE_PERIOD => ".",
-        AKEYCODE_SPACE => " ",
+        // Its name on every other platform: buttons and bindings know it by that.
+        AKEYCODE_SPACE => "space",
         AKEYCODE_GRAVE => "`",
         AKEYCODE_MINUS => "-",
         AKEYCODE_EQUALS => "=",
@@ -318,36 +320,22 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<&'static str> {
 /// Build a GPUI [`Keystroke`] from an Android key event.
 ///
 /// Returns `None` if the key code should be ignored (modifier-only keys, etc.).
-///
-/// `unicode_char` — the Unicode character produced by the key event
-/// (from `AKeyEvent_getUnicodeChar()` or similar JNI call). Pass `0` if none.
-pub fn android_key_to_keystroke(
-    key_code: i32,
-    meta_state: i32,
-    unicode_char: u32,
-) -> Option<Keystroke> {
-    let key = android_keycode_to_key(key_code)?;
-    let modifiers = android_meta_to_modifiers(meta_state);
-
-    // Determine the character representation.
-    let key_char = if unicode_char != 0 {
-        char::from_u32(unicode_char).map(|c| c.to_string())
-    } else if key.len() == 1 {
-        // For single-char keys, derive the char from the key name,
-        // applying shift for letters.
-        let ch = key.chars().next().unwrap();
-        if modifiers.shift && ch.is_ascii_alphabetic() {
-            Some(ch.to_ascii_uppercase().to_string())
-        } else {
-            Some(key.to_owned())
-        }
-    } else {
-        None
+/// What is made of the characters it came with is `text_input::Key`'s to say.
+pub fn android_key_to_keystroke(typed: Key) -> Option<Keystroke> {
+    let named = android_keycode_to_key(typed.code).map(str::to_owned);
+    let key = match typed.layout_name().or(named) {
+        Some(key) => key,
+        // A key without a name here is called after what it types.
+        None => typed.character()?.to_lowercase().to_string(),
     };
-
+    let mut modifiers = android_meta_to_modifiers(typed.meta);
+    if typed.has_alt_gr() {
+        modifiers.alt = false;
+    }
+    let key_char = typed.key_char(&key);
     Some(Keystroke {
         modifiers,
-        key: key.to_owned(),
+        key,
         key_char,
     })
 }
@@ -405,6 +393,19 @@ impl gpui::PlatformKeyboardLayout for AndroidKeyboardLayout {
 mod tests {
     use super::*;
 
+    fn keystroke(code: i32, meta: i32, unicode: u32) -> Option<Keystroke> {
+        android_key_to_keystroke(Key {
+            device: -1,
+            code,
+            down: true,
+            repeat: false,
+            meta,
+            unicode,
+            accent: 0,
+            plain: 0,
+        })
+    }
+
     #[test]
     fn meta_to_modifiers_none() {
         let m = android_meta_to_modifiers(AMETA_NONE);
@@ -445,67 +446,37 @@ mod tests {
 
     #[test]
     fn letter_keycodes() {
-        assert_eq!(android_keycode_to_key(AKEYCODE_A), Some("a".to_string()));
-        assert_eq!(android_keycode_to_key(AKEYCODE_Z), Some("z".to_string()));
+        assert_eq!(android_keycode_to_key(AKEYCODE_A), Some("a"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_Z), Some("z"));
     }
 
     #[test]
     fn number_keycodes() {
-        assert_eq!(android_keycode_to_key(AKEYCODE_0), Some("0".to_string()));
-        assert_eq!(android_keycode_to_key(AKEYCODE_9), Some("9".to_string()));
+        assert_eq!(android_keycode_to_key(AKEYCODE_0), Some("0"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_9), Some("9"));
     }
 
     #[test]
     fn special_keycodes() {
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_ENTER),
-            Some("enter".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_DEL),
-            Some("backspace".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_ESCAPE),
-            Some("escape".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_TAB),
-            Some("tab".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_SPACE),
-            Some(" ".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_ENTER), Some("enter"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_DEL), Some("backspace"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_ESCAPE), Some("escape"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_TAB), Some("tab"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_SPACE), Some("space"));
     }
 
     #[test]
     fn arrow_keycodes() {
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_DPAD_UP),
-            Some("up".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_DPAD_DOWN),
-            Some("down".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_DPAD_LEFT),
-            Some("left".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_DPAD_RIGHT),
-            Some("right".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_DPAD_UP), Some("up"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_DPAD_DOWN), Some("down"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_DPAD_LEFT), Some("left"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_DPAD_RIGHT), Some("right"));
     }
 
     #[test]
     fn function_keycodes() {
-        assert_eq!(android_keycode_to_key(AKEYCODE_F1), Some("f1".to_string()));
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_F12),
-            Some("f12".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_F1), Some("f1"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_F12), Some("f12"));
     }
 
     #[test]
@@ -532,15 +503,12 @@ mod tests {
 
     #[test]
     fn back_button_maps_to_escape() {
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_BACK),
-            Some("escape".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_BACK), Some("escape"));
     }
 
     #[test]
     fn keystroke_from_key_event() {
-        let ks = android_key_to_keystroke(AKEYCODE_A, AMETA_NONE, 0).unwrap();
+        let ks = keystroke(AKEYCODE_A, AMETA_NONE, 0).unwrap();
         assert_eq!(ks.key, "a");
         assert_eq!(ks.key_char, Some("a".to_string()));
         assert!(!ks.modifiers.shift);
@@ -548,7 +516,7 @@ mod tests {
 
     #[test]
     fn keystroke_with_shift() {
-        let ks = android_key_to_keystroke(AKEYCODE_A, AMETA_SHIFT_ON, 'A' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_A, AMETA_SHIFT_ON, 'A' as u32).unwrap();
         assert_eq!(ks.key, "a");
         assert_eq!(ks.key_char, Some("A".to_string()));
         assert!(ks.modifiers.shift);
@@ -556,30 +524,71 @@ mod tests {
 
     #[test]
     fn keystroke_ctrl_c() {
-        let ks = android_key_to_keystroke(AKEYCODE_C, AMETA_CTRL_ON, 0).unwrap();
+        let ks = keystroke(AKEYCODE_C, AMETA_CTRL_ON, 0).unwrap();
         assert_eq!(ks.key, "c");
+        assert_eq!(ks.key_char, None);
         assert!(ks.modifiers.control);
     }
 
     #[test]
+    fn keystroke_goes_by_the_layout() {
+        // By AOSP's layouts, which leave these keys the code they have on an
+        // American one: the German # is on the backslash's, and the A of
+        // Turkish F on the F's.
+        for (code, plain) in [(AKEYCODE_BACKSLASH, '#'), (AKEYCODE_F, 'a')] {
+            let ks = android_key_to_keystroke(Key {
+                device: 5,
+                code,
+                down: true,
+                repeat: false,
+                meta: AMETA_CTRL_ON,
+                unicode: 0,
+                accent: 0,
+                plain: plain as u32,
+            })
+            .unwrap();
+            assert_eq!(ks.key, plain.to_string());
+            assert_eq!(ks.key_char, None);
+        }
+    }
+
+    #[test]
     fn keystroke_enter() {
-        let ks = android_key_to_keystroke(AKEYCODE_ENTER, AMETA_NONE, 0).unwrap();
-        assert_eq!(ks.key, "enter");
-        assert_eq!(ks.key_char, None);
+        for unicode in [0, '\n' as u32] {
+            let ks = keystroke(AKEYCODE_ENTER, AMETA_NONE, unicode).unwrap();
+            assert_eq!(ks.key, "enter");
+            assert_eq!(ks.key_char, None);
+        }
+    }
+
+    #[test]
+    fn keystroke_alt_gr() {
+        let ks = keystroke(AKEYCODE_E, 0x22, '€' as u32).unwrap();
+        assert_eq!(ks.key, "e");
+        assert_eq!(ks.key_char, Some("€".to_string()));
+        assert!(!ks.modifiers.alt);
+    }
+
+    #[test]
+    fn keystroke_of_a_key_without_a_name() {
+        let ks = keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, '🔑' as u32).unwrap();
+        assert_eq!(ks.key, "🔑");
+        assert_eq!(ks.key_char, Some("🔑".to_string()));
+        assert!(keystroke(AKEYCODE_UNKNOWN, AMETA_NONE, 0).is_none());
     }
 
     #[test]
     fn keystroke_with_unicode_char() {
         // Simulate pressing a key that produces 'é'
-        let ks = android_key_to_keystroke(AKEYCODE_E, AMETA_NONE, 'é' as u32).unwrap();
+        let ks = keystroke(AKEYCODE_E, AMETA_NONE, 'é' as u32).unwrap();
         assert_eq!(ks.key, "e");
         assert_eq!(ks.key_char, Some("é".to_string()));
     }
 
     #[test]
     fn keystroke_modifier_only_returns_none() {
-        assert!(android_key_to_keystroke(AKEYCODE_SHIFT_LEFT, AMETA_SHIFT_ON, 0).is_none());
-        assert!(android_key_to_keystroke(AKEYCODE_CTRL_LEFT, AMETA_CTRL_ON, 0).is_none());
+        assert!(keystroke(AKEYCODE_SHIFT_LEFT, AMETA_SHIFT_ON, 0).is_none());
+        assert!(keystroke(AKEYCODE_CTRL_LEFT, AMETA_CTRL_ON, 0).is_none());
     }
 
     #[test]
@@ -605,37 +614,16 @@ mod tests {
 
     #[test]
     fn numpad_keycodes() {
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_NUMPAD_0),
-            Some("0".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_NUMPAD_ENTER),
-            Some("enter".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_NUMPAD_ADD),
-            Some("+".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_NUMPAD_0), Some("0"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_NUMPAD_ENTER), Some("enter"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_NUMPAD_ADD), Some("+"));
     }
 
     #[test]
     fn punctuation_keycodes() {
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_COMMA),
-            Some(",".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_SEMICOLON),
-            Some(";".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_APOSTROPHE),
-            Some("'".to_string())
-        );
-        assert_eq!(
-            android_keycode_to_key(AKEYCODE_BACKSLASH),
-            Some("\\".to_string())
-        );
+        assert_eq!(android_keycode_to_key(AKEYCODE_COMMA), Some(","));
+        assert_eq!(android_keycode_to_key(AKEYCODE_SEMICOLON), Some(";"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_APOSTROPHE), Some("'"));
+        assert_eq!(android_keycode_to_key(AKEYCODE_BACKSLASH), Some("\\"));
     }
 }

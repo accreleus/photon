@@ -14,12 +14,16 @@ val repository = rootDir.resolve("../../../..")
 val photonVersion: String = repository.resolve("core/Cargo.toml").readLines()
     .firstNotNullOf { Regex("^version = \"(.*)\"$").find(it)?.groupValues?.get(1) }
 
+// The NDK the Rust build uses: the build script's.
+val photonNdk: String = repository.resolve("scripts/build/photon-build.sh").readLines()
+    .firstNotNullOf { Regex("^ANDROID_NDK=(.*)$").find(it)?.groupValues?.get(1) }
+
 android {
     namespace = "dev.accreleus.photon"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    // Strips the library's debug information for the APK; the Rust build uses the same NDK.
-    ndkVersion = "27.2.12479018"
+    // Strips the library's debug information for the APK.
+    ndkVersion = photonNdk
 
     defaultConfig {
         applicationId = "dev.accreleus.photon"
@@ -33,11 +37,16 @@ android {
         }
 
         manifestPlaceholders["nativeLibraryName"] = "photon_android"
+
+        // The Keystore checks (src/androidTest): an Instrumentation of its own, no test library.
+        testInstrumentationRunner = "dev.accreleus.photon.KeystoreChecks"
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            // PHOTON_ANDROID_ID_SUFFIX (".two") installs a build beside another, with storage of
+            // its own.
+            applicationIdSuffix = ".debug" + (System.getenv("PHOTON_ANDROID_ID_SUFFIX") ?: "")
         }
     }
 

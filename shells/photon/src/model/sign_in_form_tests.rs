@@ -70,8 +70,12 @@ type Step = (&'static str, fn(&mut Rig));
 /// Every way from a sign-in form to the address form. A new way belongs in this list.
 const WAYS_OUT: [Step; 3] = [
     ("Change server", |rig| rig.model.change_server()),
-    ("Back", |rig| rig.model.form_back()),
-    ("Escape", |rig| rig.model.form_escape()),
+    ("Back", |rig| {
+        rig.model.form_back();
+    }),
+    ("Escape", |rig| {
+        rig.model.form_escape();
+    }),
 ];
 
 #[test]
@@ -419,8 +423,12 @@ fn filled(using: Using) -> (Store, Rig) {
 /// Every way out of the form that leads to the address form.
 const LEAVES: [Step; 6] = [
     ("Change server", |rig| rig.model.change_server()),
-    ("Back", |rig| rig.model.form_back()),
-    ("Escape", |rig| rig.model.form_escape()),
+    ("Back", |rig| {
+        rig.model.form_back();
+    }),
+    ("Escape", |rig| {
+        rig.model.form_escape();
+    }),
     ("B on a pad", |rig| {
         rig.model.ui_input(crate::model::ui_input::UiInput::Back);
     }),
