@@ -388,7 +388,8 @@ fn guard_av1_codec_data(
     let refused = Arc::new(AtomicBool::new(false));
     let probe_refused = refused.clone();
     let probe_tx = fatal_tx.clone();
-    let probe_parser = parser.clone();
+    // Weak: the probe is on a pad of this element.
+    let probe_parser = parser.downgrade();
     parser_src.add_probe(
         gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER,
         move |_pad, info| {
@@ -426,7 +427,9 @@ fn guard_av1_codec_data(
             // error does. Without it the branch merely went quiet: upstream kept depayloading
             // into a pad that dropped everything, and the session sat producing nothing until
             // its timeout instead of ending with a reason.
-            gst::element_error!(probe_parser, gst::StreamError::Decode, ("{}", reason));
+            if let Some(parser) = probe_parser.upgrade() {
+                gst::element_error!(parser, gst::StreamError::Decode, ("{}", reason));
+            }
             gst::PadProbeReturn::Drop
         },
     );
@@ -2094,6 +2097,18 @@ mod tests {
         let mut slot = lock.lock().unwrap();
         assert_eq!(slot.schedule.depth(), 1);
         assert_eq!(slot.schedule.take_discarded(), 1);
+    }
+
+    /// The guard's probe is on a pad of the parser and must not keep it.
+    #[test]
+    fn the_av1_guard_does_not_keep_the_parser() {
+        initialize_gstreamer().unwrap();
+        let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+        let parser = gst::ElementFactory::make("identity").build().unwrap();
+        guard_av1_codec_data(&parser.static_pad("src").unwrap(), &fatal_tx).unwrap();
+        let left = parser.downgrade();
+        drop(parser);
+        assert!(left.upgrade().is_none());
     }
 
     /// Whether VideoToolbox can encode in this process: one frame through `vtenc_h264`. The

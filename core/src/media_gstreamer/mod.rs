@@ -130,6 +130,7 @@ mod pipeline;
 
 // Test-only gate and record on the offer/answer exchange (P06-012).
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // half of it is for macOS's tests
 mod engine_probe;
 // OF2-P: a session's media over WebTransport (PyroWave on Metal, H.264/HEVC and Opus through
 // appsrc), with fallback to the WebRTC engine above.
@@ -432,7 +433,7 @@ impl InteractiveSession {
                 reattach,
                 terms,
                 #[cfg(test)]
-                probe: None,
+                probe: engine_probe::of_this_thread(),
             },
             sink,
             command_rx,
@@ -4578,6 +4579,9 @@ pub(crate) mod tests {
     // Last, because it uses the helpers and `skip_without_element!` defined above.
     include!("repeated_offer_tests.rs");
     include!("offered_codec_tests.rs");
+    // Linux keeps the last session's video sink for the shell until the next one (`linux::VIDEO_SINK`).
+    #[cfg(target_os = "macos")]
+    include!("session_release_tests.rs");
 }
 
 #[cfg(any(
