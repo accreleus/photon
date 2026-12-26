@@ -3416,12 +3416,59 @@ mod end_ring {
             })
         }
 
+        /// The menu's level: "pill" at rest, "bar", "shelf" with a section open, "hidden".
+        pub fn level(&mut self) -> &'static str {
+            self.view(|view| match view.model.screen() {
+                Screen::Session(session) => session.hud.map_or("none", |hud| hud.level.name()),
+                _ => "none",
+            })
+        }
+
+        /// The model changes and `key` goes down with no frame and nothing else between them, as
+        /// a pilot sends them: the frame the key meets is the one drawn for it.
+        pub fn at_once(&mut self, act: &dyn Fn(&mut AppModel), key: &str) {
+            let view = self.view.clone();
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    view.update(app, |view, cx| {
+                        act(&mut view.model);
+                        cx.notify();
+                    })
+                    .unwrap();
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        app,
+                    );
+                })
+                .unwrap();
+            self.frames();
+            self.up(key);
+        }
+
+        /// An input with no frame asked for after it.
+        pub fn input_alone(&mut self, event: gpui::PlatformInput) {
+            self.input(event);
+        }
+
+        /// One frame, as a display draws the next one.
+        pub fn one_frame(&mut self) {
+            self.cx.run_until_parked();
+            draw(&mut self.cx, self.window);
+            self.cx.run_until_parked();
+        }
+
         /// How often the model asked the server to end the session.
         pub fn ends(&self) -> u32 {
             self.host.ends.get()
         }
 
-        pub fn has_the_focus(&mut self, id: &'static str) -> bool {
+        pub fn has_the_focus(&mut self, id: impl Into<SharedString>) -> bool {
+            let id: SharedString = id.into();
             self.cx
                 .update_window(self.window, |_, window, app| {
                     Button::focus_handle_for(id, app).is_focused(window)
@@ -4035,6 +4082,132 @@ fn end_session_out_of_sight_gives_up_the_focus() {
     );
 }
 
+/// A key that arrives before the next frame is drawn, right after the menu opened or closed, as a
+/// pilot sends it: the frame is drawn for that key, and the focus that rested on the bar's chevron
+/// (Menu at rest, Close while open: one button with two names) is still on it, so the key has the
+/// session's menu around it. The plan's own steps: summon, a section, Escape, Escape.
+fn a_key_with_no_frame_after_the_menu_changes_still_counts() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    each(
+        "a_key_with_no_frame_after_the_menu_changes_still_counts",
+        &["the menu opens, Escape", "the menu closes, Space"],
+        |&case| {
+            let mut session = Session::open(Kind::Desktop);
+            match case {
+                "the menu opens, Escape" => {
+                    session.close_menu();
+                    let stats = elements::hud_tab(HudTab::Stats);
+                    session.at_once(
+                        &|model| {
+                            model.hud_summon().unwrap();
+                            model.activate(&stats).unwrap();
+                            assert!(matches!(model.screen(), Screen::Session(_)));
+                        },
+                        "escape",
+                    );
+                    session.rest();
+                    assert_eq!(session.level(), "bar", "the first Escape: shelf to bar");
+                    session.key("escape");
+                    session.rest();
+                    assert_eq!(session.level(), "pill", "the second: bar to rest");
+                    assert_eq!(session.ends(), 0);
+                }
+                _ => {
+                    session.focus_with_no_input(elements::HUD_CLOSE);
+                    session.at_once(&|model| model.hud_summon().unwrap(), "space");
+                    session.rest();
+                    assert!(
+                        session.menu_open(),
+                        "Space on the chevron, now Menu, opens the menu again"
+                    );
+                    assert_eq!(session.ends(), 0);
+                }
+            }
+        },
+    );
+}
+
+/// A person's key, one frame after the menu opened by its shortcut or by a click on Menu: Escape,
+/// an arrow and Tab all count.
+fn a_key_one_frame_after_the_menu_opens_counts() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases: Vec<(&str, &str)> = ["the shortcut", "a click on Menu"]
+        .into_iter()
+        .flat_map(|way| ["escape", "right", "tab"].map(|key| (way, key)))
+        .collect();
+    each(
+        "a_key_one_frame_after_the_menu_opens_counts",
+        &cases,
+        |&(way, key)| {
+            let mut session = Session::open(Kind::Desktop);
+            session.close_menu();
+            let frames = session.frames_drawn();
+            let down = |keystroke: Keystroke| {
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                })
+            };
+            match way {
+                "the shortcut" => {
+                    let chord = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+                    session.input_alone(down(Keystroke::parse(&chord).unwrap()));
+                }
+                // A mouse gets to the button before it clicks; the ring goes as it moves, and the
+                // Mac's bar, which names the chosen button, stands differently then.
+                _ => {
+                    let place = || {
+                        photon::theme::placed(elements::HUD_MENU)
+                            .expect("Menu is drawn")
+                            .center()
+                    };
+                    session.pointer_to(place());
+                    let at = place();
+                    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+                    session.input_alone(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }));
+                    session.input_alone(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                    }));
+                }
+            }
+            session.one_frame();
+            assert!(session.menu_open(), "{way}: the menu is open");
+            let between = session.frames_drawn() - frames;
+            println!("{way}, {key}: {between} frame(s) between the summon and the key");
+            let games = elements::hud_tab(HudTab::Games);
+            assert!(
+                session.has_the_focus(games.clone()),
+                "{way}: the focus is on the first section"
+            );
+            session.input_alone(down(Keystroke::parse(key).unwrap()));
+            session.rest();
+            match key {
+                "escape" => assert_eq!(session.level(), "pill", "{way}: Escape closes the bar"),
+                _ => {
+                    assert!(session.menu_open(), "{way}: {key} leaves the menu open");
+                    assert!(
+                        !session.has_the_focus(games),
+                        "{way}: {key} moves the focus on from the first section"
+                    );
+                }
+            }
+        },
+    );
+}
+
 /// The press that shows the ring is not its own second press: its repeats, marked by the platform
 /// or not, end nothing until that key is let go; another key let go does not count for it, and
 /// letting Space go ends nothing either. A window that was left with the key down does not wait.
@@ -4285,6 +4458,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "end_session_out_of_sight_gives_up_the_focus",
         end_session_out_of_sight_gives_up_the_focus,
+    ),
+    (
+        "a_key_with_no_frame_after_the_menu_changes_still_counts",
+        a_key_with_no_frame_after_the_menu_changes_still_counts,
+    ),
+    (
+        "a_key_one_frame_after_the_menu_opens_counts",
+        a_key_one_frame_after_the_menu_opens_counts,
     ),
     (
         "the_press_that_shows_the_ring_is_not_the_second_one",
