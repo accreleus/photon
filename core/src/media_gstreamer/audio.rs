@@ -244,8 +244,9 @@ pub(super) struct AudioProbe {
     /// mid-session (NCR-14 story 30). Replaced wholesale on a device change, so this is the
     /// *current* sink, not the one the branch was built with.
     sink: Arc<Mutex<Option<gst::Element>>>,
-    /// The audio pipeline, so a device change can re-plumb it.
-    pipeline: Arc<Mutex<Option<gst::Pipeline>>>,
+    /// The audio pipeline, so a device change can re-plumb it. Weak: a callback of its own webrtcbin has
+    /// this probe.
+    pipeline: Arc<glib::WeakRef<gst::Pipeline>>,
     /// Underruns the sink actually suffered, per [`AudioUnderrunDetector`]. Advanced from the
     /// engine's periodic tick, which is the only place both the rendered position and the
     /// pipeline's running time are read together.
@@ -335,7 +336,7 @@ impl AudioProbe {
             .clone()
             .and_then(|sink| sink.query_position::<gst::ClockTime>())
             .map(|position| position.nseconds() as f64 / 1_000_000.0);
-        let running_ms = self.pipeline.lock().ok()?.clone().and_then(|pipeline| {
+        let running_ms = self.pipeline.upgrade().and_then(|pipeline| {
             let clock = pipeline.clock()?;
             let now = clock.time();
             let base = pipeline.base_time()?;
@@ -393,7 +394,7 @@ impl AudioProbe {
     /// front of it. `None` before the branch is attached or while the sink has not rendered a
     /// first buffer yet (`query_position` has nothing to report).
     fn sink_drift_ms(&self) -> Option<f64> {
-        let pipeline = self.pipeline.lock().ok()?.clone()?;
+        let pipeline = self.pipeline.upgrade()?;
         let sink = self.sink.lock().ok()?.clone()?;
         let clock = pipeline.clock()?;
         let base_time = pipeline.base_time()?;
@@ -424,7 +425,7 @@ impl AudioProbe {
             selected.clone_from(&device_uid);
         }
         let (Some(pipeline), Some(queue), Some(sink)) = (
-            self.pipeline.lock().ok().and_then(|slot| slot.clone()),
+            self.pipeline.upgrade(),
             self.queue.lock().ok().and_then(|slot| slot.clone()),
             self.sink.lock().ok().and_then(|slot| slot.clone()),
         ) else {
@@ -474,7 +475,7 @@ impl AudioProbe {
     /// pipeline_latency_ms=…`, with the chain itself for the lead's composition. `None` before the
     /// branch exists.
     fn latency_picture(&self) -> Option<(String, Vec<super::latency_chain::LatencyHop>)> {
-        let pipeline = self.pipeline.lock().ok()?.clone()?;
+        let pipeline = self.pipeline.upgrade()?;
         let sink = self.sink.lock().ok()?.clone()?;
         let chain = super::latency_chain::latency_chain(&sink);
         Some((super::latency_chain::describe(&pipeline, &chain), chain))
@@ -1096,9 +1097,7 @@ pub(super) fn attach_audio_branch(
     if let Ok(mut slot) = probe.sink.lock() {
         *slot = Some(sink.clone());
     }
-    if let Ok(mut slot) = probe.pipeline.lock() {
-        *slot = Some(pipeline.clone());
-    }
+    probe.pipeline.set(Some(pipeline));
     // Read back rather than reprinted: what the budget answered with and what the element
     // accepted are different claims, and only the second one is evidence. A sink that does not
     // carry a ring term at all (`pipewiresink`, #222) prints `-` here instead of a number nobody

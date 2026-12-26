@@ -74,6 +74,8 @@ pub(super) struct PeerPipeline {
     /// The video branch's counts and keyframe pad once it has attached (#42). Always `None` on
     /// the audio peer.
     pub(super) video_flow: Arc<Mutex<Option<VideoFlow>>>,
+    /// The pipeline did not go to `Null` when it was stopped ([`PeerPipeline::stop_pipeline`]).
+    pub(super) refused_to_stop: bool,
     /// A `set-remote-description` -> `create-answer` exchange is running on this peer connection.
     /// See [`PeerPipeline::accept_offer`] for what starting a second one concurrently does.
     pub(super) offer_in_flight: Arc<AtomicBool>,
@@ -481,6 +483,7 @@ impl PeerPipeline {
             present_worker: None,
             abs_capture_time_ext_id: Arc::new(AtomicU32::new(ABS_CAPTURE_TIME_EXT_ABSENT)),
             video_flow: Arc::new(Mutex::new(None)),
+            refused_to_stop: false,
         })
     }
 
@@ -529,7 +532,8 @@ impl PeerPipeline {
         let native_surface_supported = present.native_surface_supported;
         let present_worker = present.worker;
 
-        let pipeline = this.pipeline.clone();
+        // Weak: the callback belongs to an element of this pipeline.
+        let pipeline = this.pipeline.downgrade();
         let attached = branch_attached.clone();
         let video_fatal = fatal_tx.clone();
         let video_telemetry = this.telemetry.clone();
@@ -540,6 +544,9 @@ impl PeerPipeline {
         let video_flow = this.video_flow.clone();
         let video_advertised = this.advertised;
         this.webrtc.connect_pad_added(move |_webrtc, pad| {
+            let Some(pipeline) = pipeline.upgrade() else {
+                return;
+            };
             #[cfg(debug_assertions)]
             super::audio_trace::note(&pipeline, "video", pad);
             if let Err(error) = run_gstreamer_callback(|| {
@@ -717,13 +724,17 @@ impl PeerPipeline {
             config,
             terms,
         )?;
-        let pipeline = this.pipeline.clone();
+        // Weak, as for video.
+        let pipeline = this.pipeline.downgrade();
         let attached = Arc::new(AtomicBool::new(false));
         let audio_telemetry = this.telemetry.clone();
         let audio_recovery = this.recovery.clone();
         let audio_observer = this.observer.clone();
         let audio_probe = this.audio_probe.clone();
         this.webrtc.connect_pad_added(move |_webrtc, pad| {
+            let Some(pipeline) = pipeline.upgrade() else {
+                return;
+            };
             #[cfg(debug_assertions)]
             super::audio_trace::note(&pipeline, "audio", pad);
             if let Err(error) = run_gstreamer_callback(|| {
@@ -1639,7 +1650,20 @@ impl PeerPipeline {
     }
 
     pub(super) fn stop_pipeline(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        if self.pipeline.set_state(gst::State::Null).is_err() && !self.refused_to_stop {
+            // An element refused, so others may not have been stopped, webrtcbin's thread among them.
+            // Nothing may be freed under a running thread: this pipeline stays for good.
+            self.refused_to_stop = true;
+            std::mem::forget(self.pipeline.clone());
+            engine_log(
+                LogLevel::Error,
+                format!(
+                    "{} pipeline did not stop, and is kept in state {}",
+                    self.peer.as_str(),
+                    self.pipeline.current_state().name(),
+                ),
+            );
+        }
         if self.peer == PeerConnectionId::Audio {
             // #329's start window: its raised thresholds go with the pipeline.
             super::audio_watch::StartWarnings::close();

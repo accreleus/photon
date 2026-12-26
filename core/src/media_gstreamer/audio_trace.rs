@@ -99,7 +99,8 @@ struct Stage {
 /// The per-branch trace state, shared between the pad probes and the engine's tick.
 #[derive(Default)]
 pub(super) struct AudioTrace {
-    pipeline: Option<gst::Pipeline>,
+    /// Weak: the audio probe has this trace, and a callback in this pipeline has the probe.
+    pipeline: glib::WeakRef<gst::Pipeline>,
     elements: Vec<gst::Element>,
     stages: [Arc<Mutex<Stage>>; 4],
     previous: Mutex<[u64; 4]>,
@@ -119,7 +120,7 @@ impl AudioTrace {
         elements: &[&gst::Element],
     ) -> Arc<Self> {
         let trace = Arc::new(Self {
-            pipeline: Some(pipeline.clone()),
+            pipeline: pipeline.downgrade(),
             elements: elements.iter().map(|element| (*element).clone()).collect(),
             ..Self::default()
         });
@@ -205,7 +206,7 @@ impl AudioTrace {
     /// One summary line: per-stage deltas and last PTS/lag, opusdec's own counters, every
     /// element's state, and the jitter buffers' latency and counters.
     pub(super) fn tick(&self, jitter_buffers: &[gst::Element]) {
-        let Some(pipeline) = &self.pipeline else {
+        let Some(pipeline) = self.pipeline.upgrade() else {
             return;
         };
         let snapshot: Vec<Stage> = self
@@ -314,7 +315,7 @@ impl AudioTrace {
 
         let (_, current, pending) = pipeline.state(gst::ClockTime::ZERO);
         line(
-            pipeline,
+            &pipeline,
             format_args!(
                 "tick pipeline={current:?}/{pending:?}{stages} opusdec[{decoder_stats}] \
                  jb[{jitter}] states[{}]",
