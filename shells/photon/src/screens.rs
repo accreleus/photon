@@ -2521,17 +2521,24 @@ fn touch_moves_no_focus() -> impl IntoElement {
         .on_pointer_down(|_, window, _| window.prevent_default())
 }
 
-/// Over a whole session where focus follows touch. A tap hides the focus ring, so no button keeps the focus
-/// then, or the next Return would press what no longer looks chosen: End session, on an empty place of the
-/// open menu. The button that is tapped takes the focus after this. Last, so nothing in front blocks it: the
-/// menu, its hint, the banners and the touch controls' switches keep a tap from what is behind them.
-fn tap_drops_focus() -> impl IntoElement {
+/// Over a whole session where focus follows touch. What hides the focus ring there is a tap or a pointer that
+/// moves, as a finger's scroll does, and nothing else. After a tap no button keeps the focus, or the next
+/// Return would press what no longer looks chosen; the button that is tapped takes it after this. After a
+/// movement End session does not keep it. The others may: a mouse that shakes takes nobody's place away.
+/// Last, so nothing in front blocks it: the menu, its hint, the banners and the touch controls' switches
+/// keep a tap from what is behind them.
+fn hidden_ring_drops_focus() -> impl IntoElement {
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
         .capture_any_mouse_down(|_, window, cx| window.blur(cx))
+        .on_mouse_move(|_, window, cx| {
+            if Button::focus_handle_for(elements::HUD_EXIT, cx).is_focused(window) {
+                window.blur(cx);
+            }
+        })
 }
 
 fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
@@ -2571,7 +2578,7 @@ fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
             .size_full()
             .relative()
             .child(div().size_full().child(content))
-            .children(ui.chrome.tap_blurs.then(tap_drops_focus))
+            .children(ui.chrome.tap_blurs.then(hidden_ring_drops_focus))
             .into_any_element();
     }
     // The loader and the failure card are the game's stage, full window (§3.2): no title bar
