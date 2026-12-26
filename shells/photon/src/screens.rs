@@ -2432,16 +2432,36 @@ fn text_input(
 /// session leaves its video region unpainted.
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     let drawn = render_screen(screen, ui, cx);
-    // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
-    match &ui.keyboard {
-        Some(keyboard) => div()
-            .size_full()
-            .relative()
-            .child(drawn)
-            .child(keyboard_view::keyboard(keyboard, ui, cx))
-            .into_any_element(),
-        None => drawn,
+    let touch = ui.chrome.tap_blurs;
+    if ui.keyboard.is_none() && !touch {
+        return drawn;
     }
+    div()
+        .size_full()
+        .relative()
+        .child(drawn)
+        // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
+        .children(
+            ui.keyboard
+                .as_ref()
+                .map(|keyboard| keyboard_view::keyboard(keyboard, ui, cx)),
+        )
+        .children(touch.then(touch_moves_no_focus))
+        .into_any_element()
+}
+
+/// Over every screen where focus follows touch, and last, so asked first. GPUI gives what a finger
+/// touches the focus at once, and the finger's click comes only when it lifts. What a screen draws for
+/// the focused control would come or move under the finger, for the click to land on: a tile's Play
+/// (#363), the name in the session's bar, a list that scrolls to its row. The click moves the focus.
+fn touch_moves_no_focus() -> impl IntoElement {
+    div()
+        .id("touch")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_pointer_down(|_, window, _| window.prevent_default())
 }
 
 fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
@@ -4378,20 +4398,6 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
                 .as_ref()
                 .map(|toast| loader_view::toast(toast, ui, cx)),
         )
-        // Over everything, so asked first. GPUI gives what a finger touches the focus at once, and the
-        // finger's click comes only when it lifts: with the ring showing, a tile would draw its Play
-        // under the finger, for the click to land on (#363). The click moves the focus.
-        .when(ui.ring.visible, |root| {
-            root.child(
-                div()
-                    .id("frame.touch")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .on_pointer_down(|_, window, _| window.prevent_default()),
-            )
-        })
         .into_any_element()
 }
 
