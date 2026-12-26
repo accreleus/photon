@@ -4034,6 +4034,8 @@ mod end_ring {
         /// Game input asked for the menu, as core's router does for the shortcut while it has the
         /// input: taken once.
         hud_request: Cell<bool>,
+        /// How often the model asked for the input to go to the game.
+        engages: Cell<u32>,
     }
     impl GameInput for Pads {
         fn on_attached(&self, _: Rc<dyn Fn()>) {}
@@ -4042,7 +4044,9 @@ mod end_ring {
         fn video_placed(&self, _: Rect, _: f64) {}
         fn set_window_key(&self, _: bool) {}
         fn follow_core(&self, _: Option<(u32, u32)>) {}
-        fn engage(&self) {}
+        fn engage(&self) {
+            self.engages.set(self.engages.get() + 1);
+        }
         fn captured(&self) -> bool {
             self.captured.get()
         }
@@ -4245,6 +4249,7 @@ mod end_ring {
                 pad: RefCell::new(GamepadSnapshot::new(1)),
                 captured: Cell::new(false),
                 hud_request: Cell::new(false),
+                engages: Cell::new(0),
             });
             let mut cx = app();
             let model = signed_in_with(
@@ -4628,6 +4633,11 @@ mod end_ring {
         /// How often the model asked the server to end the session.
         pub fn ends(&self) -> u32 {
             self.host.ends.get()
+        }
+
+        /// How often the input was asked for the game.
+        pub fn engages(&self) -> u32 {
+            self.pads.engages.get()
         }
 
         pub fn has_the_focus(&mut self, id: impl Into<SharedString>) -> bool {
@@ -5905,6 +5915,63 @@ fn a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input() {
     );
 }
 
+/// After playing, with the focus on the picture: Tab or Shift+Tab, once to three times, and then
+/// Space and Return, all meant for the game, end nothing, open nothing and leave the focus where it
+/// is. The session's shortcuts work after each of them: the one for the input asks for it, and the
+/// menu's opens the menu and closes it. (In a browser the page keeps its own focus on the app
+/// meanwhile: `keepTabInSession`, `shells/photon-web/web/startup.js`.)
+fn the_sessions_shortcuts_work_after_tab_from_the_picture() {
+    use end_ring::{each, Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        ("tab", 1),
+        ("tab", 2),
+        ("tab", 3),
+        ("shift-tab", 1),
+        ("shift-tab", 2),
+        ("shift-tab", 3),
+    ];
+    each(
+        "the_sessions_shortcuts_work_after_tab_from_the_picture",
+        &cases,
+        |&(tab, times)| {
+            let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+            let release = keystroke(Chord::Release, Os::MacOs).unwrap();
+            let mut session = Session::open(Kind::Desktop);
+            session.close_menu();
+            session.capture(true);
+            session.capture(false);
+            session.rest();
+            // What is pressed after the Tabs, before the shortcuts are tried.
+            for then in [&[][..], &["space"], &["enter"], &["space", "enter"]] {
+                let at = format!("{tab} {times} times, then {then:?}");
+                for key in std::iter::repeat_n(tab, times).chain(then.iter().copied()) {
+                    session.key(key);
+                    session.rest();
+                    assert_eq!(session.ends(), 0, "{at}: {key} ends nothing");
+                    assert!(!session.menu_open(), "{at}: {key} opens nothing");
+                    assert_eq!(
+                        session.focus_drawn_on().as_deref(),
+                        Some(elements::SESSION_VIDEO),
+                        "{at}: {key} moves nothing"
+                    );
+                }
+                let asked = session.engages();
+                session.key(&release);
+                session.rest();
+                assert_eq!(session.engages(), asked + 1, "{at}: the input is asked for");
+                session.key(&summon);
+                session.rest();
+                assert!(session.menu_open(), "{at}: the shortcut opens the menu");
+                session.key(&summon);
+                session.rest();
+                assert!(!session.menu_open(), "{at}: and closes it");
+            }
+            assert_eq!(session.ends(), 0);
+        },
+    );
+}
+
 /// While the game has the input no key is the UI's, and nothing of the bar is drawn. A focus that
 /// rested on the bar's Menu button goes to the picture as the game takes the input, and is there
 /// when the input is given back: the bar is drawn again with nothing on it that a key presses. A
@@ -6402,6 +6469,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input",
         a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input,
+    ),
+    (
+        "the_sessions_shortcuts_work_after_tab_from_the_picture",
+        the_sessions_shortcuts_work_after_tab_from_the_picture,
     ),
     (
         "the_focus_goes_to_the_picture_when_the_game_takes_the_input",
