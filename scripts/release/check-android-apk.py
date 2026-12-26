@@ -3,18 +3,19 @@
 
     scripts/release/check-android-apk.py <app.apk>
 
-Opens the finished APK and compares it with docs/licenses/gstreamer-android-*.{json,tsv,md} and with the texts in
+Opens the finished APK and compares it with docs/licenses/gstreamer-android-*, openssl-lock.json and the texts in
 packaging/licenses/gstreamer-android. It fails, and names every reason, when
 
   - the APK holds another native library than the lock says, or lacks one;
   - libgstreamer_android.so is not the one its build record describes, that record differs from the lock or
     the lists, or the library has a plugin that is not listed or lacks one that is;
-  - OpenSSL in the library itself is older than the lowest version in the lock, or the library names GnuTLS;
+  - OpenSSL in the library itself is not the locked version, or the library names GnuTLS;
   - LGPL code is in Photon's own library, or in the app's Java code;
   - a licence text, notice, list or the pointer to the source is missing or is not the repository's.
 
 What it cannot see: an archive in the finished library. A stripped library names none, so for those it relies on the
-build record, which the link script writes from the linker's own map, and on the library's SHA-256 in it.
+build record, which the link script writes from the linker's own map, and on the library's SHA-256 in it. The record
+proves nothing by itself: link, package and check in one job, on that job's own output.
 
 Self-test: scripts/release/test_check_android_apk.py.
 """
@@ -33,27 +34,14 @@ import elf  # noqa: E402
 import gstreamer_android as lists  # noqa: E402
 
 TEXTS = ROOT / "packaging" / "licenses" / "gstreamer-android"
-PAGE = 16384
 NATIVE = "lib/arm64-v8a/"
 ASSETS = "assets/licenses/gstreamer/"
-RECORD_FILES = ("gstreamer-android.md", lists.LIBRARIES, lists.PACKAGES)
+RECORD_FILES = ("gstreamer-android.md", lists.LOCK, lists.OPENSSL_LOCK, lists.LIBRARIES, lists.PACKAGES)
 REQUIRED_TEXTS = ("NOTICE.txt", "SOURCE-NOTICES.txt")
 REPOSITORY = "https://github.com/accreleus/photon"
 
-# Sentences out of GLib, GObject, GIO, GStreamer and libnice, one that only the compiled library has. A stripped
-# library names no function of code that was linked into it, but it keeps its messages.
-MARKS = {
-    "glib": b"Attempted to register an extended error domain for %s more than once",
-    "gobject": b"%s: The source object of type %s has no readable property called '%s'",
-    "gio": b"Unable to read socket credentials: %s",
-    "gstreamer": b"core elements linked into the GStreamer library",
-    "gst base": b"The last sample received in the sink",
-    "gst video": b"Could not convert video frame: timeout during conversion",
-    "webrtcbin": b"A bin for webrtc connections",
-    "libnice": b"Whether the agent is in controlling mode",
-}
-# Words of GnuTLS and of what it brings along. libnice can be built with it; here it uses OpenSSL.
-GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|tasn1|idn2|unistring")
+# The start of a native library, at any place in a file. The four letters alone turn up by chance.
+NATIVE_FILE = re.compile(rb"\x7fELF[\x01\x02][\x01\x02]\x01")
 LGPL_NAMES = re.compile(r"^(_?gst_|GST_|g_|glib_|nice_|libiconv)")
 
 
@@ -79,15 +67,16 @@ def native_libraries(apk: Apk, lock: dict) -> list[str]:
         problems.append("the APK holds a file name twice")
     want = {NATIVE + name for name in lock["apk"]["native_libraries"]}
     for info in apk.zip.infolist():
-        with apk.zip.open(info) as file:
-            is_elf = file.read(4) == b"\x7fELF"
         if info.filename not in want:
-            if is_elf or info.filename.endswith((".so", ".a")):
+            data = apk.zip.read(info)
+            if NATIVE_FILE.search(data) or info.filename.endswith((".so", ".a")):
                 problems.append(f"{info.filename}: a native library that the lock does not list")
+            elif data[:4] == b"PK\x03\x04":
+                problems.append(f"{info.filename}: an archive in the APK, which this check does not open")
             continue
         want.discard(info.filename)
-        if info.compress_type != zipfile.ZIP_STORED or apk.data_offset(info) % PAGE:
-            problems.append(f"{info.filename}: must lie uncompressed at a multiple of {PAGE} bytes")
+        if info.compress_type != zipfile.ZIP_STORED or apk.data_offset(info) % lists.PAGE:
+            problems.append(f"{info.filename}: must lie uncompressed at a multiple of {lists.PAGE} bytes")
     return problems + [f"{name}: missing" for name in sorted(want)]
 
 
@@ -120,37 +109,6 @@ def build_record(apk: Apk, library: bytes, lock: dict, archives: list[lists.Arch
         return [f"{name}: cannot be read ({error!r})"]
 
 
-def media_library(data: bytes, lock: dict, archives: list[lists.Archive]) -> list[str]:
-    try:
-        library = elf.read(data)
-    except elf.NotElf as error:
-        return [f"libgstreamer_android.so: {error}"]
-    problems = []
-    if library.soname != lock["library"]["name"]:
-        problems.append(f"libgstreamer_android.so calls itself {library.soname}")
-    if not library.load_alignments or any(align < PAGE for align in library.load_alignments):
-        problems.append(f"libgstreamer_android.so is not aligned for pages of {PAGE} bytes")
-    if extra := set(library.needed) - set(lock["library"]["needed"]):
-        problems.append(f"libgstreamer_android.so needs {', '.join(sorted(extra))}, which the lock does not list")
-    if "JNI_OnLoad" in library.defined:
-        problems.append("libgstreamer_android.so exports JNI_OnLoad, which Android would call as the app's")
-    has = {match[1] for name in library.defined if (match := re.fullmatch(r"gst_plugin_(\w+)_register", name))}
-    want = {lists.plugin(archive.name) for archive in archives if archive.kind == "plugin"}
-    problems += [f"plugin {name}: in the library, but not on the list" for name in sorted(has - want)]
-    problems += [f"plugin {name}: on the list, but not in the library" for name in sorted(want - has)]
-
-    if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
-        problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
-    versions = {match.decode() for match in re.findall(rb"OpenSSL (\d+\.\d+\.\d+) \d", data)}
-    lowest = lock["openssl"]["lowest"]
-    if not versions:
-        problems.append("the library names no OpenSSL version")
-    for version in sorted(versions):
-        if lists.version(version) < lists.version(lowest):
-            problems.append(f"OpenSSL in the library is {version}, the lock's lowest is {lowest}")
-    return problems
-
-
 def own_library(data: bytes, lock: dict) -> list[str]:
     name = lock["apk"]["own_library"]
     try:
@@ -160,9 +118,11 @@ def own_library(data: bytes, lock: dict) -> list[str]:
     problems = []
     if lock["library"]["name"] not in library.needed:
         problems.append(f"{name} does not load {lock['library']['name']}")
+    if extra := set(library.needed) - set(lock["apk"]["own_needed"]):
+        problems.append(f"{name} needs {', '.join(sorted(extra))}, which the lock does not list")
     if own := sorted(symbol for symbol in library.defined if LGPL_NAMES.match(symbol)):
         problems.append(f"{name} defines {', '.join(own[:5])}: LGPL code belongs in {lock['library']['name']}")
-    for part, mark in MARKS.items():
+    for part, mark in lists.MARKS.items():
         if mark in data:
             problems.append(f"{name} contains {part}: LGPL code belongs in {lock['library']['name']}")
     return problems
@@ -188,8 +148,12 @@ def texts(apk: Apk, records: Path, folder: Path, packages: list[lists.Package]) 
         shipped = apk.read(ASSETS + name)
         if shipped is None:
             problems.append(f"{ASSETS}{name}: missing")
+        elif not shipped.strip():
+            problems.append(f"{ASSETS}{name}: empty")
         elif not path.is_file() or shipped != path.read_bytes():
             problems.append(f"{ASSETS}{name}: not the repository's text")
+    if b"\n## What is missing" in (apk.read(ASSETS + "gstreamer-android.md") or b""):
+        problems.append("gstreamer-android.md still has a list of what is missing")
     known = {ASSETS + name for name in (*want, lists.BUILD_RECORD)}
     problems += [f"{name}: not in the repository" for name in apk.names if name.startswith(ASSETS) and name not in known]
 
@@ -199,7 +163,7 @@ def texts(apk: Apk, records: Path, folder: Path, packages: list[lists.Package]) 
     if REPOSITORY not in notice:
         problems.append(f"NOTICE.txt does not point to the source ({REPOSITORY})")
     for package in packages:
-        if "LGPL-" in package.licence and f"{package.name} {package.version}\n" not in notice:
+        if f"  {package.name} {package.version}\n" not in notice:
             problems.append(f"NOTICE.txt does not name {package.name} {package.version}")
     return problems
 
@@ -212,6 +176,8 @@ def table_match(archives: list[lists.Archive], packages: list[lists.Package], lo
     problems += [f"{name}: in {lists.PACKAGES}, but nothing of it is linked" for name in sorted(named - used)]
     by_name = {package.name: package for package in packages}
     openssl = by_name.get("openssl")
+    if lists.version(lock["openssl"]["version"]) < lists.version(lock["openssl"]["lowest"]):
+        problems.append(f"the lock's OpenSSL {lock['openssl']['version']} is below its lowest, {lock['openssl']['lowest']}")
     if openssl and (openssl.version, openssl.sha256) != (lock["openssl"]["version"], lock["openssl"]["sha256"]):
         problems.append("the lock and the package table name different OpenSSL sources")
     for name in ("gstreamer", "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad"):
@@ -225,7 +191,7 @@ def check(path: Path, records: Path = lists.RECORDS, folder: Path = TEXTS) -> li
     apk = Apk(path)
     problems = table_match(archives, packages, lock) + native_libraries(apk, lock)
     if (media := apk.read(NATIVE + lock["library"]["name"])) is not None:
-        problems += build_record(apk, media, lock, archives) + media_library(media, lock, archives)
+        problems += build_record(apk, media, lock, archives) + lists.library_problems(media, lock, archives)
     if (own := apk.read(NATIVE + lock["apk"]["own_library"])) is not None:
         problems += own_library(own, lock)
     return problems + java_code(apk) + texts(apk, records, folder, packages)

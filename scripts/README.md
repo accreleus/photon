@@ -27,8 +27,8 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
-| `fetch-android-gstreamer.sh` | Downloads GStreamer's official Android archive and OpenSSL's source, as `docs/licenses/gstreamer-android-lock.json` pins them, and unpacks the listed arm64 libraries. |
-| `build-openssl-android.sh` | Builds that OpenSSL for arm64 with the NDK, as static libraries. |
+| `fetch-android-gstreamer.sh` | Downloads GStreamer's official Android archive, as `docs/licenses/gstreamer-android-lock.json` pins it, and unpacks the listed arm64 libraries. |
+| `build-openssl.sh` | Builds the OpenSSL that `docs/licenses/openssl-lock.json` pins as static libraries, for the platform given as its target (so far `android-arm64`). |
 | `link-gstreamer-android.py` | Links the listed libraries, and no other, into `libgstreamer_android.so`, with a record of what went in. |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
@@ -98,4 +98,4 @@ makes a wrong APK for each case.
 
 **`lib/`: sourced or imported by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `gstreamer_android.py` (the lock and the lists of the Android media library), `elf.py` (what a check reads from a native library).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `locked-download.sh` (a download with its SHA-256), `gstreamer_android.py` (the locks and lists of the Android media library, and what the finished one is compared with), `elf.py` (what a check reads from a native library).

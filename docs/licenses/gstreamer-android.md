@@ -1,7 +1,6 @@
 # Photon Android GStreamer redistribution record
 
-**No APK with GStreamer has been given out, and none may be before `scripts/release/check-android-apk.py` has
-passed on that exact file.** Today it cannot pass; [what is missing](#what-is-missing) says why.
+No APK with GStreamer may be given out before `scripts/release/check-android-apk.py` has passed on that exact file.
 
 Photon's own source is MIT licensed. On Android its media engine uses GStreamer and what GStreamer needs, all of
 it in one shared library, `libgstreamer_android.so`, that holds nothing of Photon. Photon's library,
@@ -10,7 +9,8 @@ and leave the other as it is.
 
 | File | What it records |
 |---|---|
-| `gstreamer-android-lock.json` | what is downloaded, with its SHA-256; OpenSSL's options and the lowest version allowed; the native libraries of the APK |
+| `gstreamer-android-lock.json` | the binaries of GStreamer that are downloaded, with their SHA-256; the native libraries of the APK and what they may load |
+| `openssl-lock.json` | OpenSSL's release with its SHA-256, the options it is built with, and the lowest version allowed; not Android's alone |
 | `gstreamer-android-libraries.tsv` | **every archive that is linked**, with its SHA-256, licence and GPL class; no other may be |
 | `gstreamer-android-runtime.tsv` | the source archive of each package, with its SHA-256 |
 | `packaging/licenses/gstreamer-android/` | the licence texts, from those source archives, and the notice for the app |
@@ -19,7 +19,7 @@ and leave the other as it is.
 
 - **GStreamer 1.28.10** and the libraries below it: the arm64 part of the project's official Android binaries.
   `scripts/build/fetch-android-gstreamer.sh` refuses another SHA-256, and compares each library with the list.
-- **OpenSSL 3.5.10**: built by `scripts/build/build-openssl-android.sh` from OpenSSL's own release, unmodified, so
+- **OpenSSL 3.5.10**: built by `scripts/build/build-openssl.sh` from OpenSSL's own release, unmodified, so
   that its version can be raised without a new GStreamer. It is of the 3.5 series that GStreamer's binaries are
   built for. Parts that nothing here uses are left out; the lock has the options.
 
@@ -52,7 +52,7 @@ each file were read by a program, and those that stood out by a person.
   > the skeleton or a modified version thereof as a parser skeleton.
 
   GStreamer is no parser generator. Every GStreamer with this function has the file.
-- **"GPL as one of two choices": the SHA-2 assembly of OpenSSL for arm64** is under Apache-2.0 and also permits use
+- **"GPL as one of two choices", also by name: the SHA-2 assembly of OpenSSL for arm64** is under Apache-2.0 and also permits use
   under the GPL version 2. Photon uses it under Apache-2.0.
 - `gstrtpmp4adepay.c` (LGPL 2.0) and `gstvc1parse.c` (LGPL 2.1) do not say "or later".
 - `libintl` is proxy-libintl, not GNU gettext.
@@ -67,8 +67,9 @@ Not established:
 - The sources were read as released, before the changes below.
 - OpenSSL is built here, so its licences were read in every file of the release that is common or for arm64, compiled or not.
 
-`libclang_rt.builtins`, arithmetic that the compiler adds to every program, is from the Android NDK. It is under
-Apache-2.0 with the LLVM exception, which asks for no notice in what is compiled.
+From the Android NDK the compiler adds to every library `libclang_rt.builtins`, arithmetic under Apache-2.0 with the LLVM
+exception, which asks for no notice in what is compiled, and two small objects of Android's C library that start and end a
+library, `crtbegin_so.o` and `crtend_so.o`. Photon's own library has the same ones.
 
 ### No GnuTLS
 
@@ -97,26 +98,34 @@ Not yet tried from start to finish by somebody who did not write it; #374 asks f
 
    ```sh
    scripts/build/fetch-android-gstreamer.sh
-   scripts/build/build-openssl-android.sh
+   scripts/build/build-openssl.sh android-arm64 build/android-deps/openssl
    scripts/build/link-gstreamer-android.py
    ```
 
+   The last two need `ANDROID_HOME`, the SDK's folder.
 2. To change a library, build it from its source with the recipes, put the `.a` file in its place under
-   `build/android-deps/gstreamer/lib`, and enter its new SHA-256 in `gstreamer-android-libraries.tsv`.
+   `build/android-deps/gstreamer/lib`, enter its new SHA-256 in `gstreamer-android-libraries.tsv`, and run
+   `scripts/build/link-gstreamer-android.py --changed`, only that script: the first knows the original alone. For another
+   OpenSSL, change `openssl-lock.json` and run the last two. With `--changed` the script tells what differs from Photon's
+   lists and does not refuse it.
 3. Put `build/android-deps/library/libgstreamer_android.so` into the APK as
    `lib/arm64-v8a/libgstreamer_android.so`, uncompressed (`zip -0`).
-4. Align and sign it with a key of your own, with the SDK's build tools:
+4. Align and sign it with a key of your own, with the SDK's build tools, version 35 or newer:
    `zipalign -P 16 4 <in.apk> <out.apk>`, then `apksigner sign --ks <keystore> <out.apk>`. Android installs it only
    after an app with another signature has been removed, and that removes the app's data.
 
 ## The check
 
 `scripts/release/check-android-apk.py <app.apk>` compares the finished APK with everything above and names each
-difference. It reads the plugins and the OpenSSL version from the finished library, and fails for a version below the lock's lowest. It cannot
-see the archives in a stripped library; for those it relies on the build record. Its tests,
-`scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
+difference. It reads the plugins and the OpenSSL version from the finished library, and fails for any version but the locked
+one, which may not be below the lock's lowest. It cannot see the archives in a stripped library; for those it relies on
+the build record. **That record proves nothing by itself, so one job links, packages and checks, on its own output.** LGPL
+code in Photon's own library is told by a text that each library has and no other; proxy-libintl has none and is not seen.
+The tests, `scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
 
 ## What is missing
+
+The check fails for as long as this section is here.
 
 - `SOURCE-NOTICES.txt`, the notices that stand only in source files, as on Linux.
 - The texts and the build record in the APK, and a page in the app that shows them.

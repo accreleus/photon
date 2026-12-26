@@ -113,7 +113,7 @@ Licence consequences (the notices gate applies):
   link map with licence texts, in-app notices with relink and re-sign instructions, and an APK
   checker in the shape of `check-macos-bundle-licences.sh`.
 - The upstream binaries are built with NDK r29; Photon's Android build started on r27c. Both
-  native libraries in the APK use one NDK (neither needs a C++ runtime beside it), so the whole Android build
+  native libraries in the APK use one NDK, so the whole Android build
   (build script and doctor, Gradle, CI, docs) moves to r29 in its own change before anything
   links GStreamer, and 16 KB alignment is checked on the linked library.
 - `gpui-android` is ISC (the toolkit's licence), `android-activity`, `ndk`, `jni` are
