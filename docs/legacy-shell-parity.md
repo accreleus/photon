@@ -75,7 +75,7 @@ Paths are under `shells/photon/` unless stated.
 
 | Legacy behaviour | Status | Where in GPUI |
 |---|---|---|
-| Diagnostics inspector: redacted bundle, expand a section, then Export or Copy (NCR-15) | **no** | The bundle is still built in `core/src/diagnostics.rs`; no screen shows or exports it. **Open gap.** |
+| Diagnostics inspector: redacted bundle, expand a section, then Export or Copy (NCR-15) | **no** | The bundle is still built in `core/src/diagnostics.rs`, whose text says what is in it; no screen shows or exports it. The app's own log is not part of it and is not cleaned (#435). **Open gap.** |
 | About: client version, protocol pin, media engine, server compatibility advisory | **no** | `core::CLIENT_BUILD_VERSION` and the handshake's `minimum_client_version` / `latest_client_version` are still in core and in `src/fixtures.rs`; there is no About screen. **Open gap.** |
 | Settings: theme, A/B swap, full-screen launch, audio | yes | Account route sections, `src/model/account_ui.rs` |
 | Input trace toggle | yes | `src/input_trace.rs`, debug builds |

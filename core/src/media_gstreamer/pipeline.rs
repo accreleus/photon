@@ -1781,7 +1781,8 @@ pub(super) fn attach_bus_watch(
                 )));
             }
             // A warning used to go to stderr and nowhere else, which put it out of reach of the
-            // one person who can report the fault. It goes to both now (NCR-15).
+            // one person who can report the fault. It goes to both now (NCR-15), and only stderr
+            // gets its sentence.
             MessageView::Warning(warning) => {
                 let line = format!(
                     "{} warning: {} ({:?})",

@@ -1,31 +1,50 @@
-//! The inspectable, redacted diagnostic bundle (NCR-15).
+//! The inspectable diagnostic bundle (NCR-15).
 //!
 //! A user reporting "it was stuttering" hands over a screenshot of a HUD and a guess. This module
-//! assembles what the client actually observed — the launch ladder it walked, the health windows
-//! it measured, the engine it used, the problems it raised, the log lines the engine emitted —
-//! into one JSON document the shell can show and then, on an explicit action of the user's, write
-//! to a file.
+//! assembles what the client actually observed (the launch ladder it walked, the health windows it
+//! measured, the engine it used, the problems it raised, the lines it logged for the purpose) into
+//! one JSON document that a shell can show and then, on an explicit action of the user's, export.
 //!
-//! ## Redaction is structural, not a filter at the end
+//! **No shell does that today:** none sends [`crate::player::PlayerAction::BuildDiagnostics`], and
+//! no screen shows or exports a bundle (`docs/legacy-shell-parity.md`).
 //!
-//! The bundle is built by *selecting* fields, never by dumping state. A secret does not reach it
-//! and then get scrubbed; there is no field in this module that a bearer token, a signaling token,
-//! a pinned certificate's DER, or a device key is ever written into. What [`redact`] exists for is
-//! the one class of content this module cannot enumerate — free text produced elsewhere: engine
-//! log lines, GStreamer error strings, server-sent problem messages. Those can contain anything,
-//! including a URL with a token in the query, so they pass through the scrubber on the way in and
-//! the bundle reports how many secrets it removed.
+//! ## What is in it is chosen, not filtered
 //!
-//! Selecting rather than scrubbing is what makes the guarantee testable: [`redact`]'s goldens show
-//! the scrubber works, and the section list shows what was selected.
+//! The bundle is built by *selecting* values, never by dumping state, and no text from outside this
+//! program is one of them. A bearer token, a signaling token, a pin and a device key have no field.
+//! The text of an error has none either: the socket, the TLS stack, a media library, the browser or
+//! the server wrote it, and it can name an address, a certificate or a device.
 //!
-//! ## The server the client talked to
+//! - A problem is recorded by its kind and its [`ProblemCause`], and a refused launch by which
+//!   refusal it was, not by the message on the screen. A refused launch that waits for its next try
+//!   is no problem: the session says what it waits out, and which attempt was refused.
+//! - A line of the log is a [`LogText`], which an error's text cannot become: that does not compile.
+//! - A value that is an open string on the wire (a session state, a codec, a version, a code) is
+//!   recorded when this build knows it. Any other is recorded as "other", with its length.
 //!
-//! Only the **host** of the signaling URL appears. Not the token in its query, not the path, and
-//! not the control-plane base URL — the core never sees the latter, because [`crate::control`]
-//! emits relative paths and the injected transport owns base-URL resolution. That is worth stating
-//! rather than leaving as an absence: the bundle cannot leak a control-plane address because
-//! nothing in this crate knows one.
+//! [`redact`] stands behind the log all the same, for text that has the shape of a credential, and
+//! the bundle reports how often it fired.
+//!
+//! ## Which address is in it, and which is not
+//!
+//! The **host and port of the signaling address** are in the bundle: without them nobody can tell
+//! which server a report is about. Many servers do their own signalling, and then this is the
+//! address the person typed. The rest of that address (its path, its query with the token, a user
+//! name) is not. An address that is malformed gives no host.
+//!
+//! When the server's own address is another one, it is not in the bundle. Core does know it (the
+//! HTTP transport and its errors carry it), and records it nowhere here: `control_plane_host` is
+//! always null.
+//!
+//! The **session's id** and the app's id are in it, to find the session in the server's own records.
+//! The account, the device's key, the addresses of peers and relays, and the pinned certificate's
+//! fingerprint are not.
+//!
+//! ## The app's log is something else
+//!
+//! What the app writes to stderr, or to the browser's console, is not cleaned by any of this. It
+//! holds addresses and the full text of errors, for the player and whoever helps them. A screen
+//! that exports it needs more than this module (#435).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -709,8 +728,7 @@ impl DiagnosticsRecorder {
                 // finds the server that presents it.
                 "pin_kind": trust.as_ref().map(|t| t.pin.kind()),
                 "insecure_http_acknowledged": trust.as_ref().is_some_and(|t| t.allow_insecure_http),
-                // Said rather than left absent: this crate emits relative paths and the injected
-                // transport resolves them, so there is no control-plane host here to omit.
+                // Said rather than left absent: the server's own address is not recorded.
                 "control_plane_host": Value::Null,
             }),
             (None, _) => {
