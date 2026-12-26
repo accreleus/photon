@@ -41,6 +41,8 @@ targets:
   PhotonIOS:
     type: application
     platform: iOS
+    scheme:
+      testTargets: [PhotonIOSUITests]
     sources: [Sources, ../../../../assets/branding/photon-icon/PhotonIcons.xcassets]
     settings:
       base:
@@ -50,9 +52,23 @@ targets:
         INFOPLIST_FILE: Support/Info-ios.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         OTHER_LDFLAGS: "$(OTHER_LDFLAGS_COMMON) $(PHOTON_MEDIA_LDFLAGS) -force_load $(PROJECT_DIR)/lib/ios/libphoton_mobile.a -Wl,-sectcreate,__TEXT,__entitlements,$(PROJECT_DIR)/Support/PhotonIOS.entitlements"
+  # Built and run only by scripts/check/check-photon-ios-text-fields.sh (the scheme's test action).
+  PhotonIOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: PhotonIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.photon.ios.uitests
+        GENERATE_INFOPLIST_FILE: true
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        TARGETED_DEVICE_FAMILY: "1,2"
   PhotonTV:
     type: application
     platform: tvOS
+    scheme: {}
     sources: [Sources, ../../../../assets/branding/photon-icon/PhotonIcons.xcassets]
     settings:
       base:
