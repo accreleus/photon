@@ -98,6 +98,11 @@ notices do not name it (`docs/release-checklist.md`; `test_check_desktop_notice.
 licence texts, and names every difference (`docs/licenses/gstreamer-android.md`). `test_check_android_apk.py`
 makes a wrong APK for each case.
 
+`check-apple-mobile-app.py` looks at a finished iOS or tvOS app: its program has the media engine and the text of one
+OpenSSL, the version in `docs/licenses/openssl-lock.json`. It finds many programs with parts of two OpenSSLs, not all; that
+the linker is offered only one is the work of `build-apple-media.sh`. `apple-mobile/build.sh` runs the check on every app with
+the engine. `test_check_apple_mobile_app.py` makes a wrong app for each case.
+
 **`lib/`: sourced or imported by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `locked-download.sh` (a download with its SHA-256), `gstreamer_android.py` (the locks and lists of the Android media library, and what the finished one is compared with), `elf.py` (what a check reads from a native library).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `locked-download.sh` (a download with its SHA-256), `gstreamer_android.py` (the locks and lists of the Android media library, and what the finished one is compared with), `openssl_lock.py` (the texts by which a finished app shows its OpenSSL, against the lock, and those of GnuTLS; for the Android and the iOS and tvOS checks), `elf.py` and `macho.py` (what a check reads from a native library of Android and of Apple's systems).
