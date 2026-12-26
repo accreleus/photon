@@ -29,6 +29,9 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-libidn2-macos.sh` | `libidn2.0.dylib` from the pinned source, without the one file of it that is under the GPL only. |
+| `build-libnice-macos.sh` | `libnice.10.dylib` from the pinned source, with OpenSSL as its crypto library instead of GnuTLS. Needs `meson`, `ninja` and `pkg-config`. |
+| `build-libintl-macos.sh` | `libintl.8.dylib` from the pinned gettext source, without gnulib's `alloca.h`. |
+| `compiled_files.py` | Lists what the compiler read for one of these two, with the licence in each header, and refuses the GPL (`test_compiled_files.py` tests it). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
 | `stage-gstreamer-macos.sh` | Copies the GStreamer runtime into a `Photon.app`. Used by `photon-macos-app.sh`. |
 
@@ -68,4 +71,4 @@ archives for the release's source bundle, also when the server compresses them w
 
 **`lib/`: sourced by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `own-library.sh` (what the builds of libnice and libintl share), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
