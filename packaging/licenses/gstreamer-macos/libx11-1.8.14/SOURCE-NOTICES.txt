@@ -747,3 +747,47 @@ DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
 PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+Authors that these files name. Their holders and terms are above, or in the package's own licence.
+
+Author: Hiroyuki Miyamoto Digital Equipment Corporation
+  Files:
+    modules/im/ximcp/imCallbk.c
+
+Author: Katsuhisa Yano TOSHIBA Corp.
+  Files:
+    modules/lc/def/lcDefConv.c, modules/lc/gen/lcGenConv.c, modules/om/generic/omDefault.c,
+    modules/om/generic/omGeneric.c, modules/om/generic/omText.c, modules/om/generic/omTextEsc.c,
+    modules/om/generic/omXChar.c, src/OCWrap.c, src/OMWrap.c, src/XomGeneric.h, src/xlibi18n/XlcGeneric.h,
+    src/xlibi18n/XlcPubI.h, src/xlibi18n/XlcPublic.h, src/xlibi18n/lcCT.c, src/xlibi18n/lcCharSet.c,
+    src/xlibi18n/lcConv.c, src/xlibi18n/lcGeneric.c, src/xlibi18n/lcPublic.c, src/xlibi18n/lcRM.c
+
+Author : Kazunori Nishihara Fuji Xerox
+  Files:
+    modules/im/ximcp/imLcPrs.c
+
+Authors: Li Yuhong OMRON Corporation
+  Files:
+    src/xlibi18n/ICWrap.c, src/xlibi18n/Xlcint.h
+
+Author: Makoto Wakamatsu Sony Corporation
+  Files:
+    modules/im/ximcp/imInsClbk.c
+
+Author: Stephen Gildea, MIT X Consortium
+  Files:
+    include/X11/Xlibint.h, src/LockDis.c, src/locking.c, src/locking.h
+
+Author: Seiji Kuwari OMRON Corporation
+  Files:
+    src/FilterEv.c
+
+Author: Takashi Fujiwara FUJITSU LIMITED
+  Files:
+    modules/im/ximcp/imExten.c, modules/im/ximcp/imLcIm.c, modules/im/ximcp/imRm.c, src/xlibi18n/XimImSw.h,
+    src/xlibi18n/XimProto.h, src/xlibi18n/Ximint.h, src/xlibi18n/XimintL.h
+
+Author: Yasuhiro Kawai Oki Technosystems Laboratory
+  Files:
+    modules/im/ximcp/imLcPrs.c

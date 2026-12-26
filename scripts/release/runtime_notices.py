@@ -130,6 +130,7 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "Markus Friedl",
             "Alexander von Gernler",
             "The OpenSSL Project Authors",
+            "Jean-loup Gailly and Mark Adler",
         ),
     ),
     "gstreamer-dtls-LICENSE.txt": (
@@ -225,7 +226,7 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "libxdmcp-SOURCE-NOTICES.txt": (
         ("libXdmcp.6.dylib",),
-        ("Network Computing Devices",),
+        ("Network Computing Devices", "eay@psych.psy.uq.oz.au"),
     ),
     "nettle-SOURCE-NOTICES.txt": (
         ("libnettle.9.dylib",),
@@ -266,7 +267,7 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "orc-SOURCE-NOTICES.txt": (
         ("liborc-0.4.0.dylib",),
-        ("MIPS Technologies, Inc.",),
+        ("MIPS Technologies, Inc.", "Samsung Electronics", "Loongson Technology Corporation Limited"),
     ),
     "p11-kit-SOURCE-NOTICES.txt": (
         ("libp11-kit.0.dylib",),

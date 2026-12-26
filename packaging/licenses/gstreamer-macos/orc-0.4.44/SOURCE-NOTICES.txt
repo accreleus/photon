@@ -30,6 +30,31 @@ All rights reserved.
   Files:
     orc/orcutils-private.h, orc/orcutils.h
 
+Copyright (c) 2025 Loongson Technology Corporation Limited
+Author: hecai yuan, yuanhecai@loongson.cn
+Author: jinbo, jinbo@loongson.cn
+  Files:
+    orc/loongarch/orclasx-internal.h, orc/loongarch/orclasx.c, orc/loongarch/orclasxcompiler.c,
+    orc/loongarch/orclasxinsn.c, orc/loongarch/orclasxinsn.h, orc/loongarch/orclasxrules.c,
+    orc/loongarch/orclasxtarget.c, orc/loongarch/orcloongarch-internal.h, orc/loongarch/orcloongarch.c,
+    orc/loongarch/orcloongarch.h, orc/loongarch/orcloongarchcompiler.c, orc/loongarch/orcloongarchinsn.c,
+    orc/loongarch/orcloongarchinsn.h, orc/loongarch/orclsx-internal.h, orc/loongarch/orclsx.c,
+    orc/loongarch/orclsxcompiler.c, orc/loongarch/orclsxinsn.c, orc/loongarch/orclsxinsn.h,
+    orc/loongarch/orclsxrules.c, orc/loongarch/orclsxtarget.c
+
+Copyright © 2024-2025 Samsung Electronics
+Author: Filip Wasil, f.wasil@samsung.com
+Author: Maksymilian Knust, m.knust@samsung.com
+  Files:
+    orc/riscv/orcriscv-internal.h, orc/riscv/orcriscv.c, orc/riscv/orcriscv.h, orc/riscv/orcriscvcompiler.c,
+    orc/riscv/orcriscvrules.c, orc/riscv/orcriscvtarget.c
+
+Copyright © 2024 Samsung Electronics
+Author: Filip Wasil, f.wasil@samsung.com
+Author: Maksymilian Knust, m.knust@samsung.com
+  Files:
+    orc/riscv/orcriscvinsn.c, orc/riscv/orcriscvinsn.h
+
 ----------------------------------------
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions

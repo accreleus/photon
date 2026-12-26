@@ -444,3 +444,22 @@ Copyright 2005 Nokia. All rights reserved.
     and 7 more
 Copyright 2019 Red Hat, Inc.
     providers/implementations/kdfs/kbkdf.c
+
+================================================================================
+Authors that these files name. Their holders and terms are above, or in the package's own licence.
+
+Originally written by Sergey Kirillov and Andrey Matyukov
+  Files:
+    crypto/bn/rsaz_exp_x2.c
+
+Written by Ben Avison <bavison@riscosopen.org> for the OpenSSL
+  Files:
+    crypto/aes/asm/bsaes-armv8.pl
+
+Originally written by Christophe Renou and Peter Sylvester,
+  Files:
+    crypto/srp/srp_lib.c, crypto/srp/srp_vfy.c, include/openssl/srp.h.in, ssl/tls_srp.c
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+  Files:
+    crypto/bn/rsaz_exp.h, crypto/ec/ecp_nistz256.c

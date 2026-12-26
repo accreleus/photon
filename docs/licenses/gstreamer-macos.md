@@ -96,14 +96,14 @@ independently, in the locked source archives on 2026-12-25, and what they found 
 | libnice-gstreamer | 0.1.24 | with libnice | nothing further: built from `gst/` of the libnice archive, only LGPL or MPL headers |
 | glib | 2.90.3 | 824 | `gio/kqueue` (Matveev), `gutils.c` (Red Hat), `gbsearcharray.h` (Janik), `gchecksum.c` (Plumb, Kuchling), `gdatetime.c` (Tondering), `valgrind.h` (Seward), c-utf8, and notes on GNU libc and gettext code |
 | openssl@4 | 4.1.1 | 1458 | `LPdir_unix.c` and `o_dir.h` (Levitte), `seed.c` (KISA), `v3_pci.c` (KTH), `siphash.c`, `camellia.c` (NTT), `poly1305-armv9-sve2.pl` and others; the other holders under its Apache-2.0, as lines |
-| gnutls | 3.8.14 | 572 | arm64 assembly (Polyakov; OpenSSL Project), GOST code (Eremin-Solenikov, Kravchenko), `randomart.c` (Friedl, von Gernler), `crau.h`, public-domain notes. Not compiled: `tpm2`, the brotli, zstd and zlib wrappers, x86 |
+| gnutls | 3.8.14 | 572 | arm64 assembly (Polyakov; OpenSSL Project), GOST code (Eremin-Solenikov, Kravchenko), `randomart.c` (Friedl, von Gernler), `crau.h`, the zlib wrapper (Gailly, Adler), public-domain notes. Not compiled: `tpm2`, the brotli and zstd wrappers, x86 |
 | gettext | 1.0 | 109 | nothing further: libintl only, all LGPL |
 | libx11 | 1.8.14 | 499 | `COPYING` has most; Tektronix, Silicon Graphics, FUJITSU, Sony, Fuji Xerox, TOSHIBA, Wyse, and variants of The Open Group's |
 | libxcb | 1.17.0 | 12 | holder lines with other years; Golani |
 | libxau | 1.0.12 | 9 | one holder line of The Open Group |
-| libxdmcp | 1.1.5 | 11 | `Xdmcp.h` (Network Computing Devices) |
+| libxdmcp | 1.1.5 | 11 | `Xdmcp.h` (Network Computing Devices), `Wraphelp.c` (DES code by eay, with terms of its own) |
 | pcre2 | 10.50 | 79 | holder lines with other years; sljit in a file of its own |
-| orc | 0.4.44 | 110 | holder lines with other years; MIPS Technologies |
+| orc | 0.4.44 | 110 | holder lines with other years; MIPS Technologies; the code for RISC-V (Samsung Electronics) and LoongArch (Loongson Technology), which is built for every processor |
 | opus | 1.6.1 | 231 | holders that `COPYING` does not name: Borgerding (KISS FFT), de Castro Lopo, Arm, Parrot, Vidyo, Octasic, Google and others |
 | srtp | 2.8.3 | 47 | Dolby, and other years of Cisco. The mbedtls and NSS variants are not compiled |
 | libusrsctp | 0.9.5.0 | 61 | Cisco, Stewart, Tüxen, Rüngeler, Penoff, Kamal, Seggelmann, Singh, UC Regents, FreeBSD Foundation, Watson, WIDE Project, Intel. The ACE/TAO notice is Windows code |
