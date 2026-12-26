@@ -49,9 +49,10 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
 | `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
+| `check-photon-ios-text-fields.sh` | On an iPhone and an iPad simulator: each text field keeps its own native text and a secure field keeps none (gpui-ios unit tests, then an XCUITest over fixtures). Heavy; run by hand. |
 | `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with and without its debug features. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
-| `check-photon-secure-fields.sh` | Secure text fields: the unit tests of the vendored kit's input, the macOS backend's secure event input guard and the web backend's rules for its hidden text element. No window, no browser. |
+| `check-photon-secure-fields.sh` | Secure text fields: the unit tests of the vendored kit's input, the macOS backend's secure event input guard, the web backend's rules for its hidden text element and the iOS backend's for its native text input. No window, no browser, no simulator. |
 | `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |
