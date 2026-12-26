@@ -355,8 +355,9 @@ const LEFT_COMPOSITION_TIME: Duration = Duration::from_millis(100);
 ///
 /// The keyboard may go on with a composition that has ended here (`Ended`), or whose field, of either
 /// kind, has lost focus (`Left`): the rest of it is waited for, whatever has the focus, no field
-/// included. **Only time and frames end that wait; no edit does.** It starts again each time focus
-/// moves on, and with the first frame after the app was in the background.
+/// included. **Only time and frames end that wait; no edit does.** It starts again whenever the
+/// focused field changes (focus moves on, or the same field starts or stops taking text, or becomes
+/// secure or ordinary), and with the first frame after the app was in the background.
 ///
 /// While it runs, what the keyboard inserts is taken in the composition's own field and in no secure
 /// one. An ordinary field takes none of it either if the composition was begun in a secure one, and

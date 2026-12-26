@@ -90,37 +90,40 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
      waited for, whatever has the focus now, no field included. This lasts for 6 frames and 100 ms,
      whichever is longer (`LEFT_COMPOSITION_FRAMES` for a slow device, `LEFT_COMPOSITION_TIME` for a
      display of 120 Hz), from the moment the view was set up for that. **Only time and frames end
-     the wait; no edit does.** It starts again each time focus moves on, and with the first frame
-     after the app was in the background. While it runs, a secure field takes nothing that the
-     keyboard inserts or marks, no `unmarkText`, no replacement and no value the system fills in:
-     the session cannot tell a letter from the text that commits the composition. An ordinary field
-     does the same if the composition was begun in a secure one. If it was begun in an ordinary one,
-     an ordinary field takes no edit until a frame has shown it, and everything after that, while
-     the wait goes on for a secure field that may follow. A Backspace, a paste into a secure field
-     and a hardware key that types go through once a frame has shown the field (an ordinary field's
-     paste is the view's own, and may come as text it inserts). The wait is a margin, not a measured
-     time: on the iPhone and iPad simulators UIKit sent nothing more of a Kana or Pinyin composition
-     once the view was set up for the next field, which empties it (ten rounds for each device and
-     keyboard). A device was not measured, nor was every keyboard. It has a cost, which in a
-     password only a missing dot shows: a letter typed on the on-screen keyboard within the wait is
-     lost. The wait is meant to be shorter than the way of a finger from the field to a key. The
-     same wait begins where a hardware key, a paste or a replacement has ended a composition in its
-     own secure field: what the keyboard still sends is taken there, and dropped once focus has
-     moved. A new composition begun there takes the place of that wait: the keyboard has one at a
-     time.
+     the wait; no edit does.** It starts again whenever the focused field changes (focus moves on,
+     or the same field starts or stops taking text, or becomes secure or ordinary), and with the
+     first frame after the app was in the background. While it runs, a secure field takes nothing
+     that the keyboard inserts or marks, no `unmarkText`, no replacement and no value the system
+     fills in: the session cannot tell a letter from the text that commits the composition. An
+     ordinary field does the same if the composition was begun in a secure one. If it was begun in
+     an ordinary one, an ordinary field takes no edit until a frame has shown it, and everything
+     after that, while the wait goes on for a secure field that may follow. A hardware key that
+     types goes through. So do a Backspace and a paste into a secure field once a frame has shown
+     the field (an ordinary field's paste is the view's own, and may come as text it inserts). The
+     wait is a margin, not a measured time: on the iPhone and iPad simulators UIKit sent nothing
+     more of a Kana or Pinyin composition once the view was set up for the next field, which empties
+     it (ten rounds for each device and keyboard). A device was not measured, nor was every
+     keyboard. It has a cost, which in a password only a missing dot shows: a letter typed on the
+     on-screen keyboard within the wait is lost. The wait is meant to be shorter than the way of a
+     finger from the field to a key. The same wait begins where a hardware key, a paste or a
+     replacement has ended a composition in its own secure field: what the keyboard still sends is
+     taken there, and dropped once focus has moved. A new composition begun there takes the place of
+     that wait: the keyboard has one at a time.
    - Whether an ordinary field is still in the middle of a composition after a Backspace, a replacement or
      a new value is asked of the view (`markedTextRange`), for this wait only: what gives a composition up
      still reaches GPUI's field while that has marked text.
-   - **Return and Tab as text.** `insertText:` of a line break or a tab and nothing else is taken for
-     that key: the on-screen keyboard's come so (who called it is not known). It goes to GPUI as the key
-     a hardware keyboard sends, in every field, and neither the view nor a global text input callback
-     gets it as text (`TextKey`). In the middle of a composition it ends that and does no more: the text
-     stays. It is dropped while the rest of a composition is waited for: one that was left, or one that has
-     ended in the same secure field. It is also dropped until a display-link frame has shown the field that has focus and the
-     form it is in, an ordinary field's too: it can send a form, and is for the one the person sees. A
-     line break among other characters is text. One case costs a Return and sends nothing: a hardware
-     key has ended the composition in an ordinary GPUI field and the view still has it, so the next
-     Return on the screen only ends it there too.
+   - **Return and Tab as text.** `insertText:` of a line break or a tab and nothing else is taken
+     for that key: the on-screen keyboard's come so (who called it is not known). It goes to GPUI as
+     the key a hardware keyboard sends, in every field, and neither the view nor a global text input
+     callback gets it as text (`TextKey`). In the middle of a composition it ends that and does no
+     more: the text stays. It is dropped while the field waits for the rest of a composition: one
+     that was left, or one that has ended in the same secure field. An ordinary field that a frame
+     has shown no longer waits for one begun in an ordinary field, and takes the key. It is also
+     dropped until a display-link frame has shown the field that has focus and the form it is in, an
+     ordinary field's too: it can send a form, and is for the one the person sees. A line break
+     among other characters is text. One case costs a Return and sends nothing: a hardware key has
+     ended the composition in an ordinary GPUI field and the view still has it, so the next Return
+     on the screen only ends it there too.
    - A panic inside GPUI ends the app (`or_abort` in `ios_window.rs`), one in the app's own view or model
      code during a frame or an event too. The app's orderly end (a session's stop, storage) does not run
      then. The log line says only that it happened.
