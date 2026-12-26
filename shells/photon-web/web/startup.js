@@ -362,3 +362,22 @@ export function dropHeldKeys(target) {
     if (!pressed.delete(event.code)) stop(event);
   }, true);
 }
+
+/**
+ * Keep the browser's focus on the app while a session is on screen (#495). The app hears keys only
+ * through its text elements, and from the picture nothing in it takes Tab: the browser would move
+ * its focus on, and the session's shortcuts would be dead. This listens after the app has had the
+ * key, so Tab still walks the menu, a loader's or a card's buttons there, and does nothing from the
+ * picture. Tab with Ctrl, Alt or Cmd stays the browser's, and so does Tab from anywhere outside the
+ * app: that is the way back in. Outside a session a person leaves the app with Tab as before.
+ *
+ * `root` is the element the module marks while a session is on screen (`page::mark_session`).
+ */
+export function keepTabInSession(target, root) {
+  target.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (root.dataset.photonSession === undefined) return;
+    if (!["TEXTAREA", "INPUT"].includes(event.target?.tagName)) return;
+    event.preventDefault();
+  });
+}
