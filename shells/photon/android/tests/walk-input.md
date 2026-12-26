@@ -63,6 +63,8 @@ contacts followed apart. Failing both, record 1.4 as not run and leave it for a 
 | 2.4 | `adb shell input keyevent --longpress 4` (Back), and after the chord `--longpress 111` | each opens the bar once, and it stays open |
 | 2.5 | Start again with `photon.seed launch`, Back while the loader shows | the launch is cancelled, as before this change |
 | 2.6 | In the library: open a game, Back | the library, as before this change |
+| 2.7 | In a session: the menu, Switch game, another game, and Back twice while its scene stands; then once the new game plays | nothing during the switch, the session goes on, and no menu stands over the new game: touch and keys are its own at once. Then Back opens the menu |
+| 2.8 | Press Play, and Back in the moment in which the picture replaces the loader; and Back in the moment in which a session ends. Ten times each | the menu, or the launch is cancelled; after the end one page back, never a step that belongs to the screen before |
 
 Do 2.1 before touching anything too: with nothing focused is where a missed key would show.
 
