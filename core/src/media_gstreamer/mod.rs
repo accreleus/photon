@@ -36,6 +36,10 @@
 // reachable from outside the crate — the GTK shell registers its video-sink observer through
 // `linux` — so giving the other a narrower visibility would make the seam look asymmetric for a
 // reason that is incidental rather than real. The items inside each are scoped individually.
+/// Android: `webrtcbin` up to parsed access units, then NDK `AMediaCodec` on the shell's surface
+/// (ADR-0008 §2).
+#[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+pub mod android;
 #[cfg(all(
     any(target_os = "macos", target_os = "ios", target_os = "tvos"),
     feature = "gstreamer-macos"
@@ -114,6 +118,8 @@ mod microphone;
 
 // Codec negotiation, the decode branch, and windowed presentation health (#218): the
 // playout controller's input.
+// Android's adapter keeps its own books (`android/books.rs`) and uses only part of this.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod video;
 
 // A bounded capture of the host's H.265 elementary stream, off unless asked for (#370).
@@ -140,6 +146,8 @@ mod wt_media;
 #[cfg(test)]
 use engine_probe::EngineProbe;
 
+#[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+pub(crate) use android as platform;
 #[cfg(all(
     any(target_os = "macos", target_os = "ios", target_os = "tvos"),
     feature = "gstreamer-macos"
@@ -1552,6 +1560,12 @@ where
                     );
                 }
                 video.service()?;
+                // Android's decoder thread cannot say itself that it hangs
+                // (`media_android::decode_loop`).
+                #[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+                if let Some(pacer) = &video.present_pacer {
+                    pacer.watch();
+                }
                 if let Err(error) = audio.service() {
                     crate::log_line!(
                         "photon-gstreamer: audio service failed (non-fatal, continuing without sound): {error:#}"

@@ -115,6 +115,27 @@ gstreamer-linux = [
     "dep:libc",
 ]
 
+# ADR-0008 §2 Android GStreamer engine (#248). The same platform-neutral engine as the two above
+# with the `android` adapter: `webrtcbin` from GStreamer's Android binaries (one shared
+# `libgstreamer_android.so`), parsed access units out of an `appsink` into NDK `AMediaCodec` on the
+# shell's `ANativeWindow`, OpenSL ES audio. No `dep:native-tls`: the NDK has no OpenSSL, and
+# signaling uses the rustls connector (the target tables below keep it out of Android's
+# `tokio-tungstenite`). No new crate either: the adapter declares the `libmediandk` functions it
+# calls. The engine's modules are gated on `target_os = "android"` as well, so naming this feature
+# on another target compiles none of the engine.
+gstreamer-android = [
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "dep:anyhow",
+    "dep:gst",
+    "dep:gst-app",
+    "dep:gst-sdp",
+    "dep:gst-video",
+    "dep:gst-webrtc",
+    "dep:gst-rtp",
+]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -196,6 +196,7 @@ pub(super) struct VideoBranchInstrumentation {
     pub(super) abs_capture_time_ext_id: Arc<AtomicU32>,
 }
 
+#[cfg(not(all(target_os = "android", feature = "gstreamer-android")))]
 pub(super) fn attach_video_branch(
     pipeline: &gst::Pipeline,
     source: &gst::Pad,
@@ -278,6 +279,7 @@ pub(super) fn attach_video_branch(
         access_units: count_pad_buffers(&parser_src),
         decoded: count_pad_buffers(&decoder_src),
         keyframe_pad: depay.static_pad("sink").expect("depayloader has sink pad"),
+        parked: None,
     };
 
     // Glass-to-glass: read the sender's always-on `abs-capture-time` RTP header extension before
@@ -446,6 +448,13 @@ pub(super) fn attach_video_branch(
     Ok(flow)
 }
 
+/// Android's branch ends at parsed access units: its decoder is NDK `AMediaCodec`, outside the
+/// pipeline (ADR-0008 §2), so there is no decoder element and no decoder pad to probe. The adapter
+/// keeps the same books from its codec thread. As on every platform it is called by
+/// [`attach_negotiated_video_branch`] only, after the check of the offered codecs.
+#[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+pub(super) use super::android::attach_video_branch;
+
 /// The video branch's own buffer counts at three points, and the pad a keyframe request leaves
 /// from (#42). The engine's ticker reads them. They are this branch's counts, not `get-stats`':
 /// after an SSRC change `get-stats` can carry a stale `inbound-rtp` section that stops growing
@@ -460,6 +469,9 @@ pub(super) struct VideoFlow {
     /// offer's `a=rtcp-fb` negotiated. That is how a WebRTC receiver asks for a keyframe; no
     /// signaling message is involved.
     keyframe_pad: gst::Pad,
+    /// Set while the decoder has nothing to draw on ([`FlowReading::parked`]). `None` where the
+    /// decoder is an element of the pipeline and never waits for a surface.
+    parked: Option<Arc<AtomicBool>>,
 }
 
 /// One reading of [`VideoFlow`]'s counts.
@@ -471,6 +483,31 @@ pub(super) struct FlowReading {
     pub(super) access_units: u64,
     /// Frames the decoder produced.
     pub(super) decoded: u64,
+    /// The decoder is idle on purpose, because the shell's surface is gone (Android). Packets that
+    /// become no frames are then no stall: the adapter asks for a keyframe itself when a surface is
+    /// back, and ends the session when none comes (`media_android::decode_loop::PARKED_LIMIT`).
+    pub(super) parked: bool,
+}
+
+#[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+impl VideoFlow {
+    /// A flow whose decoder is outside the pipeline: `decoded` is the adapter's own count of the
+    /// frames that its codec gave out, and `parked` its word that it has no surface.
+    pub(super) fn with_external_decoder(
+        source: &gst::Pad,
+        access_units: &gst::Pad,
+        keyframe_pad: gst::Pad,
+        decoded: Arc<AtomicU64>,
+        parked: Arc<AtomicBool>,
+    ) -> Self {
+        VideoFlow {
+            rtp_packets: count_pad_buffers(source),
+            access_units: count_pad_buffers(access_units),
+            decoded,
+            keyframe_pad,
+            parked: Some(parked),
+        }
+    }
 }
 
 impl VideoFlow {
@@ -479,6 +516,10 @@ impl VideoFlow {
             rtp_packets: self.rtp_packets.load(Ordering::Relaxed),
             access_units: self.access_units.load(Ordering::Relaxed),
             decoded: self.decoded.load(Ordering::Relaxed),
+            parked: self
+                .parked
+                .as_ref()
+                .is_some_and(|parked| parked.load(Ordering::Relaxed)),
         }
     }
 

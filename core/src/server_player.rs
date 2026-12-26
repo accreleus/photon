@@ -86,7 +86,8 @@ where
 }
 
 /// The media engine this build has for its platform: GStreamer on macOS, iOS and tvOS with
-/// `gstreamer-macos` and on Linux with `gstreamer-linux`, otherwise
+/// `gstreamer-macos`, on Linux with `gstreamer-linux` and on Android with `gstreamer-android`,
+/// otherwise
 /// [`crate::media_candidate::NoMediaEngine`], which fails an attach terminally rather than leaving
 /// a launch looking like a stream that never starts.
 #[cfg(any(
@@ -94,6 +95,7 @@ where
         any(target_os = "macos", target_os = "ios", target_os = "tvos"),
         feature = "gstreamer-macos"
     ),
+    all(target_os = "android", feature = "gstreamer-android"),
     all(target_os = "linux", feature = "gstreamer-linux")
 ))]
 pub fn platform_candidate() -> Box<dyn MediaCandidate> {
@@ -106,6 +108,7 @@ pub fn platform_candidate() -> Box<dyn MediaCandidate> {
         any(target_os = "macos", target_os = "ios", target_os = "tvos"),
         feature = "gstreamer-macos"
     ),
+    all(target_os = "android", feature = "gstreamer-android"),
     all(target_os = "linux", feature = "gstreamer-linux")
 )))]
 pub fn platform_candidate() -> Box<dyn MediaCandidate> {
@@ -114,7 +117,8 @@ pub fn platform_candidate() -> Box<dyn MediaCandidate> {
 
 /// Whether this build links a media engine for its platform: `false` exactly when
 /// [`platform_candidate`] is [`crate::media_candidate::NoMediaEngine`] (iOS and tvOS when the
-/// shell links core without `gstreamer-macos`, Linux without `gstreamer-linux`). One input of
+/// shell links core without `gstreamer-macos`, Linux without `gstreamer-linux`, Android without
+/// `gstreamer-android`). One input of
 /// [`crate::player::can_start_sessions`].
 pub const fn platform_has_media_engine() -> bool {
     cfg!(any(
@@ -122,6 +126,7 @@ pub const fn platform_has_media_engine() -> bool {
             any(target_os = "macos", target_os = "ios", target_os = "tvos"),
             feature = "gstreamer-macos"
         ),
+        all(target_os = "android", feature = "gstreamer-android"),
         all(target_os = "linux", feature = "gstreamer-linux")
     ))
 }
