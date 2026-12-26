@@ -2,8 +2,8 @@
 //! screen has belongs to its art. Computed once per decoded image, on the artwork cache's worker
 //! (never the UI thread), and kept with the image.
 //!
-//! 1. Downsample the image to 32 × 32 (each cell the mean of a strided 2 × 2 sample: about
-//!    4 000 pixel reads whatever the image's size) and convert each cell to OKLCH.
+//! 1. Downsample the image to 32 × 32 (each cell the mean of a strided sample, up to 3 pixels a
+//!    side: at most 9 216 pixel reads whatever the image's size) and convert each cell to OKLCH.
 //! 2. Drop pixels with chroma below 0.04 or lightness outside 0.25–0.90.
 //! 3. Histogram the hue into 12 buckets, weighted by chroma; take the top bucket's mean hue and
 //!    mean chroma.
@@ -21,11 +21,18 @@ const MIN_CHROMA: f32 = 0.04;
 const MIN_L: f32 = 0.25;
 const MAX_L: f32 = 0.90;
 const BUCKETS: usize = 12;
-/// Pixels sampled per grid cell along each axis (a strided downsample: at most 64 × 64 × 4 reads
-/// for the whole image, about 64 px a side, whatever its size).
+/// What the stride along each axis of a grid cell is made from: a cell is read at every
+/// `cell / SAMPLES`th pixel. That is this many samples, or one more where the cell does not divide
+/// evenly, so at most (32 × 3)² = 9 216 pixels are read, whatever the image's size.
 const SAMPLES: u32 = 2;
 /// The share of the grid that must survive the filter.
 const MIN_SURVIVING: f32 = 0.08;
+
+#[cfg(test)]
+thread_local! {
+    /// Pixels that [`ArtAccent::extract`] read on this thread.
+    static PIXELS_READ: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// A colour in OKLCH: lightness 0–1, chroma, hue in degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,9 +161,9 @@ impl ArtAccent {
                     gx * width / gw,
                     ((gx + 1) * width / gw).max(gx * width / gw + 1),
                 );
-                // A strided sample of the cell (at most SAMPLES × SAMPLES pixels), not every
-                // pixel: a 2240 pt-wide hero at 2x is millions of pixels, and the hue of a
-                // 32 × 32 grid does not need them all.
+                // A strided sample of the cell (`SAMPLES`), not every pixel: a 2240 pt-wide hero
+                // at 2x is millions of pixels, and the hue of a 32 × 32 grid does not need them
+                // all.
                 let (step_x, step_y) = (((x1 - x0) / SAMPLES).max(1), ((y1 - y0) / SAMPLES).max(1));
                 let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
                 for y in (y0..y1).step_by(step_y as usize) {
@@ -166,6 +173,8 @@ impl ArtAccent {
                         g += u32::from(rgba[i + 1]);
                         b += u32::from(rgba[i + 2]);
                         n += 1;
+                        #[cfg(test)]
+                        PIXELS_READ.with(|read| read.set(read.get() + 1));
                     }
                 }
                 let avg = |sum: u32| (sum / n.max(1)) as u8;
@@ -252,12 +261,18 @@ mod tests {
 
     #[test]
     fn a_large_image_is_sampled_not_read_whole() {
-        // 2240 × 1400 (a hero at 2x): the strided sample still finds the hue, quickly.
+        // 2240 × 1400 (a hero at 2x): the strided sample still finds the hue, from at least two
+        // and at most three pixels a side of each cell, out of more than three million.
         let image = solid(2240, 1400, [40, 90, 220]);
-        let started = crate::timing::Instant::now();
+        let before = PIXELS_READ.with(std::cell::Cell::get);
         let accent = ArtAccent::extract(2240, 1400, &image).expect("accent");
         assert!((accent.hue - 264.0).abs() < 8.0, "{accent:?}");
-        assert!(started.elapsed() < crate::timing::Duration::from_millis(50));
+        let read = PIXELS_READ.with(std::cell::Cell::get) - before;
+        let a_side = |samples: u32| (GRID * samples).pow(2);
+        assert!(
+            (a_side(SAMPLES)..=a_side(SAMPLES + 1)).contains(&read),
+            "{read} pixels read"
+        );
         // A size that does not fit u32 arithmetic is refused, not wrapped.
         assert_eq!(ArtAccent::extract(70_000, 70_000, &image), None);
     }
