@@ -9,7 +9,7 @@
 # vendored crate, and no gate builds that crate's tests, or not with that feature or for that system.
 # Only such a line may leave out the number.
 
-shells/photon/src/platform/linux/ | 36 | needs the real Linux shell in ci's Fedora job (#439)
+shells/photon/src/platform/linux/ | 37 | needs the real Linux shell in ci's Fedora job (#439)
 
 core/src/capability.rs::an_android_build_names_itself_and_claims_no_decoder | 1 | runs on Android only; constant assertions beside it hold for every Android build (#440)
 shells/photon-web/src/wt.rs | 1 | the module is wasm only, and no gate has a test runner for wasm (#440)
