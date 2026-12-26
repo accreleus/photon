@@ -85,8 +85,9 @@ bundle() {
 }
 
 # The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
-# the network and the host's cargo, so it runs here rather than inside the build) and the bundled
-# fonts' OFL texts. The manifest installs whatever is in packaging/flatpak/generated/.
+# the network and the host's cargo, so it runs here rather than inside the build), the bundled fonts'
+# OFL texts, and those of the system files in a program for Linux: start files and the kernel's headers.
+# The manifest installs whatever is in packaging/flatpak/generated/.
 notices() {
   local out="$HERE/generated"
   local root
@@ -94,6 +95,7 @@ notices() {
   rm -rf "$out"
   mkdir -p "$out"
   bash "$root/scripts/release/third-party-notices.sh" "$out/THIRD-PARTY-NOTICES.txt"
+  cp "$HERE/LINUX-SYSTEM-NOTICES.txt" "$out/"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
   ls "$out"
 }

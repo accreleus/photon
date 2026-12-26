@@ -436,6 +436,17 @@ class BundleCheckTest(Case):
                 path.write_text(json.dumps(document))
                 self.assert_fails(self.check(), words)
 
+    def test_notices_of_linux_system_files_fail(self) -> None:
+        notices = REPO_ROOT / "packaging/flatpak/LINUX-SYSTEM-NOTICES.txt"
+        common = self.runtime.parent / "THIRD-PARTY-NOTICES.txt"
+        copy = self.runtime.parent / notices.name
+        shutil.copy(notices, copy)
+        self.assert_fails(self.check(), f"notices of the system files of a Linux program are in the app: {copy}")
+        copy.unlink()
+        self.assert_passes(self.check())
+        common.write_text(common.read_text() + notices.read_text())
+        self.assert_fails(self.check(), f"notices of the system files of a Linux program are in the app: {common}")
+
     def test_the_licences_of_the_plugins_count(self) -> None:
         self.assertIn(f"asked {self.app}\n", self.check()[1])
         (self.repo / "scripts/release/plugin_licences.py").write_text("raise SystemExit(1)\n")

@@ -1,0 +1,8 @@
+From the Plasma Wayland protocols of KDE, https://github.com/KDE/plasma-wayland-protocols.
+This file has the line "SPDX-License-Identifier: BSD-3-Clause":
+
+plasma-wayland-protocols/src/protocols/surface-extension.xml:
+    This file is part of the plugins of the Qt Toolkit.
+    SPDX-FileCopyrightText: 2012 Digia Plc and/or its subsidiary(-ies).
+    Contact: http://www.qt-project.org/legal
+    SPDX-License-Identifier: BSD-3-Clause

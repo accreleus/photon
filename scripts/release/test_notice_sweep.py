@@ -65,6 +65,39 @@ class NoticeSweepTest(unittest.TestCase):
         half = carried.replace("Copyright 2016-2026 Frank Denis.\n", "")
         self.assertIn("Frank Denis", self.errors(half, prepended=("siphasher",))[0])
 
+    def test_interface_descriptions_need_their_own_notice(self) -> None:
+        blur = "<protocol><copyright><![CDATA[\n  SPDX-FileCopyrightText: 2015 A Holder\n\n  SPDX-License-Identifier: LGPL-2.1-or-later\n]]></copyright></protocol>"
+        shell = "<protocol><copyright>\n    Copyright © 2017 B Holder &lt;b@example.invalid&gt;\n\n    Permission is hereby granted\n</copyright></protocol>"
+        self.crate("plasma", {"src/lib.rs": "", "p/blur.xml": blur, "p/shell.xml": shell, "p/plain.xml": "<protocol/>", "tests/other.xml": blur})
+        listed = notices("Copyright 2015 The Crate\n" + MIT, "plasma 1.0.4")
+
+        def section(spdx_id: str, text: str, crate: str = "plasma 1.0.4") -> str:
+            return f"\n{SEP}\n{spdx_id}: {mod.EMBEDDED_TITLE}\n\nContained in:\n  * {crate}: p/\n\n{text}"
+
+        lgpl = section("LGPL-2.1-or-later", "p/blur.xml:\n    SPDX-FileCopyrightText: 2015 A Holder\n")
+        mit = section("MIT", "p/shell.xml:\n    Copyright © 2017 B Holder <b@example.invalid>\nWithout a notice:\np/plain.xml\n")
+        self.assertEqual(mod.description_errors(listed + lgpl + mit, self.packages), [])
+        for text, words in (
+            (listed, ("p/blur.xml describes an interface, and no notice", "p/plain.xml describes", "p/shell.xml describes")),
+            (listed + mit, ("p/blur.xml describes an interface, and no notice",)),
+            (listed + lgpl + mit.replace("2017 B Holder", "2017 C Holder"), ("p/shell.xml names a holder that its notice does not carry: 'Copyright © 2017 B Holder",)),
+            (listed + lgpl.replace("A Holder", "C Holder") + mit, ("p/blur.xml names a holder that its notice does not carry: 'SPDX-File",)),
+            (listed + lgpl.replace("LGPL-2.1-or-later:", "MIT:") + mit, ("p/blur.xml is under LGPL-2.1-or-later, and its notice under MIT",)),
+            (listed + lgpl.replace("plasma 1.0.4", "plasma 1.0.5") + mit, ("p/blur.xml describes an interface, and no notice",)),
+        ):
+            with self.subTest(words):
+                errors = mod.description_errors(text, self.packages)
+                self.assertEqual(len(errors), len(words), errors)
+                for error, word in zip(errors, words):
+                    self.assertIn(word, error)
+        # A new version of the crate comes with one more file.
+        self.crate("plasma", {"p/new.xml": shell})
+        self.assertIn("p/new.xml describes an interface", mod.description_errors(listed + lgpl + mit, self.packages)[0])
+        # A licence that is named in words only.
+        self.crate("plasma", {"p/new.xml": "<!-- under the GNU Lesser General Public License -->"})
+        new = section("MIT", "p/new.xml:\n")
+        self.assertIn("names a General Public License", mod.description_errors(listed + lgpl + mit + new, self.packages)[0])
+
     def test_real_siphasher_row(self) -> None:
         licenses = REPO_ROOT / "packaging" / "licenses"
         self.assertIn(("siphasher", "1.0.4"), mod._tsv_keys(licenses / "vendored-notices.tsv", "prepend"))
