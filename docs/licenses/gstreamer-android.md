@@ -70,6 +70,18 @@ Not established:
 `libclang_rt.builtins`, arithmetic that the compiler adds to every program, is from the Android NDK. It is under
 Apache-2.0 with the LLVM exception, which asks for no notice in what is compiled.
 
+### No GnuTLS
+
+libnice can be built with OpenSSL or with GnuTLS. The binaries' libnice is built with OpenSSL, by its build recipe and by the
+functions that it calls, and none of the listed archives names GnuTLS, Nettle, Hogweed, GMP, p11-kit, libtasn1, libidn2
+or libunistring. The link takes listed archives only, and the check looks for these names in the finished library too.
+That last search is a second look and no proof by itself: a stripped library keeps messages, not every name.
+
+### Code from other packages that comes in when a library is built
+
+Known so far: the Bison parser above, the scanner that Flex writes for the same grammar, and `drm_fourcc.h`, a header of the
+Linux kernel under the MIT licence, in GStreamer's video library. <!-- #374: the full table, as for the macOS app. -->
+
 ## Changes to the sources
 
 Photon changes none. GStreamer's makers apply patches before they build the binaries: to GLib 14, PCRE2 4, zlib 3,
@@ -110,4 +122,7 @@ see the archives in a stripped library; for those it relies on the build record.
 - The texts and the build record in the APK, and a page in the app that shows them.
 - The source archive that goes with each release, and the SBOM.
 - The rebuild, tried by somebody else.
+- The table of code from other packages, complete, and the list of every file that the compiler read for OpenSSL. Both are to be
+  made with the scripts that the macOS app uses, not with a second set.
+- The build scripts as they were used for a given release, beside its source archive.
 - The engine itself: no build loads this library yet.

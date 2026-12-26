@@ -204,6 +204,12 @@ class MediaLibrary(Case):
         self.media["text"] = b""
         self.assertOnly("the library names no OpenSSL version")
 
+    def test_gnutls_and_its_libraries(self) -> None:
+        for word in (b"gnutls_init", b"nettle-3", b"GNU MP: Cannot allocate", b"p11-kit: ", b"LIBTASN1 ERROR", b"libunistring"):
+            with self.subTest(word):
+                self.media["text"] = b"OpenSSL 3.5.10 1 Dec 2026\0" + word + b"\0"
+                self.assertOnly("GnuTLS and its libraries are not on the list")
+
     def test_lowest_version_is_the_locks(self) -> None:
         self.edit(self.records / lists.LOCK, '"lowest": "3.5.10"', '"lowest": "3.5.11"')
         self.assertOnly("the lock's lowest is 3.5.11")

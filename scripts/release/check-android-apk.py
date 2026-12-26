@@ -9,7 +9,7 @@ packaging/licenses/gstreamer-android. It fails, and names every reason, when
   - the APK holds another native library than the lock says, or lacks one;
   - libgstreamer_android.so is not the one its build record describes, that record differs from the lock or
     the lists, or the library has a plugin that is not listed or lacks one that is;
-  - OpenSSL in the library itself is older than the lowest version in the lock;
+  - OpenSSL in the library itself is older than the lowest version in the lock, or the library names GnuTLS;
   - LGPL code is in Photon's own library, or in the app's Java code;
   - a licence text, notice, list or the pointer to the source is missing or is not the repository's.
 
@@ -52,6 +52,8 @@ MARKS = {
     "webrtcbin": b"A bin for webrtc connections",
     "libnice": b"Whether the agent is in controlling mode",
 }
+# Words of GnuTLS and of what it brings along. libnice can be built with it; here it uses OpenSSL.
+GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|tasn1|idn2|unistring")
 LGPL_NAMES = re.compile(r"^(_?gst_|GST_|g_|glib_|nice_|libiconv)")
 
 
@@ -137,6 +139,8 @@ def media_library(data: bytes, lock: dict, archives: list[lists.Archive]) -> lis
     problems += [f"plugin {name}: in the library, but not on the list" for name in sorted(has - want)]
     problems += [f"plugin {name}: on the list, but not in the library" for name in sorted(want - has)]
 
+    if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
+        problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
     versions = {match.decode() for match in re.findall(rb"OpenSSL (\d+\.\d+\.\d+) \d", data)}
     lowest = lock["openssl"]["lowest"]
     if not versions:
