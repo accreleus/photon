@@ -3029,7 +3029,9 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .iter()
         .map(|server| {
             let id = server.id;
-            Card::new().content(
+            // One line makes every row's card, so each says which it is (the kit's cards
+            // take their id from the line that makes them).
+            Card::new().id(format!("servers.row.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -3076,7 +3078,8 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .iter()
         .map(|server| {
             let id = server.id;
-            Card::new().content(
+            // As the rows above: each card says which it is.
+            Card::new().id(format!("servers.set-aside.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
