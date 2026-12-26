@@ -17,6 +17,7 @@ import {
   checkIsolation, watchWorkers, startWatchdog,
   checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
   probeRenderer, buildDeviceFacts, fallbackStickyForError, dropHeldKeys,
+  keepTabInSession,
   startAnewWhenRestored,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
@@ -292,6 +293,7 @@ async function boot() {
     // are not forced back to the classic view; pauses automatically while the tab is hidden.
     cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
     dropHeldKeys(globalThis);
+    keepTabInSession(globalThis, document.documentElement);
     media.install(glue);
     await glue.default({ module_or_path: module });
     stored.look({ key: null }, Date.now());
