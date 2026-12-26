@@ -297,6 +297,23 @@ The licence files here:
    Tests: `src/input/tests.rs`, `src/input/click_tests.rs`, `src/input/composing_tests.rs`,
    `src/input/close_tests.rs`; in the shell, `tests/keyboard.rs`.
 
+14. **`Input`: a field with the focus looks the same before and after its edit begins
+   (2026-12-26, issue #427).** An edit begins when the platform's text input first asks the field
+   for its selection or its length, or at the first key; it can also end while the focus stays
+   (a press beside the field). Upstream draws a field with the focus and no edit from its value or
+   its placeholder: an empty one showed its placeholder in the text's colour behind the caret, and
+   one that holds a text had the caret at the start. The question asks for no frame, so that
+   stayed until something else asked for one. `src/input.rs`, the entity's `render`:
+   - with the focus and no edit, the field is drawn as the edit will begin: the owner's value, the
+     caret at its end, no placeholder. Nothing else changes: when an edit begins, what the owner
+     is told, and what the platform is answered. No frame is asked for.
+   - an empty line stands beside the caret of an empty field. The caret alone is lower than a line
+     of text, so the field lost height when its placeholder went: 2 to 5 px at the usual text size,
+     and more where the text is larger (a TV), because the caret does not grow with the text.
+   - the placeholder's element carries a debug mark with the words it draws, for the tests.
+
+   Tests: `src/input/focus_tests.rs` (new, registered in `src/input.rs`).
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
