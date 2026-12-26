@@ -787,6 +787,81 @@ fn a_refused_trust_stays_when_another_devices_is_accepted() {
     rig.model.activate(&retry).expect("and can be tried again");
 }
 
+/// Give device `n` the name `name` in the dialog, and press Save.
+fn rename_device(rig: &mut Rig, n: u128, name: &str) {
+    let rename = account::device_id(uuid::Uuid::from_u128(n), "rename");
+    rig.model.activate(&rename).unwrap();
+    rig.model.account_field_changed(account::RENAME_FIELD, name);
+    rig.model.activate(account::RENAME_SAVE).unwrap();
+}
+
+/// A refused name stays, with its Retry, when a "Trusted device" of the same device is accepted.
+#[test]
+fn a_refused_name_stays_when_a_trust_of_the_same_device_is_accepted() {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    rename_device(&mut rig, 2, "Sofa");
+    let trusted = account::device_id(uuid::Uuid::from_u128(2), "trusted");
+    rig.model.activate(&trusted).unwrap();
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, true);
+    runtime.publish(account_state());
+    rig.model.tick();
+    let named = |block: &Block| matches!(block, Block::Item { item } if item.title == "Sofa");
+    assert!(
+        account_of(&rig).card.blocks.iter().any(named),
+        "the refused name is kept"
+    );
+    let retry = account::save_retry_id(Section::Devices);
+    rig.model.activate(&retry).expect("and can be tried again");
+}
+
+/// What Retry sends to the server after it refused every change in `change`, each made while the
+/// answers were out: the actions named `action`, as they are written.
+fn retried(action: &str, change: impl Fn(&mut Rig)) -> Vec<String> {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    change(&mut rig);
+    for _ in 0..2 {
+        answer_a_device_change(&mut rig, &runtime, false);
+    }
+    // The server still has what it had, and takes a change now.
+    runtime.player.borrow_mut().account.devices = account_state().account.devices;
+    let before = runtime.player.borrow().dispatched.len();
+    let retry = account::save_retry_id(Section::Devices);
+    rig.model.activate(&retry).expect("Retry is offered");
+    runtime.run_jobs();
+    let player = runtime.player.borrow();
+    let sent = player.dispatched[before..].iter();
+    sent.filter(|a| a.contains(action)).cloned().collect()
+}
+
+/// Two changes of one thing were out and the server refused both: Retry sends the last choice
+/// alone. Sent after the first, it would be dropped as changed since, and the first would stay.
+#[test]
+fn retry_sends_only_the_last_of_two_refused_changes() {
+    let trusted = account::device_id(uuid::Uuid::from_u128(2), "trusted");
+    let sent = retried("SetDeviceTrusted", |rig| {
+        rig.model.activate(&trusted).unwrap();
+        rig.model.activate(&trusted).unwrap();
+    });
+    assert_eq!(sent.len(), 1, "one change is sent: {sent:?}");
+    assert!(sent[0].contains("trusted: false"), "the last: {sent:?}");
+
+    let sent = retried("RenameDevice", |rig| {
+        rename_device(rig, 2, "Attic");
+        rename_device(rig, 2, "Barn");
+    });
+    assert_eq!(sent.len(), 1, "one change is sent: {sent:?}");
+    assert!(sent[0].contains("Barn"), "the last: {sent:?}");
+}
+
 /// A refused save gives way to core's value at the next visit to Account.
 #[test]
 fn a_refused_save_gives_way_on_the_next_visit() {

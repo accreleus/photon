@@ -1194,13 +1194,14 @@ impl AppModel {
         }
     }
 
-    /// The save at `index` was accepted: earlier ones that it replaces and that were refused give way
-    /// to it, or the page would show the last of them again once this one is core's.
+    /// The save at `index` was answered: earlier ones that it replaces and that were refused give way
+    /// to it. After an accepted one the page would show the last of them again, once this one is
+    /// core's; after a refused one Retry would send them too, and could end on an earlier choice.
     fn drop_refused_before(&mut self, index: usize) {
         let account = &mut self.account;
-        let accepted = account.pending[index].clone();
+        let answered = account.pending[index].clone();
         account.pending.retain(|p| {
-            !(p.failed.is_some() && p.seq < accepted.seq && accepted.shown.replaces(&p.shown))
+            !(p.failed.is_some() && p.seq < answered.seq && answered.shown.replaces(&p.shown))
         });
         let pending = &account.pending;
         account
@@ -1389,7 +1390,6 @@ impl AppModel {
             if !text.is_empty() {
                 self.account.say(section, Tone::Ok, text);
             }
-            self.drop_refused_before(index);
         } else {
             // The attempted choice stays shown, with Retry and the server's words under
             // Details (§6: no raw code as the line itself).
@@ -1403,6 +1403,7 @@ impl AppModel {
             });
             self.account.notices.retain(|n| n.section != section);
         }
+        self.drop_refused_before(index);
     }
 
     /// A Retry found the server's value changed since the attempt: the attempt gives way to
