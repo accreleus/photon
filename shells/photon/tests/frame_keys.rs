@@ -2620,6 +2620,66 @@ fn a_closed_menus_controls_get_no_key() {
     }
 }
 
+/// Return right after the key that closed the menu, with no frame drawn in between: the focus is still
+/// at End session, and the session plays on. The same where it stayed there for longer.
+fn a_key_before_the_closed_menus_frame_ends_nothing() {
+    use palette_rig::{app, draw, signed_in_tablet};
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    for (close, key) in [
+        (Some("escape"), "enter"),
+        (Some("escape"), "space"),
+        (None, "enter"),
+        (None, "space"),
+        (None, "tab"),
+    ] {
+        let host = Rc::new(playing::Host::default());
+        let mut cx = app();
+        let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+        let (window, view) = open(&mut cx, model);
+        let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+            cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            draw(cx, window);
+            draw(cx, window);
+        };
+        host.session.set(Some((Playing, 0)));
+        model(&mut cx, &|model| {
+            model.tick();
+            if close.is_some() {
+                model.hud_summon().unwrap();
+            }
+        });
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        cx.update_window(window, |_, window, app| {
+            assert!(!window.context_stack().is_empty(), "End session is drawn");
+            for key in close.into_iter().chain([key]) {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(&mut cx, window);
+        assert_eq!(host.ends.get(), 0, "{close:?}, {key}: the session plays on");
+        assert!(
+            focused(&mut cx, window, elements::SESSION_VIDEO),
+            "{close:?}, {key}: the picture has the keys"
+        );
+    }
+}
+
 /// A loader that comes over the picture while that has the focus, as after a session: Tab goes to its
 /// Cancel, and Return then presses it.
 fn a_loader_over_the_picture_has_the_keys() {
@@ -2766,6 +2826,10 @@ mod playing {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_key_before_the_closed_menus_frame_ends_nothing",
+        a_key_before_the_closed_menus_frame_ends_nothing,
+    ),
     (
         "a_loader_over_the_picture_has_the_keys",
         a_loader_over_the_picture_has_the_keys,

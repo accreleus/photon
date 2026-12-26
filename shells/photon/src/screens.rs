@@ -251,12 +251,16 @@ impl Keys {
             Screen::Session(session) => match (&session.failure, &session.loader, &session.hud) {
                 (Some(card), ..) => on(card.actions()[0].0, LOADER, true),
                 (None, Some(_), _) => on(elements::LOADER_CANCEL, LOADER, true),
-                // The menu: its first control, or the open section's.
-                (None, None, Some(hud)) if matches!(hud.level, Level::Bar | Level::Shelf) => on(
-                    &elements::hud_tab(hud.tab.unwrap_or(HudTab::Games)),
-                    &[SESSION_CONTEXT, HUD_CONTEXT],
-                    true,
-                ),
+                // The menu: its first control, or the open section's. Not drawn during a swap.
+                (None, None, Some(hud))
+                    if hud.swap.is_none() && matches!(hud.level, Level::Bar | Level::Shelf) =>
+                {
+                    on(
+                        &elements::hud_tab(hud.tab.unwrap_or(HudTab::Games)),
+                        &[SESSION_CONTEXT, HUD_CONTEXT],
+                        true,
+                    )
+                }
                 // The picture, which holds the session's chords.
                 (None, None, _) => on(elements::SESSION_VIDEO, &[SESSION_CONTEXT], false),
             },
