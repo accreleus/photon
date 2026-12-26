@@ -151,6 +151,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Design token checks
         run: scripts/check/check-design-tokens.sh
+      # play-web.yml runs it too, but not for a change in core's native media engine, which the check reads.
+      - name: No std clock in what /play is built from
+        run: scripts/check/check-web-clock.sh
 
   protocol-pin:
     name: protocol submodule pin/drift
