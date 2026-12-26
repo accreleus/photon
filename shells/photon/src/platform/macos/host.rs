@@ -20,7 +20,7 @@ use super::display_link::DisplayLink;
 use super::macos_input::CursorLock;
 use super::video_host::VideoHost;
 use crate::device::{Decoders, DeviceFacts, Form};
-use crate::game_input::{GameInput as RoutedInput, InputSlot, Waiting};
+use crate::game_input::{GameInput as RoutedInput, InputSlot, KeyRepeats, Waiting};
 use crate::input_trace::Traced;
 #[cfg(feature = "automation")]
 use crate::model::platform::{Injected, Synthetic};
@@ -41,6 +41,7 @@ impl Input {
             video,
             slot: InputSlot::default(),
             window_key: Cell::new(window_key),
+            repeats: KeyRepeats::default(),
             gamepads: RefCell::new(gamepad::Gamepads::default()),
             notify: RefCell::new(None),
             attached: RefCell::new(None),
@@ -48,6 +49,11 @@ impl Input {
             #[cfg(feature = "automation")]
             synthetic_pads: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The event monitor's keys, for `view::install_held_shortcuts`.
+    pub fn repeats(&self) -> &KeyRepeats {
+        &self.repeats
     }
 
     /// Redraw the view from outside a GPUI callback (the event monitor, through game input).
@@ -147,6 +153,8 @@ pub struct Input {
     slot: InputSlot<Traced<InputSink>>,
     /// The window is key: input flows only then.
     window_key: Cell<bool>,
+    /// Whether the key event the monitor heard last is a repeat.
+    repeats: KeyRepeats,
     /// What the pad poll reads, and the controllers its last poll saw.
     gamepads: RefCell<gamepad::Gamepads>,
     /// Redraw the view from outside a GPUI callback (the event monitor, through game input).

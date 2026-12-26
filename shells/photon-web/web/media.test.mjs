@@ -942,6 +942,41 @@ test("every frame takes the game input's request for the menu before the screen 
   assert.ok(taken < render.indexOf("self.model.screen()"), "and the screen it builds has the menu");
 });
 
+// #497: the UI drops a held shortcut's repeats by the mark of the last key heard.
+test("a key with no code is told to the UI with its own mark, and stays the page's", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const inputs = [];
+  const doc = globalThis.document;
+  const saved = { addEventListener: globalThis.addEventListener, docAdd: doc.addEventListener };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  doc.addEventListener = () => {};
+  t.after(() => {
+    globalThis.addEventListener = saved.addEventListener;
+    doc.addEventListener = saved.docAdd;
+  });
+  engine.start({ photon_input: (...args) => { inputs.push(args); return true; }, photon_media_pump() {} });
+  /** Whether the UI sees the event. */
+  const fire = (type, code, repeat = false) => {
+    let kept = false;
+    winListeners[type]({ type, code, repeat, preventDefault() { kept = true; }, stopImmediatePropagation() { kept = true; } });
+    return !kept;
+  };
+  // Held, and its release never comes; then a shortcut from a keyboard that names no code.
+  fire("keydown", "KeyQ");
+  fire("keydown", "KeyQ", true);
+  assert.equal(fire("keydown", ""), true);
+  assert.equal(fire("keydown", "", true), true);
+  assert.equal(fire("keyup", ""), true);
+  assert.deepEqual(inputs, [
+    ["key", 16, 1, 0], ["key", 16, 1, 1],
+    ["other-key", 0, 1, 0], ["other-key", 0, 1, 1], ["other-key", 0, 0, 0],
+  ]);
+  // The module knows the word.
+  const input = readFileSync(join(here, "../src/input.rs"), "utf8");
+  assert.ok(input.includes('"other-key" => {\n            input.repeats.key(b != 0.0, c != 0.0);'));
+});
+
 test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
   const { g, ws } = session(t);
   const Orig = globalThis.RTCPeerConnection;

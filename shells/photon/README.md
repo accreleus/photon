@@ -1326,6 +1326,10 @@ the drawing in `hud_view.rs`.
   open): a focus that rests on it stays on it as the menu opens or closes, in the frame that
   draws the change, so a key that comes before the next frame still has the menu around it. The summoned bar's hint line lists ⌃⌥⇧Q (closes), ⌃⌥⇧Z (captures and releases; a
   summon while captured released input) and Esc. ⇧S while released opens Stats. ⌃⌘F toggles full screen. ⌃⌥⇧Z while released captures.
+- **A shortcut held down** acts once for one press if it turns something on and off: the session
+  menu's, the input's, Stats', full screen's, Couch mode's and the palette's
+  (`view::install_held_shortcuts`). The next press acts at once. Every other key repeats. On X11,
+  where nothing marks a repeat, a held one still acts again and again.
 - **Owner review 2026-11-26.** *Sound under the loader*: Play and Continue playing hold the
   host's sound (core's `HoldStreamAudio`, before anything attaches) until the loader hands over
   to the picture, and a quick switch holds it until the new app is on the stream: Steam's

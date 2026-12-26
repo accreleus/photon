@@ -8,7 +8,7 @@
 //! (`tests/capture.rs`) drive the same code the event monitor does (`macos_input.rs`).
 
 use quasar_client_core::timing::Instant;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use quasar_client_core::input::{GamepadSnapshot, RawInput, VideoGeometry};
@@ -130,6 +130,35 @@ impl<T: InputTarget> InputSlot<T> {
         };
         *self.input.borrow_mut() = Some(input);
         Ok(true)
+    }
+}
+
+/// Whether the key press that the UI gets next is a repeat of a key that is held down, for
+/// `view::install_held_shortcuts`. For a host whose platform marks repeats and which hears each key
+/// just before GPUI does (the Mac's event monitor, the browser page's listener): it tells of every
+/// key event it hears, those that the game takes too. The press that a repeat belongs to may have
+/// been the game's, or another program's.
+#[derive(Debug, Default)]
+pub struct KeyRepeats(Cell<bool>);
+
+impl KeyRepeats {
+    /// The host heard `raw`. A key that is let go ends its repeats; what is no key changes nothing.
+    pub fn heard(&self, raw: &RawInput) {
+        if let RawInput::Key {
+            pressed, repeat, ..
+        } = *raw
+        {
+            self.key(pressed, repeat);
+        }
+    }
+
+    /// The host heard a key that has no raw code for the game: only what the UI needs of it.
+    pub fn key(&self, pressed: bool, repeat: bool) {
+        self.0.set(pressed && repeat);
+    }
+
+    pub fn now(&self) -> bool {
+        self.0.get()
     }
 }
 
@@ -469,6 +498,46 @@ impl<T: InputTarget> Drop for GameInput<T> {
 mod tests {
     use super::*;
     use quasar_client_core::timing::Duration;
+
+    /// A repeat is told until the key is let go or another press comes; a modifier and the mouse
+    /// change nothing.
+    #[test]
+    fn the_last_key_event_says_whether_it_repeats() {
+        use quasar_client_core::input::InputPlatform;
+        let key = |keycode: u32, pressed: bool, repeat: bool| RawInput::Key {
+            platform: InputPlatform::Macos,
+            keycode,
+            pressed,
+            repeat,
+            flags: CHORD_FLAGS,
+        };
+        let repeats = KeyRepeats::default();
+        assert!(!repeats.now());
+        repeats.heard(&key(12, true, false));
+        assert!(!repeats.now(), "a press");
+        repeats.heard(&key(12, true, true));
+        repeats.heard(&RawInput::ModifierKey {
+            platform: InputPlatform::Macos,
+            keycode: 56,
+            flags: 0,
+        });
+        repeats.heard(&RawInput::PointerDelta { dx: 1.0, dy: 0.0 });
+        assert!(repeats.now(), "held");
+        repeats.heard(&key(12, true, false));
+        assert!(
+            !repeats.now(),
+            "a press whose release before it was not heard"
+        );
+        repeats.heard(&key(12, true, true));
+        repeats.heard(&key(12, false, false));
+        assert!(!repeats.now(), "let go");
+        repeats.heard(&key(12, true, true));
+        repeats.key(true, false);
+        assert!(
+            !repeats.now(),
+            "a press of a key with no code, the release before it lost"
+        );
+    }
 
     /// ⌃⌥⇧ going down together recalls the release hint, once; one of them alone (a game's
     /// Shift), more modifier changes while they stay held, or a key press do not.

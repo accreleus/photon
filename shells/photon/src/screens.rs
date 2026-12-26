@@ -323,6 +323,39 @@ impl Keys {
     }
 }
 
+/// The actions that turn something on and off: a repeat of their key would undo what the press did.
+/// A bound action is in this list or in the one of the test
+/// `every_shortcut_says_whether_it_repeats`.
+fn toggles() -> [Box<dyn gpui::Action>; 7] {
+    [
+        Box::new(HudSummon),
+        Box::new(HudCapture),
+        Box::new(HudStats),
+        Box::new(ToggleMicrophone),
+        Box::new(ToggleFullscreen),
+        Box::new(ToggleCouch),
+        Box::new(TogglePalette),
+    ]
+}
+
+/// Whether `keystroke` runs an action in `contexts` that acts once for one press, however long the
+/// key is held ([`toggles`]). Every other key repeats: the arrows, a text field's keys.
+pub(crate) fn acts_once(
+    keystroke: &gpui::Keystroke,
+    contexts: &[gpui::KeyContext],
+    cx: &App,
+) -> bool {
+    let keymap = cx.key_bindings();
+    let (bindings, _) = keymap
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(keystroke), contexts);
+    bindings.iter().any(|binding| {
+        toggles()
+            .iter()
+            .any(|action| binding.action().partial_eq(action.as_ref()))
+    })
+}
+
 /// Register the app's key bindings for this platform ([`key_bindings`]). Call once at start-up.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings(Os::current()));
@@ -5297,6 +5330,73 @@ mod tests {
                 "right",
             ]
         );
+    }
+
+    /// Every action with a shortcut is said to repeat with a held key or to act once
+    /// ([`toggles`]): a new one is in neither list, and this fails until it is.
+    #[test]
+    fn every_shortcut_says_whether_it_repeats() {
+        // A repeat does what the press did once more, or finds nothing left to do.
+        const REPEATS: &[&str] = &[
+            "Submit",
+            "Cancel",
+            "Quit",
+            "Hide",
+            "HideOthers",
+            "Minimize",
+            "EditUndo",
+            "EditCut",
+            "EditCopy",
+            "EditPaste",
+            "EditSelectAll",
+            "GoHome",
+            "GoLibrary",
+            "GoSearch",
+            "GoAccount",
+            "GoBack",
+            "GoForward",
+            "OpenSettings",
+            "FindGames",
+            "FocusUp",
+            "FocusDown",
+            "FocusLeft",
+            "FocusRight",
+            "ClearSearch",
+            "PaletteUp",
+            "PaletteDown",
+            "PaletteRun",
+            "PalettePlay",
+            "PaletteClose",
+            "KeyboardUp",
+            "KeyboardDown",
+            "KeyboardLeft",
+            "KeyboardRight",
+            "KeyboardPress",
+            "KeyboardClose",
+            "KeyboardDelete",
+            "KeyboardDone",
+        ];
+        let short =
+            |action: &dyn gpui::Action| action.name().rsplit("::").next().unwrap().to_owned();
+        let once: Vec<String> = toggles()
+            .iter()
+            .map(|action| short(action.as_ref()))
+            .collect();
+        for os in Os::ALL {
+            for binding in key_bindings(os) {
+                let name = short(binding.action());
+                assert!(
+                    once.contains(&name) != REPEATS.contains(&name.as_str()),
+                    "{os:?}: {name} is in one of the two lists"
+                );
+            }
+        }
+        for name in REPEATS {
+            assert!(
+                !name.starts_with("Toggle"),
+                "{name} turns something on and off"
+            );
+        }
     }
 
     /// Issue #121: every Escape binding has a context. With nothing focused, Escape reaches the

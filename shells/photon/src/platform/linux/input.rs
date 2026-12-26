@@ -189,6 +189,13 @@ impl Input {
         }
     }
 
+    /// Whether the keystroke that [`Self::keeps_keystroke_from_ui`] answered for last is GPUI's own
+    /// repeat of a key that is held, for `view::install_held_shortcuts`. The seat has no copy of
+    /// those. Without a seat (X11) nobody knows, and the answer is no.
+    pub fn repeats(&self) -> bool {
+        self.keys.borrow().repeats
+    }
+
     /// For the window's mouse guard: whether a mouse event is the game's (input captured), after
     /// routing the seat's copy.
     pub fn keeps_mouse_from_ui(&self) -> bool {
@@ -307,7 +314,18 @@ struct Pending {
 struct KeyDispositions {
     pending: VecDeque<Pending>,
     /// The key whose press GPUI last took, while it is held: what GPUI's repeats of it get.
-    held: Option<(u32, Option<Disposition>)>,
+    held: Option<HeldKey>,
+    /// The keystroke GPUI asked about last is its repeat of the held key.
+    repeats: bool,
+}
+
+/// A key press GPUI took, and which is held.
+#[derive(Debug)]
+struct HeldKey {
+    code: u32,
+    /// GPUI's name of it.
+    name: String,
+    disposition: Option<Disposition>,
 }
 
 impl KeyDispositions {
@@ -326,7 +344,7 @@ impl KeyDispositions {
                 pressed: false,
                 ..
             } => {
-                if self.held.is_some_and(|(code, _)| code == keycode) {
+                if self.held.as_ref().is_some_and(|held| held.code == keycode) {
                     self.held = None;
                 }
                 return;
@@ -353,7 +371,8 @@ impl KeyDispositions {
             .retain(|pending| pending.disposition != Some(Disposition::PassToUi));
         if self
             .held
-            .is_some_and(|(_, disposition)| disposition == Some(Disposition::PassToUi))
+            .as_ref()
+            .is_some_and(|held| held.disposition == Some(Disposition::PassToUi))
         {
             self.held = None;
         }
@@ -364,6 +383,7 @@ impl KeyDispositions {
     fn claim(&mut self, key: &str, now: Instant) -> Option<Option<Disposition>> {
         self.pending
             .retain(|pending| now.duration_since(pending.at) < UNCLAIMED_FOR);
+        self.repeats = false;
         if let Some((_, codes)) = MODIFIER_KEYSTROKES.iter().find(|(name, _)| *name == key) {
             let newest = self
                 .pending
@@ -378,10 +398,18 @@ impl KeyDispositions {
         match self.pending.iter().position(|pending| !pending.modifier) {
             Some(index) => {
                 let pending = self.pending.remove(index).expect("found above");
-                self.held = Some((pending.code, pending.disposition));
+                self.held = Some(HeldKey {
+                    code: pending.code,
+                    name: key.to_owned(),
+                    disposition: pending.disposition,
+                });
                 Some(pending.disposition)
             }
-            None => self.held.map(|(_, disposition)| disposition),
+            None => {
+                let held = self.held.as_ref()?;
+                self.repeats = held.name == key;
+                Some(held.disposition)
+            }
         }
     }
 }
@@ -609,11 +637,46 @@ mod tests {
         let now = Instant::now();
         keys.routed(&key(17, true), SWALLOW, now);
         assert_eq!(keys.claim("w", now), Some(SWALLOW));
+        assert!(!keys.repeats, "the press");
         assert_eq!(keys.claim("w", now), Some(SWALLOW), "a repeat");
+        assert!(keys.repeats);
         keys.routed(&key(30, false), SWALLOW, now);
         assert_eq!(keys.claim("w", now), Some(SWALLOW), "another key's release");
         keys.routed(&key(17, false), SWALLOW, now);
         assert_eq!(keys.claim("w", now), None);
+    }
+
+    /// A session's shortcut held down: its press goes to the router and gives the input back, or
+    /// was the UI's from the start; GPUI's repeats of it are repeats either way. The next press is
+    /// none, also where the seat did not see the release (the window lost the focus), and nor is
+    /// another key the seat has no copy of.
+    #[test]
+    fn a_shortcuts_repeats_are_told_from_its_next_press() {
+        for answer in [SWALLOW, PASS] {
+            let mut keys = KeyDispositions::default();
+            let now = Instant::now();
+            for press in [
+                "the first",
+                "one after a release",
+                "one after a release not seen",
+            ] {
+                keys.routed(&key(16, true), answer, now);
+                assert_eq!(keys.claim("q", now), Some(answer));
+                assert!(!keys.repeats, "{press} is a press");
+                for _ in 0..3 {
+                    assert_eq!(keys.claim("q", now), Some(answer));
+                    assert!(keys.repeats, "{press}, held");
+                }
+                // The next press comes straight after a repeat, but for this one.
+                if press == "the first" {
+                    keys.claim("a", now);
+                    assert!(!keys.repeats, "{press}, held: another key");
+                    keys.routed(&key(16, false), PASS, now);
+                    assert_eq!(keys.claim("q", now), None);
+                    assert!(!keys.repeats, "let go");
+                }
+            }
+        }
     }
 
     #[test]

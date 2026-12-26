@@ -4150,15 +4150,123 @@ mod end_ring {
     use super::palette_rig::{app, draw, signed_in_with};
     use super::*;
     use photon::device::Form;
+    use photon::game_input::{self, KeyRepeats, PointerLock};
     use photon::model::platform::{GameInput, Host, Job, Rect};
     use photon::model::spatial::FocusMap;
     use photon::model::ui_input::UiInput;
     use photon::model::AppModel;
     use photon::view::{self, ModelView};
-    use quasar_client_core::input::{GamepadButton, GamepadSnapshot};
+    use quasar_client_core::input::{
+        GamepadButton, GamepadSnapshot, InputEvent, InputPlatform, RawInput,
+    };
+    use quasar_client_core::input_capture::{
+        CaptureEvent, CaptureOutcome, CapturePolicy, CaptureState, Disposition, HeldInput,
+        InputFlow, InputTarget,
+    };
     use quasar_client_core::player::InputSink;
     use quasar_client_core::player::PlaybackPhase::Playing;
     use quasar_client_core::timing::Duration;
+
+    /// What core's router sends to while a session plays: core's own capture rule, and nothing
+    /// reaches a server.
+    #[derive(Default)]
+    pub struct Gate {
+        policy: RefCell<CapturePolicy>,
+        held: RefCell<HeldInput>,
+    }
+    impl InputTarget for Gate {
+        fn send(&self, event: &InputEvent) -> Result<(), String> {
+            if self.capture_state().forwards_keyboard_and_mouse() {
+                self.held.borrow_mut().observe(event);
+            }
+            Ok(())
+        }
+        fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
+            self.policy.borrow_mut().handle(event, true)
+        }
+        fn capture_state(&self) -> CaptureState {
+            self.policy.borrow().state()
+        }
+        fn flow(&self) -> InputFlow {
+            InputFlow {
+                open: true,
+                session: Some(uuid::Uuid::from_u128(1)),
+                releases: 0,
+            }
+        }
+        fn with_held<R>(&self, read: impl FnOnce(&HeldInput) -> R) -> R {
+            read(&self.held.borrow())
+        }
+    }
+
+    struct NoLock;
+    impl PointerLock for NoLock {
+        fn lock(&mut self, _: Option<(f64, f64)>) {}
+        fn unlock(&mut self) {}
+    }
+
+    /// The way a key takes to the UI, by host.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WayIn {
+        /// The event monitor hears each key, repeats marked, just before GPUI does.
+        Mac,
+        /// So does the page's listener.
+        Browser,
+        /// The seat hears the press and the release. GPUI makes the repeats itself, and each gets
+        /// the answer that the press got (`platform::linux`, `KeyDispositions`).
+        Linux,
+    }
+
+    /// A shortcut: GPUI's name of it, the Mac's key code and flags, and evdev's code with core's
+    /// Linux flags.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Shortcut {
+        keys: &'static str,
+        mac: (u32, u64),
+        linux: (u32, u64),
+    }
+    impl Shortcut {
+        pub const MENU: Shortcut = Shortcut {
+            keys: "ctrl-alt-shift-q",
+            mac: (12, 0b111 << 17),
+            linux: (16, 0b10101),
+        };
+        pub const INPUT: Shortcut = Shortcut {
+            keys: "ctrl-alt-shift-z",
+            mac: (6, 0b111 << 17),
+            linux: (44, 0b10101),
+        };
+        pub const STATS: Shortcut = Shortcut {
+            keys: "shift-s",
+            mac: (1, 1 << 17),
+            linux: (31, 0b100),
+        };
+        /// The bindings of this test are the Mac's, whatever the way in.
+        pub const PALETTE: Shortcut = Shortcut {
+            keys: "cmd-k",
+            mac: (40, 1 << 20),
+            linux: (37, 0b1),
+        };
+        pub const DOWN: Shortcut = Shortcut {
+            keys: "down",
+            mac: (125, 0),
+            linux: (108, 0),
+        };
+
+        fn raw(self, by: WayIn, pressed: bool, repeat: bool) -> RawInput {
+            let (platform, (keycode, flags)) = match by {
+                WayIn::Mac => (InputPlatform::Macos, self.mac),
+                WayIn::Browser | WayIn::Linux => (InputPlatform::Linux, self.linux),
+            };
+            RawInput::Key {
+                platform,
+                keycode,
+                pressed,
+                repeat,
+                flags,
+            }
+        }
+    }
 
     /// What differs between the hosts for the ring.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4198,6 +4306,19 @@ mod end_ring {
         hud_request: Cell<bool>,
         /// How often the model asked for the input to go to the game.
         engages: Cell<u32>,
+        /// Core's router in the place of the three above, from `Session::route_keys` on.
+        router: RefCell<Option<game_input::GameInput<Gate>>>,
+        /// What the host says of the key that GPUI gets: the marks it heard, or on Linux what it
+        /// found out itself.
+        repeats: KeyRepeats,
+        found_repeat: Cell<bool>,
+        /// The router's answer for the press of the key that is held.
+        answer: Cell<Option<Disposition>>,
+    }
+    impl Pads {
+        fn routed<R>(&self, act: impl FnOnce(&mut game_input::GameInput<Gate>) -> R) -> Option<R> {
+            self.router.borrow_mut().as_mut().map(act)
+        }
     }
     impl GameInput for Pads {
         fn on_attached(&self, _: Rc<dyn Fn()>) {}
@@ -4208,20 +4329,26 @@ mod end_ring {
         fn follow_core(&self, _: Option<(u32, u32)>) {}
         fn engage(&self) {
             self.engages.set(self.engages.get() + 1);
+            self.routed(|router| router.engage());
         }
         fn captured(&self) -> bool {
-            self.captured.get()
+            self.routed(|router| router.capture_state() != CaptureState::Released)
+                .unwrap_or(self.captured.get())
         }
         fn release(&self) {
+            self.routed(|router| router.release());
             self.captured.set(false);
         }
         // Core's summon: it gives the input back and leaves its request for the menu.
         fn summon_hud(&self) {
-            self.captured.set(false);
-            self.hud_request.set(true);
+            if self.routed(|router| router.summon_hud()).is_none() {
+                self.captured.set(false);
+                self.hud_request.set(true);
+            }
         }
         fn take_hud_request(&self) -> bool {
-            self.hud_request.take()
+            self.routed(|router| router.take_hud_request())
+                .unwrap_or_else(|| self.hud_request.take())
         }
         fn poll_interval(&self) -> Option<Duration> {
             None
@@ -4253,6 +4380,7 @@ mod end_ring {
         blank: bool,
         drawn: Option<Arc<FocusMap>>,
         _keys: Option<gpui::Subscription>,
+        _held_shortcuts: gpui::Subscription,
     }
     impl ModelView for Shell {
         fn model(&mut self) -> &mut AppModel {
@@ -4404,7 +4532,7 @@ mod end_ring {
         }
 
         /// The window on the frame, before any session.
-        fn before(kind: Kind) -> Self {
+        pub fn before(kind: Kind) -> Self {
             let host = Rc::new(playing::Host::default());
             let polls = Rc::new(Polls::default());
             let pads = Rc::new(Pads {
@@ -4412,7 +4540,12 @@ mod end_ring {
                 captured: Cell::new(false),
                 hud_request: Cell::new(false),
                 engages: Cell::new(0),
+                router: RefCell::default(),
+                repeats: KeyRepeats::default(),
+                found_repeat: Cell::new(false),
+                answer: Cell::new(None),
             });
+            let heard = Rc::clone(&pads);
             let mut cx = app();
             let model = signed_in_with(
                 Rc::new(playing::Runtimes(Rc::clone(&host))),
@@ -4434,6 +4567,10 @@ mod end_ring {
                         Shell {
                             _keys: (kind == Kind::Touch)
                                 .then(|| view::install_keys_without_focus(window, cx)),
+                            _held_shortcuts: view::install_held_shortcuts(
+                                move || heard.repeats.now() || heard.found_repeat.get(),
+                                cx,
+                            ),
                             model,
                             focus,
                             kind,
@@ -4795,6 +4932,109 @@ mod end_ring {
         /// How often the model asked the server to end the session.
         pub fn ends(&self) -> u32 {
             self.host.ends.get()
+        }
+
+        /// Core's router is the game input from here on, with the input given to the game, as a
+        /// session begins, or given back again.
+        pub fn route_keys(&mut self, captured: bool) {
+            let router =
+                game_input::GameInput::attach(Gate::default(), Box::new(NoLock), true, None);
+            *self.pads.router.borrow_mut() = Some(router);
+            self.follow();
+            assert!(
+                self.captured(),
+                "a session begins with the input given to the game"
+            );
+            if !captured {
+                self.pads.release();
+                self.follow();
+            }
+            self.rest();
+        }
+
+        pub fn captured(&self) -> bool {
+            GameInput::captured(&*self.pads)
+        }
+
+        /// The shortcut's key goes down, is let go or repeats while it is held, as a host hears it
+        /// and hands it on.
+        fn hear(&mut self, by: WayIn, shortcut: Shortcut, pressed: bool, repeat: bool) {
+            let raw = shortcut.raw(by, pressed, repeat);
+            let answer = if by == WayIn::Linux && repeat {
+                self.pads.found_repeat.set(true);
+                self.pads.answer.get()
+            } else {
+                self.pads.found_repeat.set(false);
+                if by != WayIn::Linux {
+                    self.pads.repeats.heard(&raw);
+                }
+                let answer = self.pads.routed(|router| router.route(raw));
+                if pressed {
+                    self.pads.answer.set(answer);
+                }
+                answer
+            };
+            if answer != Some(Disposition::Swallow) {
+                let keystroke = Keystroke::parse(shortcut.keys).unwrap();
+                self.input(if pressed {
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: repeat,
+                        prefer_character_input: false,
+                    })
+                } else {
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+                });
+            }
+            // The host's next frame.
+            self.model(&|model| {
+                model.take_hud_request();
+                model.tick();
+            });
+        }
+
+        pub fn press(&mut self, by: WayIn, shortcut: Shortcut) {
+            self.hear(by, shortcut, true, false);
+        }
+
+        pub fn repeat(&mut self, by: WayIn, shortcut: Shortcut) {
+            self.hear(by, shortcut, true, true);
+        }
+
+        pub fn let_go(&mut self, by: WayIn, shortcut: Shortcut) {
+            self.hear(by, shortcut, false, false);
+        }
+
+        /// Whether the window takes the platform's repeat of `shortcut`, whose press it never got.
+        pub fn takes_a_repeat(&mut self, shortcut: Shortcut) -> bool {
+            self.pads
+                .repeats
+                .heard(&shortcut.raw(WayIn::Mac, true, true));
+            let taken = self
+                .cx
+                .update_window(self.window, |_, window, app| {
+                    let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: Keystroke::parse(shortcut.keys).unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    });
+                    !window.dispatch_event(event, app).propagate
+                })
+                .unwrap();
+            // Let go, or the mark would stand for a host that marks nothing (`WayIn::Linux`).
+            self.pads
+                .repeats
+                .heard(&shortcut.raw(WayIn::Mac, false, false));
+            self.frames();
+            taken
+        }
+
+        /// The palette over the frame: how often a key moved its selection, if it is open.
+        pub fn palette_moves(&mut self) -> Option<u64> {
+            self.view(|view| match view.model.screen() {
+                Screen::Frame(frame) => frame.palette.map(|palette| palette.moves),
+                _ => None,
+            })
         }
 
         /// How often the input was asked for the game.
@@ -6134,6 +6374,142 @@ fn the_sessions_shortcuts_work_after_tab_from_the_picture() {
     );
 }
 
+/// One press of a session's shortcut is one action, however long the key is held (#497), on each
+/// host's way to the UI. The case in the middle: the game has the input, so the press goes to core's
+/// router, which gives the input back, and the repeats that follow are the UI's. The next press acts
+/// at once, also where the release before it was not seen. Repeats whose press went to another
+/// program do nothing, and the press after them acts.
+fn a_held_shortcut_of_the_session_is_one_action() {
+    use end_ring::{each, Kind, Session, Shortcut, WayIn};
+    let cases = [
+        (WayIn::Mac, true),
+        (WayIn::Mac, false),
+        (WayIn::Browser, true),
+        (WayIn::Browser, false),
+        (WayIn::Linux, true),
+        (WayIn::Linux, false),
+    ];
+    each(
+        "a_held_shortcut_of_the_session_is_one_action",
+        &cases,
+        |&(by, captured)| {
+            let at = format!("{by:?}, the game has the input: {captured}");
+            let mut session = Session::open(Kind::Desktop);
+            session.close_menu();
+            session.route_keys(captured);
+            // How often each key repeats: an even and an odd number of actions would show.
+            let held = 1..=5;
+
+            if !captured && by != WayIn::Linux {
+                for shortcut in [Shortcut::MENU, Shortcut::INPUT, Shortcut::STATS] {
+                    session.repeat(by, shortcut);
+                    assert!(
+                        !session.menu_open(),
+                        "{at}: {shortcut:?} held from elsewhere"
+                    );
+                    assert!(
+                        !session.captured(),
+                        "{at}: {shortcut:?} held from elsewhere"
+                    );
+                }
+            }
+
+            // The menu: pressed and let go, pressed with the release not seen, pressed again.
+            for (time, open, seen) in [(1, true, true), (2, false, false), (3, true, true)] {
+                session.press(by, Shortcut::MENU);
+                assert_eq!(session.menu_open(), open, "{at}: press {time}");
+                assert!(
+                    !session.captured(),
+                    "{at}: press {time} gives the input back"
+                );
+                for repeat in held.clone() {
+                    session.repeat(by, Shortcut::MENU);
+                    assert_eq!(
+                        session.menu_open(),
+                        open,
+                        "{at}: press {time}, repeat {repeat}"
+                    );
+                }
+                if seen {
+                    session.let_go(by, Shortcut::MENU);
+                    assert_eq!(session.menu_open(), open, "{at}: press {time}, let go");
+                }
+            }
+
+            // Stats: the section, and back to the bar. The input: to the game, and back.
+            for (time, level) in [(1, "shelf"), (2, "bar")] {
+                session.press(by, Shortcut::STATS);
+                assert_eq!(session.level(), level, "{at}: Stats, press {time}");
+                for repeat in held.clone() {
+                    session.repeat(by, Shortcut::STATS);
+                    assert_eq!(
+                        session.level(),
+                        level,
+                        "{at}: Stats, press {time}, repeat {repeat}"
+                    );
+                }
+                session.let_go(by, Shortcut::STATS);
+            }
+            for (time, game, seen) in [(1, true, true), (2, false, false), (3, true, true)] {
+                session.press(by, Shortcut::INPUT);
+                assert_eq!(session.captured(), game, "{at}: the input, press {time}");
+                for repeat in held.clone() {
+                    session.repeat(by, Shortcut::INPUT);
+                    assert_eq!(
+                        session.captured(),
+                        game,
+                        "{at}: the input, press {time}, repeat {repeat}"
+                    );
+                }
+                if seen {
+                    session.let_go(by, Shortcut::INPUT);
+                }
+            }
+            assert_eq!(session.ends(), 0);
+        },
+    );
+}
+
+/// ⌘K held opens the palette, or closes it, once. An arrow held in it goes on moving, and a
+/// session's shortcut is nothing special on another screen, where its keys may mean something else.
+fn a_held_palette_shortcut_is_one_action_and_an_arrow_repeats() {
+    use end_ring::{each, Kind, Session, Shortcut, WayIn};
+    use photon::model::nav::Destination;
+    each(
+        "a_held_palette_shortcut_is_one_action_and_an_arrow_repeats",
+        &[WayIn::Mac, WayIn::Browser, WayIn::Linux],
+        |&by| {
+            let mut session = Session::before(Kind::Desktop);
+            session.focus_given_to(elements::nav_item(Destination::Library));
+            assert!(session.takes_a_repeat(Shortcut::PALETTE));
+            assert_eq!(session.palette_moves(), None, "{by:?}: held from elsewhere");
+            assert!(
+                !session.takes_a_repeat(Shortcut::STATS),
+                "{by:?}: the session's shortcut is an ordinary key outside a session"
+            );
+            session.press(by, Shortcut::PALETTE);
+            assert_eq!(session.palette_moves(), Some(0), "{by:?}: open");
+            for repeat in 1..=5 {
+                session.repeat(by, Shortcut::PALETTE);
+                assert!(session.palette_moves().is_some(), "{by:?}: repeat {repeat}");
+            }
+            session.let_go(by, Shortcut::PALETTE);
+            session.press(by, Shortcut::DOWN);
+            for moves in 2..=4 {
+                session.repeat(by, Shortcut::DOWN);
+                assert_eq!(session.palette_moves(), Some(moves), "{by:?}: the arrow");
+            }
+            session.let_go(by, Shortcut::DOWN);
+            session.press(by, Shortcut::PALETTE);
+            for repeat in 1..=5 {
+                assert_eq!(session.palette_moves(), None, "{by:?}: closed, {repeat}");
+                session.repeat(by, Shortcut::PALETTE);
+            }
+            assert_eq!(session.palette_moves(), None, "{by:?}: closed");
+        },
+    );
+}
+
 /// While the game has the input no key is the UI's, and nothing of the bar is drawn. A focus that
 /// rested on the bar's Menu button goes to the picture as the game takes the input, and is there
 /// when the input is given back: the bar is drawn again with nothing on it that a key presses. A
@@ -6639,6 +7015,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_sessions_shortcuts_work_after_tab_from_the_picture",
         the_sessions_shortcuts_work_after_tab_from_the_picture,
+    ),
+    (
+        "a_held_shortcut_of_the_session_is_one_action",
+        a_held_shortcut_of_the_session_is_one_action,
+    ),
+    (
+        "a_held_palette_shortcut_is_one_action_and_an_arrow_repeats",
+        a_held_palette_shortcut_is_one_action_and_an_arrow_repeats,
     ),
     (
         "the_focus_goes_to_the_picture_when_the_game_takes_the_input",

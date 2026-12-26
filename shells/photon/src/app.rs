@@ -172,6 +172,8 @@ pub struct PhotonView {
     _bounds: gpui::Subscription,
     /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
     _palette_escape: gpui::Subscription,
+    /// A shortcut that is held acts once ([`view::install_held_shortcuts`]).
+    _held_shortcuts: gpui::Subscription,
     /// The window's state, kept in this Mac's preferences once it has settled.
     window_state: WindowState,
     /// The model's refresh ([`view::refresh`]), restarted when the window comes back in sight.
@@ -378,6 +380,8 @@ impl PhotonView {
         let monitor_input = Rc::clone(&input);
         let monitor_paint = paint_now.clone();
         let monitor = EventMonitor::install(move |raw| {
+            // Also of a key the game takes: the press may be the game's and its repeats the UI's.
+            monitor_input.repeats().heard(&raw);
             let disposition = monitor_input
                 .with_input(|input| input.route(raw))
                 .unwrap_or(Disposition::PassToUi);
@@ -394,6 +398,9 @@ impl PhotonView {
                 "photon: the input event monitor could not be installed; no game input"
             );
         }
+        let repeats_input = Rc::clone(&input);
+        let held_shortcuts =
+            view::install_held_shortcuts(move || repeats_input.repeats().now(), cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let key = window.is_window_active();
             if key {
@@ -613,6 +620,7 @@ impl PhotonView {
             _visibility: visibility,
             _bounds: bounds,
             _palette_escape: palette_escape,
+            _held_shortcuts: held_shortcuts,
             window_state,
             refresh_task: refresh,
             _woken: woken,

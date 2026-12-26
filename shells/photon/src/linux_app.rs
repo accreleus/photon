@@ -54,6 +54,8 @@ pub struct PhotonView {
     _keystrokes: gpui::Subscription,
     /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
     _palette_escape: gpui::Subscription,
+    /// A shortcut that is held acts once ([`view::install_held_shortcuts`]).
+    _held_shortcuts: gpui::Subscription,
     /// Draws again when the system's appearance changes (browse surfaces follow it).
     _appearance: gpui::Subscription,
     /// The model's refresh ([`view::refresh`]).
@@ -192,6 +194,9 @@ impl PhotonView {
                 cx.stop_propagation();
             }
         });
+        // After the interceptor above, which finds out whether the keystroke is a repeat.
+        let repeats_input = Rc::clone(&input);
+        let held_shortcuts = view::install_held_shortcuts(move || repeats_input.repeats(), cx);
         let mut model = AppModel::new(
             Platform {
                 host,
@@ -292,6 +297,7 @@ impl PhotonView {
             input,
             _keystrokes: keystrokes,
             _palette_escape: palette_escape,
+            _held_shortcuts: held_shortcuts,
             _appearance: appearance,
             _refresh: refresh,
             _woken: woken,

@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use photon::game_input::{GameInput as RoutedInput, InputSlot, PointerLock};
+use photon::game_input::{GameInput as RoutedInput, InputSlot, KeyRepeats, PointerLock};
 use photon::model::{GameInput, Rect};
 use quasar_client_core::input::{
     browser_gamepads, GamepadSnapshot, InputPlatform, RawInput, VideoGeometry,
@@ -39,6 +39,8 @@ impl PointerLock for BrowserLock {
 pub struct WebInput {
     slot: InputSlot<InputSink>,
     window_key: Cell<bool>,
+    /// Whether the key event the page heard last is a repeat.
+    repeats: KeyRepeats,
     /// Core's Linux modifier bits for the keys held now.
     flags: Cell<u64>,
     attached: RefCell<Option<Rc<dyn Fn()>>>,
@@ -54,6 +56,7 @@ impl WebInput {
         let input = Rc::new(WebInput {
             slot: InputSlot::default(),
             window_key: Cell::new(false),
+            repeats: KeyRepeats::default(),
             flags: Cell::new(0),
             attached: RefCell::new(None),
         });
@@ -62,6 +65,11 @@ impl WebInput {
         input.set_window_key(crate::page::focused());
         INPUT.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&input)));
         input
+    }
+
+    /// The page's keys, for `view::install_held_shortcuts`.
+    pub fn repeats(&self) -> &KeyRepeats {
+        &self.repeats
     }
 
     fn with_input<R>(&self, f: impl FnOnce(&mut RoutedInput<InputSink>) -> R) -> Option<R> {
@@ -87,6 +95,8 @@ impl WebInput {
     }
 
     fn route(&self, raw: RawInput) -> bool {
+        // Also of a key the game takes: the press may be the game's and its repeats the UI's.
+        self.repeats.heard(&raw);
         self.with_input(|input| input.route(raw) == Disposition::Swallow)
             .unwrap_or(false)
     }
@@ -96,6 +106,8 @@ impl WebInput {
 /// keeps it from the UI). Page thread only.
 ///
 /// - `key`: `a` evdev code, `b` 1 pressed / 0 released, `c` 1 a repeat
+/// - `other-key`: a key the page has no evdev code for (an on-screen or remote keyboard's), `b` and
+///   `c` as for `key`: never the game's, only whether it repeats is noted for the UI
 /// - `button`: `a` `BTN_*` code, `b` 1 pressed
 /// - `move`: `a`, `b` the pointer's position (CSS pixels, the window's points)
 /// - `delta`: `a`, `b` relative motion while the pointer is locked
@@ -130,6 +142,10 @@ pub fn photon_input(kind: &str, a: f64, b: f64, c: f64) -> bool {
                     flags: input.flags.get(),
                 })
             }
+        }
+        "other-key" => {
+            input.repeats.key(b != 0.0, c != 0.0);
+            false
         }
         "button" => input.route(RawInput::Button {
             platform: linux,
