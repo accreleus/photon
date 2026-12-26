@@ -226,6 +226,36 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    them with a mouse and a finger, and check the caret and the typed text; the test platform
    has no real fonts). Meant for upstream.
 
+12. **`Card`, `HStack`, `VStack`, `Wizard`: an id that is the same in every frame (2026-12-26,
+   issue #399).** Each took its element id from a counter, so it had a new one every time it
+   was built, which is every frame. Where that id reaches the element tree, everything inside
+   had a new place in the tree each frame, and the toolkit keeps what it knows of an element
+   (its scroll position, whether it is hovered or pressed) by that place:
+   - a card's content in a "mobile" window (narrower than the design's
+     `vertical_threshold`, and every window on iOS and Android) is a scroll container named
+     after the card's id. Its scroll position was lost with each frame, and a text field
+     inside it was told "hovered" by every paint and "not hovered" at the end of the next
+     frame, each telling asking for another frame: with the pointer resting on a field (where
+     a finger last touched) the window was drawn again without end;
+   - a stack's scroll container on such a window is named the same way;
+   - a wizard names its steps and its buttons after its id, on every platform.
+
+   Now the id is the place in the code that calls `new()` (`#[track_caller]`,
+   `ElementId::CodeLocation`). It is the same in every frame, and two different lines give two
+   ids. **Several made by one line share it**: cards or stacks made in a loop, or by a helper
+   function or a closure (the id is then the line inside the helper), under the same parent.
+   Two such cards share one scroll position, two such wizards the state of their buttons.
+   Give each its own with `id(...)`, as before. The id reaches the tree only as said above: a
+   card or a stack that does not scroll (a wide window off iOS and Android, or
+   `scrollable_on_mobile(false)`) takes no id into the tree at all.
+   Files: `src/card.rs`, `src/stack/hstack.rs`, `src/stack/vstack.rs`, `src/wizard/mod.rs`
+   (the constructors, and tests: one line gives one id; a card's scroll keeps its place over
+   the frames that follow; two cards of one line scroll apart with ids of their own and
+   together without), `src/input/hover_tests.rs` (new, registered in `src/input.rs`: a field
+   in a scrolling card stays hovered over the frames that follow, and the window settles).
+   In the shell, `tests/hover_settles.rs` draws a phone's and a tablet's
+   sign-in and add-server forms with the pointer resting on a field.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
