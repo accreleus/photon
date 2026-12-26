@@ -70,6 +70,12 @@ jobs:
         run: cargo test -p quasar-client-core --features artwork,webtransport-agent
       - name: A name filter that matches no test fails (self-test)
         run: scripts/check/test-some-tests.sh
+      # Reads the source and the gates; builds nothing. A test behind a feature or a target that no gate
+      # asks for turns this red, unless scripts/check/tests-without-a-gate.txt says why.
+      - name: Every test has a gate
+        run: |
+          python3 -B scripts/check/test_check_tests_have_a_gate.py
+          python3 -B scripts/check/check-tests-have-a-gate.py
       - name: All scripts pass shellcheck (BLD-08)
         # -x: follow `source`d files (scripts under scripts/ source scripts/lib/*.sh; without -x
         # shellcheck can't resolve that relative to $REPO_ROOT and downgrades to an SC1091 info

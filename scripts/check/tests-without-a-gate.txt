@@ -1,0 +1,28 @@
+# Rust tests that no gate runs, and why. Read by check-tests-have-a-gate.py.
+#
+#   <file, folder/ or file::test> | <reason>
+#
+# The reason has an issue number, or the words "vendored, not built here": the test is in a vendored
+# crate and no gate builds that crate's tests, or not with that feature or for that system. A folder
+# also covers tests that are added to it later, so name files where Photon adds its own. A line that no
+# longer holds back any test fails the check: take it out.
+
+shells/photon/src/platform/linux/ | needs the real Linux shell in ci's Fedora job (#439)
+
+# A device or a browser would have to run these; what they check is small and has no other home.
+core/src/capability.rs::an_android_build_names_itself_and_claims_no_decoder | runs on Android only; constant assertions beside it hold for every Android build (#437)
+core/src/capability.rs::the_macos_report_matches_its_golden_fixture | a Mac build without the media engine, which nothing ships (#437)
+shells/photon-web/src/wt.rs | the module is wasm only, and no gate has a test runner for wasm (#437)
+
+third_party/gpui_android/ | the Android backend: vendored, not built here
+third_party/gpui_ios/ | the iOS and tvOS backend: vendored, not built here
+third_party/gpui_wgpu/ | the renderer of Linux and the browser: vendored, not built here
+third_party/gpui_web/src/canvas_fallback.rs | upstream's tests of the web backend: vendored, not built here
+third_party/gpui_web/src/canvas_size.rs | upstream's tests of the web backend: vendored, not built here
+third_party/gpui_web/src/events.rs | upstream's test of the web backend, wasm only: vendored, not built here
+third_party/gpui_web/src/glyph_cache.rs | upstream's tests of the web backend: vendored, not built here
+third_party/gpui_web/src/run_replacements.rs | upstream's tests of the web backend: vendored, not built here
+third_party/gpui_ui_kit/src/slider/tests.rs | upstream's leftover, in no module: slider.rs has a `mod tests` of its own: vendored, not built here
+third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_classic_family | neither macOS nor Windows, so a Linux run of the kit (#439)
+third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_fluent_family | Windows only: vendored, not built here
+third_party/gpui_ui_kit/src/thinking_orb/ | behind the feature `vello`, which Photon leaves off: vendored, not built here
