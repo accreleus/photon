@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use quasar_client_core::media_candidate::TrustPolicy;
-use quasar_client_core::pyrowave::{parse_pwv1, FrameUpload, Layout, UploadBuilder};
+use quasar_client_core::pyrowave::{
+    parse_pwv1, FrameUpload, Layout, UploadBuilder, BLOCK_LOST, BLOCK_ZERO,
+};
 use quasar_client_core::webtransport::agent::{self, AgentScript, AgentVideo, FakeAgent};
 use quasar_client_core::webtransport::session::{
     self, WtClose, WtCommand, WtEvent, WtOptions, WtTarget,
@@ -18,6 +20,9 @@ use serde_json::json;
 
 const TOKEN: &str = "transport-token";
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+/// How long a stream may take to bring what a test waits for. It takes about a second; a busy
+/// machine takes longer, and that is no failure.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -118,6 +123,86 @@ fn upload(frame: &[u8]) -> FrameUpload {
     b.finish(None).unwrap()
 }
 
+/// Block `i` of an upload: its words, none for a zero block, `None` for a lost one.
+fn block(upload: &FrameUpload, i: usize) -> Option<&[u32]> {
+    match upload.offsets[i] {
+        BLOCK_LOST => None,
+        BLOCK_ZERO => Some(&[]),
+        at => {
+            let at = at as usize;
+            let words = (upload.payload[at] >> 16) & 0xfff;
+            Some(&upload.payload[at..at + words as usize])
+        }
+    }
+}
+
+/// How many PyroWave frames of `events` are complete and how many are not, after a check of what
+/// the session promises for each of them. A datagram may be lost or late between two ends on one
+/// machine too (#469): when one of them does not run for a moment, the other goes on. PyroWave
+/// asks for nothing again, so a frame without one is right, if it says so.
+///
+/// - Each frame is newer than the one before: none comes twice, none in the wrong order.
+/// - One that says it is complete has exactly what was sent.
+/// - One that says it is not counts the blocks it lost, at least one, and has every other block
+///   as it was sent.
+/// - The session's counters agree, wherever it reports them.
+fn check_frames(events: &[WtEvent], sent: &[Vec<u8>]) -> (u64, u64) {
+    let sent: Vec<FrameUpload> = sent.iter().map(|frame| upload(frame)).collect();
+    let (mut complete, mut partial) = (0, 0);
+    let mut last: Option<u16> = None;
+    for event in events {
+        let f = match event {
+            WtEvent::PyroWave(f) => f,
+            WtEvent::Stats(s) => {
+                let counted = (s.pyrowave.complete_frames, s.pyrowave.partial_frames);
+                assert_eq!(counted, (complete, partial), "after frame {last:?}");
+                continue;
+            }
+            _ => continue,
+        };
+        let seq = f.frame_seq;
+        assert!(last.is_none_or(|l| seq > l), "frame {seq} after {last:?}");
+        last = Some(seq);
+        let expect = &sent[usize::from(seq) % sent.len()];
+        let up = &f.upload;
+        assert_eq!(up.offsets.len(), expect.offsets.len(), "frame {seq}");
+        let mut lost = 0;
+        for i in 0..up.offsets.len() {
+            match block(up, i) {
+                None => lost += 1,
+                got => assert_eq!(got, block(expect, i), "frame {seq}, block {i}"),
+            }
+        }
+        assert_eq!(up.lost, lost, "frame {seq} counts what it lost");
+        assert_eq!(f.complete, lost == 0, "frame {seq} lost {lost}");
+        if f.complete {
+            assert_eq!(up.payload.len(), expect.payload.len(), "frame {seq}");
+            complete += 1;
+        } else {
+            partial += 1;
+        }
+    }
+    (complete, partial)
+}
+
+/// Whether at least `least` PyroWave frames of `events` are complete (or are not), and at least half
+/// of all that were sent up to the last one: a receiver that hands on a few of many is no stream.
+fn enough(events: &[WtEvent], complete: bool, least: usize) -> bool {
+    let mut frames = events.iter().filter_map(|e| match e {
+        WtEvent::PyroWave(f) => Some(f),
+        _ => None,
+    });
+    let count = frames.clone().filter(|f| f.complete == complete).count();
+    let sent = frames
+        .next_back()
+        .map_or(0, |f| usize::from(f.frame_seq) + 1);
+    count >= least && 2 * count >= sent
+}
+
+fn has_stats(events: &[WtEvent]) -> bool {
+    events.iter().any(|e| matches!(e, WtEvent::Stats(_)))
+}
+
 #[test]
 fn pyrowave_frames_audio_input_and_feedback_flow_then_a_clean_close() {
     let rt = runtime();
@@ -129,43 +214,39 @@ fn pyrowave_frames_audio_input_and_feedback_flow_then_a_clean_close() {
             json!({"t": "k", "code": 30, "pressed": true}),
         ))
         .unwrap();
+    let moved = json!({"t": "mm", "dx": 3, "dy": -1});
     h.commands
-        .send(WtCommand::InputDatagram(
-            json!({"t": "mm", "dx": 3, "dy": -1}),
-        ))
+        .send(WtCommand::InputDatagram(moved.clone()))
         .unwrap();
-    let events = collect(&rt, &mut h, Duration::from_secs(10), |ev| {
-        ev.iter()
-            .filter(|e| matches!(e, WtEvent::PyroWave(_)))
-            .count()
-            >= 60
+    let events = collect(&rt, &mut h, PATIENCE, |ev| {
+        let audio = ev.iter().filter(|e| matches!(e, WtEvent::Audio(_)));
+        enough(ev, true, 60) && audio.count() >= 50 && has_stats(ev)
     });
     let WtEvent::Configured(ack) = &events[0] else {
         panic!("first event: {:?}", events[0])
     };
     assert!(ack.is_pyrowave());
     assert_eq!(ack.codec_switch_reason.as_deref(), Some("launch"));
-    let pw: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            WtEvent::PyroWave(f) => Some(f),
-            _ => None,
-        })
-        .collect();
-    assert!(pw.len() >= 60, "{} frames", pw.len());
-    for f in &pw {
-        assert!(f.complete, "loopback loses nothing: frame {}", f.frame_seq);
-        let expect = upload(&frames[f.frame_seq as usize % frames.len()]);
-        assert_eq!(f.upload.offsets, expect.offsets, "frame {}", f.frame_seq);
-        assert_eq!(f.upload.payload, expect.payload);
-    }
+    let (complete, partial) = check_frames(&events, &frames);
     assert!(
-        events
-            .iter()
-            .filter(|e| matches!(e, WtEvent::Audio(_)))
-            .count()
-            >= 50
+        enough(&events, true, 60),
+        "{complete} complete, {partial} not, of {} sent",
+        agent.log().frames_sent
     );
+    assert!(
+        has_stats(&events),
+        "a second of stream reports its counters"
+    );
+    let audio = events.iter().filter(|e| matches!(e, WtEvent::Audio(_)));
+    assert!(audio.count() >= 50);
+    // The movement went out once, as a datagram, which may be lost too: then another one is sent.
+    let deadline = Instant::now() + PATIENCE;
+    while agent.log().input_datagrams.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        h.commands
+            .send(WtCommand::InputDatagram(moved.clone()))
+            .unwrap();
+    }
     h.commands.send(WtCommand::Close).unwrap();
     let rest = collect(&rt, &mut h, Duration::from_secs(5), |ev| {
         closed(ev).is_some()
@@ -179,10 +260,8 @@ fn pyrowave_frames_audio_input_and_feedback_flow_then_a_clean_close() {
         log.inputs,
         vec![json!({"t": "k", "code": 30, "pressed": true})]
     );
-    assert_eq!(
-        log.input_datagrams,
-        vec![json!({"t": "mm", "dx": 3, "dy": -1})]
-    );
+    assert!(!log.input_datagrams.is_empty());
+    assert!(log.input_datagrams.iter().all(|m| *m == moved));
     assert!(log.feedback >= 5, "feedback every 50 ms: {}", log.feedback);
     assert!(
         log.last_feedback.unwrap().get("decoded").is_none(),
@@ -195,28 +274,25 @@ fn pyrowave_frames_audio_input_and_feedback_flow_then_a_clean_close() {
 #[test]
 fn dropped_datagrams_lose_their_blocks_and_frames_keep_coming() {
     let rt = runtime();
-    let (video, _) = pyrowave_video();
+    let (video, frames) = pyrowave_video();
     let mut script = AgentScript::new(TOKEN, SESSION, video);
+    // The shortest frame has 12 datagrams, so each of them loses one at least.
     script.drop_every = Some(9);
     let agent = agent::start(rt.handle(), script, 0).unwrap();
     let mut h = session::spawn(rt.handle(), target(&agent), pyrowave_options());
-    let events = collect(&rt, &mut h, Duration::from_secs(10), |ev| {
-        ev.iter()
-            .filter(|e| matches!(e, WtEvent::PyroWave(_)))
-            .count()
-            >= 30
+    let events = collect(&rt, &mut h, PATIENCE, |ev| {
+        enough(ev, false, 30) && has_stats(ev)
     });
-    let pw: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            WtEvent::PyroWave(f) => Some(f),
-            _ => None,
-        })
-        .collect();
-    assert!(pw.len() >= 30);
+    let (complete, partial) = check_frames(&events, &frames);
     assert!(
-        pw.iter().any(|f| !f.complete && f.upload.lost > 0),
-        "some frames are concealed"
+        enough(&events, false, 30),
+        "{partial} frames came without a datagram, of {} sent",
+        agent.log().frames_sent
+    );
+    assert_eq!(complete, 0, "and none of them says it has everything");
+    assert!(
+        has_stats(&events),
+        "a second of stream reports its counters"
     );
     assert!(agent.log().nacks == 0, "PyroWave sends no NACK");
 }
