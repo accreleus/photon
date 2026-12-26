@@ -15,6 +15,7 @@ import {
   buildDeviceFacts,
   fallbackStickyForError,
   dropHeldKeys,
+  keepTabInSession,
   startAnewWhenRestored,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
@@ -400,6 +401,79 @@ test("the bootstrap drops held keys before the page listens to any", () => {
   };
   assert.ok(at("dropHeldKeys(globalThis);") < at("media.install(glue);"));
   assert.ok(at("media.install(glue);") < at("await glue.default("));
+});
+
+/** A page [keepTabInSession] listens on. `press` sends a key from the element `from` (its tag name),
+ *  as the browser does once the app has had it, and answers whether the browser's own action is
+ *  prevented and whether the event went on. */
+function tabPage(session) {
+  const target = new EventTarget();
+  const root = { dataset: session ? { photonSession: "" } : {} };
+  keepTabInSession(target, root);
+  let heard = 0;
+  target.addEventListener("keydown", () => { heard += 1; });
+  const press = (key, held = {}, from = "TEXTAREA", takenByApp = false) => {
+    const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }),
+      { key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...held });
+    Object.defineProperty(event, "target", { value: { tagName: from } });
+    if (takenByApp) event.preventDefault();
+    const before = heard;
+    target.dispatchEvent(event);
+    assert.equal(heard, before + 1, "the event goes on");
+    return event.defaultPrevented;
+  };
+  return { root, press };
+}
+
+// #495: from the picture nobody in the app takes Tab, and the browser moved its focus off the
+// element that hears the keys: the session's shortcuts were dead.
+test("in a session Tab does not move the browser's focus off the app, however often", () => {
+  const { press } = tabPage(true);
+  for (const shiftKey of [false, true]) {
+    for (let time = 1; time <= 3; time++) {
+      assert.equal(press("Tab", { shiftKey }), true, `shift ${shiftKey}, time ${time}`);
+    }
+  }
+  // From the element a secure text field has, too; and a Tab the app took stays taken.
+  assert.equal(press("Tab", {}, "INPUT"), true);
+  assert.equal(press("Tab", {}, "TEXTAREA", true), true);
+});
+
+test("in a session every other key, and Tab with another modifier, is as before", () => {
+  const { press } = tabPage(true);
+  for (const key of [" ", "Enter", "Escape", "F6", "q", "ArrowRight"]) {
+    assert.equal(press(key), false, key);
+  }
+  for (const held of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
+    assert.equal(press("Tab", held), false, JSON.stringify(held));
+  }
+});
+
+test("in a session Tab from outside the app is the browser's: it is the way back in", () => {
+  const { press } = tabPage(true);
+  for (const from of ["BODY", "HTML", "CANVAS", "A"]) {
+    assert.equal(press("Tab", {}, from), false, from);
+    assert.equal(press("Tab", { shiftKey: true }, from), false, from);
+  }
+});
+
+test("outside a session Tab leaves the app as before, and once a session is over", () => {
+  const { root, press } = tabPage(false);
+  assert.equal(press("Tab"), false);
+  assert.equal(press("Tab", { shiftKey: true }), false);
+  root.dataset.photonSession = "";
+  assert.equal(press("Tab"), true);
+  delete root.dataset.photonSession;
+  assert.equal(press("Tab"), false);
+  assert.equal(press("Tab", {}, "BODY"), false);
+});
+
+test("the bootstrap keeps Tab in a session, by the mark the module sets", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  assert.ok(bootstrap.includes("    keepTabInSession(globalThis, document.documentElement);\n"));
+  const page = readFileSync(new URL("../src/page.rs", import.meta.url), "utf8");
+  assert.ok(page.includes('root.set_attribute("data-photon-session", "")'));
+  assert.ok(page.includes('root.remove_attribute("data-photon-session")'));
 });
 
 /** A page as [startAnewWhenRestored] sees it: what was done, in order, and whether it is drawn. */
