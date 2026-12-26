@@ -1707,6 +1707,13 @@ pub enum PlayerAction {
     /// against a missing probe and gets floored (POL-21).
     ReportCapabilities(Box<Capabilities>),
     UseCachedCapabilities(Box<Capabilities>),
+    /// The app found, by itself, that this device decodes something else than its last report said.
+    /// Sent once: posted in that report's place at once, or after the session if there is one, and
+    /// if the server does not store it, again on a heartbeat [`REPORT_RETRY_MS`] later, unless its
+    /// answer will not change. A launch, and launch options loaded no sooner than that, post it too.
+    /// What was loaded before is loaded again once it is stored. All of it without a word, but for a
+    /// refused sign-in or build.
+    UpdateCapabilities(Box<Capabilities>),
     LoadLibrary {
         now_unix_ms: i64,
     },
@@ -1886,6 +1893,7 @@ impl PlayerAction {
             | PlayerAction::SignOut
             | PlayerAction::ReportCapabilities(_)
             | PlayerAction::UseCachedCapabilities(_)
+            | PlayerAction::UpdateCapabilities(_)
             | PlayerAction::LoadLibrary { .. }
             | PlayerAction::LoadHighlights { .. }
             | PlayerAction::LoadHomeLayout
@@ -1924,6 +1932,7 @@ impl PlayerAction {
         match self {
             PlayerAction::ReportCapabilities(_)
             | PlayerAction::UseCachedCapabilities(_)
+            | PlayerAction::UpdateCapabilities(_)
             | PlayerAction::LoadLibrary { .. }
             | PlayerAction::LoadHighlights { .. }
             | PlayerAction::LoadHomeLayout
@@ -3333,6 +3342,15 @@ pub struct Player {
     report_failed_at_ms: Option<u64>,
     /// The server has stored a report this run posted.
     report_stored: bool,
+    /// `unstored_report` came by [`PlayerAction::UpdateCapabilities`].
+    update_owed: bool,
+    /// The heartbeat posts it: the server has not given an answer yet that will not change.
+    update_repeats: bool,
+    /// Such a report was stored, and what was loaded before it was not loaded again yet.
+    refetch_owed: bool,
+    /// A report that came during a session. What it decodes counts from the end of the session
+    /// ([`Self::set_decoders`]).
+    held_decoders: Option<Capabilities>,
     /// The current recovery is an in-place signaling re-attach: the socket dropped while the peer
     /// connections were still carrying media, so the replacement socket keeps them and asks the
     /// host for nothing ([`ReattachMode::InPlace`]). Cleared by anything that says the media path
@@ -3678,6 +3696,10 @@ impl Player {
             unstored_report: None,
             report_failed_at_ms: None,
             report_stored: false,
+            update_owed: false,
+            refetch_owed: false,
+            update_repeats: false,
+            held_decoders: None,
             signaling_only_recovery: false,
             peer_connections_lost: false,
             media_recovery_in_flight: [false; 2],
@@ -4080,6 +4102,11 @@ impl Player {
             self.start = self.starts_finished + 1;
         }
         self.sent_by_the_app = action.sent_by_the_app();
+        // Read before the action: work for a report must not hold up the end of a session.
+        let no_session = !self.session_is_live();
+        if let Some(held) = self.held_decoders.take_if(|_| no_session) {
+            self.set_decoders(&held);
+        }
         match action {
             PlayerAction::SignIn {
                 email,
@@ -4119,6 +4146,10 @@ impl Player {
                         self.report_capabilities(&capabilities);
                     }
                 }
+            }
+            PlayerAction::UpdateCapabilities(capabilities) => {
+                self.update_capabilities(&capabilities);
+                self.refetch_after_update();
             }
             PlayerAction::LoadProfiles => self.load_profiles(),
             PlayerAction::LoadAppProfiles {
@@ -4183,7 +4214,15 @@ impl Player {
             PlayerAction::Synchronize {
                 now_monotonic_ms,
                 now_unix_ms,
-            } => self.synchronize(now_monotonic_ms, now_unix_ms),
+            } => {
+                self.synchronize(now_monotonic_ms, now_unix_ms);
+                if no_session {
+                    if self.update_repeats {
+                        self.post_owed_update();
+                    }
+                    self.refetch_after_update();
+                }
+            }
             PlayerAction::ReportHealth {
                 observed_at_unix_ms,
                 inputs,
@@ -4637,6 +4676,9 @@ impl Player {
         self.report_stored = false;
         self.unstored_report = None;
         self.report_failed_at_ms = None;
+        self.update_owed = false;
+        self.update_repeats = false;
+        self.refetch_owed = false;
         self.state.authentication = AuthenticationState::SignedOut;
         self.state.library = LibraryState::Unloaded;
         self.state.profiles = ProfilesState::Unloaded;
@@ -4661,7 +4703,15 @@ impl Player {
     /// Record what this device confirmed it decodes (codecs and per-codec height), and re-resolve any loaded risky profile
     /// against it: a list fetched before the report (or a cached report that triggers no
     /// re-fetch) must not keep a verdict made without one (ACC-141).
+    ///
+    /// During a session they are held back until it is over: its offers are checked against the report
+    /// it was launched with, and so is a new attach on another host. Only the first report of a run
+    /// counts at once.
     fn set_decoders(&mut self, capabilities: &Capabilities) {
+        if self.decodable.is_some() && self.session_is_live() {
+            self.held_decoders = Some(capabilities.clone());
+            return;
+        }
         self.decodable = Some(capabilities.codecs());
         self.decode_heights = capabilities.decode_heights();
         if let ProfilesState::Ready(profiles) = &mut self.state.profiles {
@@ -4685,7 +4735,7 @@ impl Player {
         match self.post_capabilities(capabilities) {
             Ok(()) => {
                 self.certifications_dirty = false;
-                self.refetch_after_report();
+                self.refetch_after_report(false);
             }
             Err(error) => {
                 // Keep what was reported (age unknown): loading the launch options posts it
@@ -4702,18 +4752,58 @@ impl Player {
         }
     }
 
+    /// [`PlayerAction::UpdateCapabilities`]: kept as a report that was not stored, and posted.
+    fn update_capabilities(&mut self, capabilities: &Capabilities) {
+        if !self.signed_in_to("report device capabilities") {
+            return;
+        }
+        self.set_decoders(capabilities);
+        // The newest from here on, stored or not: a launch posts this one again when it is due.
+        self.last_report = Some((capabilities.clone(), None));
+        self.unstored_report = Some(capabilities.clone());
+        // An older report's failure does not hold this one back.
+        self.report_failed_at_ms = None;
+        self.update_owed = true;
+        self.update_repeats = true;
+        self.post_owed_update();
+    }
+
+    /// Post an updated report that the server has not stored, unless a session is there, which the
+    /// request would hold up.
+    fn post_owed_update(&mut self) {
+        if self.update_owed && !self.session_is_live() {
+            self.ensure_report_stored();
+        }
+    }
+
+    /// Load again what was answered before an updated report was stored, whatever request stored it.
+    /// On a heartbeat after the session, if there is one: nothing is held up for it. Nobody asked for
+    /// this, so an account's list that does not load leaves the one that is there.
+    fn refetch_after_update(&mut self) {
+        if !self.refetch_owed || self.session_is_live() {
+            return;
+        }
+        self.refetch_after_report(true);
+    }
+
     /// The server derives each profile's eligibility, `recommended` and PyroWave offer from the
     /// stored device probe, so whatever the shell fetched before this report was stored was
     /// answered from an older probe (an earlier run's, perhaps a build without the WebTransport
     /// claims) or none. Fetch it again against this one: the account's list, if loaded, and the
     /// most recently asked-for app menu (the page on screen). Other app menus are dropped, so
-    /// their pages fetch them afresh when shown.
-    fn refetch_after_report(&mut self) {
+    /// their pages fetch them afresh when shown. `quiet`: an account's list that does not load
+    /// leaves the one that is there, which was answered from the older probe.
+    fn refetch_after_report(&mut self, quiet: bool) {
+        self.refetch_owed = false;
         if matches!(
             self.state.profiles,
             ProfilesState::Ready(_) | ProfilesState::Failed
         ) {
-            self.load_profiles();
+            if quiet {
+                self.reload_profiles_quietly();
+            } else {
+                self.load_profiles();
+            }
         }
         let latest = self
             .state
@@ -4746,10 +4836,23 @@ impl Player {
         self.control.set_request_limit(None);
         match posted {
             Ok(()) => self.certifications_dirty = false,
-            Err(ControlFailure::NoDeviceKey) => self.note_capability_report_unaddressable(),
+            // Nothing to post it with until the vault opens.
+            Err(ControlFailure::NoDeviceKey) => {
+                self.update_repeats = false;
+                self.note_capability_report_unaddressable();
+            }
+            // About the whole sign-in or this build, as for the options.
+            Err(error @ (ControlFailure::Authentication | ControlFailure::Incompatible { .. })) => {
+                self.update_repeats = false;
+                self.record_control_failure(error);
+            }
             // Advisory: the options still load, from the old probe, and the page says nothing
-            // the server did not.
-            Err(_) => {}
+            // the server did not. The cause alone, for the words can name the server.
+            Err(error) => {
+                self.update_repeats &= may_be_accepted_later(&error);
+                let cause = error.cause();
+                crate::log_line!("player: the capability report was not stored: {cause:?}");
+            }
         }
     }
 
@@ -4779,6 +4882,7 @@ impl Player {
         self.unstored_report = None;
         self.report_failed_at_ms = None;
         self.report_stored = true;
+        self.refetch_owed |= std::mem::take(&mut self.update_owed);
         Ok(())
     }
 
@@ -4815,6 +4919,24 @@ impl Player {
             Err(error) => {
                 self.state.profiles = ProfilesState::Failed;
                 self.record_control_failure(error);
+            }
+        }
+    }
+
+    /// [`Self::load_profiles`], but what does not load changes nothing.
+    fn reload_profiles_quietly(&mut self) {
+        match self.control.load_profiles() {
+            Ok(mut profiles) => {
+                resolve_profile_eligibility(&mut profiles, self.decodable, self.decode_heights);
+                self.state.profiles = ProfilesState::Ready(profiles);
+            }
+            Err(error @ (ControlFailure::Authentication | ControlFailure::Incompatible { .. })) => {
+                self.record_control_failure(error)
+            }
+            Err(error) => {
+                // The cause alone, for the words can name the server.
+                let cause = error.cause();
+                crate::log_line!("player: the profiles were not loaded again: {cause:?}")
             }
         }
     }
@@ -5167,8 +5289,10 @@ impl Player {
                 self.note_capability_report_unaddressable();
                 return;
             }
+            // The cause alone, for the words can name the server.
+            let cause = error.cause();
             crate::log_line!(
-                "player: capability report refresh before launch failed, launching on the old one: {error:?}"
+                "player: capability report refresh before launch failed, launching on the old one: {cause:?}"
             );
             // Not lost: posted again before the launch options are next loaded. The browser build
             // still launches safely meanwhile: it asks for WebRTC (`launch_transport`).
@@ -11300,6 +11424,22 @@ fn rung_fits_decoder(
 /// The server rated this rung `eligible`: not `risky`, not `ineligible`.
 fn rung_is_clean(rung: &ProfileRung) -> bool {
     rung.eligible && !rung.risky
+}
+
+/// Whether the same report may be stored at another try: not after the server has refused it as it is
+/// (400, 404 and their like).
+fn may_be_accepted_later(error: &ControlFailure) -> bool {
+    let refused = matches!(
+        error.cause(),
+        RequestCause::Status(status) if (400..500).contains(&status) && !matches!(status, 408 | 429)
+    );
+    matches!(
+        error,
+        ControlFailure::Other {
+            retryable: true,
+            ..
+        }
+    ) && !refused
 }
 
 /// Whether this device confirmed it decodes `codec`. Nothing is decodable before a report, and a

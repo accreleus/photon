@@ -264,6 +264,7 @@ struct Armed {
     mint: Option<ControlFailure>,
     stats: Option<ControlFailure>,
     capabilities: Option<ControlFailure>,
+    profiles: Option<ControlFailure>,
     /// The vault could not hand this device a key (ACC-140): a capability report has no address.
     /// Shared, so a test can flip it once the player exists (the key "appears later").
     no_device_key: bool,
@@ -481,6 +482,9 @@ impl ControlPlane for FakeControl {
             log.profile_loads += 1;
             let stored = log.capability_reports;
             log.profiles_answered_against.push(stored);
+        }
+        if let Some(failure) = self.armed.lock().unwrap().profiles.take() {
+            return Err(failure);
         }
         if let Some(reply) = &self.profiles_reply {
             return reply.clone();
@@ -1782,6 +1786,467 @@ fn cached_capabilities_are_posted_once_before_the_launch_options_load() {
     assert_eq!(log.capability_reports, 1);
     assert_eq!(log.profiles_answered_against, [1, 1]);
     assert_eq!(log.last_capabilities.as_ref().unwrap()["rtt_ms"], 6);
+}
+
+fn update(rig: &mut Rig, capabilities: Capabilities) {
+    let action = PlayerAction::UpdateCapabilities(Box::new(capabilities));
+    rig.player.dispatch(action);
+}
+
+/// Signed in on a device that found no decoder, with the account's list and a page's menu loaded.
+fn rig_without_decoders(control: FakeControl) -> (Rig, Arc<Mutex<Armed>>) {
+    let armed = Arc::clone(&control.armed);
+    let mut rig = Rig::signed_in(control);
+    rig.tick(1_000);
+    let first = Box::new(capabilities().without_decoders());
+    rig.player.dispatch(PlayerAction::ReportCapabilities(first));
+    rig.player.dispatch(PlayerAction::LoadProfiles);
+    rig.player.dispatch(PlayerAction::LoadAppProfiles {
+        app_id: app_id(),
+        now_unix_ms: 0,
+    });
+    assert_eq!(answered_against(&rig), [1, 1]);
+    (rig, armed)
+}
+
+fn answered_against(rig: &Rig) -> Vec<usize> {
+    let log = rig.control.lock().unwrap();
+    log.profiles_answered_against.clone()
+}
+
+fn server_error() -> Option<ControlFailure> {
+    Some(ControlFailure::other("server error 503", true))
+}
+
+/// It replaces the first report, with the measured figures of then, and what was loaded is loaded
+/// again, once.
+#[test]
+fn an_updated_report_replaces_the_first_and_the_launch_options_follow() {
+    let (mut rig, _) = rig_without_decoders(FakeControl::new());
+    update(&mut rig, measured_capabilities());
+    assert_eq!(rig.player.state().problem, None);
+    rig.tick(60_000);
+    assert_eq!(answered_against(&rig), [1, 1, 2, 2]);
+    let log = rig.control.lock().unwrap();
+    assert_eq!(log.capability_reports, 2);
+    let sent = log.last_capabilities.as_ref().unwrap();
+    assert_eq!(sent["codecs"]["h264"], true);
+    assert_eq!(sent["rtt_ms"], 6);
+}
+
+/// The page on screen heals by itself: nobody asked, so nobody hears that a post failed, and the
+/// heartbeat posts again, not before 15 s are over.
+#[test]
+fn an_updated_report_that_was_not_stored_is_posted_again_by_the_heartbeat() {
+    let (mut rig, armed) = rig_without_decoders(FakeControl::new());
+    armed.lock().unwrap().capabilities = server_error();
+    update(&mut rig, capabilities());
+    assert_eq!(rig.player.state().problem, None);
+    for at in (3_000..16_000).step_by(2_000) {
+        rig.tick(at);
+    }
+    let reports = |rig: &Rig| rig.control.lock().unwrap().capability_reports;
+    assert_eq!(reports(&rig), 1);
+    assert_eq!(answered_against(&rig), [1, 1], "nothing new to be answered");
+    for at in (16_000..60_000).step_by(2_000) {
+        rig.tick(at);
+    }
+    assert_eq!(reports(&rig), 2, "and once is enough");
+    assert_eq!(answered_against(&rig), [1, 1, 2, 2]);
+    let log = rig.control.lock().unwrap();
+    let sent = log.last_capabilities.as_ref().unwrap();
+    assert_eq!(sent["codecs"]["h264"], true);
+}
+
+/// The session's end, and the heartbeats after it.
+fn end_session(rig: &mut Rig, now_monotonic_ms: u64) {
+    rig.player.dispatch(PlayerAction::Stop);
+    for beat in 1..=5 {
+        rig.tick(now_monotonic_ms + beat * 2_000);
+    }
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+}
+
+/// Whichever request stores it, what was loaded before is loaded again, once, and after the session.
+#[test]
+fn whatever_stores_an_updated_report_has_the_launch_options_loaded_again() {
+    let launch = || PlayerAction::Launch {
+        app_id: app_id(),
+        profile_id: None,
+        microphone: false,
+    };
+    let menu = PlayerAction::LoadAppProfiles {
+        app_id: app_id(),
+        now_unix_ms: 0,
+    };
+    // The launch posts what failed before it; a page opened during a session, what waits for its end.
+    for (stores, loads) in [(launch(), 0), (PlayerAction::LoadProfiles, 1), (menu, 1)] {
+        let what = format!("{stores:?}");
+        let (mut rig, armed) = rig_without_decoders(running_control());
+        if stores == launch() {
+            armed.lock().unwrap().capabilities = server_error();
+        } else {
+            rig.launch();
+        }
+        let before = rig.control.lock().unwrap().capability_reports;
+        update(&mut rig, capabilities());
+        rig.tick(3_000);
+        rig.player.dispatch(stores);
+        let mut answers = vec![1, 1];
+        answers.resize(2 + loads, before + 1);
+        assert_eq!(answered_against(&rig), answers, "{what}");
+        end_session(&mut rig, 3_000);
+        answers.resize(4 + loads, before + 1);
+        assert_eq!(answered_against(&rig), answers, "{what}");
+        let log = rig.control.lock().unwrap();
+        assert_eq!(log.capability_reports, before + 1, "{what}");
+        assert_eq!(log.launches.len(), 1, "{what}");
+    }
+}
+
+/// A request would hold up the session.
+#[test]
+fn an_updated_report_waits_for_the_end_of_the_session() {
+    let (mut rig, _) = rig_without_decoders(running_control());
+    rig.launch();
+    let reports = |rig: &Rig| rig.control.lock().unwrap().capability_reports;
+    let before = reports(&rig);
+    update(&mut rig, measured_capabilities());
+    rig.tick(20_000);
+    assert_eq!(reports(&rig), before);
+    end_session(&mut rig, 20_000);
+    assert_eq!(reports(&rig), before + 1);
+    assert_eq!(answered_against(&rig), [1, 1, before + 1, before + 1]);
+}
+
+/// An offer is checked against what the device decodes now, not against what the server has stored.
+#[test]
+fn an_updated_report_counts_for_offers_at_once() {
+    let (mut rig, armed) = rig_without_decoders(running_control());
+    armed.lock().unwrap().capabilities = server_error();
+    update(&mut rig, capabilities());
+    rig.launch();
+    rig.tick(2_000);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(3_000);
+    assert!(launch_failure(&rig).is_none());
+}
+
+/// The codecs of each attach.
+fn attached_codecs(rig: &Rig) -> Vec<quasar_client_core::advertised_codecs::AdvertisedCodecs> {
+    let log = rig.media.log.lock().unwrap();
+    let attached = log.commands.iter().filter_map(|command| match command {
+        CandidateCommand::Attach(session) => Some(session.advertised_codecs),
+        _ => None,
+    });
+    attached.collect()
+}
+
+fn offer_h264(rig: &mut Rig, now_monotonic_ms: u64) {
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(now_monotonic_ms);
+}
+
+/// The host offers what the report of the launch said. One that comes later does not have the offer
+/// refused, also when a page stores it during the session, and counts from the session's end.
+#[test]
+fn a_report_that_shrinks_during_a_launch_counts_after_the_session() {
+    use quasar_client_core::advertised_codecs::AdvertisedCodecs;
+    for page_opened in [false, true] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.player
+            .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
+        rig.launch();
+        let reports = |rig: &Rig| rig.control.lock().unwrap().capability_reports;
+        let before = reports(&rig);
+        // Before the first attach.
+        update(&mut rig, capabilities().without_decoders());
+        if page_opened {
+            rig.player.dispatch(PlayerAction::LoadProfiles);
+            assert_eq!(reports(&rig), before + 1);
+        }
+        rig.tick(100);
+        let launched = AdvertisedCodecs::from_report(Some(capabilities().codecs()));
+        assert_eq!(attached_codecs(&rig), [launched]);
+        offer_h264(&mut rig, 200);
+        assert!(launch_failure(&rig).is_none());
+        assert_eq!(rig.phase(), PlaybackPhase::Signaling);
+        assert_eq!(rig.player.supported_launch_codecs().len(), 2);
+
+        rig.player.dispatch(PlayerAction::Stop);
+        rig.media.emit([CandidateEvent::Stopped]);
+        rig.tick(300);
+        assert!(rig.phase().is_terminal());
+        // The first action after it, whatever it is.
+        rig.player.dispatch(PlayerAction::FocusLost);
+        assert!(rig.player.supported_launch_codecs().is_empty());
+    }
+}
+
+/// The same for the new attach on another host, and for a report that grows.
+#[test]
+fn a_report_that_changes_while_playing_does_not_reach_a_failover() {
+    use quasar_client_core::advertised_codecs::AdvertisedCodecs;
+    let all = capabilities();
+    let h264 = capabilities().with_hevc(false);
+    for (first, then) in [(all.clone(), all.clone().without_decoders()), (h264, all)] {
+        let control = running_control();
+        let armed = Arc::clone(&control.armed);
+        let mut rig = Rig::signed_in(control);
+        let launched = AdvertisedCodecs::from_report(Some(first.codecs()));
+        let after = then.codecs();
+        rig.player
+            .dispatch(PlayerAction::ReportCapabilities(Box::new(first)));
+        rig.play();
+        update(&mut rig, then);
+        let mut lost = record(ServerSessionState::Running);
+        lost.state_detail = Some("host_lost".into());
+        armed.lock().unwrap().session_reads.push_back(Ok(lost));
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+        let mut now = 2_000;
+        while attached_codecs(&rig).len() < 2 {
+            now += 500;
+            assert!(now < 60_000, "never attached again");
+            rig.tick(now);
+        }
+        assert_eq!(attached_codecs(&rig), [launched; 2]);
+        offer_h264(&mut rig, now + 500);
+        assert!(!rig.phase().is_terminal(), "{:?}", rig.phase());
+        end_session(&mut rig, now + 500);
+        let counted = rig.player.supported_launch_codecs();
+        assert_eq!(counted.contains(&PlayerCodec::H265), after.hevc);
+        assert_eq!(counted.contains(&PlayerCodec::H264), after.h264);
+    }
+}
+
+/// The failure of the report before it does not hold an updated one back.
+#[test]
+fn an_updated_report_is_posted_at_once_after_another_one_failed() {
+    let control = FakeControl::new();
+    let armed = Arc::clone(&control.armed);
+    let mut rig = Rig::signed_in(control);
+    rig.tick(1_000);
+    armed.lock().unwrap().capabilities = server_error();
+    let first = Box::new(capabilities().without_decoders());
+    rig.player.dispatch(PlayerAction::ReportCapabilities(first));
+    update(&mut rig, capabilities());
+    assert_eq!(rig.control.lock().unwrap().capability_reports, 1);
+}
+
+/// An answer that will not change is not asked for every 15 s. A launch still posts the report.
+#[test]
+fn an_updated_report_the_server_refuses_is_not_repeated_by_the_heartbeat() {
+    let api = quasar_client_core::control::ApiError::Validation("bad report".into());
+    for (failure, again) in [
+        (ControlFailure::from(api), 0),
+        (ControlFailure::SessionGone, 0),
+        (ControlFailure::other("server error 503", true), 1),
+    ] {
+        let (mut rig, armed) = rig_without_decoders(running_control());
+        let what = format!("{failure:?}");
+        armed.lock().unwrap().capabilities = Some(failure);
+        update(&mut rig, capabilities());
+        rig.tick(20_000);
+        rig.tick(40_000);
+        let reports = |rig: &Rig| rig.control.lock().unwrap().capability_reports;
+        assert_eq!(reports(&rig), 1 + again, "{what}");
+        assert_eq!(rig.player.state().problem, None);
+        rig.launch();
+        assert_eq!(reports(&rig), 2, "{what}");
+        end_session(&mut rig, 40_000);
+        assert_eq!(answered_against(&rig), [1, 1, 2, 2], "{what}");
+    }
+}
+
+/// With no device key there is nothing to post it with. Once there is one, the launch does.
+#[test]
+fn an_updated_report_without_a_device_key_is_not_repeated_by_the_heartbeat() {
+    let (mut rig, armed) = rig_without_decoders(running_control());
+    armed.lock().unwrap().no_device_key = true;
+    update(&mut rig, capabilities());
+    rig.tick(20_000);
+    rig.tick(40_000);
+    let attempts = rig.control.lock().unwrap().capability_attempts_without_key;
+    assert_eq!(attempts, 1);
+    assert_eq!(rig.player.state().problem, None);
+    armed.lock().unwrap().no_device_key = false;
+    rig.launch();
+    assert_eq!(rig.control.lock().unwrap().capability_reports, 2);
+}
+
+/// A slow server does not hold up the end of a session, nor a launch that is refused: what a report
+/// has to do waits for the next heartbeat.
+#[test]
+fn the_end_of_a_session_does_not_wait_for_an_updated_report() {
+    let requests = |rig: &Rig| {
+        let log = rig.control.lock().unwrap();
+        (log.capability_reports, log.profile_loads)
+    };
+    // It ends by the person, and on a heartbeat.
+    for by_heartbeat in [false, true] {
+        let (mut rig, armed) = rig_without_decoders(running_control());
+        rig.launch();
+        update(&mut rig, capabilities());
+        rig.tick(2_000);
+        let before = requests(&rig);
+        if by_heartbeat {
+            let ended = Ok(record(ServerSessionState::Stopped));
+            armed.lock().unwrap().session_reads.push_back(ended);
+            rig.tick(4_000);
+        } else {
+            rig.player.dispatch(PlayerAction::Stop);
+        }
+        assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+        assert_eq!(requests(&rig), before);
+        rig.tick(6_000);
+        assert_eq!(requests(&rig), (before.0 + 1, before.1 + 2));
+    }
+    // The launch posts it and is refused.
+    let refused = FakeControl::new().with_launch(Err(ControlFailure::QuotaExceeded));
+    let (mut rig, armed) = rig_without_decoders(refused);
+    armed.lock().unwrap().capabilities = server_error();
+    update(&mut rig, capabilities());
+    rig.launch();
+    assert!(rig.phase().is_terminal());
+    assert_eq!(requests(&rig), (2, 2));
+    rig.tick(3_000);
+    assert_eq!(requests(&rig), (2, 4));
+}
+
+/// What concerns the sign-in or the build is said, once.
+#[test]
+fn an_updated_report_that_is_refused_for_the_sign_in_or_the_build_says_so() {
+    let too_old = ControlFailure::Incompatible {
+        message: "too old".into(),
+        min_client_version: None,
+        latest_client_version: None,
+    };
+    for (failure, kind) in [
+        (ControlFailure::Authentication, ProblemKind::Authentication),
+        (too_old, ProblemKind::Compatibility),
+    ] {
+        let (mut rig, armed) = rig_without_decoders(FakeControl::new());
+        let refused = failure.clone();
+        armed.lock().unwrap().capabilities = Some(failure);
+        update(&mut rig, capabilities());
+        assert_eq!(rig.problem_kind(), Some(kind.clone()));
+        rig.player.dispatch(PlayerAction::DismissProblem);
+        rig.tick(60_000);
+        assert_eq!(rig.player.state().problem, None);
+        assert_eq!(rig.control.lock().unwrap().capability_reports, 1);
+
+        // Also when it is the loading that is refused, after a report that was stored.
+        let (mut rig, armed) = rig_without_decoders(FakeControl::new());
+        armed.lock().unwrap().profiles = Some(refused);
+        update(&mut rig, capabilities());
+        assert_eq!(rig.problem_kind(), Some(kind));
+    }
+}
+
+/// The list that is loaded again is resolved against the new report as any other.
+#[test]
+fn a_list_loaded_again_after_an_updated_report_knows_the_new_decoders() {
+    let mut control = FakeControl::new();
+    control.profiles_reply = Some(Ok(vec![ProfileOption {
+        id: "risky".into(),
+        name: "risky".into(),
+        eligible: false,
+        risky: true,
+        reasons: Vec::new(),
+        reason_codes: vec![],
+        nominal: Default::default(),
+        recommended: false,
+        rungs: vec![quasar_client_core::player::ProfileRung {
+            position: 1,
+            codec: Some(PlayerCodec::H264),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            eligible: true,
+            risky: false,
+            bitrate_kbps: 18_000,
+            reasons: vec![],
+            reason_codes: vec![],
+        }],
+        pyrowave: None,
+    }]));
+    let (mut rig, _) = rig_without_decoders(control);
+    let eligible = |rig: &Rig| match &rig.player.state().profiles {
+        ProfilesState::Ready(profiles) => profiles[0].eligible,
+        other => panic!("{other:?}"),
+    };
+    assert!(!eligible(&rig));
+    update(&mut rig, capabilities());
+    assert_eq!(answered_against(&rig), [1, 1, 2, 2]);
+    assert!(eligible(&rig));
+}
+
+/// A list from the older report is better than none.
+#[test]
+fn a_list_that_does_not_load_again_after_an_updated_report_stays() {
+    let (mut rig, armed) = rig_without_decoders(FakeControl::new());
+    armed.lock().unwrap().profiles = server_error();
+    update(&mut rig, capabilities());
+    let state = rig.player.state();
+    assert!(matches!(state.profiles, ProfilesState::Ready(_)));
+    assert_eq!(state.problem, None);
+}
+
+#[test]
+fn an_updated_report_with_nobody_signed_in_goes_nowhere() {
+    let mut rig = Rig::new(FakeControl::new());
+    update(&mut rig, capabilities());
+    rig.tick(60_000);
+    assert_eq!(rig.control.lock().unwrap().capability_reports, 0);
+    assert_eq!(rig.player.state().problem, None);
+
+    // Nor does the last account's.
+    let (mut rig, armed) = rig_without_decoders(FakeControl::new());
+    armed.lock().unwrap().capabilities = server_error();
+    update(&mut rig, capabilities());
+    rig.player.dispatch(PlayerAction::SignOut);
+    rig.tick(60_000);
+    assert_eq!(rig.control.lock().unwrap().capability_reports, 1);
+
+    // Nor is anything loaded again for it: stored during a session, and the sign-out comes before the
+    // next heartbeat.
+    let (mut rig, _) = rig_without_decoders(running_control());
+    rig.launch();
+    update(&mut rig, capabilities());
+    rig.player.dispatch(PlayerAction::LoadProfiles);
+    rig.player.dispatch(PlayerAction::Stop);
+    rig.player.dispatch(PlayerAction::SignOut);
+    let state = rig.player.state();
+    assert_eq!(state.authentication, AuthenticationState::SignedOut);
+    rig.player.dispatch(PlayerAction::SignIn {
+        email: "another@example.com".into(),
+        password: "test".into(),
+    });
+    rig.player.dispatch(PlayerAction::LoadProfiles);
+    let before = answered_against(&rig);
+    rig.tick(60_000);
+    assert_eq!(answered_against(&rig), before);
+}
+
+#[test]
+fn a_hung_post_of_an_updated_report_is_given_up_at_its_bound() {
+    let mut control = FakeControl::new();
+    control.report_hang = Some(Duration::from_secs(30));
+    let wait = Arc::clone(&control.report_wait);
+    let mut rig = Rig::signed_in(control);
+    rig.tick(1_000);
+    update(&mut rig, capabilities());
+    rig.tick(20_000);
+    assert_eq!(*wait.lock().unwrap(), Duration::from_secs(10), "two posts");
 }
 
 /// The advisory report `POST` runs ahead of the profiles `GET`; against a server that never
