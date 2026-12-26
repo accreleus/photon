@@ -2226,7 +2226,8 @@ model's calls `model/couch_ui.rs` (`couch_tests.rs`).
   name for VoiceOver, and the text line says the field and its text (a password's length only).
   Account's rename field starts from its draft. Every change goes to the field
   through the call its keystroke makes, so search filters as it is typed. Done submits where
-  Return would (the address; the password signs in; the e-mail goes on to the password). A
+  Return would (the address; the password signs in; the e-mail goes on to the password; the rename
+  dialog and a described text setting save). A
   password is drawn masked as its field is, the keyboard's `Debug` and the pilot's `keyboard` give
   its length only, and nothing typed is logged. Modal: its key context takes the keys, the UI's
   pad poll gives it every press. Leaving Couch mode closes it, the text as typed.

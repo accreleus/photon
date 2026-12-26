@@ -967,6 +967,91 @@ fn back_closes_a_rename_whose_field_was_cleared() {
     assert_eq!(rig.model.take_focus(), Some(FocusTarget::Element(rename)));
 }
 
+/// The rename dialog of device 2 is open, with a controller's keyboard on its field.
+fn keyboard_on_the_name(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
+    let (mut rig, runtime) = account_rig(store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    let rename = account::device_id(uuid::Uuid::from_u128(2), "rename");
+    rig.model.activate(&rename).unwrap();
+    rig.model.pad_activate(account::RENAME_FIELD).unwrap();
+    assert!(rig.model.keyboard_open());
+    let _ = rig.model.take_focus();
+    (rig, runtime)
+}
+
+/// The names that were sent to the server.
+fn names_sent(runtime: &ScriptedRuntime) -> Vec<String> {
+    runtime.run_jobs();
+    let player = runtime.player.borrow();
+    let sent = player.dispatched.iter();
+    sent.filter(|a| a.contains("RenameDevice"))
+        .cloned()
+        .collect()
+}
+
+/// #451: Done on the on-screen keyboard in the rename field is the dialog's Save, as Return is:
+/// the name goes out, the dialog closes, and the focus is back on the button that opened it.
+#[test]
+fn done_on_the_keyboard_saves_a_devices_new_name() {
+    use crate::model::keyboard::Input as Key;
+    let store = Store::new();
+    let (mut rig, runtime) = keyboard_on_the_name(&store);
+    rig.model.keyboard_input(Key::Char('s'));
+    rig.model.keyboard_input(Key::Done);
+    assert!(!rig.model.keyboard_open());
+    assert!(account_of(&rig).dialog.is_none(), "the dialog is closed");
+    let rename = account::device_id(uuid::Uuid::from_u128(2), "rename");
+    assert_eq!(rig.model.take_focus(), Some(FocusTarget::Element(rename)));
+    let sent = names_sent(&runtime);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let typed = format!("{}s", account::device_label(&device(2, false)));
+    assert!(sent[0].contains(&typed), "{sent:?}");
+}
+
+/// Done on the name that is shown already closes the dialog and sends nothing, as Save does.
+#[test]
+fn done_on_the_keyboard_sends_no_name_that_is_shown_already() {
+    use crate::model::keyboard::Input as Key;
+    let store = Store::new();
+    let (mut rig, runtime) = keyboard_on_the_name(&store);
+    rig.model.keyboard_input(Key::Done);
+    assert!(account_of(&rig).dialog.is_none(), "the dialog is closed");
+    assert!(names_sent(&runtime).is_empty());
+}
+
+/// Done on an empty name sends nothing: the keyboard closes and the dialog stays, with the focus in
+/// its field. So does Close with a name typed, which is still in the field then.
+#[test]
+fn done_on_an_empty_name_and_close_leave_the_rename_dialog_open() {
+    use crate::model::keyboard::Input as Key;
+    let field = Some(FocusTarget::Element(account::RENAME_FIELD.into()));
+    let name = |rig: &Rig| {
+        let dialog = account_of(rig).dialog.expect("the dialog is open");
+        dialog.field.expect("its field").text
+    };
+    let store = Store::new();
+    let (mut rig, runtime) = keyboard_on_the_name(&store);
+    let shown = name(&rig);
+    for _ in shown.chars() {
+        rig.model.keyboard_input(Key::Back);
+    }
+    assert_eq!(name(&rig), "");
+    rig.model.keyboard_input(Key::Done);
+    assert!(!rig.model.keyboard_open());
+    assert_eq!(name(&rig), "", "still open");
+    assert_eq!(rig.model.take_focus(), field);
+
+    rig.model.pad_activate(account::RENAME_FIELD).unwrap();
+    rig.model.keyboard_input(Key::Char('x'));
+    rig.model.keyboard_input(Key::Close);
+    assert!(!rig.model.keyboard_open());
+    assert_eq!(name(&rig), "x", "still open");
+    assert_eq!(rig.model.take_focus(), field);
+    assert!(names_sent(&runtime).is_empty());
+}
+
 #[test]
 fn ending_a_live_session_from_my_sessions_confirms_first() {
     let store = Store::new();

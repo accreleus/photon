@@ -958,7 +958,7 @@ impl AppModel {
 
     /// The rename dialog's Save. The name that is shown already is not sent: it is the device's, or
     /// on its way. One that the server refused is shown too, and is sent again.
-    fn rename(&mut self) -> Result<(), String> {
+    pub(super) fn rename(&mut self) -> Result<(), String> {
         let Some(DialogState::Rename { device, draft }) = self.account.dialog.clone() else {
             return Err("no rename is open".into());
         };
