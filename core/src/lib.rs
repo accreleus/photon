@@ -128,15 +128,14 @@ pub mod wire;
         any(target_os = "macos", target_os = "ios", target_os = "tvos"),
         feature = "gstreamer-macos"
     ),
+    all(target_os = "android", feature = "gstreamer-android"),
     all(target_os = "linux", feature = "gstreamer-linux")
 ))]
 pub(crate) mod media_shared;
 
 /// What Android's engine does with an access unit and a decoder, with nothing of Android's or
-/// GStreamer's in it (ADR-0008 §2). Tests only for now: the PR that brings the engine adds
-/// `all(target_os = "android", feature = "gstreamer-android")` here, with that feature (an unknown
-/// feature's name is a warning).
-#[cfg(test)]
+/// GStreamer's in it (ADR-0008 §2): compiled for that engine and for any host's tests.
+#[cfg(any(all(target_os = "android", feature = "gstreamer-android"), test))]
 pub(crate) mod media_android;
 
 // The measured GStreamer candidate behind the native-shell interface. This module owns WebRTC,
@@ -148,6 +147,7 @@ pub(crate) mod media_android;
         any(target_os = "macos", target_os = "ios", target_os = "tvos"),
         feature = "gstreamer-macos"
     ),
+    all(target_os = "android", feature = "gstreamer-android"),
     all(target_os = "linux", feature = "gstreamer-linux")
 ))]
 pub mod media_gstreamer;

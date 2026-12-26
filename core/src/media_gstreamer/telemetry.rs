@@ -1398,8 +1398,10 @@ impl VideoWatch {
         if packets_arrived || pongs != last_pongs {
             self.heard_since = Some(now);
         }
-        if flow.decoded != last.decoded || !packets_arrived {
-            // Frames are coming out, or there is nothing to decode: no stall to repair.
+        if flow.decoded != last.decoded || !packets_arrived || flow.parked {
+            // Frames are coming out, or there is nothing to decode or to draw on: no stall to repair.
+            // A surface that comes and goes starts this clock again each time; the decoder's own
+            // loop asks for the keyframes then and ends the session (`media_android::decode_loop`).
             // Either way the stall, if there was one, is over: a later one gets its full
             // interval of requests before it escalates (#49 review).
             self.decoding_since = Some(now);
@@ -1442,7 +1444,38 @@ mod tests {
             rtp_packets,
             access_units: decoded,
             decoded,
+            parked: false,
         })
+    }
+
+    fn parked(rtp_packets: u64, decoded: u64) -> Option<FlowReading> {
+        flow(rtp_packets, decoded).map(|flow| FlowReading {
+            parked: true,
+            ..flow
+        })
+    }
+
+    /// #248: a decoder without a surface decodes nothing on purpose. Nobody is asked for a keyframe
+    /// and ICE is not restarted for it, however long it lasts; a path with nothing on it is still
+    /// noticed; and once there is a surface again, a stall gets its full interval.
+    #[test]
+    fn a_decoder_without_a_surface_is_no_stall_but_a_silent_path_still_is() {
+        let mut watch = VideoWatch::default();
+        let at = Duration::from_secs;
+        watch.observe(flow(100, 10), 1, at(0));
+        for second in 1..=10 {
+            let action = watch.observe(parked(100 + 300 * second, 10), 1 + second, at(second));
+            assert_eq!(action, VideoWatchAction::default(), "second {second}");
+        }
+        let back = watch.observe(flow(3_400, 10), 12, at(10) + KEYFRAME_STALL_AFTER / 2);
+        assert!(!back.keyframe, "half an interval after the surface is back");
+        let stalled = watch.observe(flow(3_700, 10), 13, at(10) + KEYFRAME_STALL_AFTER);
+        assert!(stalled.keyframe, "and a whole one: a stall like any other");
+
+        let mut watch = VideoWatch::default();
+        watch.observe(parked(100, 10), 1, at(0));
+        let silent = watch.observe(parked(100, 10), 1, VIDEO_SILENT_RESTART_AFTER);
+        assert!(silent.restart, "neither packets nor pongs arrive");
     }
 
     /// Policy's `Playing` stall clock and its frame deadline are backstops behind this engine's

@@ -41,7 +41,13 @@ const AUDIO_CATEGORIES: &[&str] = &[
     "osxaudiosink",
     "pulsesink",
     "pipewiresink",
+    "openslessink",
+    "opensles_ringbuffer",
 ];
+
+/// The categories whose lines are kept whatever their object: the ring buffer that OpenSL ES's sink makes
+/// has no name of the branch's. A microphone's, which is of the same kind, cannot be told from it.
+const UNNAMED_CATEGORIES: &[&str] = &["opensles_ringbuffer"];
 
 /// Which lines of the window are kept: pure, so the bound is tested without GStreamer.
 #[derive(Debug, Default)]
@@ -143,6 +149,11 @@ pub(super) fn belongs(label: &str, branch: &[String]) -> bool {
     })
 }
 
+/// Whether a line of an audio category is about the `branch`.
+fn is_of_the_branch(category: &str, label: &str, branch: &[String]) -> bool {
+    UNNAMED_CATEGORIES.contains(&category) || belongs(label, branch)
+}
+
 impl StartWarnings {
     /// Open the window for a session whose audio branch just attached, for the lines of the
     /// elements named in `branch`.
@@ -155,7 +166,7 @@ impl StartWarnings {
                 }
                 let label = object.map_or_else(String::new, |object| object.to_string());
                 let admit = match warning_state().lock() {
-                    Ok(mut state) if belongs(&label, &state.branch) => {
+                    Ok(mut state) if is_of_the_branch(category.name(), &label, &state.branch) => {
                         state.window.admit(clock_ms())
                     }
                     _ => return,
@@ -300,6 +311,8 @@ mod tests {
         assert!(!belongs("rtpjitterbuffer1:src", &branch));
         assert!(!belongs("microphone-encoder", &branch));
         assert!(!belongs("", &branch));
+        assert!(is_of_the_branch("opensles_ringbuffer", "", &branch));
+        assert!(!is_of_the_branch("audioringbuffer", "", &branch));
     }
 
     #[test]

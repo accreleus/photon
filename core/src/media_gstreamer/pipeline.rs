@@ -1651,6 +1651,11 @@ impl PeerPipeline {
     }
 
     pub(super) fn stop_pipeline(&mut self) {
+        // Android's decoder thread may need long to stop. Its time begins now, beside the pipeline's.
+        #[cfg(all(target_os = "android", feature = "gstreamer-android"))]
+        if let Some(pacer) = &self.present_pacer {
+            pacer.begin_stop();
+        }
         let _ = self.pipeline.set_state(gst::State::Null);
         if self.peer == PeerConnectionId::Audio {
             // #329's start window: its raised thresholds go with the pipeline.
