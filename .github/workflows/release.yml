@@ -270,9 +270,9 @@ jobs:
             cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
           done
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          # Photon's own builds, the patched applemedia plugin and libidn2: the source, the patches and the
-          # build script with all it reads, in the folders that it expects. The scripts run from there before
-          # the archive is made.
+          # Photon's own builds, the patched applemedia plugin, libnice and libintl: the source, the patches
+          # and the build script with all it reads, in the folders that it expects. The scripts run from there
+          # before the archive is made.
           scripts/release/gather-own-builds.sh "$SRC"
           scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
@@ -288,10 +288,12 @@ jobs:
                                instead of Homebrew's when its SBOM calls that file
                                Photon-patched:
                                photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
-          photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
-                               libidn2.0.dylib, modified on 2026-12-26, from them. It is
-                               Photon's build, not Homebrew's:
-                               photon-libidn2/scripts/build/build-libidn2-macos.sh
+          photon-libnice/      libnice source, unchanged, and the script that builds the bundled
+                               libnice.10.dylib from it, with OpenSSL. It is Photon's build, not
+                               Homebrew's: photon-libnice/scripts/build/build-libnice-macos.sh
+          photon-libintl/      gettext source, unchanged, and the script that builds the bundled
+                               libintl.8.dylib from it. It is Photon's build, not Homebrew's:
+                               photon-libintl/scripts/build/build-libintl-macos.sh
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
 

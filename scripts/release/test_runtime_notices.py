@@ -34,10 +34,10 @@ COPIED = (
     "docs/licenses/gstreamer-macos-release-lock.json",
 )
 BSD = "Copyright (c) 2001 A Holder\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted.\n"
-GPL = "TERMS AND CONDITIONS FOR COPYING\n"
 LGPL = "                  GNU LESSER GENERAL PUBLIC LICENSE\n                       Version 2.1, February 1999\n\n  TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION\n"
 # PCRE2 10.47's COPYING, in full.
 PCRE2_POINTER = "PCRE2 LICENCE\n\nPlease see the file LICENCE in the PCRE2 distribution for licensing details.\n\nEnd\n"
+NICE_OPENSSL, NICE_GNUTLS = b"\0_HMAC_Init_ex\0_nice_agent_new\0", b"\0_gnutls_hmac_init\0_nice_agent_new\0"
 BREW = """#!/bin/bash
 case "$1" in
     --prefix) echo "$FAKE_BREW/$2" ;;
@@ -86,8 +86,6 @@ class Case(unittest.TestCase):
                 package, name = row[0], row[2][len(row[0]) + 1 :]
                 if name.startswith("AUTHORS"):
                     text = f"The authors of {package}\n"
-                elif name == "COPYING" and package in ("gettext", "gmp", "gnutls", "libidn2"):
-                    text = GPL
                 else:
                     text = LGPL if "LGPL" in licences[package] else BSD
                 text += f"({package} {name})\n"
@@ -100,7 +98,7 @@ class Case(unittest.TestCase):
         contents = self.app / "Contents"
         for folder in ("Frameworks", "PlugIns/gstreamer", "Helpers", "Resources/ThirdPartyLicenses"):
             (contents / folder).mkdir(parents=True)
-        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib", "libgnutls.30.dylib"):
+        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib"):
             (contents / "Frameworks" / name).write_bytes(b"native")
         for i in range(40):
             (contents / f"Frameworks/libgst{i}-1.0.0.dylib").write_bytes(b"native")
@@ -112,7 +110,12 @@ class Case(unittest.TestCase):
         # Staging rewrites the load commands of every plugin and signs it, also of the patched one.
         self.install_and_stage("libgstdtls.dylib", b"dtls code")
         self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code", b"code [photon-patched: av1C synthesis]")
-        self.install_libidn2(b"\0__idn2_bidi\0rest\0")
+        self.install_own("libnice", "libnice", mod.LIBNICE, NICE_OPENSSL, NICE_GNUTLS)
+        self.install_own("libintl", "gettext", "libintl.8.dylib", b"photon's libintl", b"homebrew's libintl")
+        # What gettext installs is for its programs.
+        (self.brew / "gettext/COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nTERMS AND CONDITIONS FOR COPYING\n")
+        # The plugins here are made up, and test_plugin_licences.py tries the real script with real ones.
+        (self.repo / "scripts/release/plugin_licences.py").write_text('import sys; print("asked", sys.argv[1])\n')
         for name in ("THIRD-PARTY-NOTICES.txt", "GStreamer-macOS.md"):
             (contents / "Resources/ThirdPartyLicenses" / name).write_text("text\n")
         self.runtime = contents / "Resources/ThirdPartyLicenses/runtime"
@@ -135,12 +138,12 @@ class Case(unittest.TestCase):
         staged = mach_o(staged_code or code, b"@rpath/libx.dylib", b"signature")
         (self.app / "Contents/PlugIns/gstreamer" / name).write_bytes(staged)
 
-    def install_libidn2(self, staged: bytes) -> None:
-        """Homebrew's in Homebrew, Photon's where its script leaves it, and `staged` in the app."""
+    def install_own(self, name: str, package: str, library: str, own: bytes, homebrews: bytes, staged: bytes | None = None) -> None:
+        """Homebrew's in Homebrew, Photon's where its script leaves it, and `staged` in the app (Photon's if not given)."""
         for path, code in (
-            (self.brew / "libidn2/lib" / mod.LIBIDN2, b"\0__idn2_bidi\0_program_name\0_set_program_name\0"),
-            (self.repo / "third_party/build/libidn2" / mod.LIBIDN2, b"\0__idn2_bidi\0rest\0"),
-            (self.app / "Contents/Frameworks" / mod.LIBIDN2, staged),
+            (self.brew / package / "lib" / library, homebrews),
+            (self.repo / "third_party/build" / name / library, own),
+            (self.app / "Contents/Frameworks" / library, own if staged is None else staged),
         ):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(mach_o(code, signature=str(path).encode()))
@@ -188,15 +191,17 @@ class GeneratorTest(Case):
         self.assert_passes(result)
         # The sentence says what was compared: records and names.
         self.assertTrue(result[1].endswith(
-            f"==> licence check passed: {len(self.sbom()['files'])} bundled native files, all recorded in the SBOM; "
-            "every one that is\n    allowed only by its name is on the list of allowed names\n"), result[1])
+            f"==> licence check passed: {len(self.sbom()['files'])} bundled native files, all recorded in the SBOM, "
+            "each\n    under licences that the app may have\n"), result[1])
         names = {f.name for f in self.runtime.iterdir()}
         self.assertIn("pcre2-LICENCE.md", names)
         self.assertIn("libusrsctp-LICENSE.md", names)
         self.assertIn("libusrsctp-SOURCE-NOTICES.txt", names)
         self.assertIn("libnice-AUTHORS", names)
         self.assertIn(mod.PLUGIN_NOTICES, names)
-        self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE", (self.runtime / "gettext-libintl-COPYING.LIB").read_text())
+        self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE", (self.runtime / "gettext-COPYING.LIB").read_text())
+        # Not the text that Homebrew's gettext installs, which is that of its programs.
+        self.assertIn("The gettext-runtime package is partially under the LGPL", (self.runtime / "gettext-COPYING").read_text())
         self.assertIn("Mozilla Public License Version 2.0", (self.runtime / mod.PLUGIN_MPL).read_text())
 
     def test_pointer_only_text_fails(self) -> None:
@@ -222,7 +227,7 @@ class GeneratorTest(Case):
     def test_dropped_row_fails(self) -> None:
         for name, library in (
             ("libusrsctp-SOURCE-NOTICES.txt", "libusrsctp.2.dylib"),
-            ("gettext-libintl-COPYING.LIB", "libintl.8.dylib"),
+            ("gettext-COPYING.LIB", "libintl.8.dylib"),
             (mod.PLUGIN_NOTICES, mod.PLUGIN_LIBRARY),
         ):
             with self.subTest(name):
@@ -241,8 +246,8 @@ class GeneratorTest(Case):
             return edit
 
         for a, b, error in (
-            ("gnutls-crau-LICENSE", "gnutls-inih-LICENSE.txt", "does not have 'Copyright (c) 2025 Daiki Ueno'"),
-            ("glib-COPYING", "gettext-libintl-COPYING.LIB", "is not in glib-2.90.3/"),
+            ("gstreamer-dtls-LICENSE.txt", "gstreamer-sctp-LICENSE.txt", "does not have 'Copyright (c) 2014, Ericsson AB.'"),
+            ("glib-COPYING", "gettext-COPYING.LIB", "is not in glib-2.90.3/"),
         ):
             with self.subTest(a):
                 before = self.tsv.read_text(encoding="utf-8")
@@ -313,31 +318,40 @@ class GeneratorTest(Case):
     def test_only_the_patched_plugin_is_called_patched(self) -> None:
         self.assert_passes(self.generate())
         for name, origin in self.origins().items():
-            patched = name in (mod.PATCHED_LIBRARY, mod.LIBIDN2)
-            expected = "Photon-patched (" if patched else "Homebrew package "
+            expected = mod.OWN_LIBRARIES.get(name, "Photon-patched (" if name == mod.PATCHED_LIBRARY else "Homebrew package ")
             self.assertTrue(origin.startswith(expected), (name, origin))
         self.assert_passes(self.check())
-        # The stock applemedia, staged: only libidn2 is patched.
+        # The stock applemedia, staged: nothing is patched.
         self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code")
         self.assert_passes(self.generate())
-        self.assertEqual([n for n, o in self.origins().items() if "patched" in o], [mod.LIBIDN2])
+        self.assertEqual([n for n, o in self.origins().items() if "patched" in o], [])
         self.assert_passes(self.check())
 
     def test_other_changed_plugin_fails(self) -> None:
         self.install_and_stage("libgstdtls.dylib", b"dtls code", b"other code")
         self.assert_fails(self.generate(), "libgstdtls.dylib is not the plugin of the bottle")
 
-    def test_a_release_has_photons_libidn2(self) -> None:
-        homebrews = b"\0__idn2_bidi\0_program_name\0_set_program_name\0"
-        for code in (homebrews, b"\0__idn2_bidi\0another build\0"):
-            with self.subTest(code):
-                self.install_libidn2(code)
-                self.assert_fails(self.generate(), "libidn2.0.dylib is not the one that")
-        # A development build may have Homebrew's. The SBOM says so, and the bundle check refuses it.
-        self.install_libidn2(homebrews)
-        self.assert_passes(self.generate(release=False))
-        self.assertTrue(self.origins()[mod.LIBIDN2].startswith("Homebrew package libidn2 "))
-        self.assert_fails(self.check(), "libidn2.0.dylib contains gl/progname.c")
+    def test_a_release_has_photons_own_builds(self) -> None:
+        for name, package, library, own, homebrews in (
+            ("libnice", "libnice", mod.LIBNICE, NICE_OPENSSL, NICE_GNUTLS),
+            ("libintl", "gettext", "libintl.8.dylib", b"photon's libintl", b"homebrew's libintl"),
+        ):
+            for staged in (homebrews, own + b"another build\0"):
+                with self.subTest(library, staged=staged):
+                    self.install_own(name, package, library, own, homebrews, staged)
+                    self.assert_fails(self.generate(), f"{library} is not the one that scripts/build/build-{name}-macos.sh made")
+            # A development build may have Homebrew's. The SBOM says so, and the bundle check refuses it.
+            self.install_own(name, package, library, own, homebrews, homebrews)
+            self.assert_passes(self.generate(release=False))
+            self.assertTrue(self.origins()[library].startswith(f"Homebrew package {package} "))
+            self.assert_fails(self.check(), f"the SBOM does not say that {library} is Photon's build")
+            self.install_own(name, package, library, own, homebrews)
+        self.assert_passes(self.generate())
+        self.assert_passes(self.check())
+
+    def test_a_library_of_gnutls_fails(self) -> None:
+        (self.app / "Contents/Frameworks/libgnutls.30.dylib").write_bytes(b"native")
+        self.assert_fails(self.generate(), "staged runtime file has no SBOM package mapping: libgnutls.30.dylib")
 
 
 class BundleCheckTest(Case):
@@ -382,20 +396,54 @@ class BundleCheckTest(Case):
                 self.assert_fails(self.check(), error)
                 path.write_text(before)
 
-    def test_libidn2_with_progname_or_without_symbols_fails(self) -> None:
-        path = self.app / "Contents/Frameworks" / mod.LIBIDN2
-        for code in (b"\0__idn2_bidi\0_set_program_name\0", b"\0__idn2_bidi\0_program_name\0", b"\0_idn2_lookup_u8\0"):
+    def test_libnice_with_gnutls_or_without_openssl_fails(self) -> None:
+        path = self.app / "Contents/Frameworks" / mod.LIBNICE
+        for code in (NICE_GNUTLS, NICE_OPENSSL + NICE_GNUTLS, b"\0_nice_agent_new\0"):
             with self.subTest(code):
                 path.write_bytes(mach_o(code))
-                self.assert_fails(self.check(), "libidn2.0.dylib contains gl/progname.c, or has no symbols to tell")
+                self.assert_fails(self.check(), "libnice.10.dylib is not built with OpenSSL")
+
+    def test_the_licences_of_the_plugins_count(self) -> None:
+        self.assertIn(f"asked {self.app}\n", self.check()[1])
+        (self.repo / "scripts/release/plugin_licences.py").write_text("raise SystemExit(1)\n")
+        self.assert_fails(self.check(), "a plugin gives itself another licence, or none")
+
+    def test_a_term_that_is_not_known_fails(self) -> None:
+        path = self.runtime.parent / "gstreamer-runtime.spdx.json"
+        before = path.read_text()
+        for licence, bad in (
+            ("GPL-3.0-or-later AND LGPL-2.1-or-later", True), ("GPL-2.0-or-later OR LGPL-3.0-or-later", True), ("(GPL-2.0-only)", True),
+            ("AGPL-3.0-only", True), ("GPLv3", True), ("MIT GPL", True), ("MIT AND", True), ("NOASSERTION", True), ("", True), (None, True),
+            ("LGPL-3.0-or-later", True), ("MIT WITH PCRE2-exception", True),
+            ("LGPL-2.1-or-later OR MPL-1.1", False), ("BSD-2-Clause AND BSD-3-Clause", False), ("BSD-3-Clause WITH PCRE2-exception", False),
+        ):
+            with self.subTest(licence):
+                document = json.loads(before)
+                next(f for f in document["files"] if f["fileName"].endswith("libintl.8.dylib"))["licenseConcluded"] = licence
+                path.write_text(json.dumps(document))
+                if bad:
+                    self.assert_fails(self.check(), f"libintl.8.dylib comes from gettext, which is {licence or 'without a licence'}")
+                else:
+                    self.assert_passes(self.check())
+                if bad:  # the package beside its files; which licence a package has is another check
+                    document = json.loads(before)
+                    next(p for p in document["packages"] if p["name"] == "orc")["licenseDeclared"] = licence
+                    path.write_text(json.dumps(document))
+                    self.assert_fails(self.check(), f"has the package orc under {licence or 'no licence'}")
+
+    def test_all_licences_of_the_table_and_the_lock_are_known(self) -> None:
+        self.assert_passes(self.check())
+        declared = {p["licenseDeclared"] for p in self.sbom()["packages"]}
+        lock = json.loads((REPO_ROOT / "docs/licenses/gstreamer-macos-release-lock.json").read_text())
+        self.assertEqual(declared, {r[2] for r in table()} | {p["licence"] for k, p in lock.get("built_in", {}).items() if k != "_comment"})
 
     def test_package_without_text_fails(self) -> None:
         (self.runtime / "libusrsctp-LICENSE.md").unlink()
         self.assert_fails(self.check(), "no licence text for libusrsctp")
 
     def test_libintl_without_lgpl_fails(self) -> None:
-        (self.runtime / "gettext-libintl-COPYING.LIB").unlink()
-        self.assert_fails(self.check(), "gettext is GPL-3.0-or-later AND LGPL-2.1-or-later, and no LGPL text")
+        (self.runtime / "gettext-COPYING.LIB").unlink()
+        self.assert_fails(self.check(), "no licence text for gettext", "gettext-COPYING only points to COPYING.LIB, which is not there")
 
     def test_plugin_without_notices_fails(self) -> None:
         (self.runtime / mod.PLUGIN_NOTICES).unlink()
@@ -507,19 +555,26 @@ class CommittedFilesTest(unittest.TestCase):
                     continue
                 self.assertEqual((text.archive, text.archive_sha256), (row[3], row[4]))
 
-    def test_the_lock_has_the_recipe_of_libidn2(self) -> None:
-        recipe = json.loads(mod.RELEASE_LOCK.read_text())["rebuilt_libraries"]["libidn2"]
-        script = (REPO_ROOT / recipe["built_by"]).read_text()
-        pins = dict(re.findall(r'^([A-Z0-9_]+)="([^"]*)"$', script, re.MULTILINE))
-        source, (patch,) = recipe["source"], recipe["patches"]
-        self.assertEqual(recipe["library"], mod.LIBIDN2)
-        self.assertEqual((source["version"], source["sha256"]), (pins["VERSION"], pins["TARBALL_SHA256"]))
-        self.assertEqual(source["url"], pins["TARBALL_URL"].replace("$TARBALL", f"libidn2-{pins['VERSION']}.tar.gz"))
-        self.assertTrue(pins["PATCH"].endswith("/" + patch["path"]))
-        self.assertEqual(patch["sha256"], pins["PATCH_SHA256"])
-        self.assertEqual(patch["sha256"], mod.sha256(REPO_ROOT / patch["path"]))
-        (row,) = [r for r in table() if r[0] == "libidn2"]
-        self.assertEqual((row[1], row[3], row[4]), (source["version"], source["url"], source["sha256"]))
+    def test_the_lock_has_the_recipes_of_the_own_builds(self) -> None:
+        recipes = json.loads(mod.RELEASE_LOCK.read_text())["rebuilt_libraries"]
+        recipes.pop("_comment")
+        self.assertEqual({r["library"] for r in recipes.values()}, set(mod.OWN_LIBRARIES))
+        for name, recipe in recipes.items():
+            with self.subTest(name):
+                script = (REPO_ROOT / recipe["built_by"]).read_text()
+                pins = dict(re.findall(r'^([A-Z0-9_]+)="([^"]*)"$', script, re.MULTILINE))
+                source = recipe["source"]
+                self.assertEqual(recipe["library"], pins["LIBRARY"])
+                self.assertEqual(mod.OWN_LIBRARIES[recipe["library"]], f"Photon's build ({recipe['built_by']}) of ")
+                self.assertEqual(recipe["patches"], [])
+                self.assertEqual((source["version"], source["sha256"]), (pins["VERSION"], pins["TARBALL_SHA256"]))
+                tarball = pins["TARBALL"].replace("$VERSION", pins["VERSION"])
+                self.assertEqual(source["url"], pins["TARBALL_URL"].replace("$TARBALL", tarball))
+                (row,) = [r for r in table() if r[0] == source["package"]]
+                self.assertEqual((row[1], row[3], row[4]), (source["version"], source["url"], source["sha256"]))
+
+    def test_nothing_in_the_table_has_a_gpl_term(self) -> None:
+        self.assertEqual([r[0] for r in table() if re.search(r"(?<!L)GPL", r[2])], [])
 
     def test_every_committed_text_is_required(self) -> None:
         self.assertEqual({t.file_name for t in self.rows if t.path is not None}, set(mod.REQUIRED))

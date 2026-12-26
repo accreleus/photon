@@ -207,9 +207,9 @@ jobs:
           fi
           echo "==> $(wc -l <<<"$want" | tr -d ' ') checksums of the table and the formulae are all there"
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          # Photon's own builds, the patched applemedia plugin and libidn2: the source, the patches and the
-          # build script with all it reads, in the folders that it expects. The scripts run from there before
-          # the archive is made.
+          # Photon's own builds, the patched applemedia plugin, libnice and libintl: the source, the patches
+          # and the build script with all it reads, in the folders that it expects. The scripts run from there
+          # before the archive is made.
           scripts/release/gather-own-builds.sh "$SRC"
           scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
@@ -224,10 +224,12 @@ jobs:
                                the modified libgstapplemedia.dylib from them. It is Photon's
                                build, not Homebrew's:
                                photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
-          photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
-                               libidn2.0.dylib, modified on 2026-12-26, from them. It is
-                               Photon's build, not Homebrew's:
-                               photon-libidn2/scripts/build/build-libidn2-macos.sh
+          photon-libnice/      libnice source, unchanged, and the script that builds the bundled
+                               libnice.10.dylib from it, with OpenSSL. It is Photon's build, not
+                               Homebrew's: photon-libnice/scripts/build/build-libnice-macos.sh
+          photon-libintl/      gettext source, unchanged, and the script that builds the bundled
+                               libintl.8.dylib from it. It is Photon's build, not Homebrew's:
+                               photon-libintl/scripts/build/build-libintl-macos.sh
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
 
@@ -427,8 +429,8 @@ jobs:
             echo "\`Photon.app/Contents/Resources/ThirdPartyLicenses\`. Its corresponding source is"
             echo "attached here as **\`Photon-$VERSION-macos-gstreamer-source.tar\`**: the source archives,"
             echo "resources and patches of the packages below, their Homebrew formulae, and the source,"
-            echo "patches and build scripts of the two libraries that Photon builds itself, \`libgstapplemedia.dylib\`"
-            echo "and \`libidn2.0.dylib\`. Not in it are the Rust crates that cargo downloads, and"
+            echo "patches and build scripts of the three libraries that Photon builds itself, \`libgstapplemedia.dylib\`,"
+            echo "\`libnice.10.dylib\` and \`libintl.8.dylib\`. Not in it are the Rust crates that cargo downloads, and"
             echo "Rust's standard library, which \`libgstrsrtp.dylib\` is built with. The app's"
             echo "\`THIRD-PARTY-NOTICES-gst-plugin-rtp.txt\` names each crate with its version, and their source"
             echo "is public: on [crates.io](https://crates.io), but for the \`glib\`, \`gobject\` and \`gio\` crates in"
@@ -451,10 +453,12 @@ jobs:
             echo "and [\`scripts/build/build-gstreamer-patched-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-gstreamer-patched-macos.sh)"
             echo "rebuilds it (both are also in the source archive above)."
             echo
-            echo "\`libidn2.0.dylib\` is modified, by Photon on 2026-12-26. It is built by"
-            echo "[\`scripts/build/build-libidn2-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-libidn2-macos.sh)"
-            echo "from the source in the table, without \`gl/progname.c\`, which only the command-line tool"
-            echo "needs. The source archive has the source, the patch and the script, ready to run."
+            echo "\`libnice.10.dylib\` and \`libintl.8.dylib\` are Photon's builds of the unchanged source in the"
+            echo "table, libnice with OpenSSL as its crypto library. The scripts"
+            echo "[\`build-libnice-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-libnice-macos.sh)"
+            echo "and [\`build-libintl-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-libintl-macos.sh)"
+            echo "build them, and are in the source archive with the source, ready to run. Of gettext, the app has"
+            echo "only \`libintl\`, and the table gives its licence."
           } > notes.md
           cat notes.md
 

@@ -28,7 +28,6 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS or iOS; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
-| `build-libidn2-macos.sh` | `libidn2.0.dylib` from the pinned source, without the one file of it that is under the GPL only. |
 | `build-libnice-macos.sh` | `libnice.10.dylib` from the pinned source, with OpenSSL as its crypto library instead of GnuTLS. Needs `meson`, `ninja` and `pkg-config`. |
 | `build-libintl-macos.sh` | `libintl.8.dylib` from the pinned gettext source, without gnulib's `alloca.h`. |
 | `compiled_files.py` | Lists what the compiler read for one of these two, with the licence in each header, and refuses the GPL (`test_compiled_files.py` tests it). |
@@ -66,6 +65,8 @@ and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `runtime_notices.py` completes and checks the media runtime's licence
 texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` checks a packaged app's layout.
+`plugin_licences.py`, which the bundle check runs, reads the licence that each GStreamer plugin gives itself
+(`test_plugin_licences.py` tests it).
 `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.
 

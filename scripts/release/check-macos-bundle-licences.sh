@@ -5,25 +5,27 @@
 #   scripts/release/check-macos-bundle-licences.sh <Photon.app>
 #
 # Photon is MIT. The GStreamer runtime it bundles is mostly LGPL, with MIT, BSD, Apache and MPL parts,
-# in replaceable dynamic libraries. Several of the Homebrew packages it comes from also have programs or
-# libraries that are GPL-only as a whole (gnutls's libgnutls-openssl and tools, gettext's
-# libgettextlib/libgettextsrc/libtextstyle, libidn2's idn2 tool), which the app is not to have. This check:
+# in replaceable dynamic libraries. Some of the Homebrew packages it comes from also have programs or
+# libraries that are GPL-only as a whole (gettext's tools, libgettextlib and libgettextsrc), which the app is
+# not to have. This check:
 #
 #   1. requires the notices: THIRD-PARTY-NOTICES.txt (Rust crates), GStreamer-macOS.md, the SPDX
 #      SBOM and its licence texts, which must be complete: a text for every package, none that only
 #      points to a file that is not there, and the notices of the crates in the Rust plugin, compared
 #      with the crates the plugin's own strings name (scripts/release/runtime_notices.py);
-#      runtime_notices.py also requires libidn2 to be the build without gl/progname.c
-#      (scripts/build/build-libidn2-macos.sh);
+#      runtime_notices.py also requires libnice and libintl to be Photon's builds
+#      (scripts/build/build-libnice-macos.sh, build-libintl-macos.sh);
 #   2. requires every file under Contents/Frameworks, PlugIns and Helpers to be recorded in the
 #      SBOM (nothing unrecorded ships);
-#   3. for every file whose package carries a GPL component, requires the file to be that
-#      package's LGPL (or LGPL-or-GPL dual-licensed) library by name, and fails on anything else;
+#   3. fails on every file and package whose licence in the SBOM is not made of the terms in `known` below,
+#      joined by AND or OR: none of them is the GPL, and an empty or unknown one fails too;
 #   4. allows only the GStreamer plugins scripts/build/stage-gstreamer-macos.sh curates (its
 #      `plugins=()` list, plus libnice's), since a plugin's SBOM licence is its whole package's
 #      expression and says nothing about the plugin; and names the known GPL ones (x264, x265,
 #      a52dec, mpeg2dec, dvdread, sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, and iqa,
-#      which is AGPL) if one ever appears.
+#      which is AGPL) if one ever appears;
+#   5. asks each plugin for the licence that it gives itself, which has to be the LGPL, MPL, BSD, MIT or
+#      Apache one (scripts/release/plugin_licences.py).
 #
 # It inspects a built bundle and changes nothing.
 set -euo pipefail
@@ -46,20 +48,6 @@ fail() { echo "LICENCE CHECK FAILED: $*" >&2; failures=$((failures + 1)); }
 python3 "$(dirname "${BASH_SOURCE[0]}")/runtime_notices.py" check-app "$APP" \
     || fail "the GStreamer runtime licence texts are not complete (above)"
 
-# LGPL library names allowed from packages that also contain GPL components.
-lgpl_library_for() {
-    local package="$1" name="$2"
-    case "$package" in
-        gnutls) [[ "$name" =~ ^libgnutls\.[0-9]+\.dylib$ ]] ;;
-        gettext) [[ "$name" =~ ^libintl\.[0-9]+\.dylib$ ]] ;;
-        libidn2) [[ "$name" =~ ^libidn2\.[0-9]+\.dylib$ ]] ;;
-        gmp) [[ "$name" =~ ^libgmp\.[0-9]+\.dylib$ ]] ;;
-        nettle) [[ "$name" =~ ^lib(nettle|hogweed)\.[0-9]+\.dylib$ ]] ;;
-        libunistring) [[ "$name" =~ ^libunistring\.[0-9]+\.dylib$ ]] ;;
-        *) return 1 ;;
-    esac
-}
-
 gpl_plugin='^libgst(x264|x265|a52dec|mpeg2dec|dvdread|sid|mpeg2enc|mplex|resindvd|cdio|dtsdec|faad|iqa)\.dylib$'
 STAGE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/build/stage-gstreamer-macos.sh"
 curated_plugins="$(sed -n '/^plugins=(/,/^)/p' "$STAGE_SCRIPT" | grep -oE 'libgst[a-z0-9]+\.dylib' || true)"
@@ -69,6 +57,13 @@ curated_plugins="$curated_plugins"$'\n'"libgstnice.dylib"
 
 # fileName -> "package<TAB>licence" from the SBOM ("<origin> package <name> <version>" comments).
 records="$(jq -r '.files[] | [.fileName, (.comment | capture("package (?<p>[^ ]+) ").p), .licenseConcluded] | @tsv' "$SBOM")"
+
+# All licences of the runtime table and of the lock's built-in packages. A new one is a person's decision.
+known='(LGPL-2\.0-or-later|LGPL-2\.1-or-later|MPL-1\.1|MPL-2\.0|Apache-2\.0|BSD-2-Clause|BSD-3-Clause( WITH PCRE2-exception)?|MIT|MIT-open-group|HPND|X11)'
+known_licence() { [[ "$1" =~ ^$known(\ (AND|OR)\ $known)*$ ]]; }
+while IFS=$'\t' read -r package licence; do
+    known_licence "$licence" || fail "the SBOM has the package $package under ${licence:-no licence}, which is not one that the app may have"
+done < <(jq -r '.packages[] | [.name, .licenseDeclared] | @tsv' "$SBOM")
 
 checked=0
 while IFS= read -r path; do
@@ -86,19 +81,17 @@ while IFS= read -r path; do
     fi
     package="${record%%$'\t'*}"
     licence="${record#*$'\t'}"
-    # A GPL term that is not LGPL ("GPL-3.0-only", "GPL-2.0-or-later", ...).
-    if grep -Eq '(^|[^L])GPL-' <<<"$licence"; then
-        lgpl_library_for "$package" "$name" \
-            || fail "$relative comes from $package ($licence) and is not its LGPL library"
-    fi
+    known_licence "$licence" || fail "$relative comes from $package, which is ${licence:-without a licence}"
 done < <(find "$APP/Contents/Frameworks" "$APP/Contents/PlugIns" "$APP/Contents/Helpers" \
     -type f 2>/dev/null | sort)
 
 [[ "$checked" -gt 0 ]] || fail "no bundled native files found; is this a staged release bundle?"
+python3 -B "$(dirname "${BASH_SOURCE[0]}")/plugin_licences.py" "$APP" \
+    || fail "a plugin gives itself another licence, or none (above)"
 
 if [[ "$failures" -gt 0 ]]; then
     echo "ERROR: $failures licence problem(s) in $APP" >&2
     exit 1
 fi
-echo "==> licence check passed: $checked bundled native files, all recorded in the SBOM; every one that is"
-echo "    allowed only by its name is on the list of allowed names"
+echo "==> licence check passed: $checked bundled native files, all recorded in the SBOM, each"
+echo "    under licences that the app may have"

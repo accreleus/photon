@@ -26,7 +26,7 @@ A problem is
 - a package without a licence text, or an LGPL package without the LGPL text;
 - a licence file that only points to another file which is not there (PCRE2's old COPYING);
 - a text or the plugin's notices made for another version than the locked one;
-- a libidn2 with gl/progname.c, or a library that the SBOM calls patched and that is not, or the reverse;
+- a libnice that uses GnuTLS, or a libnice or libintl that the SBOM does not call Photon's build;
 - a bundled Rust library without its notices, or one whose own strings name a crate that the notices
   do not list in that version, or another Rust toolchain. The strings are read because the plugin's
   dependency tree alone is not what ships: Homebrew builds all plugins at once, and Cargo unites
@@ -67,12 +67,14 @@ PATCHED_LIBRARY = "libgstapplemedia.dylib"
 # In the element description that third_party/patches/gst-plugins-bad/0003-*.patch changes.
 PATCHED_MARK = b"[photon-patched"
 
-# Photon's build of this one has no gl/progname.c, which is under the GPL without the Lesser option
-# (scripts/build/build-libidn2-macos.sh). The file's own symbols are in the symbol table if it is there;
-# the last name is another local symbol, so that a table without any does not pass.
-LIBIDN2 = "libidn2.0.dylib"
-PROGNAME_SYMBOLS = (b"\0_program_name\0", b"\0_set_program_name\0")
-LIBIDN2_LOCAL_SYMBOL = b"\0__idn2_bidi\0"
+# The libraries that Photon builds from their unchanged source, and how the SBOM begins the note on each.
+OWN_LIBRARIES = {
+    "libnice.10.dylib": "Photon's build (scripts/build/build-libnice-macos.sh) of ",
+    "libintl.8.dylib": "Photon's build (scripts/build/build-libintl-macos.sh) of ",
+}
+# libnice's imports tell which crypto library it was built with.
+LIBNICE = "libnice.10.dylib"
+LIBNICE_OPENSSL, LIBNICE_GNUTLS = b"\0_HMAC_Init_ex\0", b"\0_gnutls_"
 
 # Shipped text -> the libraries that need it, and lines it must have: the holders, and for a text that is
 # in the app because of its licence alone, its title. After a version bump, look at the sources again.
@@ -85,15 +87,15 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("libgstrsrtp.dylib",),
         ("Mozilla Public License Version 2.0",),
     ),
-    "gettext-libintl-COPYING": (
+    "gettext-COPYING": (
         ("libintl.8.dylib",),
         ("The gettext-runtime package is partially under the LGPL",),
     ),
-    "gettext-libintl-COPYING.LIB": (
+    "gettext-COPYING.LIB": (
         ("libintl.8.dylib",),
         ("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1, February 1999",),
     ),
-    "gettext-libintl-AUTHORS": (
+    "gettext-AUTHORS": (
         ("libintl.8.dylib",),
         ("Ulrich Drepper",),
     ),
@@ -115,30 +117,6 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "A.M. Kuchling",
             "Colin Plumb",
             "Julian Seward",
-        ),
-    ),
-    "gmp-SOURCE-NOTICES.txt": (
-        ("libgmp.10.dylib",),
-        ("Copyright 2013 Free Software Foundation, Inc.",),
-    ),
-    "gnutls-crau-LICENSE": (
-        ("libgnutls.30.dylib",),
-        ("Copyright (c) 2025 Daiki Ueno",),
-    ),
-    "gnutls-inih-LICENSE.txt": (
-        ("libgnutls.30.dylib",),
-        ("Copyright (c) 2009, Ben Hoyt",),
-    ),
-    "gnutls-SOURCE-NOTICES.txt": (
-        ("libgnutls.30.dylib",),
-        (
-            "2011-2016, Andy Polyakov",
-            "Dmitry Eremin-Solenikov",
-            "Aleksey Kravchenko",
-            "Markus Friedl",
-            "Alexander von Gernler",
-            "The OpenSSL Project Authors",
-            "Jean-loup Gailly and Mark Adler",
         ),
     ),
     "gstreamer-dtls-LICENSE.txt": (
@@ -184,10 +162,6 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "Copyright 2011-2013 Collabora Ltd.",
             "Copyright 2011 Intel Corporation",
         ),
-    ),
-    "libidn2-SOURCE-NOTICES.txt": (
-        ("libidn2.0.dylib",),
-        ("Adam M. Costello",),
     ),
     "libnice-SOURCE-NOTICES.txt": (
         ("libnice.10.dylib",),
@@ -236,16 +210,6 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("libXdmcp.6.dylib",),
         ("Network Computing Devices", "eay@psych.psy.uq.oz.au"),
     ),
-    "nettle-SOURCE-NOTICES.txt": (
-        ("libnettle.9.dylib",),
-        (
-            "Aleksey Kravchenko",
-            "Dmitry Eremin-Solenikov",
-            "floodyberry",
-            "Solar Designer",
-            "Dana L. How",
-        ),
-    ),
     "openssl@4-SOURCE-NOTICES.txt": (
         ("libcrypto.4.dylib", "libssl.4.dylib"),
         (
@@ -276,20 +240,6 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "orc-SOURCE-NOTICES.txt": (
         ("liborc-0.4.0.dylib",),
         ("MIPS Technologies, Inc.", "Samsung Electronics", "Loongson Technology Corporation Limited"),
-    ),
-    "p11-kit-SOURCE-NOTICES.txt": (
-        ("libp11-kit.0.dylib",),
-        (
-            "Red Hat Inc.",
-            "Collabora Ltd.",
-            "Stefan Walter",
-            "Amazon.com, Inc.",
-            "The Regents of the University of California",
-            "Mike Barcroft",
-            "Internet Systems Consortium",
-            "g10 Code GmbH",
-            "Andreas Jellinghaus",
-        ),
     ),
     "pcre2-sljit-LICENSE": (
         ("libpcre2-8.0.dylib",),
@@ -534,22 +484,22 @@ def same_code(staged: Path, installed: Path) -> bool:
 
 
 def check_patched(app: Path, files: list[dict[str, str]]) -> list[str]:
-    """Photon-patched in the SBOM are the plugin that carries Photon's mark and libidn2, and they are."""
+    """Photon-patched in the SBOM is the plugin that carries Photon's mark, and the two own builds are named so."""
     problems = []
     for entry in files:
         name = entry["fileName"].rpartition("/")[2]
         path = app / entry["fileName"]
-        data = path.read_bytes() if name in (PATCHED_LIBRARY, LIBIDN2) and path.is_file() else b""
+        comment = entry.get("comment", "")
+        data = path.read_bytes() if name in (PATCHED_LIBRARY, LIBNICE) and path.is_file() else b""
+        if name in OWN_LIBRARIES and not comment.startswith(OWN_LIBRARIES[name]):
+            problems.append(f"the SBOM does not say that {name} is Photon's build; a release has that one")
+        if name == LIBNICE and (LIBNICE_GNUTLS in data or LIBNICE_OPENSSL not in data):
+            problems.append(
+                f"{name} is not built with OpenSSL; a release has the one that "
+                "scripts/build/build-libnice-macos.sh makes"
+            )
         marked = name == PATCHED_LIBRARY and PATCHED_MARK in data
-        if name == LIBIDN2:
-            marked = LIBIDN2_LOCAL_SYMBOL in data and not any(s in data for s in PROGNAME_SYMBOLS)
-            if not marked:
-                problems.append(
-                    f"{name} contains gl/progname.c, or has no symbols to tell; a release has the one that "
-                    "scripts/build/build-libidn2-macos.sh makes"
-                )
-                continue
-        said = entry.get("comment", "").startswith("Photon-patched")
+        said = comment.startswith("Photon-patched")
         if said and not marked:
             problems.append(f"the SBOM calls {name} Photon-patched, and it is not")
         elif marked and not said:

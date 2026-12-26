@@ -28,7 +28,7 @@ BUILT_BY = sorted(
 )
 RUNS_THEM = re.compile(r"(?<![\w-])(?:gather-own-builds|gather-macos-source|" + "|".join(Path(b).stem for b in BUILT_BY) + r")\.sh\b")
 INSTALLS = re.compile(r"(?:install-locked-gstreamer\.sh --yes|brew install)((?: +[\w.@+-]+)+)")
-MACOS = set("brew clang curl install_name_tool make nm otool patch shasum tar".split())
+MACOS = set("brew clang curl install_name_tool make nm otool patch python3 shasum tar".split())
 FORMULA = {"pkg-config": "pkgconf"}
 
 

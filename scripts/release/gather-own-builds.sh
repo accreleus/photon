@@ -13,7 +13,8 @@
 # which the app was built with. The patched applemedia plugin is optional: without one there, its script only
 # has to run. It needs what the build scripts need. The release workflows do both.
 #
-# Both fail when the lock has no complete recipe for a library: source, SHA-256 and at least one patch.
+# Both fail when the lock has no complete recipe for a library: source, SHA-256 and the list of patches. The
+# list may be empty only for a library that is built from its unchanged source (`rebuilt_libraries`).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,8 +23,10 @@ LOCK="$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json"
 # name, recipe in the lock, build script, library, and what else the script reads
 own_builds() {
     printf '%s\t%s\t%s\t%s\t%s\n' \
-        libidn2 .rebuilt_libraries.libidn2 scripts/build/build-libidn2-macos.sh libidn2.0.dylib \
-        "scripts/lib/log.sh" \
+        libnice .rebuilt_libraries.libnice scripts/build/build-libnice-macos.sh libnice.10.dylib \
+        "scripts/lib/log.sh scripts/lib/own-library.sh scripts/build/compiled_files.py" \
+        libintl .rebuilt_libraries.libintl scripts/build/build-libintl-macos.sh libintl.8.dylib \
+        "scripts/lib/log.sh scripts/lib/own-library.sh scripts/build/compiled_files.py" \
         applemedia .patched_plugins.applemedia scripts/build/build-gstreamer-patched-macos.sh libgstapplemedia.dylib \
         "scripts/lib/log.sh scripts/lib/applemedia-patches.sh"
 }
@@ -31,8 +34,10 @@ own_builds() {
 # What the lock pins for a recipe: file and SHA-256, the source first. Not read through `< <(jq ...)`, which would
 # hide that jq failed and leave nothing to compare.
 pinned() {
-    jq -er "$1"' | (.source | ["third_party/build/cache/" + (.url | split("/") | last), .sha256]),
-        (.patches | if length > 0 then .[] else error("no patches") end | [.path, .sha256])
+    local unpatched=false
+    [[ "$1" == .rebuilt_libraries.* ]] && unpatched=true
+    jq -er --argjson unpatched "$unpatched" "$1"' | (.source | ["third_party/build/cache/" + (.url | split("/") | last), .sha256]),
+        (.patches | if type == "array" and (length > 0 or $unpatched) then .[] else error("no patches") end | [.path, .sha256])
         | if all(type == "string" and length > 0) then @tsv else error("a field is missing") end' "$LOCK" \
         || { echo "ERROR: the lock has no complete recipe $1" >&2; return 1; }
 }

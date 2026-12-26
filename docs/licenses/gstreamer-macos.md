@@ -18,20 +18,37 @@ remains.
 
 ## Licensing and release obligations
 
-The Homebrew formula metadata for the pinned build reports these license families in the runtime
-closure: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice-gstreamer
-(LGPL-2.1-or-later or MPL-1.1), GLib/libintl (LGPL with formula-level gettext GPL components),
-OpenSSL (Apache-2.0), GnuTLS and its dependencies (LGPL/GPL formula-level combinations), X11/XCB
-(MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus/SRTP/p11-kit
-(BSD-3-Clause), GMP/nettle/libunistring/libtasn1 under their published dual or LGPL terms, and
-libidn2 as below. `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
-formula and retains its upstream BSD license, so it has its own package row.
+The licences of what the app bundles are: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice and
+its GStreamer plugin (LGPL-2.1-or-later or MPL-1.1), GLib and gettext's libintl (LGPL-2.1-or-later), OpenSSL
+(Apache-2.0), X11/XCB (MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus and SRTP
+(BSD-3-Clause). They are those of the Homebrew formulae, except for gettext: the formula gives the licence of
+the whole package, whose programs are under the GPL, and the app has only `libintl`, which gettext puts under
+the LGPL (`ThirdPartyLicenses/runtime/gettext-COPYING`). `libusrsctp` (the SCTP stack the `sctp` plugin links)
+comes from Homebrew's own `libusrsctp` formula and retains its upstream BSD license, so it has its own package
+row.
 
-**`libidn2.0.dylib` is modified:** Photon changed libidn2 2.3.8 on 2026-12-26 and builds it without
-`gl/progname.c` and `gl/progname.h`. Those two files are under GPL-3.0-or-later only and serve libidn2's
-command-line tool, which the app does not have.
-The files with a GNU licence that the library is compiled from are under GPL-2.0-or-later or
-LGPL-3.0-or-later, at the recipient's choice, or under the LGPL. See "libidn2, built from source" below.
+**Nothing in the app is under the terms of the GPL.** Two libraries contain a parser that GNU Bison wrote:
+`libintl` (`plural.c`, for plural forms) and `libgstreamer-1.0` (the grammar of pipeline descriptions). The
+skeleton of such a parser names the GPL-3.0-or-later in its header, with this exception:
+
+> As a special exception, you may create a larger work that contains part or all of the Bison parser skeleton and
+> distribute that work under terms of your choice, so long as that work isn't itself a parser generator using the
+> skeleton or a modified version thereof as a parser skeleton.
+
+Neither library is a parser generator, so each stays under its own licence, the LGPL.
+
+Two of the Perl scripts that write assembler code for OpenSSL's `libcrypto` on Apple Silicon offer the GPL as a
+choice. The app has neither under the GPL:
+
+- `crypto/poly1305/asm/poly1305-armv9-sve2.pl` is under the Apache License 2.0. The notice of the part from CRYPTOGAMS
+  has BSD terms and then says: "ALTERNATIVELY, provided that this notice is retained in full, this product may be
+  distributed under the terms of the GNU General Public License (GPL), in which case the provisions of the GPL apply
+  INSTEAD OF those given above." The app has the file under the Apache License 2.0, and that part under the BSD terms.
+- `crypto/sha/asm/sha512-armv8.pl`, which writes the code for SHA-256 and SHA-512, is under the Apache License 2.0
+  and adds: "Permission to use under GPLv2 terms is granted." The app has it under the Apache License 2.0.
+
+`libnice.10.dylib` and `libintl.8.dylib` are Photon's own builds, from unchanged source. See "Two libraries
+built from source" below.
 
 The `rsrtp` plugin (gst-plugins-rs `gst-plugin-rtp` 0.15.4) is staged for one reason: its
 `rtpav1depay` is the only AV1 RTP depayloader GStreamer ships, and it is the twin of the
@@ -48,17 +65,17 @@ Before a public binary release, the release job must:
 2. include the complete corresponding copyright and license texts, not only this summary;
 3. provide the LGPL notices, relinking/replacement instructions, and corresponding-source offer
    required by the exact distribution method;
-4. run `check-macos-bundle-licences.sh`: a library from a package whose license expression has a GPL term
-   must have one of the names allowed for that package, and a file in `Contents/PlugIns/gstreamer` must be a
-   plugin of the staging script's list or `libgstnice.dylib`. The check does not look at which source files
-   are in a library, except that libidn2 must not have the symbols of
-   `gl/progname.c`; and
+4. run `check-macos-bundle-licences.sh`: every file and package in the SBOM must be under licences that the
+   script knows, none of them the GPL, a file in `Contents/PlugIns/gstreamer` must be a plugin of the staging
+   script's list or `libgstnice.dylib`, each plugin must itself give the LGPL, MPL, BSD, MIT or Apache License as its
+   licence, and libnice and libintl must be Photon's builds. The check does not look at which source files are in
+   a library; the build scripts of those two do; and
 5. complete codec-patent and legal review for the intended distribution regions.
 
 `scripts/release/generate-gstreamer-sbom.sh` now emits a file-level SPDX 2.3 manifest and copies every
 installed package's license, notice and authors files into each assembled app, under
 `ThirdPartyLicenses/runtime/`. Texts that a Homebrew package does not install, such as the LGPL-2.1
-text for gettext's `libintl` (`gettext-libintl-COPYING.LIB`), come from
+text for gettext's `libintl` (`gettext-COPYING.LIB`), come from
 `packaging/licenses/gstreamer-macos/`, where `texts.tsv` names the source archive of each. It rejects
 unknown files or package-version drift, a license file that only points to a file that is not there,
 texts made for another version, and any file that is not the text `texts.tsv` has the SHA-256 of.
@@ -115,8 +132,7 @@ independently, in the locked source archives on 2026-12-25, and what they found 
 | libnice-gstreamer | 0.1.24 | with libnice | nothing further: built from `gst/` of the libnice archive, only LGPL or MPL headers |
 | glib | 2.90.3 | 824 | `gio/kqueue` (Matveev), `gutils.c` (Red Hat), `gbsearcharray.h` (Janik), `gchecksum.c` (Plumb, Kuchling), `gdatetime.c` (Tondering), `valgrind.h` (Seward), c-utf8, and notes on GNU libc and gettext code |
 | openssl@4 | 4.1.1 | 1458 | `LPdir_unix.c` and `o_dir.h` (Levitte), `seed.c` (KISA), `v3_pci.c` (KTH), `siphash.c`, `camellia.c` (NTT), `poly1305-armv9-sve2.pl` and others; the other holders under its Apache-2.0, as lines |
-| gnutls | 3.8.14 | 572 | arm64 assembly (Polyakov; OpenSSL Project), GOST code (Eremin-Solenikov, Kravchenko), `randomart.c` (Friedl, von Gernler), `crau.h`, the zlib wrapper (Gailly, Adler), public-domain notes. Not compiled: `tpm2`, the brotli and zstd wrappers, x86 |
-| gettext | 1.0 | 109 | nothing further: libintl only, all LGPL |
+| gettext | 1.0 | 176, all that the compiler read | nothing further: libintl only. Its files are under the LGPL; `plural.c` and `plural.h` have the skeleton of Bison, with its exception |
 | libx11 | 1.8.14 | 499 | `COPYING` has most; Tektronix, Silicon Graphics, FUJITSU, Sony, Fuji Xerox, TOSHIBA, Wyse, and variants of The Open Group's |
 | libxcb | 1.17.0 | 12 | holder lines with other years; Golani |
 | libxau | 1.0.12 | 9 | one holder line of The Open Group |
@@ -126,12 +142,6 @@ independently, in the locked source archives on 2026-12-25, and what they found 
 | opus | 1.6.1 | 231 | holders that `COPYING` does not name: Borgerding (KISS FFT), de Castro Lopo, Arm, Parrot, Vidyo, Octasic, Google and others |
 | srtp | 2.8.3 | 47 | Dolby, and other years of Cisco. The mbedtls and NSS variants are not compiled |
 | libusrsctp | 0.9.5.0 | 61 | Cisco, Stewart, Tüxen, Rüngeler, Penoff, Kamal, Seggelmann, Singh, UC Regents, FreeBSD Foundation, Watson, WIDE Project, Intel. The ACE/TAO notice is Windows code |
-| p11-kit | 0.26.6 | 97 | holders that `COPYING` does not name: Red Hat, Collabora, Walter, Amazon; `compat.c` (UC Regents, Barcroft), `hash.c` (ISC), `pkcs11.h` (g10 Code, Jellinghaus) |
-| gmp | 6.3.0 | 122 | one holder line without licence words; otherwise all LGPL or GPL |
-| nettle | 4.0 | 493 | GOST code (Kravchenko, Eremin-Solenikov), `poly1305-internal.c` (floodyberry), `blowfish-bcrypt.c` (Solar Designer), DES (How), Serpent, public-domain notes |
-| libidn2 | 2.3.8 | 71 | `punycode.c` (Costello); otherwise all LGPL, or LGPL or GPL. `gl/progname.c` is not compiled |
-| libunistring | 1.5 | 625 | nothing further: all LGPL or GPL |
-| libtasn1 | 4.21.0 | 20 | nothing further: all LGPL or GPL |
 
 The Rust plugin `libgstrsrtp.dylib` has its own list, of crates. It includes the standard library of the
 Rust that Homebrew built the plugin with, and the crates inside that library.
@@ -210,25 +220,30 @@ Photon-patched build with a pointer to the patch directory and the build script,
 manifest never describes a modified binary as Homebrew's. Every other plugin must be the bottle's, apart
 from the load commands and the signature that staging rewrites, and the SBOM calls it Homebrew's.
 
-## Modified library: libidn2, built from source
+## Two libraries built from source: libnice and libintl
 
-- **Source:** <https://ftpmirror.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz>, SHA-256
-  `f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a`.
-- **Change:** `third_party/patches/libidn2/0001-gl-leave-progname-out-of-the-library.patch` takes
-  `gl/progname.c` and `gl/progname.h` off the list of sources, in `gl/Makefile.am` and `gl/Makefile.in`. Both
-  say at their top that Photon modified them on 2026-12-26. The build script then deletes `gl/progname.c` and
-  `gl/progname.h` from the source tree. No other file is changed or deleted.
-- **Build:** `scripts/build/build-libidn2-macos.sh` checks both SHA-256 values, builds only the library, with
-  the options and the deployment target of Homebrew's, and compares the interface of the two. It installs
-  nothing.
+Photon builds these two itself, from the unchanged source archives in the table, instead of taking Homebrew's:
 
-The recipe is pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. The source, the patch
-and the script are in the source archive of a release, in `photon-libidn2/`, from where the script runs:
-`photon-libidn2/scripts/build/build-libidn2-macos.sh`. The SBOM calls the library
-Photon-patched, after comparing its code with what the script made.
+| Library | Source | What the build does otherwise than Homebrew's | Script |
+|---|---|---|---|
+| `libnice.10.dylib` | libnice 0.1.24 | OpenSSL as the crypto library, by libnice's own option `-Dcrypto-library=openssl`; Homebrew's has GnuTLS | `scripts/build/build-libnice-macos.sh` |
+| `libintl.8.dylib` | gettext 1.0 | macOS's `<alloca.h>` instead of the one that gettext makes from gnulib's `alloca.in.h`, whose header names the GPL alone (`gl_cv_rpl_alloca=no` for `configure`) | `scripts/build/build-libintl-macos.sh` |
 
-To use another build, replace `Contents/Frameworks/libidn2.0.dylib`: its own name and the libraries it is
-linked with must be `@rpath/<name>`, as in the commands above, and the file must be signed again.
+Each script checks the SHA-256 of the source, builds only the library, with the optimisation level and the
+deployment target of Homebrew's, and compares the two: the same install name, versions and exported symbols, and
+the same linked libraries but for OpenSSL in the place of GnuTLS. It installs nothing.
+
+Each script also leaves a list of every file that the compiler read, `compiled-files.tsv` beside the library:
+source files, headers of other packages and of macOS, each with its SHA-256 and the GNU licence that its header
+names. The list comes from the compiler, and the script names the files that say nothing on a licence. A file under the GPL stops the build. One exception is made by name:
+`plural.c` and `plural.h` of libintl, and only if their header has the words of Bison's exception above.
+
+The recipes are pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. Source and script are in
+the source archive of a release, in `photon-libnice/` and `photon-libintl/`, from where the scripts run. The SBOM
+calls each library Photon's build, after comparing its code with what the script made.
+
+To use another build, replace the file in `Contents/Frameworks`: its own name and the libraries it is linked with
+must be `@rpath/<name>`, as in the commands above, and the file must be signed again.
 
 ## Release lock and approval
 

@@ -68,11 +68,21 @@ while IFS=$'\t' read -r kind name; do
     echo damaged >"$src/photon-$name/$source"
     refuses "photon-$name with a damaged source" "photon-$name: $source has not the SHA-256 of the lock"
     mv "$tmp/kept" "$src/photon-$name/$source"
-    patch="$(cd "$src/photon-$name" && find third_party/patches -name '*.patch' | sort | head -1)"
-    cp "$src/photon-$name/$patch" "$tmp/kept"
-    echo >>"$src/photon-$name/$patch"
-    refuses "photon-$name with a changed patch" "photon-$name: $patch has not the SHA-256 of the lock"
-    mv "$tmp/kept" "$src/photon-$name/$patch"
+    # A library that is built from its unchanged source has no patches, and its list in the lock is empty.
+    patches="$(jq --arg k "$kind" --arg n "$name" '.[$k][$n].patches | length' "$root/$lock")"
+    if [[ "$patches" == 0 ]]; then
+        [[ ! -e "$src/photon-$name/third_party/patches" ]] || fail "photon-$name has patches that the lock does not name"
+        # shellcheck disable=SC2016 # jq's variables
+        changes=('del(.[$k][$n])' 'del(.[$k][$n].patches)' '.[$k][$n].patches = null' '.[$k][$n].patches = {}' 'del(.[$k][$n].source)')
+    else
+        patch="$(cd "$src/photon-$name" && find third_party/patches -name '*.patch' | sort | head -1)"
+        cp "$src/photon-$name/$patch" "$tmp/kept"
+        echo >>"$src/photon-$name/$patch"
+        refuses "photon-$name with a changed patch" "photon-$name: $patch has not the SHA-256 of the lock"
+        mv "$tmp/kept" "$src/photon-$name/$patch"
+        # shellcheck disable=SC2016 # jq's variables
+        changes=('del(.[$k][$n])' '.[$k][$n].patches = []' 'del(.[$k][$n].patches[0].sha256)' 'del(.[$k][$n].source)')
+    fi
     mv "$src/photon-$name/scripts/lib/log.sh" "$tmp/kept"
     refuses "photon-$name without log.sh" "does not run from photon-$name"
     mv "$tmp/kept" "$src/photon-$name/scripts/lib/log.sh"
@@ -82,8 +92,7 @@ while IFS=$'\t' read -r kind name; do
     mv "$tmp/kept" "$library"
     # A lock without the recipe, or with a part of it: nothing to compare with is not a match.
     cp "$root/$lock" "$tmp/kept"
-    # shellcheck disable=SC2016 # jq's variables
-    for change in 'del(.[$k][$n])' '.[$k][$n].patches = []' 'del(.[$k][$n].patches[0].sha256)' 'del(.[$k][$n].source)'; do
+    for change in "${changes[@]}"; do
         jq --arg k "$kind" --arg n "$name" "$change" "$tmp/kept" >"$root/$lock"
         refuses "photon-$name with the lock changed by $change" "the lock has no complete recipe .$kind.$name"
         if gather "$tmp/none"; then fail "photon-$name was laid out with the lock changed by $change"; fi

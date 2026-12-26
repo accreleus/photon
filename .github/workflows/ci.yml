@@ -165,6 +165,7 @@ jobs:
           python3 -B scripts/release/test_own_build_tools.py
           scripts/build/test-own-library.sh
           python3 -B scripts/build/test_compiled_files.py
+          python3 -B scripts/release/test_plugin_licences.py
       - name: Source archive self-test
         run: scripts/release/test-cache-gitlab-sources.sh
 

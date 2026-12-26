@@ -23,7 +23,7 @@ rm -rf "$NOTICE_DIR"
 mkdir -p "$NOTICE_DIR"
 
 # A release (package-macos.sh exports PHOTON_RELEASE_STAGING=1) must match the pinned manifest
-# exactly. A dev build (photon-macos-app.sh) only needs a bundle that runs, and Homebrew moves these 22
+# exactly. A dev build (photon-macos-app.sh) only needs a bundle that runs, and Homebrew moves these 15
 # packages independently, so there a mismatch is a warning: the installed version is recorded, the
 # SBOM says it is a dev document, and a staged file with no package mapping is left out of it.
 RELEASE=0
@@ -37,7 +37,6 @@ package_for_file() {
         libnice.*.dylib) echo libnice ;;
         libglib-*|libgio-*|libgmodule-*|libgobject-*) echo glib ;;
         libcrypto.*|libssl.*) echo openssl@4 ;;
-        libgnutls.*) echo gnutls ;;
         libintl.*) echo gettext ;;
         libX11*) echo libx11 ;;
         libxcb.*) echo libxcb ;;
@@ -47,12 +46,6 @@ package_for_file() {
         liborc-*) echo orc ;;
         libopus.*) echo opus ;;
         libsrtp2.*) echo srtp ;;
-        libp11-kit.*) echo p11-kit ;;
-        libgmp.*) echo gmp ;;
-        libnettle.*|libhogweed.*) echo nettle ;;
-        libidn2.*) echo libidn2 ;;
-        libunistring.*) echo libunistring ;;
-        libtasn1.*) echo libtasn1 ;;
         libusrsctp.*) echo libusrsctp ;;
         libgst*|gst-plugin-scanner) echo gstreamer ;;
         *) return 1 ;;
@@ -94,6 +87,8 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
     printf '%s\t%s\t%s\t%s\t%s\n' \
         "$package" "$recorded_version" "$license" "$source_url" "$source_sha256" >> "$metadata"
 
+    # gettext installs the licence texts of its programs. The app has only libintl, whose texts are committed.
+    [[ "$package" != gettext ]] || continue
     prefix="$(brew --prefix "$installed_as")"
     # LICENCE too: PCRE2 spells it that way. Manual pages (OpenSSL's NOTICEREF_new.3ssl.gz) and
     # GStreamer's license-translations.dict only have a similar name. `runtime_notices.py stage`
@@ -114,8 +109,8 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
         ! -path '*/share/man/*' ! -name '*.dict' | sort)
 done < "$MANIFEST"
 
-if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 22 ]]; then
-    echo "ERROR: pinned runtime manifest must contain exactly 22 packages" >&2
+if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 15 ]]; then
+    echo "ERROR: pinned runtime manifest must contain exactly 15 packages" >&2
     exit 1
 fi
 
@@ -171,23 +166,24 @@ plugin_origin() {
     printf '%s' "$PATCHED_ORIGIN"
 }
 
-# The same for libidn2, of which a release has Photon's build and never the bottle's.
-LIBIDN2_ORIGIN="Photon-patched (third_party/patches/libidn2; rebuild with scripts/build/build-libidn2-macos.sh) build of"
-libidn2_origin() {
-    local path="$1" reference
-    reference="$(dirname "$0")/../../third_party/build/libidn2/libidn2.0.dylib"
+# The same for the libraries that Photon builds itself from their unchanged source. A release has Photon's
+# build and never the bottle's.
+own_library_origin() {
+    local name="$1" package="$2" path="$3" base reference
+    base="$(basename "$path")"
+    reference="$(dirname "$0")/../../third_party/build/$name/$base"
     if [[ -f "$reference" ]] \
         && python3 "$(dirname "$0")/runtime_notices.py" same-code "$path" "$reference"; then
-        printf '%s' "$LIBIDN2_ORIGIN"
+        printf '%s' "Photon's build (scripts/build/build-$name-macos.sh) of"
         return 0
     fi
-    reference="$(brew --prefix libidn2)/lib/libidn2.0.dylib"
+    reference="$(brew --prefix "$package")/lib/$base"
     if [[ "$RELEASE" != 1 && -f "$reference" ]] \
         && python3 "$(dirname "$0")/runtime_notices.py" same-code "$path" "$reference"; then
         printf 'Homebrew'
         return 0
     fi
-    echo "ERROR: libidn2.0.dylib is not the one that scripts/build/build-libidn2-macos.sh made" >&2
+    echo "ERROR: $base is not the one that scripts/build/build-$name-macos.sh made" >&2
     return 1
 }
 
@@ -210,8 +206,10 @@ while IFS= read -r path; do
     origin="Homebrew"
     if [[ "$path" == *"/PlugIns/gstreamer/"* ]]; then
         origin="$(plugin_origin "$base" "$path")" || exit 1
-    elif [[ "$base" == libidn2.0.dylib ]]; then
-        origin="$(libidn2_origin "$path")" || exit 1
+    elif [[ "$base" == libnice.10.dylib ]]; then
+        origin="$(own_library_origin libnice libnice "$path")" || exit 1
+    elif [[ "$base" == libintl.8.dylib ]]; then
+        origin="$(own_library_origin libintl gettext "$path")" || exit 1
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$relative" "$digest" "$package" "$version" "$license" "$origin" >> "$files"
@@ -262,6 +260,6 @@ jq -Rn \
       }))
     }' > "$SBOM"
 
-jq -e '.packages | length == 22' "$SBOM" >/dev/null
+jq -e '.packages | length == 15' "$SBOM" >/dev/null
 jq -e '.files | length > 40' "$SBOM" >/dev/null
 echo "==> generated GStreamer SPDX SBOM and installed license texts"
