@@ -112,7 +112,7 @@ discover_client() {
   # `$SSH_CLIENT` must expand on the *rig*, so the escape is deliberate; the field is split here
   # rather than remotely to keep the quoting one level deep instead of three.
   ip="$(rig "echo \$SSH_CLIENT" | awk '{print $1}' | tr -d '\r')"
-  if ! printf '%s' "$ip" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+  if ! grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' <<<"$ip"; then
     echo "rig-netem: could not determine the client address from the rig (got '$ip')." >&2
     echo "rig-netem: set CLIENT_IP explicitly. Shaping with no address would leave every row" >&2
     echo "rig-netem: unimpaired while looking measured, which is worse than failing here." >&2
@@ -165,12 +165,24 @@ verify_clear() {
   # Anchored on the `qdisc <kind>` field rather than matched loosely. A bare `prio` also matches
   # the word `priomap`, which appears in the output of the perfectly clean `pfifo_fast` that most
   # NICs carry by default -- so the loose version reported every normal interface as still shaped
-  # and failed `clear` on a rig that had nothing wrong with it. Anchoring on the field is also
-  # portable, which `\b` is not: this grep runs on whichever host invokes the script.
-  if [ "${DRY_RUN:-0}" != "1" ] && printf '%s\n' "$state" | grep -qE 'qdisc (netem|htb|prio) '; then
-    echo "rig-netem: FAILED to clear — shaping is still present on $iface:" >&2
-    printf '%s\n' "$state" >&2
-    return 1
+  # and failed `clear` on a rig that had nothing wrong with it.
+  #
+  # `case`, not `grep <<<`: bash 3.2 writes a temporary file for that, and where it cannot, grep
+  # never runs and the rig would count as clear. Every interface has a qdisc, so an answer that
+  # names none is no answer.
+  if [ "${DRY_RUN:-0}" != "1" ]; then
+    case "$state" in
+      *'qdisc netem '*|*'qdisc htb '*|*'qdisc prio '*)
+        echo "rig-netem: FAILED to clear — shaping is still present on $iface:" >&2
+        printf '%s\n' "$state" >&2
+        return 1
+        ;;
+      *'qdisc '*) ;;
+      *)
+        echo "rig-netem: FAILED to verify — the rig names no qdisc on $iface (got '$state')" >&2
+        return 1
+        ;;
+    esac
   fi
   echo "==> verified clear: $(printf '%s' "$state" | head -1)"
 }
@@ -259,7 +271,7 @@ main() {
       local state
       state="$(rig "tc -s qdisc show dev $IFACE")"
       printf '%s\n' "$state"
-      if [ "${DRY_RUN:-0}" != "1" ] && ! printf '%s\n' "$state" | grep -q netem; then
+      if [ "${DRY_RUN:-0}" != "1" ] && ! grep -q netem <<<"$state"; then
         echo "rig-netem: FAILED to apply — no netem qdisc after the commands above" >&2
         return 1
       fi

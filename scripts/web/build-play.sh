@@ -70,7 +70,7 @@ if [ "$FAKE" = 1 ]; then
 fi
 
 # --- tools -------------------------------------------------------------------------------------
-rustup target list --installed --toolchain "$TOOLCHAIN" | grep -qx wasm32-unknown-unknown ||
+grep -qx wasm32-unknown-unknown < <(rustup target list --installed --toolchain "$TOOLCHAIN") ||
     die "no wasm32-unknown-unknown for $TOOLCHAIN: rustup target add wasm32-unknown-unknown --toolchain $TOOLCHAIN"
 LOCKED_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$CRATE/Cargo.lock")"
 command -v wasm-bindgen >/dev/null || die "wasm-bindgen-cli $LOCKED_BINDGEN is not installed (cargo install wasm-bindgen-cli --version $LOCKED_BINDGEN --locked)"
@@ -117,7 +117,7 @@ if [ -n "${HOME:-}" ]; then
     EXTRA_RUSTFLAGS+=("--remap-path-prefix=${HOME}=.")
 fi
 if [ "$THREADS" = 1 ]; then
-    rustup component list --installed --toolchain "$TOOLCHAIN" | grep -q '^rust-src' ||
+    grep -q '^rust-src' < <(rustup component list --installed --toolchain "$TOOLCHAIN") ||
         die "no rust-src for $TOOLCHAIN (std is rebuilt with atomics): rustup component add rust-src --toolchain $TOOLCHAIN"
     TARGET_DIR="$CRATE/target/threads"
     # Shared memory the page and its workers import; 1 GiB at most (the browser reserves it
@@ -248,7 +248,7 @@ sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME
 # Nothing may be left unfilled, and nothing may be inline script.
 ! grep -q '@[A-Z_]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" \
     "$ASSETS/$MEDIA_NAME" "$ASSETS/$WT_NAME" || die "an unfilled placeholder is left"
-if grep -i '<script' "$OUT/play.html" | grep -qv ' src='; then die "play.html has an inline script"; fi
+if grep -qv ' src=' < <(grep -i '<script' "$OUT/play.html"); then die "play.html has an inline script"; fi
 # Production bundles must never ship dev-only hooks (`devsignal` or `__dev/`).
 if [ "$FIXTURES_FLAG" = 0 ] && [ "$FAKE" = 0 ]; then
     if grep -rnE 'devsignal|__dev/' "$OUT/play.html" "$ASSETS"/*.js >&2; then

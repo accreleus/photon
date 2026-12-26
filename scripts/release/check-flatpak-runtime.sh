@@ -207,8 +207,8 @@ if [[ ! -s "$notices" ]]; then
 else
     while IFS=$'\t' read -r package version _ url pin; do
         [[ "$package" != \#* && "$url" != *.git#* ]] || continue
-        grep -A2 -xF "  $package $version" "$notices" | grep -A1 -xF "    Source: $url" \
-            | grep -qxF "    Source SHA-256: $pin" \
+        grep -qxF "    Source SHA-256: $pin" \
+            < <(grep -A2 -xF "  $package $version" "$notices" | grep -A1 -xF "    Source: $url") \
             || fail "$(basename "$notices") is not made from $package $version as pinned"
     done <"$TABLE"
     while IFS='|' read -r file holder; do
