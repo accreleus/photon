@@ -21,7 +21,7 @@ pub use wayland_target::{SurfaceBox, TargetGuard, WaylandSurfaceTarget};
 #[cfg(any(target_os = "android", test))]
 pub mod android_target;
 #[cfg(any(target_os = "android", test))]
-pub use android_target::{AndroidSurfaceTarget, HeldWindow, Lease};
+pub use android_target::{AndroidSurfaceTarget, HeldWindow, Lease, SurfaceWatcher};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u32)]
@@ -856,9 +856,11 @@ pub enum FailureKind {
         codec: String,
     },
     /// The video decoder this device has for the stream failed, as the engine saw for itself: it did
-    /// not start, or gave an error. Not the connection's doing. Trying again may work, since another
-    /// program may have had the decoder. One that takes the video and says nothing is not found by
-    /// every engine; the launch then ends at its decode stage's deadline, with no kind.
+    /// not start, or gave an error; on Android also that none passed the test before the session, that
+    /// it got no surface, or that the pictures are too large for it. Not the connection's doing. Trying
+    /// again may work, since another program may have had the decoder. One that takes the video and
+    /// says nothing is not found by every engine; the launch then ends at its decode stage's deadline,
+    /// with no kind.
     DecoderFailed,
     /// The host's offer named no codec this client offered to decode, or could not be read back
     /// as written, so it was not answered.

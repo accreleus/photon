@@ -84,6 +84,33 @@ impl<'a> Iterator for NalUnits<'a> {
     }
 }
 
+/// The access units of a whole stream. For core's own fixtures, which a decoder is proved with: in
+/// a session the pipeline's parser cuts the stream.
+pub(crate) fn access_units(codec: UnitCodec, stream: &[u8]) -> Vec<Vec<u8>> {
+    let mut units: Vec<Vec<u8>> = Vec::new();
+    // Whether the last one has its picture, and so ends before the next picture or its headers.
+    let mut whole = true;
+    for unit in nal_units(stream) {
+        let slice = matches!(nal(codec, unit), Nal::Slice(_));
+        // `first_mb_in_slice` 0, or `first_slice_segment_in_pic_flag`: the bit after the header.
+        let header = match codec {
+            UnitCodec::H264 => 1,
+            UnitCodec::H265 => 2,
+        };
+        let begins = !slice || unit.get(header).is_some_and(|byte| byte & 0x80 != 0);
+        if whole && begins {
+            units.push(Vec::new());
+            whole = false;
+        }
+        if let Some(last) = units.last_mut() {
+            last.extend_from_slice(&START_CODE);
+            last.extend_from_slice(unit);
+        }
+        whole |= slice;
+    }
+    units
+}
+
 /// What a NAL unit is, as far as starting a decoder goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Nal {
@@ -290,6 +317,15 @@ impl StreamFormat {
             != (next.codec, next.width, next.height, next.level)
     }
 
+    /// The size asked for the decoder's input buffers (`max-input-size`): the picture's macroblocks at
+    /// 192 bytes each, half of what they have undecoded, and 2 MiB at the least. Android's own software
+    /// decoders reckon it like this. No rule of the codecs' keeps every unit below it.
+    pub(crate) fn max_input_size(&self) -> i32 {
+        let blocks = |side: u32| u64::from(side.div_ceil(16));
+        let bytes = blocks(self.width) * blocks(self.height) * 192;
+        bytes.max(2 * 1024 * 1024).try_into().unwrap_or(i32::MAX)
+    }
+
     /// The codec-specific data as `AMediaFormat` takes it, `csd-0` and `csd-1`: H.264's sequence
     /// sets, then its picture sets; H.265's three kinds together and nothing.
     pub(crate) fn codec_specific_data(&self) -> [Vec<u8>; 2] {
@@ -356,12 +392,21 @@ impl PtsLedger {
         let at = self.stamps.iter().position(|(key, _)| *key == pts_us)?;
         self.stamps.remove(at).map(|(_, stamp)| stamp)
     }
+}
 
-    /// Forget every unit (the decoder was replaced). The timestamps go on rising, so a frame of
-    /// the old decoder is never taken for one of the new.
-    pub(crate) fn clear(&mut self) {
-        self.stamps.clear();
-    }
+// --- the decoded picture -------------------------------------------------------------------------
+
+/// The size of the picture that is shown, from what a decoder says of its output: the size of its
+/// buffers, and the part of them that is picture (the first and the last column and row, both in
+/// it). Without a part that makes sense it is the whole buffer.
+pub(crate) fn picture_size(buffer: (i32, i32), crop: Option<[i32; 4]>) -> (u32, u32) {
+    let (width, height) = buffer;
+    let shown = crop.and_then(|[left, top, right, bottom]| {
+        let fits = left >= 0 && top >= 0 && right < width && bottom < height;
+        (fits && left <= right && top <= bottom).then(|| (right - left + 1, bottom - top + 1))
+    });
+    let (width, height) = shown.unwrap_or(buffer);
+    (width.max(0) as u32, height.max(0) as u32)
 }
 
 #[cfg(test)]
@@ -373,6 +418,7 @@ mod tests {
 
     const HD: (u32, u32) = (1920, 1080);
     const H264_HD: &[u8] = include_bytes!("../../fixtures/decode/h264-high-1080.h264");
+    const H264_720: &[u8] = include_bytes!("../../fixtures/decode/h264-high-720.h264");
     const H264_MAIN: &[u8] = include_bytes!("../../fixtures/decode/h264-main-1080.h264");
     const H264_UHD: &[u8] = include_bytes!("../../fixtures/decode/h264-high-2160.h264");
     const H265_HD: &[u8] = include_bytes!("../../fixtures/decode/hevc-main-1080.h265");
@@ -519,6 +565,7 @@ mod tests {
     fn the_fixtures_start_where_an_encoder_says() {
         for (codec, stream) in [
             (H264, H264_HD),
+            (H264, H264_720),
             (H264, H264_MAIN),
             (H264, H264_UHD),
             (H265, H265_HD),
@@ -714,7 +761,74 @@ mod tests {
     }
 
     #[test]
-    fn the_ledger_forgets_the_oldest_and_everything_when_told() {
+    fn input_buffers_are_asked_for_by_the_size_of_the_picture() {
+        let asked = |size| {
+            start_at(H264, size, &annex_b(&[SPS, PPS, IDR]))
+                .unwrap()
+                .max_input_size()
+        };
+        const FLOOR: i32 = 2 * 1024 * 1024;
+        assert_eq!(asked((1280, 720)), FLOOR);
+        assert_eq!(asked((1920, 1080)), FLOOR, "1566720 is less");
+        assert_eq!(asked((3840, 2160)), 240 * 135 * 192);
+        assert_eq!(asked((3841, 2161)), 241 * 136 * 192, "sides rounded up");
+        assert_eq!(asked((u32::MAX, u32::MAX)), i32::MAX);
+    }
+
+    #[test]
+    fn a_fixture_is_cut_into_its_four_pictures() {
+        for (codec, stream) in [
+            (H264, H264_HD),
+            (H264, H264_720),
+            (H264, H264_MAIN),
+            (H264, H264_UHD),
+            (H265, H265_HD),
+            (H265, H265_UHD),
+        ] {
+            let units = access_units(codec, stream);
+            assert_eq!(units.len(), 4, "{codec:?}, {} bytes", stream.len());
+            assert!(AccessUnit::read(codec, HD, &units[0]).start.is_some());
+            for unit in &units {
+                let slices =
+                    nal_units(unit).filter(|unit| matches!(nal(codec, unit), Nal::Slice(_)));
+                assert_eq!(slices.count(), 1);
+            }
+            // Nothing is lost or moved.
+            let cut = units.concat();
+            assert!(nal_units(&cut).eq(nal_units(stream)));
+        }
+        assert!(access_units(H264, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_picture_of_several_slices_is_one_unit() {
+        const FIRST: &[u8] = &[0x65, 0x88];
+        const SECOND: &[u8] = &[0x65, 0x04];
+        let stream = annex_b(&[SPS, PPS, FIRST, SECOND, FIRST, SECOND, SECOND, PPS, FIRST]);
+        let expected = [
+            annex_b(&[SPS, PPS, FIRST, SECOND]),
+            annex_b(&[FIRST, SECOND, SECOND]),
+            annex_b(&[PPS, FIRST]),
+        ];
+        assert_eq!(access_units(H264, &stream), expected);
+    }
+
+    #[test]
+    fn the_shown_picture_is_the_part_the_decoder_names() {
+        let hd = (1920, 1088);
+        assert_eq!(picture_size(hd, Some([0, 0, 1919, 1079])), (1920, 1080));
+        assert_eq!(picture_size(hd, Some([8, 4, 1287, 723])), (1280, 720));
+        assert_eq!(picture_size(hd, None), (1920, 1088));
+        // No part of the buffer.
+        for crop in [[0, 0, 1920, 1079], [-1, 0, 9, 9], [9, 0, 8, 9], [0; 4]] {
+            let expected = if crop == [0; 4] { (1, 1) } else { (1920, 1088) };
+            assert_eq!(picture_size(hd, Some(crop)), expected, "{crop:?}");
+        }
+        assert_eq!(picture_size((-1, 0), None), (0, 0), "no picture");
+    }
+
+    #[test]
+    fn the_ledger_forgets_the_oldest() {
         let now = Instant::now();
         let mut ledger = PtsLedger::with_capacity(2);
         let keys: Vec<i64> = (0..3)
@@ -725,8 +839,6 @@ mod tests {
             ledger.take(keys[1]).map(|stamp| stamp.offered_at),
             Some(now + Duration::from_millis(1))
         );
-        ledger.clear();
-        assert_eq!(ledger.take(keys[2]), None);
         assert!(ledger.stamp(None, now) > keys[2], "still rising");
 
         let mut none = PtsLedger::with_capacity(0);

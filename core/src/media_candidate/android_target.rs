@@ -89,11 +89,15 @@ struct State {
     picture: Option<(u32, u32)>,
 }
 
+/// What an engine is told by when something here has changed ([`AndroidSurfaceTarget::watch`]).
+pub type SurfaceWatcher = dyn Fn() + Send + Sync;
+
 /// A place in the shell's window for one player's video. See the module docs.
 pub struct AndroidSurfaceTarget {
     handle: u64,
     state: Mutex<State>,
     changed: Condvar,
+    watchers: Mutex<Vec<Weak<SurfaceWatcher>>>,
 }
 
 /// Every target made in this process. Weak: one nobody holds any more resolves to nothing.
@@ -118,6 +122,7 @@ impl AndroidSurfaceTarget {
                 picture: None,
             }),
             changed: Condvar::new(),
+            watchers: Mutex::default(),
         });
         let mut targets = TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
         targets.retain(|(_, weak)| weak.strong_count() > 0);
@@ -155,17 +160,44 @@ impl AndroidSurfaceTarget {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Wake whoever waits here, and call the watchers. With no lock held: a watcher takes its own.
+    fn tell(&self) {
+        self.changed.notify_all();
+        let watchers = self.watchers.lock();
+        let watchers = watchers.unwrap_or_else(PoisonError::into_inner).clone();
+        for watcher in watchers.iter().filter_map(Weak::upgrade) {
+            watcher();
+        }
+    }
+
     // --- the shell's side -----------------------------------------------------------------------
 
     /// The activity started (true) or stopped (false). For every target: the app has one window.
     pub fn set_window_on_screen(on_screen: bool) {
-        WINDOW_ON_SCREEN.store(on_screen, Ordering::Relaxed);
+        if WINDOW_ON_SCREEN.swap(on_screen, Ordering::Relaxed) == on_screen {
+            return;
+        }
+        let targets = TARGETS.lock();
+        let targets = targets.unwrap_or_else(PoisonError::into_inner).clone();
+        for target in targets.iter().filter_map(|(_, target)| target.upgrade()) {
+            target.tell();
+        }
+    }
+
+    /// What [`AndroidSurfaceTarget::set_window_on_screen`] said last.
+    pub fn window_on_screen() -> bool {
+        WINDOW_ON_SCREEN.load(Ordering::Relaxed)
     }
 
     /// The view was placed in the window (true) or hidden (false).
     pub fn set_shown(&self, shown: bool) {
         let mut state = self.state();
-        state.shown = shown && state.live;
+        let shown = shown && state.live;
+        let changed = std::mem::replace(&mut state.shown, shown) != shown;
+        drop(state);
+        if changed {
+            self.tell();
+        }
     }
 
     /// The view has a surface. A retired target gives it straight back.
@@ -179,7 +211,7 @@ impl AndroidSurfaceTarget {
         let before = state.window.replace(window);
         drop(state);
         drop(before);
-        self.changed.notify_all();
+        self.tell();
     }
 
     /// The view's surface goes when this returns. Waits at most `patience` for the engine to let
@@ -187,8 +219,10 @@ impl AndroidSurfaceTarget {
     pub fn surface_destroyed(&self, patience: Duration) -> bool {
         let mut state = self.state();
         let window = state.window.take();
-        self.changed.notify_all();
+        drop(state);
         let deadline = Instant::now() + patience;
+        self.tell();
+        state = self.state();
         while state.leased {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -215,7 +249,7 @@ impl AndroidSurfaceTarget {
         let window = state.window.take();
         drop(state);
         drop(window);
-        self.changed.notify_all();
+        self.tell();
     }
 
     /// The decoded picture's size, once the engine has said it.
@@ -224,6 +258,17 @@ impl AndroidSurfaceTarget {
     }
 
     // --- the engine's side ----------------------------------------------------------------------
+
+    /// Call `watcher` whenever a surface comes or goes, a lease is dropped, or
+    /// [`AndroidSurfaceTarget::is_visible`] may have changed, for as long as the engine holds it. It is
+    /// called on the thread that made the change, Android's main one among them, so it only wakes
+    /// somebody. It does not say what changed: look.
+    pub fn watch(&self, watcher: &Arc<SurfaceWatcher>) {
+        let watcher = Arc::downgrade(watcher);
+        let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
+        watchers.retain(|known| known.strong_count() > 0 && !known.ptr_eq(&watcher));
+        watchers.push(watcher);
+    }
 
     /// The surface to produce into, waiting at most `patience` for one to come (and for the last
     /// lease to be dropped). `None`: not yet, ask again; or never ([`AndroidSurfaceTarget::is_live`]).
@@ -262,7 +307,7 @@ impl AndroidSurfaceTarget {
     /// Whether a picture here would be seen: the app's window is on the screen and the view is
     /// placed in it (the module docs). It says nothing about a surface.
     pub fn is_visible(&self) -> bool {
-        self.state().shown && WINDOW_ON_SCREEN.load(Ordering::Relaxed)
+        self.state().shown && Self::window_on_screen()
     }
 
     /// The decoded picture is `width` by `height`: the shell gives the view its shape at its next
@@ -302,18 +347,20 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.target.state().leased = false;
-        self.target.changed.notify_all();
+        self.target.tell();
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
 
     const NOW: Duration = Duration::ZERO;
     const LONG: Duration = Duration::from_secs(20);
+    /// Far less than `LONG`: who comes back within it was woken, and did not wait to the end.
+    const WOKEN: Duration = Duration::from_secs(5);
 
     /// A window that counts its releases.
     fn window(released: &'static AtomicUsize) -> HeldWindow {
@@ -403,8 +450,26 @@ mod tests {
             "returned while the engine still had the surface"
         );
         drop(lease);
-        assert_eq!(waited.recv_timeout(LONG), Ok(true));
+        assert_eq!(waited.recv_timeout(WOKEN), Ok(true), "nobody woke it");
         ui.join().unwrap();
+    }
+
+    /// Two engines, the next one waiting for the lease of the one before: letting go of it wakes the
+    /// next one too.
+    #[test]
+    fn a_lease_that_is_dropped_wakes_the_engine_that_waits_for_it() {
+        let target = AndroidSurfaceTarget::new();
+        target.surface_created(window(counter()));
+        let lease = target.acquire(NOW).expect("a surface");
+        let (got, came) = mpsc::channel();
+        let next = {
+            let target = Arc::clone(&target);
+            std::thread::spawn(move || got.send(target.acquire(LONG).is_some()).unwrap())
+        };
+        assert!(came.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(lease);
+        assert_eq!(came.recv_timeout(WOKEN), Ok(true), "nobody woke it");
+        next.join().unwrap();
     }
 
     /// An engine that hangs must not hang the UI thread.
@@ -459,11 +524,12 @@ mod tests {
         assert!(engine.join().unwrap() < PATIENCE);
     }
 
-    /// Holds the process's one window flag for a test, and leaves it as it was.
-    struct Window(#[allow(dead_code)] MutexGuard<'static, ()>);
+    /// Holds the process's one window flag for a test, and leaves it as it was. Also for a test that no
+    /// other one's flag may wake.
+    pub(crate) struct Window(#[allow(dead_code)] MutexGuard<'static, ()>);
 
     impl Window {
-        fn take() -> Self {
+        pub(crate) fn take() -> Self {
             static ONE: Mutex<()> = Mutex::new(());
             Window(ONE.lock().unwrap_or_else(PoisonError::into_inner))
         }
@@ -488,6 +554,52 @@ mod tests {
                 "window on screen {on_screen}, view placed {shown}"
             );
         }
+    }
+
+    /// What an engine has to look at again is told once, with no lock held, and only to those who live.
+    #[test]
+    fn a_watcher_hears_of_every_change_and_may_look_at_once() {
+        let _window = Window::take();
+        let target = AndroidSurfaceTarget::new();
+        let heard = Arc::new(AtomicUsize::new(0));
+        let another: Arc<SurfaceWatcher> = Arc::new(|| {});
+        let watcher: Arc<SurfaceWatcher> = {
+            let (heard, target) = (Arc::clone(&heard), Arc::downgrade(&target));
+            Arc::new(move || {
+                // `state`, the list of watchers and that of targets are free, or this hangs.
+                let target = target.upgrade().unwrap();
+                target.watch(&another);
+                target.is_visible();
+                AndroidSurfaceTarget::resolve(target.handle()).unwrap();
+                heard.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        target.watch(&watcher);
+        target.watch(&watcher);
+        let told = |what: &str, times: usize| {
+            assert_eq!(heard.swap(0, Ordering::SeqCst), times, "{what}");
+        };
+        target.set_shown(true);
+        told("the view is placed", 1);
+        target.set_shown(true);
+        told("a layout that changes nothing", 0);
+        AndroidSurfaceTarget::set_window_on_screen(false);
+        told("the app is hidden", 1);
+        AndroidSurfaceTarget::set_window_on_screen(false);
+        told("nothing", 0);
+        target.surface_created(window(counter()));
+        told("a surface", 1);
+        let lease = target.acquire(NOW).expect("a surface");
+        told("the engine's own doing", 0);
+        assert!(!target.surface_destroyed(NOW));
+        told("it goes", 1);
+        drop(lease);
+        told("the lease is back", 1);
+        target.retire();
+        told("retired", 1);
+        drop(watcher);
+        target.surface_created(window(counter()));
+        told("nobody", 0);
     }
 
     /// Leaving the app and coming back, in Android's order: the surface is the first to go and the

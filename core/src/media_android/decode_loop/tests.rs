@@ -33,31 +33,41 @@ struct Script {
     broken: bool,
     /// Buffers that come free right after the next refusal.
     late: usize,
+    /// Units are larger than a buffer.
+    small: bool,
     fed: Vec<u64>,
 }
 
-impl CodecInput for Script {
-    type Error = &'static str;
-
-    fn queue(&mut self, unit: &[u8], pts_us: i64, key: bool) -> Result<bool, Self::Error> {
+impl Script {
+    fn queue(&mut self, unit: &HeldUnit) -> Result<Queued, &'static str> {
         if self.broken {
             return Err("error -10000");
         }
-        if self.free == 0 {
-            self.free = std::mem::take(&mut self.late);
-            return Ok(false);
+        if self.small {
+            return Ok(Queued::TooLarge { space: SPACE });
         }
-        let number = u64::from_le_bytes(unit[..8].try_into().unwrap());
-        let width = u32::from_le_bytes(unit[8..12].try_into().unwrap());
-        assert_eq!(pts_us, number as i64);
+        let number = u64::from_le_bytes(unit.data[..8].try_into().unwrap());
+        let width = u32::from_le_bytes(unit.data[8..12].try_into().unwrap());
+        assert_eq!(unit.pts_us, number as i64);
         assert_eq!(width, self.width, "a unit of another format");
-        if !key {
+        if !unit.key {
             assert_eq!(self.fed.last().map(|last| last + 1), Some(number));
         }
         self.free -= 1;
         self.fed.push(number);
-        Ok(true)
+        Ok(Queued::Taken)
     }
+}
+
+/// What became of a unit once the codec thread had its turn, which it has at once in most tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fed {
+    /// The decoder has it.
+    Queued,
+    Held,
+    Dropped {
+        ask_keyframe: bool,
+    },
 }
 
 /// The adapter, in short: a loop, the time, what the thread sees, and the codec.
@@ -71,6 +81,8 @@ struct Rig {
     discont: bool,
     /// Free input buffers of the next codec opened.
     free: usize,
+    /// The next codec opened has input buffers that are too small.
+    small: bool,
     number: u64,
     width: u32,
 }
@@ -90,6 +102,7 @@ impl Rig {
             codec: None,
             discont: false,
             free: 100,
+            small: false,
             number: 0,
             width: 1920,
         };
@@ -168,7 +181,23 @@ impl Rig {
             read,
             discont: std::mem::take(&mut self.discont),
         };
-        self.video.offer(self.codec.as_mut(), unit, self.now)
+        match self.video.offer(unit, self.now) {
+            super::Fed::Dropped { ask_keyframe } => return Fed::Dropped { ask_keyframe },
+            super::Fed::Held => {}
+        }
+        if self.codec.is_some() {
+            self.pump();
+        }
+        let number = self.number as i64;
+        if self.video.held.iter().any(|unit| unit.pts_us == number) {
+            Fed::Held
+        } else if self.codec.as_ref().unwrap().fed.last() == Some(&self.number) {
+            Fed::Queued
+        } else {
+            // Lost on the way in. The thread's next step asks.
+            let ask_keyframe = self.video.awaiting_key && self.video.ask(self.now);
+            Fed::Dropped { ask_keyframe }
+        }
     }
 
     fn delta(&mut self) -> Fed {
@@ -183,9 +212,19 @@ impl Rig {
         self.video.step(self.facts, self.now)
     }
 
+    /// The codec thread's turn: give the codec what is held for as long as it has room. How many it
+    /// took.
     fn pump(&mut self) -> usize {
-        self.video
-            .pump(self.codec.as_mut().expect("a codec"), self.now)
+        let codec = self.codec.as_mut().expect("a codec");
+        let before = codec.fed.len();
+        while let Some(unit) = self.video.take(codec.free > 0, self.now) {
+            let result = codec.queue(&unit);
+            self.video.queued(&unit, result, self.now);
+        }
+        if codec.free == 0 {
+            codec.free = std::mem::take(&mut codec.late);
+        }
+        codec.fed.len() - before
     }
 
     fn opening(&mut self) {
@@ -203,6 +242,7 @@ impl Rig {
             free: self.free,
             broken: false,
             late: 0,
+            small: self.small,
             fed: Vec::new(),
         });
         self.video.opened(Ok(()), self.now);
@@ -278,6 +318,12 @@ const DROP: Fed = Fed::Dropped {
     ask_keyframe: false,
 };
 const DROP_ASK: Fed = Fed::Dropped { ask_keyframe: true };
+/// The input buffers of a [`Script`] that is `small`, and what a rig's unit has.
+const SPACE: usize = 8;
+const TOO_LARGE: Outcome = Outcome::TooLarge {
+    unit: 12,
+    space: SPACE,
+};
 const STUCK_CLOSING: Outcome = Outcome::CodecStuck {
     on: SURFACE,
     opening: false,
@@ -413,6 +459,236 @@ fn a_keyframe_is_asked_for_again_every_half_second_with_no_unit_arriving() {
     assert_eq!(rig.after(100).delta(), DROP, "one limit for both threads");
 }
 
+// --- the hand-over to the codec thread ------------------------------------------------------------
+
+impl Rig {
+    /// A unit that comes while the codec thread is elsewhere.
+    fn unattended(&mut self, start: Option<StreamFormat>) -> Fed {
+        let codec = self.codec.take();
+        let fed = self.unit(start);
+        self.codec = codec;
+        fed
+    }
+}
+
+/// The thread is woken for each unit and takes it at its next turn, whatever comes out meanwhile.
+#[test]
+fn a_unit_is_there_for_the_thread_s_next_turn() {
+    let mut rig = Rig::playing();
+    rig.codec.as_mut().unwrap().free = 1_000;
+    for _ in 0..100 {
+        rig.after(16);
+        assert_eq!(rig.unattended(None), Fed::Held);
+        rig.frame();
+        assert_eq!(rig.step(), WAIT);
+        assert_eq!(rig.pump(), 1);
+        assert!(rig.video.held.is_empty());
+    }
+}
+
+/// Units that come at once, before the thread had a turn, are no sign of a slow decoder: all of them
+/// go in, and so do a keyframe among them and its leading pictures.
+#[test]
+fn a_burst_waits_for_the_thread_and_loses_nothing() {
+    let mut rig = Rig::playing();
+    let key = Some(format(1920, 1));
+    for start in [None, None, None, None, None, key, None, None] {
+        assert_eq!(rig.unattended(start), Fed::Held);
+    }
+    assert_eq!(rig.pump(), 8);
+    assert_eq!(rig.video.dropped(), Dropped::default());
+
+    let mut rig = Rig::playing();
+    assert_eq!(rig.unattended(None), Fed::Held);
+    let codec = rig.codec.take();
+    assert_eq!(rig.open_key(), Fed::Held);
+    assert_eq!(rig.leading(), Fed::Held);
+    rig.codec = codec;
+    assert_eq!(rig.pump(), 3);
+}
+
+/// A thread that hangs in the codec takes nothing: half a second of units is kept, and no more.
+#[test]
+fn a_thread_that_takes_nothing_does_not_make_units_pile_up() {
+    let mut rig = Rig::playing();
+    let mut most = 0;
+    for round in 0..2_000 {
+        rig.after(16);
+        let start = (round % 100 == 99).then(|| format(1920, 1));
+        rig.unattended(start);
+        most = most.max(rig.video.held.len());
+    }
+    // 500 ms at 16 ms, and the one that is there at 0.
+    assert_eq!(most, 32);
+    let mut rig = Rig::playing();
+    let data = vec![0; HOLD_BYTES / 4];
+    for _ in 0..100 {
+        let read = AccessUnit {
+            picture: Picture::Other,
+            start: None,
+        };
+        let unit = Unit {
+            data: &data,
+            pts_us: 2,
+            read,
+            discont: false,
+        };
+        rig.video.offer(unit, rig.now);
+        let held: usize = rig.video.held.iter().map(|unit| unit.data.len()).sum();
+        assert!(held <= HOLD_BYTES, "{held}");
+    }
+}
+
+/// Every unit a keyframe: they count as any other, or a busy thread would find half a second of them.
+#[test]
+fn keyframes_behind_the_first_are_weighed_too() {
+    let mut rig = Rig::playing();
+    let data = vec![0; HOLD_BYTES / 4];
+    let mut most = 0;
+    for round in 0..100 {
+        let unit = Unit {
+            data: &data,
+            pts_us: round,
+            read: AccessUnit {
+                picture: Picture::Key,
+                start: Some(format(1920, 1)),
+            },
+            discont: false,
+        };
+        assert_eq!(rig.video.offer(unit, rig.now), super::Fed::Held);
+        most = most.max(rig.video.held.len());
+    }
+    assert_eq!(most, 5, "the first and 8 MB behind it");
+    // The newest is there, and what it starts can be decoded.
+    assert_eq!(rig.video.held.back().unwrap().pts_us, 99);
+    assert!(rig.video.held.front().unwrap().key);
+}
+
+/// Three units may wait for a full codec as long as it takes. When it has room again, and the thread is
+/// about to give it the first, the next one that comes finds no hold that is too old.
+#[test]
+fn a_hold_that_waited_for_a_full_codec_is_not_too_old_when_it_has_room() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    rig.codec.as_mut().unwrap().free = 0;
+    assert_eq!((rig.delta(), rig.delta()), (Fed::Held, Fed::Held));
+    rig.after(2_000).pump();
+    // Taken, and still on its way when the next one comes.
+    let first = rig.video.take(true, rig.now).expect("room");
+    assert_eq!(rig.unattended(None), Fed::Held);
+    let taken: Result<_, String> = Ok(Queued::Taken);
+    rig.video.queued(&first, taken, rig.now);
+    assert_eq!(rig.video.dropped(), Dropped::default());
+    assert_eq!(rig.video.held.len(), 2);
+    // The thread's own time is still bounded.
+    assert_eq!(rig.after(499).unattended(None), Fed::Held);
+    assert_ne!(rig.after(1).unattended(None), Fed::Held);
+}
+
+/// The connection loses a unit while another is on its way into the codec. The frame of that one shows
+/// nothing of what was lost, so the thread goes on asking for a keyframe.
+#[test]
+fn a_loss_during_a_call_is_asked_for_until_a_keyframe_comes() {
+    for key in [false, true] {
+        let mut rig = Rig::playing();
+        rig.frame();
+        let start = key.then(|| format(1920, 1));
+        assert_eq!(rig.unattended(start), Fed::Held);
+        let unit = rig.video.take(true, rig.now).expect("a unit");
+        rig.lost_then().unattended(None);
+        let taken: Result<_, String> = Ok(Queued::Taken);
+        rig.video.queued(&unit, taken, rig.now);
+        let frame = Output::Frame {
+            index: 0,
+            pts_us: unit.pts_us,
+        };
+        rig.video.output(frame, rig.now);
+        let mut asked = 0;
+        for _ in 0..20 {
+            let action = rig.after(500).step();
+            asked += u32::from(action == WAIT_ASK);
+        }
+        assert!(asked >= 19, "{asked} requests in 10 s, key {key}");
+    }
+}
+
+/// The same with the keyframe there before that frame is out: the picture is owed until the keyframe's
+/// own frame comes, which a decoder may keep back.
+#[test]
+fn a_frame_from_before_a_loss_is_not_the_picture_that_is_owed() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    assert_eq!(rig.unattended(None), Fed::Held);
+    let unit = rig.video.take(true, rig.now).expect("a unit");
+    rig.lost_then().unattended(None);
+    assert_eq!(rig.unattended(Some(format(1920, 1))), Fed::Held);
+    let taken: Result<_, String> = Ok(Queued::Taken);
+    rig.video.queued(&unit, taken, rig.now);
+    let key = rig.video.take(true, rig.now).expect("the keyframe");
+    let taken: Result<_, String> = Ok(Queued::Taken);
+    rig.video.queued(&key, taken, rig.now);
+    let frame = |pts_us| Output::Frame { index: 0, pts_us };
+    rig.video.output(frame(unit.pts_us), rig.now);
+    assert_eq!(rig.after(500).step(), WAIT_ASK);
+    rig.video.output(frame(key.pts_us), rig.now);
+    assert_eq!(rig.after(500).step(), WAIT);
+}
+
+/// Room is what the thread last saw: once it sees some again, a burst is no overflow any more.
+#[test]
+fn a_codec_that_was_full_for_a_moment_is_not_full_for_good() {
+    let mut rig = Rig::playing();
+    rig.codec.as_mut().unwrap().free = 0;
+    assert_eq!(rig.delta(), Fed::Held);
+    rig.codec.as_mut().unwrap().free = 100;
+    assert_eq!(rig.pump(), 1);
+    for _ in 0..10 {
+        assert_eq!(rig.unattended(None), Fed::Held);
+    }
+    // The same when what was held is gone before there is room.
+    rig.pump();
+    rig.codec.as_mut().unwrap().free = 0;
+    for _ in 0..4 {
+        rig.delta();
+    }
+    assert!(rig.video.held.is_empty());
+    rig.codec.as_mut().unwrap().free = 100;
+    rig.pump();
+    assert_eq!(rig.key(), Fed::Queued);
+    for _ in 0..10 {
+        assert_eq!(rig.unattended(None), Fed::Held);
+    }
+}
+
+/// The session may end, or be given up, while a unit is on its way into the codec.
+#[test]
+fn what_became_of_a_unit_does_not_matter_once_the_session_is_over() {
+    for given_up in [true, false] {
+        for result in [
+            Ok(Queued::Taken),
+            Ok(Queued::TooLarge { space: SPACE }),
+            Err("stopped under a call"),
+        ] {
+            let mut rig = Rig::playing();
+            rig.unattended(None);
+            let unit = rig.video.take(true, rig.now).expect("held");
+            let expected = if given_up {
+                assert_eq!(rig.abandon(), Some(STUCK_CLOSING));
+                None
+            } else {
+                rig.video.stop();
+                Some(Outcome::Stopped)
+            };
+            rig.video.queued(&unit, result, rig.now);
+            assert_eq!(rig.video.dropped(), Dropped::default());
+            if !given_up {
+                rig.close(Why::Ending);
+            }
+            assert_eq!(rig.step(), Action::End(expected));
+        }
+    }
+}
+
 // --- the surface ---------------------------------------------------------------------------------
 
 #[test]
@@ -523,17 +799,23 @@ fn a_hold_for_an_opening_codec_is_bounded_in_bytes_but_for_a_keyframe() {
             read: AccessUnit { picture, start },
             discont: false,
         };
-        rig.video.offer(None::<&mut Script>, unit, rig.now)
+        rig.video.offer(unit, rig.now) == super::Fed::Held
     };
     let half = HOLD_BYTES / 2;
-    assert_eq!(offer(half, Some(format(1920, 1))), Fed::Held);
-    assert_eq!(offer(half, None), Fed::Held);
-    assert_eq!(offer(half, None), Fed::Held);
-    assert!(matches!(offer(1, None), Fed::Dropped { .. }));
+    assert!(offer(half, Some(format(1920, 1))));
+    assert!(offer(half, None));
+    assert!(offer(half, None));
+    assert!(!offer(1, None));
     // A keyframe of any size, and what follows it as if it were small.
-    assert_eq!(offer(HOLD_BYTES + 1, Some(format(1920, 1))), Fed::Held);
-    assert_eq!(offer(HOLD_BYTES, None), Fed::Held);
-    assert!(matches!(offer(1, None), Fed::Dropped { .. }));
+    assert!(offer(HOLD_BYTES + 1, Some(format(1920, 1))));
+    assert!(offer(HOLD_BYTES, None));
+    assert!(!offer(1, None));
+}
+
+/// The other tests measure in it. A few keyframes at 1080p, and nothing that a phone would miss.
+#[test]
+fn the_hold_has_eight_megabytes() {
+    assert_eq!(HOLD_BYTES, 8_388_608);
 }
 
 #[test]
@@ -554,12 +836,12 @@ fn a_hold_without_its_keyframe_is_weighed_whole() {
             read,
             discont: false,
         };
-        rig.video.offer(rig.codec.as_mut(), unit, rig.now)
+        rig.video.offer(unit, rig.now) == super::Fed::Held
     };
-    assert_eq!(offer(&mut rig, HOLD_BYTES), Fed::Held);
+    assert!(offer(&mut rig, HOLD_BYTES));
     rig.opened();
     assert_eq!(rig.pump(), 1, "the keyframe");
-    assert!(matches!(offer(&mut rig, 1), Fed::Dropped { .. }));
+    assert!(!offer(&mut rig, 1));
 }
 
 #[test]
@@ -1222,6 +1504,205 @@ fn surfaces_that_come_and_go_do_not_hide_that_no_picture_comes() {
     panic!("black for ever");
 }
 
+/// `telemetry::VideoWatch` starts its clock again at each reading without a surface, so with 3 s
+/// without one and 1 s with one, by turns, it never asks for a keyframe. The loop does: each new
+/// codec asks for its own, and a decoder that gives nothing still ends the session.
+#[test]
+fn a_surface_seen_for_a_second_at_a_time_gets_its_keyframe_and_its_end() {
+    let mut rig = Rig::playing();
+    for generation in 2..100 {
+        rig.lose_surface();
+        rig.close(Why::SurfaceGone);
+        rig.seconds(3);
+        rig.new_surface(generation);
+        match rig.step() {
+            Action::Open { .. } => rig.opened(),
+            action => {
+                let outcome = Outcome::NoPicture {
+                    keyframe_came: false,
+                };
+                assert_eq!(action, Action::End(Some(outcome)));
+                // Twelve seconds with a surface, and one (`MAX_GAP`) for each wait without: 25.
+                assert_eq!(generation, 14);
+                return;
+            }
+        }
+        let asked = (0..10)
+            .filter(|_| rig.after(100).step() == WAIT_ASK)
+            .count();
+        assert_eq!(asked, 2, "keyframes asked for on surface {generation}");
+    }
+    panic!("black for ever");
+}
+
+// --- units that do not fit -----------------------------------------------------------------------
+
+/// One large unit costs the pictures up to the next keyframe, and nothing else. [`Script`] sees to it
+/// that no unit goes in that follows on from the lost one.
+#[test]
+fn a_unit_that_does_not_fit_is_dropped_and_decoding_goes_on_at_a_keyframe() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    rig.codec.as_mut().unwrap().small = true;
+    assert_eq!(rig.delta(), DROP_ASK);
+    rig.codec.as_mut().unwrap().small = false;
+    assert_eq!(rig.delta(), DROP, "it follows on from the lost one");
+    assert_eq!(rig.key(), Fed::Queued);
+    assert_eq!(rig.delta(), Fed::Queued);
+    let expected = Dropped {
+        too_large: 1,
+        awaiting_key: 1,
+        ..Dropped::default()
+    };
+    assert_eq!(rig.video.dropped(), expected);
+    assert_eq!(rig.step(), WAIT, "the codec stays");
+}
+
+/// The same for one that was held: those behind it are lost with it, and so is the one that comes.
+#[test]
+fn a_held_unit_that_does_not_fit_takes_those_behind_it_along() {
+    for offered in [true, false] {
+        let mut rig = Rig::playing();
+        rig.frame();
+        rig.codec.as_mut().unwrap().free = 0;
+        assert_eq!((rig.delta(), rig.delta()), (Fed::Held, Fed::Held));
+        let codec = rig.codec.as_mut().unwrap();
+        (codec.free, codec.small) = (100, true);
+        if offered {
+            assert_eq!(rig.delta(), DROP_ASK);
+        } else {
+            assert_eq!(rig.pump(), 0);
+            assert_eq!(rig.step(), WAIT_ASK);
+        }
+        rig.codec.as_mut().unwrap().small = false;
+        assert_eq!(rig.pump(), 0, "nothing is left of it");
+        assert_eq!(rig.delta(), DROP);
+        assert_eq!(rig.key(), Fed::Queued);
+        let dropped = rig.video.dropped();
+        let behind = 1 + u64::from(offered);
+        assert_eq!((dropped.too_large, dropped.overflow), (1, behind));
+        assert_eq!(dropped.awaiting_key, 1);
+    }
+}
+
+/// However many there are, they are no error of the codec, and not its silence either.
+#[test]
+fn units_that_do_not_fit_are_never_the_decoder_s_fault() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    // Refused for almost as long as a codec may, and then there is room, but too little.
+    rig.codec.as_mut().unwrap().free = 0;
+    rig.delta();
+    for _ in 0..9 {
+        rig.after(1_000).pump();
+        assert!(matches!(rig.step(), Action::Wait { .. }));
+    }
+    let codec = rig.codec.as_mut().unwrap();
+    (codec.free, codec.small) = (100, true);
+    rig.pump();
+    for _ in 0..9 {
+        rig.after(1_000).key();
+        let action = rig.step();
+        assert!(matches!(action, Action::Wait { .. }), "{action:?}");
+    }
+    rig.codec.as_mut().unwrap().free = 0;
+    rig.after(1_000).key();
+    rig.after(1_000).pump();
+    assert!(matches!(rig.step(), Action::Wait { .. }), "a new refusal");
+}
+
+/// Keyframes that never fit end the session, and the words say why. A new codec changes nothing.
+#[test]
+fn keyframes_that_never_fit_end_the_session_with_words_of_their_own() {
+    let mut rig = Rig::new();
+    rig.small = true;
+    rig.key();
+    rig.open();
+    assert_eq!(rig.pump(), 0);
+    let mut asked = 0;
+    let from = rig.now;
+    // The connection sees no pictures and tries to repair itself meanwhile, which ends after 21 s.
+    rig.facts.recovering = true;
+    let action = loop {
+        match rig.after(500).step() {
+            Action::Wait { ask_keyframe } => {
+                asked += u64::from(ask_keyframe);
+                assert!(!matches!(rig.key(), Fed::Queued | Fed::Held));
+            }
+            action => break action,
+        }
+    };
+    assert_eq!(action, Action::Close(Why::Ending));
+    rig.closed();
+    assert_eq!(rig.step(), Action::End(Some(TOO_LARGE)));
+    let took = rig.now - from;
+    assert!((ms(10_000)..=ms(11_000)).contains(&took), "{took:?}");
+    assert!(asked + 1 >= 10, "asked for smaller ones: {asked}");
+    let words = TOO_LARGE.to_string();
+    assert!(words.contains("too large") && words.contains("12") && words.contains('8'));
+
+    // A host that takes two seconds, or three, for each keyframe is no slower to be found out.
+    for every in [2_000, 3_000] {
+        let mut rig = Rig::playing();
+        rig.codec.as_mut().unwrap().small = true;
+        rig.facts.recovering = true;
+        rig.key();
+        let from = rig.now;
+        while matches!(rig.step(), Action::Wait { .. }) {
+            rig.after(every).key();
+            assert!(rig.now - from < ms(20_000), "{every}");
+        }
+        let took = rig.now - from;
+        assert!((ms(10_000)..=ms(12_000)).contains(&took), "{took:?}");
+    }
+
+    // The time with nobody looking does not count, nor what came before the last picture.
+    let mut rig = Rig::playing();
+    for round in 0..4 {
+        rig.codec.as_mut().unwrap().small = true;
+        for _ in 0..6 {
+            rig.after(1_000).key();
+            assert!(matches!(rig.step(), Action::Wait { .. }), "{round}");
+        }
+        rig.facts.visible = false;
+        for _ in 0..12 {
+            rig.after(1_000).key();
+            assert!(matches!(rig.step(), Action::Wait { .. }), "{round}");
+        }
+        rig.facts.visible = true;
+        rig.step();
+        rig.codec.as_mut().unwrap().small = false;
+        assert_eq!(rig.after(1_000).key(), Fed::Queued);
+        rig.frame();
+    }
+
+    // The keyframes stop coming: the connection's repair may bring them back.
+    let mut rig = Rig::playing();
+    rig.codec.as_mut().unwrap().small = true;
+    rig.key();
+    rig.facts.recovering = true;
+    rig.seconds(60);
+    // It did, and that long time says little of the decoder.
+    for _ in 0..3 {
+        rig.key();
+        rig.seconds(20);
+    }
+
+    // One that did not fit long ago explains no later silence.
+    let mut rig = Rig::playing();
+    rig.codec.as_mut().unwrap().small = true;
+    rig.delta();
+    rig.codec.as_mut().unwrap().small = false;
+    rig.after(500).key();
+    rig.frame();
+    rig.lost_then().delta();
+    rig.step();
+    rig.seconds(24);
+    rig.after(1_000);
+    rig.close(Why::Ending);
+    assert_eq!(rig.step(), Action::End(Some(NO_KEYFRAME)));
+}
+
 // --- the whole rule ------------------------------------------------------------------------------
 
 /// What is wrong with a decoder, and from when on.
@@ -1638,7 +2119,8 @@ fn an_error_replaces_the_codec_after_a_pause() {
     let mut rig = Rig::playing();
     rig.codec.as_mut().unwrap().free = 0;
     rig.delta();
-    rig.codec.as_mut().unwrap().broken = true;
+    let codec = rig.codec.as_mut().unwrap();
+    (codec.free, codec.broken) = (9, true);
     assert_eq!(rig.delta(), DROP);
     assert_eq!(rig.video.dropped().failed, 2);
     assert_eq!(rig.delta(), DROP);
@@ -1658,7 +2140,8 @@ fn an_error_while_pumping_or_queueing_a_held_unit_is_one_error() {
     rig.codec.as_mut().unwrap().free = 0;
     rig.delta();
     rig.delta();
-    rig.codec.as_mut().unwrap().broken = true;
+    let codec = rig.codec.as_mut().unwrap();
+    (codec.free, codec.broken) = (9, true);
     assert_eq!(rig.pump(), 0);
     assert_eq!(rig.video.dropped().failed, 2);
     rig.video.failed(&"another");
@@ -1743,7 +2226,6 @@ fn frames_are_shown_at_once_and_sizes_told_once() {
         width: 1920,
         height: 1080,
     };
-    assert_eq!(rig.video.output(Output::None, rig.now), Show::Nothing);
     assert_eq!(size(&mut rig, 0, 1080), Show::Nothing);
     assert_eq!(size(&mut rig, 1920, 0), Show::Nothing);
     assert_eq!(size(&mut rig, 1920, 1080), picture);
@@ -1969,6 +2451,7 @@ fn every_end_but_a_stop_has_words_of_its_own() {
         Outcome::NoSurface.to_string(),
         NO_KEYFRAME.to_string(),
         NO_FRAME.to_string(),
+        TOO_LARGE.to_string(),
         Outcome::CodecFailed("e".to_owned()).to_string(),
         STUCK_CLOSING.to_string(),
         STUCK_OPENING.to_string(),
@@ -1977,6 +2460,17 @@ fn every_end_but_a_stop_has_words_of_its_own() {
     ];
     let distinct: std::collections::BTreeSet<_> = words.iter().collect();
     assert_eq!(distinct.len(), words.len());
+}
+
+#[test]
+fn only_an_end_that_is_the_decoder_s_doing_is_held_against_it() {
+    let failed = Outcome::CodecFailed("e".to_owned());
+    for outcome in [failed, STUCK_CLOSING, STUCK_OPENING, NO_FRAME] {
+        assert!(outcome.blames_decoder(), "{outcome:?}");
+    }
+    for outcome in [Outcome::Stopped, Outcome::NoSurface, NO_KEYFRAME, TOO_LARGE] {
+        assert!(!outcome.blames_decoder(), "{outcome:?}");
+    }
 }
 
 #[test]
@@ -2103,16 +2597,20 @@ impl World {
 
     fn offer(&mut self, key: bool) {
         let fed_before = self.fed();
-        let barred = self.over()
-            || (self.rig.video.awaiting_key && !key)
-            || self.call.is_some_and(|(call, _)| call != Call::Running);
+        let barred = self.over() || (self.rig.video.awaiting_key && !key) || self.call.is_some();
         let counted = !self.over();
+        let away_full = self.call.is_some() && self.rig.video.full && !self.rig.video.backlog;
+        // The thread has its turn at once, unless it is in the codec.
+        let away = self.call.and_then(|_| self.rig.codec.take());
         let fed = if key {
             self.asked = false;
             self.rig.key()
         } else {
             self.rig.delta()
         };
+        if away.is_some() {
+            self.rig.codec = away;
+        }
         if counted {
             self.offered += 1;
         } else {
@@ -2122,6 +2620,10 @@ impl World {
             assert_eq!(fed_before, self.fed(), "fed while it must not be");
         }
         self.queued += (self.fed() - fed_before) as u64;
+        let video = &self.rig.video;
+        if fed == Fed::Held && away_full && video.feeds() {
+            assert!(video.held.len() <= 3, "piled up in front of a full codec");
+        }
         if let Fed::Dropped { ask_keyframe } = fed {
             self.needed = self.rig.number + 1;
             self.note_ask(ask_keyframe);
@@ -2134,15 +2636,15 @@ impl World {
             return;
         }
         let video = &self.rig.video;
-        assert!(video.held.len() <= 3 || video.backlog || !video.feeds());
         let Dropped {
             parked,
             awaiting_key,
             overflow,
             leading,
             failed,
+            too_large,
         } = video.dropped();
-        let dropped = parked + awaiting_key + overflow + leading + failed;
+        let dropped = parked + awaiting_key + overflow + leading + failed + too_large;
         let accounted = self.queued + dropped + video.held.len() as u64;
         assert_eq!(self.offered, accounted, "a unit unaccounted for");
     }
@@ -2243,11 +2745,14 @@ impl World {
         };
         if calm {
             codec.broken = false;
+            codec.small = false;
             codec.free = 9;
         }
-        let before = codec.fed.len();
-        let taken = self.rig.video.pump(codec, self.rig.now);
-        assert_eq!(codec.fed.len() - before, taken);
+        let lost = self.rig.video.dropped().too_large;
+        let taken = self.rig.pump();
+        if self.rig.video.dropped().too_large > lost {
+            self.needed = self.rig.number + 1;
+        }
         self.queued += taken as u64;
         self.check();
         // What happens while it waits for the output comes before the output.
@@ -2347,6 +2852,12 @@ impl World {
                 self.rig.video.asked(self.rig.now);
                 self.asked_at = Some(self.rig.now);
             }
+            130 => {
+                let small = self.rng.chance(4);
+                if let Some(codec) = self.rig.codec.as_mut() {
+                    codec.small = small;
+                }
+            }
             _ => self.thread(false),
         }
         self.statistics();
@@ -2389,7 +2900,7 @@ impl World {
 
 #[test]
 fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
-    let mut seen = [0; 9];
+    let mut seen = [0; 10];
     for seed in 1..=3_000 {
         let mut world = World::new(seed);
         for _ in 0..seed as usize % 1_500 {
@@ -2412,7 +2923,7 @@ fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
                 // A codec that keeps a frame, or a host that answers, is no reason to give up.
                 match world.outcome {
                     Some(NO_KEYFRAME) => assert!(deaf, "seed {seed}"),
-                    Some(NO_FRAME) => assert!(deaf, "seed {seed}"),
+                    Some(NO_FRAME | TOO_LARGE) => assert!(deaf, "seed {seed}"),
                     _ => {}
                 }
             }
@@ -2439,6 +2950,7 @@ fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
             Some(Outcome::CodecStuck { opening: false, .. }) => seen[5] += 1,
             Some(NO_KEYFRAME) => seen[6] += 1,
             Some(NO_FRAME) => seen[7] += 1,
+            Some(Outcome::TooLarge { .. }) => seen[9] += 1,
             None => continue,
         }
         // Whatever the end was, nothing comes after it.
@@ -2446,5 +2958,43 @@ fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
         assert_eq!(world.rig.abandon(), None);
         assert_eq!(world.rig.step(), Action::End(None));
     }
-    assert!(seen.iter().all(|times| *times >= 3), "{seen:?}");
+    // Units that never fit are rare here: a test of their own has them.
+    let (rare, often) = seen.split_last().unwrap();
+    assert!(often.iter().all(|times| *times >= 3), "{seen:?}");
+    assert!(*rare >= 1, "{seen:?}");
+}
+
+/// What the codec thread may sleep through, and what not.
+#[test]
+fn a_reopening_and_a_repeated_request_are_due_and_nothing_else_is() {
+    let mut rig = Rig::new();
+    rig.video.asked(rig.now);
+    assert_eq!(rig.video.due(), None, "nothing came yet");
+    let mut rig2 = Rig::playing();
+    rig2.video.asked(rig2.now);
+    let asked = rig2.now;
+    assert_eq!(
+        rig2.video.due(),
+        Some(asked + KEYFRAME_EVERY),
+        "a picture is owed"
+    );
+    rig2.facts.visible = false;
+    rig2.step();
+    assert_eq!(rig2.video.due(), None, "nobody sees it");
+    rig.facts.surface = None;
+    rig.key();
+    rig.step();
+    assert_eq!(rig.video.due(), None, "no surface");
+
+    // A keyframe that somebody asked for meanwhile is due later, and does not put the reopening off.
+    let mut rig = Rig::playing();
+    rig.video.failed(&"gone");
+    rig.close(Why::Failed);
+    assert_eq!(rig.step(), WAIT);
+    let reopens = rig.now + REOPEN_AFTER;
+    rig.after(100);
+    rig.video.asked(rig.now);
+    assert_eq!(rig.video.due(), Some(reopens));
+    rig.now = reopens;
+    assert!(matches!(rig.step(), Action::Open { .. }));
 }

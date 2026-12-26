@@ -40,10 +40,6 @@
 //! A list is what a vendor wrote. A name `AMediaCodec_createCodecByName` cannot take and a profile
 //! nobody knows are left out, a decoder and its aliases are one, and a list that never ends costs
 //! [`MAX_PROOFS`] decodes for each codec.
-//!
-//! **Owed by the engine's PR:** the fixture for 720 lines, `h264-high-720.h264`
-//! ([`AndroidProof::H264At720`]). Until it is there that proof has to fail, and a decoder that ends
-//! at 720 lines is not claimed.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -105,7 +101,6 @@ pub struct AndroidDecoderInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AndroidProof {
     H264At1080,
-    /// The fixture is not there yet (the module docs).
     H264At720,
     HevcAt1080,
 }
