@@ -514,6 +514,11 @@ pub fn summon(open: Option<Open>) -> Option<Open> {
 /// On the desktop the pill's Menu button, where such a press opens the menu again and harms
 /// nothing; a keyboard or a controller has its place there, one step from End session. Off the
 /// desktop the picture itself (which holds the session's keys, the remote's Menu and Play/Pause).
+///
+/// That is for a session the game has not had the input in yet. Once it has, a closing menu
+/// rests the focus on the picture on every form, and so does the game taking the input
+/// (`AppModel::hud_open`, `AppModel::follow_capture`): two keys from Menu end a session, and
+/// keys that follow play are the game's.
 pub fn rest_focus(form: crate::device::Form) -> &'static str {
     if form.is_desktop() {
         elements::HUD_MENU
