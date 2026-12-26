@@ -2448,7 +2448,8 @@ shortcuts, arrows, Return and Tab), `tests/touch.rs`
 (taps on the phone's form with the keyboard up and down), `tests/library_launch.rs` (Launch drawn
 and focused only when the build can play), `tests/a11y_press` (a press asked for by a screen reader
 acts on the control it names, once, #274), `tests/list_scroll.rs` (a list that outgrows its room
-scrolls and follows the selection), `tests/stats_depth.rs` (the connection
+scrolls and follows the selection), `tests/setup_scroll.rs` (every control of the setup forms is in
+reach on a phone held sideways, #393), `tests/stats_depth.rs` (the connection
 line of the detailed statistics on a top or bottom dock, at every text size: in a 1120 x 700 window it
 takes no room of its own and needs no scrolling; there, in narrow windows, on a pad and on a phone with
 side insets it ends inside the HUD's width), `tests/capture.rs`, `tests/overlay_press.rs` (a press on
