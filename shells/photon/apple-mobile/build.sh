@@ -27,6 +27,8 @@
 # (`scripts/build/build-gstreamer-patched-tvos.sh`) and PHOTON_STOCK_APPLEMEDIA is not 1.
 # The app has one OpenSSL, the version in docs/licenses/openssl-lock.json: `scripts/build/build-apple-media.sh` builds
 # it and leaves the framework's out (about a minute the first time for a platform, then kept in `build/tvos-deps/media/`; needs jq).
+# `scripts/release/check-apple-mobile-app.py` looks at the finished app. When it refuses one, the build fails and the app is
+# kept beside its place, as Photon.refused.app.
 #
 # --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
 # then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
@@ -105,6 +107,18 @@ rm -rf "$app" # here already: a run that is killed outright does not come to its
 
 # The app's extra link flags for the engine (Xcode setting PHOTON_MEDIA_LDFLAGS, empty otherwise).
 media_ldflags=""
+# The last check of the finished app: with the engine, the text of one OpenSSL, the lock's. A refused app is kept beside its
+# place, to look at.
+check_app() {
+  local refused="${app%.app}.refused.app"
+  rm -rf "$refused"
+  if [ -n "$media_ldflags" ] && ! python3 -I -B "$root/scripts/release/check-apple-mobile-app.py" "$app"; then
+    mv "$app" "$refused"
+    echo "build.sh: the app is refused; it is now $refused" >&2
+    exit 1
+  fi
+  app_checked=1
+}
 gst="${GSTREAMER_XCFRAMEWORK:-$root/build/tvos-deps/GStreamer.xcframework}/$gst_slice"
 if [ "$fake" = 1 ]; then
   features+=(fake-engine)
@@ -224,7 +238,7 @@ if [ "$device" = 0 ]; then
     -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
     PHOTON_MEDIA_LDFLAGS="$media_ldflags" "${version_args[@]}" build -quiet
   python3 "$licences" check "$platform" "$app"
-  app_checked=1
+  check_app
   echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
   exit 0
 fi
@@ -302,7 +316,7 @@ xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$co
   PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" \
   "${version_args[@]}" build -quiet
 python3 "$licences" check "$platform" "$app"
-app_checked=1
+check_app
 echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
 [ "$install" = 1 ] || exit 0
 if [ -z "$phone" ]; then

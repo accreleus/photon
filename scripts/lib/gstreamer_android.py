@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import elf  # noqa: E402
+import openssl_lock  # noqa: E402
 
 RECORDS = ROOT / "docs" / "licenses"
 LOCK = "gstreamer-android-lock.json"
@@ -79,12 +80,6 @@ LEFT_OUT = {
 # proxy-libintl: 4 KB that hand each call on. It has no text at all, so it is not seen in another library.
 WITHOUT_MARK = {"intl"}
 
-# Words of GnuTLS and of what it brings along. libnice can be built with it; here it uses OpenSSL.
-GNUTLS = re.compile(rb"(?i)gnutls|nettle|hogweed|GNU MP|__gmp|p11[-_]kit|libtasn1|libidn2|idn2_|unistring")
-# A text of OpenSSL's that is there also when nothing asks for its version.
-OPENSSL_MARK = b"SSL routines"
-OPENSSL = re.compile(rb"OpenSSL (\d+\.\d+\.\d+[^ \0]*) ")
-
 
 @dataclass(frozen=True)
 class Archive:
@@ -122,7 +117,7 @@ def _rows(path: Path, columns: int) -> list[list[str]]:
 
 
 def lock(records: Path = RECORDS) -> dict:
-    return json.loads((records / LOCK).read_text()) | {"openssl": json.loads((records / OPENSSL_LOCK).read_text())}
+    return json.loads((records / LOCK).read_text()) | {"openssl": openssl_lock.read(records / OPENSSL_LOCK)}
 
 
 def archives(records: Path = RECORDS) -> list[Archive]:
@@ -157,10 +152,6 @@ def plugin(name: str) -> str:
     return name.removeprefix("gst")
 
 
-def version(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in text.split("."))
-
-
 def library_problems(data: bytes, lock: dict, archives: list[Archive]) -> list[str]:
     """What the finished libgstreamer_android.so has or lacks, against the locks and the list."""
     name = lock["library"]["name"]
@@ -186,10 +177,6 @@ def library_problems(data: bytes, lock: dict, archives: list[Archive]) -> list[s
             problems.append(f"{archive.name}: its text is not in the library")
         if archive.name in LEFT_OUT and LEFT_OUT[archive.name] in data:
             problems.append(f"{archive.name}: the library has elements of it that the lock does not name")
-    if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
+    if found := openssl_lock.gnutls(data):
         problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
-    versions = {match.decode() for match in OPENSSL.findall(data)}
-    if versions != {lock["openssl"]["version"]}:
-        named = ", ".join(sorted(versions)) or "no version"
-        problems.append(f"OpenSSL in the library is {named}, the lock has {lock['openssl']['version']}")
-    return problems
+    return problems + openssl_lock.problems(openssl_lock.versions(data), lock["openssl"], "the library")

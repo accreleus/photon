@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import elf  # noqa: E402
 import gstreamer_android as lists  # noqa: E402
+import openssl_lock  # noqa: E402
 
 TEXTS = ROOT / "packaging" / "licenses" / "gstreamer-android"
 NATIVE = "lib/arm64-v8a/"
@@ -135,11 +136,9 @@ def own_library(data: bytes, lock: dict) -> list[str]:
     for part, mark in lists.MARKS.items():
         if mark in data:
             problems.append(f"{name} contains {part}: LGPL code belongs in {lock['library']['name']}")
-    versions = sorted({match.decode() for match in lists.OPENSSL.findall(data)})
-    if versions or lists.OPENSSL_MARK in data:
-        named = ", ".join(versions) or "that names no version"
+    if named := openssl_lock.any_openssl(data):
         problems.append(f"{name} contains OpenSSL {named}: the one OpenSSL is in {lock['library']['name']}")
-    if found := sorted({match.decode().lower() for match in lists.GNUTLS.findall(data)}):
+    if found := openssl_lock.gnutls(data):
         problems.append(f"{name} names {', '.join(found)}: GnuTLS and its libraries are not on the list")
     return problems
 
@@ -198,8 +197,7 @@ def table_match(archives: list[lists.Archive], packages: list[lists.Package], lo
     problems += [f"{name}: in {lists.PACKAGES}, but nothing of it is linked" for name in sorted(named - used)]
     by_name = {package.name: package for package in packages}
     openssl = by_name.get("openssl")
-    if lists.version(lock["openssl"]["version"]) < lists.version(lock["openssl"]["lowest"]):
-        problems.append(f"the lock's OpenSSL {lock['openssl']['version']} is below its lowest, {lock['openssl']['lowest']}")
+    problems += openssl_lock.lock_problems(lock["openssl"])
     if openssl and (openssl.version, openssl.sha256) != (lock["openssl"]["version"], lock["openssl"]["sha256"]):
         problems.append("the lock and the package table name different OpenSSL sources")
     for name in ("gstreamer", "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad"):
