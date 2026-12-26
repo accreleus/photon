@@ -56,7 +56,12 @@ each file were read by a program, and those that stood out by a person.
   GStreamer is no parser generator. Every GStreamer with this function has the file.
 - **"GPL as one of two choices", also by name: the SHA-2 assembly of OpenSSL for arm64** is under Apache-2.0 and also permits use
   under the GPL version 2. Photon uses it under Apache-2.0.
-- libnice is under MPL-1.1 or LGPL-2.1, by its files. Its `COPYING` says so too and adds a line that says "or later".
+- **libnice: MPL-1.1 OR LGPL-2.1-only, as its files say; used under the MPL-1.1.** Its `COPYING` offers the same two and adds a
+  line with "or later" for the LGPL. What the MPL asks of a binary, and where it is met:
+  - the source of libnice's files, with any change: the release's source archive and the place that
+    `gstreamer-android-runtime.tsv` names, kept for at least 12 months (section 3.2). Photon changes none of them;
+  - a notice in the app that this source is available under the MPL, and where (section 3.6): `NOTICE.txt`;
+  - the licence text: `libnice-COPYING.MPL`.
 - `libintl` is proxy-libintl, not GNU gettext.
 
 Not established:
@@ -121,7 +126,9 @@ Not yet tried from start to finish by somebody who did not write it; #374 asks f
 `scripts/release/check-android-apk.py <app.apk>` compares the finished APK with everything above and names each
 difference. It reads the plugins and the OpenSSL version from the finished library, and fails for any version but the locked
 one, which may not be below the lock's lowest. It cannot see the archives in a stripped library; for those it relies on
-the build record. **That record proves nothing by itself, so one job links, packages and checks, on its own output.** LGPL
+the build record. **That record proves nothing by itself, so one job links, packages and checks, on its own output.** Single
+elements leave no name in the finished library either. The check looks for a text of the ones that are used and of the two
+plugins' others, one for each plugin, and does not compare all eleven; the link script registers the lock's list and nothing else. LGPL
 code in Photon's own library is told by a text that each library has and no other; proxy-libintl has none and is not seen.
 The tests, `scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
 
@@ -129,6 +136,7 @@ The tests, `scripts/release/test_check_android_apk.py`, make a wrong APK for eac
 
 The check fails for as long as this section is here.
 
+- The approval of this record for a release. Until then no Android build with this library is given to anyone.
 - `SOURCE-NOTICES.txt`, the notices that stand only in source files, as on Linux.
 - The texts and the build record in the APK, and a page in the app that shows them.
 - The source archive that goes with each release, and the SBOM.
@@ -136,4 +144,5 @@ The check fails for as long as this section is here.
 - The table of code from other packages, complete, and the list of every file that the compiler read for OpenSSL. Both are to be
   made with the scripts that the macOS app uses, not with a second set.
 - The build scripts as they were used for a given release, beside its source archive.
-- The engine itself: no build loads this library yet.
+- An APK that passes the check: `photon-build.sh android --gstreamer` packs this library, for use on the machine that
+  built it, and does not run the check yet.

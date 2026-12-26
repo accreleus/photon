@@ -8,7 +8,7 @@ plugin	gstrtp	gst-plugins-good	gstreamer/lib/gstreamer-1.0/libgstrtp.a	87586affa
 plugin	gstrtpmanager	gst-plugins-good	gstreamer/lib/gstreamer-1.0/libgstrtpmanager.a	5d65fc476c2298dff46ae39bf361b0e4aa1f9eee18f0bc68694dc0294ba68851	used	LGPL-2.0-or-later	none
 plugin	gstvideoparsersbad	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstvideoparsersbad.a	ecf71fcdb01f237ace5f5cc94f99615dc3c37386b808bd64f023474f0e186379	elements	LGPL-2.0-or-later	none
 plugin	gstwebrtc	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstwebrtc.a	5df2f4153fd7b4cd80c7bdc42e7852e4c900ce67ad1fe11caf9061dadf67ae98	used	LGPL-2.0-or-later	none
-plugin	gstnice	libnice	gstreamer/lib/gstreamer-1.0/libgstnice.a	47866f1c0aed40d3de9ad670f312be4de1b09856d503d0802e2183d75c2ff60b	used	LGPL-2.1-only OR MPL-1.1	none
+plugin	gstnice	libnice	gstreamer/lib/gstreamer-1.0/libgstnice.a	47866f1c0aed40d3de9ad670f312be4de1b09856d503d0802e2183d75c2ff60b	used	MPL-1.1 OR LGPL-2.1-only	none
 plugin	gstdtls	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstdtls.a	7bf2d71253f1f9dfc1c3fa9e14a737399f74e9552795e3b5de1267a008a7cfa8	used	BSD-2-Clause AND LGPL-2.0-or-later	none
 plugin	gstsrtp	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstsrtp.a	512622e1327f6cb82420f77818a6f6f1d47b6de706dad7cf6d1376420a2636bd	used	LGPL-2.0-or-later AND MIT	none
 plugin	gstsctp	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstsctp.a	a5703c4d0308bacbf7768ffd97fdbad0382e149e1169d56abe06c0ab8f97c0ba	used	BSD-2-Clause AND BSD-3-Clause AND LGPL-2.0-or-later	none
@@ -18,7 +18,7 @@ library	gstwebrtcnice-1.0	gst-plugins-bad	gstreamer/lib/libgstwebrtcnice-1.0.a	f
 library	gstsctp-1.0	gst-plugins-bad	gstreamer/lib/libgstsctp-1.0.a	f543e1fc443653d2e02851e090385049713db475653212cc7f93997d3124d076	used	BSD-2-Clause AND LGPL-2.0-or-later	none
 library	gstwebrtc-1.0	gst-plugins-bad	gstreamer/lib/libgstwebrtc-1.0.a	623e4f4adfcca4a36171d0d9ac665c07a40ffa3c8ba9aaf445e19754aaa9f855	whole	LGPL-2.0-or-later	none
 library	gstsdp-1.0	gst-plugins-base	gstreamer/lib/libgstsdp-1.0.a	bebf13945ac605f09c92ba7cba513841fa72c3fa8a88d036739a36d63111a382	whole	LGPL-2.0-or-later AND MIT	none
-library	nice	libnice	gstreamer/lib/libnice.a	0e240803bf15a150cb49f3a90fb3818126cd186c5e617b16293b14c6e640faed	used	(LGPL-2.1-only OR MPL-1.1) AND BSD-3-Clause	none
+library	nice	libnice	gstreamer/lib/libnice.a	0e240803bf15a150cb49f3a90fb3818126cd186c5e617b16293b14c6e640faed	used	(MPL-1.1 OR LGPL-2.1-only) AND BSD-3-Clause	none
 library	ssl	openssl	openssl/lib/libssl.a	built	used	Apache-2.0	none
 library	crypto	openssl	openssl/lib/libcrypto.a	built	used	Apache-2.0 AND BSD-2-Clause	GPL as one of two choices
 library	gstcodecparsers-1.0	gst-plugins-bad	gstreamer/lib/libgstcodecparsers-1.0.a	ff751983b60f78cf22e60127683fd9205dd5a1c6bc4ff92873d5171454b603a9	used	LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause	none

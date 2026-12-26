@@ -1,17 +1,21 @@
-Photon uses these libraries under the GNU Lesser General Public License (LGPL), and libnice under the
-LGPL or the Mozilla Public License 1.1. They are in a library file of their own in the app,
-libgstreamer_android.so, and none of them is in Photon's own library:
+Photon uses these libraries under the GNU Lesser General Public License (LGPL). They are in a library file
+of their own in the app, libgstreamer_android.so, and none of them is in Photon's own library:
 
   gstreamer 1.28.10
   gst-plugins-base 1.28.10
   gst-plugins-good 1.28.10
   gst-plugins-bad 1.28.10
-  libnice 0.1.24
   glib 2.82.4
   libiconv 1.15
   proxy-libintl 0.5
 
-The same file holds these, under licences of their own:
+The same file holds libnice. It is offered under MPL-1.1 OR LGPL-2.1-only, and used under the Mozilla
+Public License 1.1 (MPL-1.1). Its source code is available under that licence at the place that
+gstreamer-android-runtime.tsv, beside this notice, names:
+
+  libnice 0.1.24
+
+And it holds these, under licences of their own:
 
   openssl 3.5.10
   libsrtp 2.8.0
