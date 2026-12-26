@@ -21,8 +21,8 @@ use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
     CandidateKind, CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock,
     MeasurementSource, MediaCandidate, MetricName, MetricSample, NativeSurface, NativeSurfaceKind,
-    NoMediaEngine, PeerConnection, ReattachMode, SdpRole, SystemMeasurementClock, TrackKind,
-    TrustPolicy, NATIVE_SURFACE_ABI_VERSION,
+    NoMediaEngine, PeerConnection, ReattachMode, SdpRole, ServerPin, SystemMeasurementClock,
+    TrackKind, TrustPolicy, NATIVE_SURFACE_ABI_VERSION,
 };
 use quasar_client_core::media_silence::StallRecovery;
 use quasar_client_core::player::{
@@ -10727,7 +10727,7 @@ fn the_bundle_carries_the_ladder_the_session_actually_walked() {
         steps.len() as u64
     );
     assert_eq!(json["session"]["phase"], "Playing");
-    assert_eq!(json["schema"], 1);
+    assert_eq!(json["schema"], 2);
 }
 
 /// The transition ring is bounded, and says so when it truncates.
@@ -11223,6 +11223,146 @@ fn what_the_server_says_of_a_failed_session_reaches_the_bundle_as_its_kind_alone
         let document = bundle_without_the_outside(&mut rig, kind);
         assert!(document.contains(kind), "{document}");
     }
+}
+
+/// The fields that can be a text of the server's or name a device: what is recorded of each, when
+/// it is one this build knows and when it is not.
+#[test]
+fn the_fields_of_the_bundle_hold_no_text_from_outside() {
+    let mut control = running_control();
+    control.sessions.clear();
+    control.sessions.extend((0..3).map(|_| {
+        let mut odd = record(ServerSessionState::Unknown("nas.lan".into()));
+        odd.state_detail = Some(FROM_OUTSIDE.into());
+        Ok(odd)
+    }));
+    let mut signed_in = sign_in_result(None);
+    signed_in.latest_client_version = Some("99.0.0-nas.example".into());
+    control.sign_in = Some(Ok(signed_in));
+    let mut rig = Rig::signed_in(control);
+    let warning = rig.player.state().compatibility_warning.clone();
+    assert!(warning.expect("a warning").contains("nas.example"));
+    rig.player.update_trust(TrustPolicy {
+        pin: ServerPin::Leaf { sha256: [0xab; 32] },
+        allow_insecure_http: false,
+    });
+    rig.launch();
+    rig.media.emit([CandidateEvent::AudioOutputChanged {
+        device: Some("a4-c1-38-00-11-22:output".into()),
+        error: None,
+    }]);
+    rig.tick(1_000);
+    let session = rig.player.state().session.clone().expect("a session");
+    assert_eq!(session.state_detail.as_deref(), Some(FROM_OUTSIDE));
+
+    let document = bundle_without_the_outside(&mut rig, "fields");
+    for gone in ["a4-c1-38", "abab", "state_detail", "pinned_leaf"] {
+        assert!(!document.contains(gone), "{gone}: {document}");
+    }
+    let (json, _) = bundle(&mut rig);
+    assert_eq!(json["session"]["server_state"], "other, 7 characters");
+    assert_eq!(json["session"]["audio_output"], "chosen");
+    assert_eq!(json["server"]["certificate_pinned"], true);
+    assert_eq!(json["server"]["pin_kind"], "leaf");
+    assert_eq!(json["compatibility"]["warning"], true);
+
+    // What the reader of a bundle needs is still there.
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    let (json, _) = bundle(&mut rig);
+    assert_eq!(json["session"]["session_id"], session_id().to_string());
+    assert_eq!(json["session"]["server_state"], "Running");
+    assert_eq!(json["session"]["audio_output"], "default");
+    assert_eq!(json["server"]["pin_kind"], "none");
+    assert_eq!(json["compatibility"]["warning"], false);
+}
+
+/// A refused launch that waits for its next try has raised no problem. The session block says what
+/// it waits out and how often it was refused, and nothing once the request has gone out.
+#[test]
+fn a_launch_that_waits_out_a_refusal_says_so_in_the_bundle() {
+    for (refusal, kind) in [
+        (LaunchRefusal::CapacityExhausted, "CapacityExhausted"),
+        (LaunchRefusal::SteamRestarting, "SteamRestarting"),
+        (LaunchRefusal::HostNotReady, "HostNotReady"),
+    ] {
+        let refused = || {
+            Err(ControlFailure::NoHost {
+                retry_after_secs: Some(7),
+                refusal,
+                message: Some(FROM_OUTSIDE.into()),
+            })
+        };
+        let mut control = running_control();
+        control.launches.push_front(refused());
+        control.launches.push_front(refused());
+        let mut rig = Rig::signed_in(control);
+        rig.launch();
+        for attempt in 1..=2_u32 {
+            assert!(rig.player.state().problem.is_none(), "{kind}");
+            let session = rig.player.state().session.clone().expect("a session");
+            assert_eq!(session.state_detail.as_deref(), Some(FROM_OUTSIDE));
+            bundle_without_the_outside(&mut rig, kind);
+            let (json, _) = bundle(&mut rig);
+            let waits = &json["session"]["launch_retry"];
+            assert_eq!(waits["kind"], kind, "{waits}");
+            assert_eq!(waits["attempt"], attempt, "{waits}");
+            let due = session.progress.retry.expect("a wait").due_at_ms;
+            rig.tick(due);
+        }
+        let (json, _) = bundle(&mut rig);
+        assert!(json["session"]["launch_retry"].is_null(), "{json}");
+    }
+}
+
+/// The two versions of a `426`, and a codec, from the server.
+#[test]
+fn a_version_or_a_codec_reaches_the_bundle_only_when_it_is_one() {
+    for (minimum, latest, recorded) in [
+        ("9.9.0", "9.9.5-rc.1", ("9.9.0", "9.9.5-rc.1")),
+        (
+            "nas.lan",
+            "9.9.5 from https://nas.example:8443",
+            ("other, 7 characters", "other, 35 characters"),
+        ),
+    ] {
+        let mut rig = Rig::new(FakeControl {
+            sign_in: Some(Err(ControlFailure::Incompatible {
+                message: FROM_OUTSIDE.into(),
+                min_client_version: Some(minimum.into()),
+                latest_client_version: Some(latest.into()),
+            })),
+            ..FakeControl::new()
+        });
+        rig.player.dispatch(PlayerAction::SignIn {
+            email: "player@example.com".into(),
+            password: "hunter2".into(),
+        });
+        bundle_without_the_outside(&mut rig, minimum);
+        let (json, _) = bundle(&mut rig);
+        assert_eq!(json["compatibility"]["min_client_version"], recorded.0);
+        assert_eq!(json["compatibility"]["latest_client_version"], recorded.1);
+        assert_eq!(
+            json["problems"]["items"][0]["cause"],
+            "request: answered 426"
+        );
+    }
+
+    let mut rig = Rig::signed_in(running_control());
+    rig.launch();
+    rig.media.emit([CandidateEvent::Failed {
+        message: FROM_OUTSIDE.into(),
+        kind: FailureKind::DecodeUnsupported {
+            codec: "nas.lan".into(),
+        },
+    }]);
+    rig.tick(1_000);
+    bundle_without_the_outside(&mut rig, "codec");
+    let (json, _) = bundle(&mut rig);
+    assert_eq!(
+        json["problems"]["items"][0]["failure_codec"],
+        "other, 7 characters"
+    );
 }
 
 /// Many servers do their own signalling. Then the server's address is in the bundle, once, as the
