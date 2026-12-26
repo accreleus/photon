@@ -281,9 +281,12 @@ impl Keys {
     ///
     /// None under a loader or a card, whose Cancel and whose first action a lost focus does not
     /// choose; none under the on-screen keyboard; none while the game has the input, where no key
-    /// is the UI's; and none while a game switch shows its scene, which hides the bar. The focus
-    /// the closed menu or the switch asked for is on the Menu button in both, and is found there
-    /// when the bar is drawn again.
+    /// is the UI's; and none while a game switch shows its scene, which hides the bar. While the
+    /// game has the input the model has asked the focus onto the picture itself
+    /// (`AppModel::follow_capture`). The menu that a switch closes rests the focus as every
+    /// closing menu does (the picture once the game has had the input, else the Menu button),
+    /// and it is found there when the bar is drawn again; the session keeps its id, so core does
+    /// not take the input for it by itself.
     pub(crate) fn place(screen: &Screen, keyboard: bool) -> Option<SharedString> {
         let Screen::Session(session) = screen else {
             return None;

@@ -1128,9 +1128,9 @@ fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
 /// Another session in this one's place behind the loader, on the desktop: a session that was
 /// resumed is launched again when its host turns out to be gone, and until a host is found that
 /// relaunch has no id. The loader stays over it, so its menu is not on screen on the refresh that
-/// sees the change, and the resting focus is asked for when the new session's menu shows.
+/// sees the change, and the focus is asked onto the picture when the new session's menu shows.
 #[test]
-fn a_session_in_anothers_place_behind_the_loader_asks_for_the_resting_focus_when_it_shows() {
+fn a_session_in_anothers_place_behind_the_loader_asks_for_its_picture_when_it_shows() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig_on(&store, home_state(&NAMES), Form::Mac);
     let starting = LaunchProgress {
@@ -1143,7 +1143,8 @@ fn a_session_in_anothers_place_behind_the_loader_asks_for_the_resting_focus_when
     runtime.publish(loading_state(2, PlaybackPhase::Starting, starting.clone()));
     rig.model.tick();
     assert!(loader_on(&rig).is_some(), "the loader is up");
-    let rest = crate::model::hud::rest_focus(rig.model.form());
+    // Not the bar's Menu button, on any form: nobody opened the new session's menu.
+    let rest = elements::SESSION_VIDEO;
     // The relaunch after a stale resume, waiting for a host: the same game, no id yet.
     let mut waiting = loading_state(2, PlaybackPhase::Launching, starting.clone());
     waiting.session.as_mut().expect("a session").id = None;
@@ -1163,7 +1164,7 @@ fn a_session_in_anothers_place_behind_the_loader_asks_for_the_resting_focus_when
     assert_eq!(
         rig.model.take_focus(),
         Some(FocusTarget::Element(rest.to_owned())),
-        "the resting focus for the new session"
+        "the new session's picture has the focus"
     );
 }
 

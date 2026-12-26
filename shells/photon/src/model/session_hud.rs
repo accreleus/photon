@@ -65,10 +65,17 @@ pub(super) struct HudState {
     /// ([`AppModel::follow_hud`]).
     focus_asked: bool,
     /// This session took another's place with no screen between them, and has not been on screen
-    /// since: the resting focus is asked for on every form once it is. Kept from one refresh to
+    /// since: the focus is asked onto its picture on every form once it is. Kept from one refresh to
     /// the next, because the change can fall behind a loader: a relaunch after a resume whose host
     /// is gone has no id for a while, and the loader stays over it until the new session comes.
     replaced: bool,
+    /// The game has had the input in this session: the model saw a capture, or released one
+    /// itself (the summon, Show Stats), or game input asked for the menu (the shortcut while
+    /// captured, a pad's Start hold). From then on a menu that closes rests the focus on the
+    /// picture, not on the bar's Menu button: the person plays, and the keys that follow a
+    /// closing are the game's, also where the menu was opened a second time with no click
+    /// between. Never cleared by a closing menu; gone with the session.
+    played: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,6 +153,7 @@ impl AppModel {
             // Core's summon releases capture and zeroes the pads; the request it leaves is this.
             self.live.input.summon_hud();
             self.live.input.take_hud_request();
+            self.hud.played = true;
             self.hud_open(Some(Open::Bar));
         } else {
             let next = hud::summon(self.hud.open);
@@ -160,6 +168,9 @@ impl AppModel {
         if !self.live.input.take_hud_request() || self.hud_session().is_none() {
             return false;
         }
+        // Also with the menu open already: the game had the input a moment ago, though no
+        // refresh may have seen it.
+        self.hud.played = true;
         if self.hud.open.is_none() {
             self.hud_open(Some(Open::Bar));
         }
@@ -191,9 +202,13 @@ impl AppModel {
             self.want_focus = Some(super::FocusTarget::Element(elements::hud_tab(tab)));
         }
         if open.is_none() && was.is_some() {
-            self.want_focus = Some(super::FocusTarget::Element(
-                hud::rest_focus(self.form()).to_owned(),
-            ));
+            // Where the focus rests, but once the game has had the input: the picture.
+            let rest = if self.hud.played {
+                elements::SESSION_VIDEO
+            } else {
+                hud::rest_focus(self.form())
+            };
+            self.want_focus = Some(super::FocusTarget::Element(rest.to_owned()));
         }
         self.sync_hud_pads();
         // A phone or a tablet: the HUD closing gives touch back to the game, captured again (the
@@ -268,6 +283,7 @@ impl AppModel {
         }
         if self.captured() {
             self.live.input.release();
+            self.hud.played = true;
         }
         let next = hud::press_tab(self.hud.open, HudTab::Stats);
         self.hud_open(next);
@@ -402,7 +418,16 @@ impl AppModel {
     /// Follow input capture on the refresh: the release hint's clock starts at a capture and
     /// stops at the release, and starts over when the player reaches for the chord (⌃⌥⇧ held
     /// while captured). Returns whether what the session screen shows changed (the hint's time
-    /// is up, or it is back).
+    /// is up, or it is back) or the focus was asked for.
+    ///
+    /// As the game takes the input on the desktop, the focus is asked onto the picture, from
+    /// the bar's Menu button, from End session and from the menu that the capture closes alike
+    /// (after `follow_hud`, whose closing menu asks for Menu in a session the game had not had
+    /// yet). It is also where the session learns that the game has had the input (`played`).
+    /// The input may come back with no click, as when the window was left: the keys that follow
+    /// are still meant for the game, and from Menu two of them end the session (Shift+Tab,
+    /// Space). From the picture they do nothing, and the session's shortcuts work. Off the
+    /// desktop the focus rests there anyway.
     pub(super) fn follow_capture(&mut self) -> bool {
         let now = self.now_ms();
         let recalled = self.live.input.take_hint_recall();
@@ -414,7 +439,14 @@ impl AppModel {
             }
             (true, None) => {
                 self.capture_since = Some((now, false));
-                false
+                self.hud.played = true;
+                let desktop = self.form().is_desktop();
+                if desktop {
+                    self.want_focus = Some(super::FocusTarget::Element(
+                        elements::SESSION_VIDEO.to_owned(),
+                    ));
+                }
+                desktop
             }
             (false, Some(_)) => {
                 self.capture_since = None;
@@ -832,14 +864,16 @@ impl AppModel {
         // the next Return would end this one. On the desktop the model asks for nothing when a session
         // starts: the view gives the focus to the picture if nothing that is drawn has it (`view::ring`,
         // `Keys::place`). It does ask when a session takes another's place: End session is drawn all
-        // the while there, and what was chosen for the old session is not chosen for the new one.
+        // the while there, and what was chosen for the old session is not chosen for the new one. It
+        // asks for the picture, on every form, not for the bar's Menu button: nobody opened this
+        // session's menu, and End session is one step from Menu.
         if !self.hud.focus_asked && self.hud_on_screen() {
             self.hud.focus_asked = true;
             let replaced = std::mem::take(&mut self.hud.replaced);
             let form = self.form();
             if self.hud.open.is_none() && (replaced || !form.is_desktop()) {
                 self.want_focus.get_or_insert_with(|| {
-                    super::FocusTarget::Element(hud::rest_focus(form).to_owned())
+                    super::FocusTarget::Element(elements::SESSION_VIDEO.to_owned())
                 });
                 changed = true;
             }

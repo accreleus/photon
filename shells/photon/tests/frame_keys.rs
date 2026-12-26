@@ -4031,6 +4031,9 @@ mod end_ring {
     pub struct Pads {
         pad: RefCell<GamepadSnapshot>,
         captured: Cell<bool>,
+        /// Game input asked for the menu, as core's router does for the shortcut while it has the
+        /// input: taken once.
+        hud_request: Cell<bool>,
     }
     impl GameInput for Pads {
         fn on_attached(&self, _: Rc<dyn Fn()>) {}
@@ -4042,6 +4045,17 @@ mod end_ring {
         fn engage(&self) {}
         fn captured(&self) -> bool {
             self.captured.get()
+        }
+        fn release(&self) {
+            self.captured.set(false);
+        }
+        // Core's summon: it gives the input back and leaves its request for the menu.
+        fn summon_hud(&self) {
+            self.captured.set(false);
+            self.hud_request.set(true);
+        }
+        fn take_hud_request(&self) -> bool {
+            self.hud_request.take()
         }
         fn poll_interval(&self) -> Option<Duration> {
             None
@@ -4230,6 +4244,7 @@ mod end_ring {
             let pads = Rc::new(Pads {
                 pad: RefCell::new(GamepadSnapshot::new(1)),
                 captured: Cell::new(false),
+                hud_request: Cell::new(false),
             });
             let mut cx = app();
             let model = signed_in_with(
@@ -4317,6 +4332,28 @@ mod end_ring {
         pub fn capture(&mut self, on: bool) {
             self.pads.captured.set(on);
             self.follow();
+        }
+
+        /// The game takes the input, and the model has not looked since: no refresh has seen it.
+        /// A click on the picture does this in the app, where the capture is core's.
+        pub fn capture_unseen(&mut self) {
+            self.pads.captured.set(true);
+        }
+
+        /// Stream > Show Stats, which gives the input back if the game has it.
+        pub fn show_stats(&mut self) {
+            self.model(&|model| model.activate(elements::HUD_SHOW_STATS).unwrap());
+        }
+
+        /// Game input asks for the menu while the game has the input, as core's router does for
+        /// the menu's shortcut: it gives the input back and leaves a request, which the host's
+        /// frame takes to the model.
+        pub fn the_game_asks_for_the_menu(&mut self) {
+            assert!(self.pads.captured.get(), "the game has the input");
+            self.pads.summon_hud();
+            self.model(&|model| {
+                assert!(model.take_hud_request(), "the request is taken");
+            });
         }
 
         /// The server has another session in this one's place, with no screen between them.
@@ -5144,9 +5181,8 @@ fn a_closed_menu_leaves_the_next_keys_nothing_to_end() {
 }
 
 /// End session keeps the focus only while it is drawn, and only for its own session. Out of sight
-/// (the input captured) or with another session in its place, the focus goes to where it rests,
-/// the bar's Menu button on the desktop and the picture where focus follows touch, and the keys
-/// that come next for the game end nothing.
+/// (the input captured) or with another session in its place, the focus goes to the picture, on
+/// every form, and the keys that come next for the game end nothing.
 fn end_session_out_of_sight_gives_up_the_focus() {
     use end_ring::{each, Kind, Session};
     let cases = [
@@ -5161,10 +5197,8 @@ fn end_session_out_of_sight_gives_up_the_focus() {
         &cases,
         |&(kind, case)| {
             let mut session = Session::open(kind);
-            let rest = match kind {
-                Kind::Desktop => elements::HUD_MENU,
-                _ => elements::SESSION_VIDEO,
-            };
+            // On the picture on every form: the game took the input, or the session is another.
+            let rest = elements::SESSION_VIDEO;
             // End session has the focus, chosen under the ring: in the open menu, or on the bar
             // at rest, one step back from its Menu button.
             if kind == Kind::Desktop && case != "another session, the menu open" {
@@ -5184,7 +5218,7 @@ fn end_session_out_of_sight_gives_up_the_focus() {
                     );
                     assert!(
                         session.has_the_focus(rest),
-                        "{kind:?}, {case}: out of sight the focus goes to where it rests"
+                        "{kind:?}, {case}: out of sight the focus goes to the picture"
                     );
                     session.capture(false);
                 }
@@ -5196,7 +5230,7 @@ fn end_session_out_of_sight_gives_up_the_focus() {
             );
             assert!(
                 session.has_the_focus(rest),
-                "{kind:?}, {case}: it is where it rests"
+                "{kind:?}, {case}: it is on the picture"
             );
             assert!(!session.ring_on_end());
             for key in ["space", "enter", "space"] {
@@ -5608,10 +5642,274 @@ fn keys_meant_for_the_game_end_no_session_that_was_left_alone() {
     );
 }
 
-/// While the game has the input no key is the UI's, and nothing of the bar is drawn: the focus
-/// stays on the Menu button it rested on, and is there again when the input is given back. A
-/// click on the picture, which is the game's, does not take it from there either.
-fn the_focus_rests_on_menu_while_the_game_has_the_input() {
+/// The focus is on the bar, where the model put it or a person's own keys did: on Menu after the
+/// menu was opened and closed once, on End session one step back from there, or in the open menu.
+/// Then the game takes the input, and it comes back with no click (the window was left and come
+/// back to). Shift+Tab, Space and Return, meant for the game, end nothing and open nothing: as
+/// the game took the input the focus went to the picture. The shortcut opens the menu.
+///
+/// The control never gives the game the input: the focus stays on Menu, Space opens the menu, and
+/// Shift+Tab and Space end the session, by a person's own keys.
+fn keys_meant_for_the_game_end_no_session_after_the_game_had_the_input() {
+    use end_ring::{each, Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        "the menu closed once",
+        "End session had the focus",
+        "the menu open as the game takes the input",
+        "the control: the game never takes the input",
+    ];
+    each(
+        "keys_meant_for_the_game_end_no_session_after_the_game_had_the_input",
+        &cases,
+        |&way| {
+            let control = way == "the control: the game never takes the input";
+            let mut session = Session::open(Kind::Desktop);
+            match way {
+                "the menu open as the game takes the input" => {}
+                "End session had the focus" => {
+                    session.close_menu();
+                    session.key("shift-tab");
+                    assert!(session.end_has_the_focus(), "one step back from Menu");
+                }
+                _ => session.close_menu(),
+            }
+            if control {
+                session.key("space");
+                session.rest();
+                assert!(session.menu_open(), "Space on Menu opens the menu");
+                session.close_menu();
+                session.key("shift-tab");
+                session.key("space");
+                assert_eq!(session.ends(), 1, "a person's own two keys end it");
+                return;
+            }
+            session.capture(true);
+            assert!(
+                !session.draws(elements::HUD_MENU),
+                "{way}: captured, no bar"
+            );
+            assert!(!session.menu_open(), "{way}: captured, no menu");
+            assert!(
+                session.has_the_focus(elements::SESSION_VIDEO),
+                "{way}: the game has the input, and the focus is on the picture"
+            );
+            session.capture(false);
+            session.rest();
+            assert!(session.draws(elements::HUD_MENU), "{way}: the bar is back");
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::SESSION_VIDEO),
+                "{way}: given back, the focus is on the picture"
+            );
+            for key in ["shift-tab", "space", "enter"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{way}: {key} ends nothing");
+                assert!(!session.menu_open(), "{way}: {key} opens nothing");
+                assert_eq!(
+                    session.focus_drawn_on().as_deref(),
+                    Some(elements::SESSION_VIDEO),
+                    "{way}: {key} moves nothing"
+                );
+            }
+            session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+            session.rest();
+            assert!(session.menu_open(), "{way}: the shortcut opens the menu");
+            assert_eq!(session.ends(), 0, "{way}");
+        },
+    );
+}
+
+/// A session that takes another's place with no screen between them (a resume that starts again
+/// behind its loader): nobody opened its menu, and the focus is on the picture, wherever it was in
+/// the old one. Shift+Tab, Space and Return, meant for the game, end
+/// nothing and open nothing, at once and after the game had the input and gave it back with no
+/// click. The shortcut opens the menu.
+fn keys_meant_for_the_game_end_no_session_that_took_anothers_place() {
+    use end_ring::{each, Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        ("the focus was on Menu", "at once"),
+        ("the focus was on Menu", "after the game had the input"),
+        ("the focus was on the picture", "at once"),
+        (
+            "the focus was on the picture",
+            "after the game had the input",
+        ),
+    ];
+    each(
+        "keys_meant_for_the_game_end_no_session_that_took_anothers_place",
+        &cases,
+        |&(before, then)| {
+            let mut session = if before == "the focus was on Menu" {
+                let mut session = Session::open(Kind::Desktop);
+                session.close_menu();
+                session
+            } else {
+                Session::started(Kind::Desktop)
+            };
+            session.replaced_by(1);
+            session.rest();
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::SESSION_VIDEO),
+                "{before}: the new session has the focus on its picture"
+            );
+            if then == "after the game had the input" {
+                session.capture(true);
+                session.capture(false);
+                session.rest();
+            }
+            assert!(
+                session.draws(elements::HUD_MENU),
+                "{before}, {then}: the bar"
+            );
+            for key in ["shift-tab", "space", "enter"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{before}, {then}: {key} ends nothing");
+                assert!(
+                    !session.menu_open(),
+                    "{before}, {then}: {key} opens nothing"
+                );
+                assert_eq!(
+                    session.focus_drawn_on().as_deref(),
+                    Some(elements::SESSION_VIDEO),
+                    "{before}, {then}: {key} moves nothing"
+                );
+            }
+            session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+            session.rest();
+            assert!(
+                session.menu_open(),
+                "{before}, {then}: the shortcut opens the menu"
+            );
+        },
+    );
+}
+
+/// Once the game has had the input in a session, a menu that closes rests the focus on the picture,
+/// not on the bar's Menu button, however it was opened and however often: Shift+Tab, Space and
+/// Return, meant for the game, end nothing and open nothing, and the shortcut opens the menu
+/// again. The game had the input where the model saw the capture, and where the menu's shortcut,
+/// game input's own request or Show Stats gave the input back before any refresh had seen it.
+///
+/// The control is a session the game never had: its closing menu rests the focus on Menu, each
+/// time, and Space opens the menu from there.
+fn a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input() {
+    use end_ring::{each, Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let cases = [
+        "the game had the input and gave it back: the menu opened and closed twice",
+        "the shortcut while the game has the input",
+        "the shortcut before the model saw the capture",
+        "the game's own request",
+        "the game's own request before the model saw the capture",
+        "the game's own request with the menu open, before the model saw the capture",
+        "Show Stats before the model saw the capture",
+        "the control: a session the game never had",
+    ];
+    each(
+        "a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input",
+        &cases,
+        |&way| {
+            let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+            let mut session = Session::open(Kind::Desktop);
+            if way != "the game's own request with the menu open, before the model saw the capture"
+            {
+                session.close_menu();
+            }
+            // How the menu is closed, by turns.
+            let mut closings = ["the shortcut", "Escape"].into_iter().cycle();
+            let mut close = |session: &mut Session| {
+                assert!(session.menu_open(), "{way}: the menu is open");
+                let by = closings.next().unwrap();
+                while session.menu_open() {
+                    match by {
+                        "Escape" => session.key("escape"),
+                        _ => session.key(&summon),
+                    }
+                    session.rest();
+                }
+                by
+            };
+            if way == "the control: a session the game never had" {
+                for _ in 0..2 {
+                    session.key(&summon);
+                    session.rest();
+                    let by = close(&mut session);
+                    assert_eq!(
+                        session.focus_drawn_on().as_deref(),
+                        Some(elements::HUD_MENU),
+                        "closed by {by}: the focus rests on Menu"
+                    );
+                }
+                session.key("space");
+                session.rest();
+                assert!(session.menu_open(), "Space on Menu opens the menu");
+                return;
+            }
+            match way {
+                "the game had the input and gave it back: the menu opened and closed twice" => {
+                    session.capture(true);
+                    session.capture(false);
+                    session.rest();
+                    session.key(&summon);
+                }
+                "the shortcut while the game has the input" => {
+                    session.capture(true);
+                    session.key(&summon);
+                }
+                "the shortcut before the model saw the capture" => {
+                    session.capture_unseen();
+                    session.key(&summon);
+                }
+                "the game's own request" => {
+                    session.capture(true);
+                    session.the_game_asks_for_the_menu();
+                }
+                "Show Stats before the model saw the capture" => {
+                    session.capture_unseen();
+                    session.show_stats();
+                }
+                _ => {
+                    session.capture_unseen();
+                    session.the_game_asks_for_the_menu();
+                }
+            }
+            session.rest();
+            // Twice: the second menu is opened with the input released and no click between.
+            for time in ["the first time", "the second time"] {
+                let by = close(&mut session);
+                assert_eq!(
+                    session.focus_drawn_on().as_deref(),
+                    Some(elements::SESSION_VIDEO),
+                    "{way}, closed by {by} {time}: the focus rests on the picture"
+                );
+                for key in ["shift-tab", "space", "enter"] {
+                    session.key(key);
+                    session.rest();
+                    assert_eq!(session.ends(), 0, "{way}, {time}: {key} ends nothing");
+                    assert!(!session.menu_open(), "{way}, {time}: {key} opens nothing");
+                }
+                session.key(&summon);
+                session.rest();
+                assert!(
+                    session.menu_open(),
+                    "{way}, {time}: the shortcut opens the menu"
+                );
+            }
+            assert_eq!(session.ends(), 0);
+        },
+    );
+}
+
+/// While the game has the input no key is the UI's, and nothing of the bar is drawn. A focus that
+/// rested on the bar's Menu button goes to the picture as the game takes the input, and is there
+/// when the input is given back: the bar is drawn again with nothing on it that a key presses. A
+/// click on the picture, which is the game's, does not move the focus by itself.
+fn the_focus_goes_to_the_picture_when_the_game_takes_the_input() {
     use end_ring::{Kind, Session};
     let mut session = Session::open(Kind::Desktop);
     session.close_menu();
@@ -5623,18 +5921,17 @@ fn the_focus_rests_on_menu_while_the_game_has_the_input() {
     );
     session.capture(true);
     assert!(!session.draws(elements::HUD_MENU), "captured: no bar");
-    assert!(session.has_the_focus(elements::HUD_MENU));
-    assert_eq!(
-        session.focus_drawn_on(),
-        None,
-        "nor a control with the focus"
+    assert!(
+        session.has_the_focus(elements::SESSION_VIDEO),
+        "captured: the focus is on the picture"
     );
     session.capture(false);
     session.rest();
+    assert!(session.draws(elements::HUD_MENU), "given back: the bar");
     assert_eq!(
         session.focus_drawn_on().as_deref(),
-        Some(elements::HUD_MENU),
-        "given back: the focus is on Menu as before"
+        Some(elements::SESSION_VIDEO),
+        "given back: the focus is on the picture, not on Menu"
     );
 }
 
@@ -6095,8 +6392,20 @@ const CASES: &[(&str, fn())] = &[
         keys_meant_for_the_game_end_no_session_that_was_left_alone,
     ),
     (
-        "the_focus_rests_on_menu_while_the_game_has_the_input",
-        the_focus_rests_on_menu_while_the_game_has_the_input,
+        "keys_meant_for_the_game_end_no_session_after_the_game_had_the_input",
+        keys_meant_for_the_game_end_no_session_after_the_game_had_the_input,
+    ),
+    (
+        "keys_meant_for_the_game_end_no_session_that_took_anothers_place",
+        keys_meant_for_the_game_end_no_session_that_took_anothers_place,
+    ),
+    (
+        "a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input",
+        a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input,
+    ),
+    (
+        "the_focus_goes_to_the_picture_when_the_game_takes_the_input",
+        the_focus_goes_to_the_picture_when_the_game_takes_the_input,
     ),
     (
         "a_game_switch_leaves_the_focus_on_menu",
