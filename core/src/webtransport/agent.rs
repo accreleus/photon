@@ -12,7 +12,7 @@
 //!
 //! Dev and test only. It is not an agent: it authorises nothing beyond comparing one token.
 
-use crate::timing::{Duration, SystemTime, UNIX_EPOCH};
+use crate::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
@@ -142,6 +142,20 @@ impl FakeAgent {
 
     pub fn log(&self) -> AgentLog {
         self.log.lock().unwrap().clone()
+    }
+
+    /// The log as soon as `done` holds for it, or as it stands after ten seconds, for the caller to
+    /// say what is missing. What a client sends is on the wire a moment before it is logged here,
+    /// and on a busy machine that moment can be long. Blocks: not for a runtime's own thread.
+    pub fn log_once(&self, done: impl Fn(&AgentLog) -> bool) -> AgentLog {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = self.log();
+            if done(&log) || Instant::now() >= deadline {
+                return log;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

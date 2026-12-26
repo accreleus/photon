@@ -1412,11 +1412,13 @@ mod tests {
             br#"{"t":"k","code":30,"pressed":true}"#.to_vec(),
         ))
         .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(agent.log().inputs.len(), 1);
+        let log = agent.log_once(|log| !log.inputs.is_empty());
+        assert_eq!(log.inputs.len(), 1);
         c.execute(CandidateCommand::Stop).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(agent.log().byes, vec!["client_closed".to_owned()]);
+        let log = agent.log_once(|log| !log.byes.is_empty());
+        assert_eq!(log.byes, vec!["client_closed".to_owned()]);
+        // The goodbye comes behind the input on the same stream: that was the only one.
+        assert_eq!(log.inputs.len(), 1);
     }
 
     /// #213 review, the WebTransport engine's side of policy's stall clocks, against the
