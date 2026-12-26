@@ -2724,59 +2724,116 @@ fn a_tap_beside_the_menus_buttons_leaves_none_to_press() {
         model.hud_summon().unwrap();
     });
     choose_end(&mut cx);
-    // Once the bar has come in, on its empty part beside the first button.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let moving = Cell::new(true);
-    while moving.get() {
-        assert!(std::time::Instant::now() < deadline, "the bar stands");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        model(&mut cx, &|model| {
-            model.tick();
-            if let Screen::Session(session) = model.screen() {
-                moving.set(session.room.frame.moving);
-            }
-        });
-    }
-    choose_end(&mut cx);
-    let first = photon::theme::placed(&elements::hud_tab(HudTab::Games))
-        .expect("the first button is drawn");
-    let position = gpui::point(first.left() - px(40.0), first.center().y);
-    let modifiers = gpui::Modifiers::default();
-    for event in [
-        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position,
-            modifiers,
-            click_count: 1,
-            first_mouse: false,
-        }),
-        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            button: gpui::MouseButton::Left,
-            position,
-            modifiers,
-            click_count: 1,
-        }),
-    ] {
+    // Until the bar or a section has come in.
+    let settle = |cx: &mut HeadlessAppContext| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let moving = Cell::new(true);
+        while moving.get() {
+            assert!(std::time::Instant::now() < deadline, "the menu stands");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            model(cx, &|model| {
+                model.tick();
+                if let Screen::Session(session) = model.screen() {
+                    moving.set(session.room.frame.moving);
+                }
+            });
+        }
+    };
+    settle(&mut cx);
+    let tap = |cx: &mut HeadlessAppContext, position: gpui::Point<gpui::Pixels>| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
         cx.update_window(window, |_, window, app| {
-            window.dispatch_event(event, app);
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                app,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                app,
+            );
         })
         .unwrap();
         cx.run_until_parked();
-        draw(&mut cx, window);
+    };
+    // Everywhere on the screen but on a button, with the bar alone and with a section open.
+    for section in [None, Some(HudTab::Games), Some(HudTab::Stats)] {
+        if let Some(tab) = section {
+            model(&mut cx, &|model| {
+                model.activate(&elements::hud_tab(tab)).unwrap();
+            });
+            settle(&mut cx);
+        }
+        let mut buttons = Vec::new();
+        cx.update(|app| {
+            view.update(app, |view, _| {
+                for element in elements::elements(&view.model.screen()) {
+                    buttons.push(element.id);
+                }
+            })
+            .unwrap();
+        });
+        let mut on_the_menu = 0;
+        // From below the strip that drags a Mac's window.
+        for (x, y) in (70..700)
+            .step_by(14)
+            .flat_map(|y| (4..1120).step_by(56).map(move |x| (x, y)))
+        {
+            let position = gpui::point(px(x as f32), px(y as f32));
+            // Where the buttons are now, with the room around what is drawn that a finger has as well.
+            choose_end(&mut cx);
+            if buttons
+                .iter()
+                .filter_map(|id| photon::theme::placed(id))
+                .any(|at| at.dilate(px(12.0)).contains(&position))
+            {
+                continue;
+            }
+            tap(&mut cx, position);
+            assert!(
+                !focused(&mut cx, window, elements::HUD_EXIT),
+                "{section:?}: a tap at {position:?} leaves End session to the next Return"
+            );
+            on_the_menu += u32::from(nothing(&mut cx, window));
+        }
+        assert!(on_the_menu > 5, "{section:?}: some taps were on the menu");
     }
-    assert!(
-        nothing(&mut cx, window),
-        "the tap at {position:?} was on the bar alone"
-    );
-    for key in ["enter", "space"] {
-        press(&mut cx, window, key);
-        assert_eq!(host.ends.get(), 0, "{key} ends the session");
-    }
+    assert_eq!(host.ends.get(), 0);
+    model(&mut cx, &|model| {
+        model.activate(&elements::hud_tab(HudTab::Stats)).unwrap();
+    });
     model(&mut cx, &|model| {
         assert!(open_menu(model), "the menu is still open")
     });
 
-    model(&mut cx, &|model| model.hud_summon().unwrap());
+    // A tap on a button presses it and gives it the focus, and Escape goes on from there.
+    choose_end(&mut cx);
+    let input = elements::hud_tab(HudTab::Input);
+    let at = photon::theme::placed(&input).expect("the button is drawn");
+    tap(&mut cx, at.center());
+    draw(&mut cx, window);
+    model(&mut cx, &|model| {
+        assert!(!open_menu(model), "the section is open");
+    });
+    assert!(focused(&mut cx, window, &input));
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| {
+        assert!(open_menu(model), "back to the bar")
+    });
+    press(&mut cx, window, "escape");
+    model(&mut cx, &|model| assert!(!open_menu(model), "closed"));
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+
     choose_end(&mut cx);
     press(&mut cx, window, &couch);
     assert!(

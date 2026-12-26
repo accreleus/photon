@@ -2521,6 +2521,19 @@ fn touch_moves_no_focus() -> impl IntoElement {
         .on_pointer_down(|_, window, _| window.prevent_default())
 }
 
+/// Over a whole session where focus follows touch. A tap hides the focus ring, so no button keeps the focus
+/// then, or the next Return would press what no longer looks chosen: End session, on an empty place of the
+/// open menu. The button that is tapped takes the focus after this. Last, so nothing in front blocks it: the
+/// menu, its hint, the banners and the touch controls' switches keep a tap from what is behind them.
+fn tap_drops_focus() -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .capture_any_mouse_down(|_, window, cx| window.blur(cx))
+}
+
 fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     // The frame looks after it while it is drawn (`framed`).
     if !matches!(screen, Screen::Frame(_)) {
@@ -2556,7 +2569,9 @@ fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     if in_session && (crate::platform::desktop_window() || !stage) {
         return session_keys(div(), in_session, ui)
             .size_full()
+            .relative()
             .child(div().size_full().child(content))
+            .children(ui.chrome.tap_blurs.then(tap_drops_focus))
             .into_any_element();
     }
     // The loader and the failure card are the game's stage, full window (§3.2): no title bar
