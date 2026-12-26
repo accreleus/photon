@@ -211,8 +211,8 @@ pub trait NativeText {
     fn unmark(&self);
 }
 
-/// A key of the on-screen keyboard that UIKit gives as text (`insertText:`), and GPUI's fields take as
-/// a key.
+/// A key that UIKit gives as text (`insertText:`), as it does for the on-screen keyboard's, and that
+/// GPUI's fields take as a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKey {
     Enter,
@@ -357,8 +357,8 @@ enum Leftover {
 /// What it costs, and in a password only a missing dot shows it: a letter typed on the on-screen
 /// keyboard within these frames is lost, and after marked text the first one within the time. A
 /// replacement or a whole value that the system sets within the time is lost too, and maybe what is
-/// pasted into an ordinary field. A hardware key that types, a Backspace or a paste into a secure
-/// field ends the wait at once.
+/// pasted into an ordinary field. A hardware key that types, a Backspace and a paste into a secure
+/// field go through, and the wait goes on.
 const LEFT_COMPOSITION_FRAMES: u8 = 6;
 const LEFT_COMPOSITION_TIME: Duration = Duration::from_millis(250);
 
@@ -369,7 +369,7 @@ enum SecureMarks {
     None,
     /// A composition begun in this field, as last marked. It is wiped when the composition ends.
     Own(String),
-    /// A key has ended it, and the keyboard may still go on with it.
+    /// A key, a paste or a replacement has ended it, and the keyboard may still go on with it.
     Ended(Wait),
     /// Focus came from a field in the middle of a composition, which may still go on.
     Left(Left),
@@ -492,6 +492,14 @@ impl TextSession {
     fn is_shown(&self) -> bool {
         self.shown.get() == Some(self.generation())
             && read(self.window, |focus| focus.form) == self.shown_form.get()
+    }
+
+    /// Whether that still holds after one more draw: the one an edit makes can itself move the focus or
+    /// end the form, and the key would go where the next one has them.
+    fn is_settled(&self, target: &dyn TextTarget) -> bool {
+        let current = target.make_current();
+        self.note_focus(target);
+        current == Current::Yes && self.is_shown()
     }
 
     /// Set the view up for the focus as it is now: emptied, with that field's keyboard and name,
@@ -694,13 +702,12 @@ impl TextSession {
         let leftover = self.leftover.get();
         let of_composition = left_now || leftover == Leftover::Composition;
         let (dropped, next) = match kind {
-            Kind::Typed | Kind::Key | Kind::Backspace | Kind::Paste => {
-                (of_composition, Leftover::None)
-            }
+            Kind::Typed => (of_composition, Leftover::None),
             Kind::Unmark => (moved || leftover != Leftover::None, Leftover::None),
-            Kind::Mark if of_composition => (true, Leftover::Composition),
+            // None of these is its end, so that is still waited for.
+            _ if of_composition => (true, Leftover::Composition),
+            Kind::Key | Kind::Backspace | Kind::Paste => (false, leftover),
             Kind::Mark => (false, Leftover::None),
-            Kind::Document if of_composition => (true, Leftover::Composition),
             Kind::Document if moved => (true, Leftover::Document),
             Kind::Document => (leftover == Leftover::Document, leftover),
         };
@@ -712,7 +719,8 @@ impl TextSession {
     /// every edit but its own: the text that commits it is taken, and a Backspace takes it back. One
     /// that another field was left in the middle of (`left_now`, by this edit) is dropped until the wait
     /// is over, its end included. Text inserted with none of it marked here may be the rest of it, or a
-    /// letter: it is dropped for the first frames of the wait only.
+    /// letter: it is dropped for the first frames of the wait only. A Backspace and a paste go through,
+    /// and it is waited for as before.
     fn secure_takes(&self, kind: Kind, moved: bool, left_now: bool) -> bool {
         let mut marks = self.secure_marks.borrow_mut();
         let (taken, next) = match (&mut *marks, kind) {
@@ -722,22 +730,29 @@ impl TextSession {
             (SecureMarks::None, kind) => (!self.is_leftover(kind, moved, false), None),
             // `mark`, `unmark` and `press` go on with it.
             (SecureMarks::Own(_), Kind::Mark | Kind::Unmark | Kind::Key) => (true, None),
+            // The keyboard did not make these, and may still go on with it.
+            (SecureMarks::Own(_), Kind::Paste | Kind::Document) => {
+                (true, Some(SecureMarks::Ended(self.wait())))
+            }
             (SecureMarks::Own(_), kind) => (kind != Kind::Backspace, Some(SecureMarks::None)),
+            // A key is never the text that commits a composition, so that one is still waited for. It
+            // can be the key that confirms it, and is dropped: no form goes without that text.
+            (SecureMarks::Ended(_) | SecureMarks::Left(_), Kind::Key) => (false, None),
+            // These are no part of it, and it may still come.
+            (SecureMarks::Ended(_), Kind::Backspace | Kind::Paste | Kind::Document) => (true, None),
+            (SecureMarks::Left(_), Kind::Backspace | Kind::Paste) => (!left_now, None),
             (SecureMarks::Ended(_), _) => (true, Some(SecureMarks::None)),
-            (SecureMarks::Left(left), Kind::Typed | Kind::Key) if left.marked => {
+            (SecureMarks::Left(left), Kind::Typed) if left.marked => {
                 left.marked = false;
                 (false, None)
             }
-            (SecureMarks::Left(left), Kind::Typed | Kind::Key) if left.wait.frames > 0 => {
-                (false, None)
-            }
+            (SecureMarks::Left(left), Kind::Typed) if left.wait.frames > 0 => (false, None),
             (SecureMarks::Left(left), Kind::Mark) => {
                 left.marked = true;
                 (false, None)
             }
             (SecureMarks::Left(_), Kind::Unmark | Kind::Document) => (false, None),
-            (SecureMarks::Left(_), _) if left_now => (false, None),
-            (SecureMarks::Left(_), _) => (true, Some(SecureMarks::None)),
+            (SecureMarks::Left(_), Kind::Typed) => (true, Some(SecureMarks::None)),
         };
         if let Some(next) = next {
             *marks = next;
@@ -762,7 +777,8 @@ impl TextSession {
         }
     }
 
-    /// `insertText:`, from the on-screen keyboard: its Return and Tab are keys, not text.
+    /// `insertText:`. A line break or a tab alone is taken for the Return or the Tab key: the on-screen
+    /// keyboard's come so. Who called it is not known here.
     pub fn insert_typed(
         &self,
         view: &dyn NativeText,
@@ -788,7 +804,7 @@ impl TextSession {
             target.unmark();
         } else if let SecureMarks::Own(text) = &self.secure_marks.take() {
             target.insert(text);
-        } else if self.is_shown() {
+        } else if self.is_settled(target) {
             target.press(key);
         }
     }
@@ -937,11 +953,8 @@ impl TextSession {
     pub(crate) fn takes_key(&self, stamp: Option<u64>) -> bool {
         let takes = stamp.is_none_or(|stamp| self.generation() == stamp) && !self.form_not_shown();
         if takes {
-            // Typed, and no part of a composition.
+            // Typed, and no part of a composition: one that was left is waited for as before.
             self.end_held_mark();
-            if matches!(*self.secure_marks.borrow(), SecureMarks::Left(_)) {
-                self.secure_marks.take();
-            }
         }
         takes
     }

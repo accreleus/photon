@@ -1079,13 +1079,8 @@ impl TextTarget for IosWindow {
     }
 
     fn press(&self, key: TextKey) {
-        // The text of it, for the global text input callback, as in `delete_backward`.
-        let (text, code) = match key {
-            TextKey::Enter => ("\n", 0x28),
-            TextKey::Tab => ("\t", 0x2B),
-        };
-        crate::dispatch_text_input(text);
-        self.dispatch_input(super::super::text_input::key_code_to_key_down(code, 0));
+        // The key alone, as from a hardware keyboard: the global text input callback gets no text.
+        self.dispatch_input(super::super::text_input::text_key_down(key));
     }
 }
 

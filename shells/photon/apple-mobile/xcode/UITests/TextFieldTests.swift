@@ -69,8 +69,11 @@ final class TextFieldTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         keyboard.buttons.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch.tap()
         XCTAssertTrue(wait { !keyboard.exists }, "the keyboard goes with the form")
-        tap(at: email)
-        XCTAssertFalse(hasFocus("Email", timeout: 3), "the form has been sent")
+        // Behind sign-in only: the palette and its field.
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(
+            wait { self.app.textViews["Search games and pages"].firstMatch.exists },
+            "the form has been sent, and the app is signed in")
     }
 
     // MARK: Focus

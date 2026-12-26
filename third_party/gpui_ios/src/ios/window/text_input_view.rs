@@ -278,14 +278,18 @@ macro_rules! to_super {
 
 // --- UIKeyInput, UITextInput: what the keyboard writes -------------------------------------------
 
-extern "C" fn insert_text(this: &Object, _: Sel, text: *mut Object) {
-    let native = || to_super!(this, insertText: text);
+/// What the keyboard inserts, by either method: one rule for both.
+fn insert(this: &Object, text: *mut Object, native: impl Fn()) {
     let Some(typed) = characters(text) else {
         return;
     };
-    edit(this, native, |session, view, window| {
-        session.insert_typed(&view, window, &typed, native);
+    edit(this, &native, |session, view, window| {
+        session.insert_typed(&view, window, &typed, &native);
     });
+}
+
+extern "C" fn insert_text(this: &Object, _: Sel, text: *mut Object) {
+    insert(this, text, || to_super!(this, insertText: text));
 }
 
 extern "C" fn insert_text_alternatives(
@@ -295,13 +299,11 @@ extern "C" fn insert_text_alternatives(
     alternatives: *mut Object,
     style: isize,
 ) {
-    let native = || to_super!(this, insertText: text alternatives: alternatives style: style);
-    let Some(typed) = characters(text) else {
-        return;
-    };
-    edit(this, native, |session, view, window| {
-        session.insert_typed(&view, window, &typed, native);
-    });
+    insert(
+        this,
+        text,
+        || to_super!(this, insertText: text alternatives: alternatives style: style),
+    );
 }
 
 extern "C" fn delete_backward(this: &Object, _: Sel) {
