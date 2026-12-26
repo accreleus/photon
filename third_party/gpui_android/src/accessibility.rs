@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use crate::reader_cursor::{KeyUse, ReaderCursor};
 use accesskit::{Action, ActionRequest, Node, NodeId, TreeId, TreeUpdate};
 use gpui::A11yCallbacks;
 use parking_lot::Mutex;
@@ -55,6 +56,18 @@ impl AccessibilityTree {
         self.nodes.retain(|id, _| reachable.contains(id));
     }
 
+    /// What has the focus, if it is something to press and no text field.
+    fn focused_button(&self) -> Option<NodeId> {
+        self.focus.filter(|focus| {
+            self.nodes.get(focus).is_some_and(|node| {
+                let role = format!("{:?}", node.role());
+                node.supports_action(Action::Click)
+                    && node.supports_action(Action::Focus)
+                    && !crate::text_input::node_text(&role, node.value()).editable
+            })
+        })
+    }
+
     fn snapshot(&self) -> String {
         let nodes: Vec<Value> = self
             .nodes
@@ -96,6 +109,7 @@ impl AccessibilityTree {
 struct AccessibilityState {
     tree: AccessibilityTree,
     callbacks: Option<A11yCallbacks>,
+    reader: ReaderCursor,
 }
 
 static STATE: OnceLock<Mutex<AccessibilityState>> = OnceLock::new();
@@ -123,12 +137,58 @@ pub(crate) fn snapshot() -> String {
     state().lock().tree.snapshot()
 }
 
+/// The window lost the focus, or a keyboard is gone.
+pub(crate) fn keys_left() {
+    state().lock().reader.keys_left();
+}
+
+/// Whether a key of a keyboard goes on to the app ([`crate::reader_cursor`]). `false`: it is taken.
+pub(crate) fn passes_key(code: i32, down: bool, repeat: bool) -> bool {
+    let key_use = {
+        let mut state = state().lock();
+        let button = state.tree.focused_button().map(|id| id.0);
+        state.reader.key(code, down, repeat, button)
+    };
+    #[cfg(target_os = "android")]
+    if key_use == KeyUse::CallsReader {
+        crate::android::jni::call_reader_to_focus();
+    }
+    key_use == KeyUse::App
+}
+
+/// The codes are those of `GpuiAccessibilityProvider`.
 pub(crate) fn perform_action(node_id: u64, action_code: i32) -> bool {
     let action = match action_code {
         1 => Action::Click,
         2 => Action::Focus,
         3 => Action::Increment,
         4 => Action::Decrement,
+        // The reader's cursor came; it left; the reader was turned off; on.
+        5 => {
+            let mut state = state().lock();
+            let focusable = state
+                .tree
+                .nodes
+                .get(&NodeId(node_id))
+                .is_some_and(|node| node.supports_action(Action::Focus));
+            state.reader.came_to(node_id);
+            if !focusable {
+                return true;
+            }
+            Action::Focus
+        }
+        6 => {
+            state().lock().reader.left();
+            return true;
+        }
+        7 => {
+            state().lock().reader.off();
+            return true;
+        }
+        8 => {
+            state().lock().reader.on();
+            return true;
+        }
         _ => return false,
     };
     let callbacks = state().lock().callbacks.take();
@@ -220,6 +280,40 @@ mod tests {
         assert_eq!(button["label"], "Play");
         assert_eq!(button["bounds"], json!([10.0, 20.0, 110.0, 70.0]));
         assert_eq!(button["click"], true);
+    }
+
+    #[test]
+    fn a_button_is_pressable_and_a_field_or_the_picture_is_not() {
+        let [root_id, end_id, field_id, picture_id] = [1, 2, 3, 4].map(NodeId);
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![end_id, field_id, picture_id]);
+        let node = |role, actions: &[Action]| {
+            let mut node = Node::new(role);
+            for action in actions {
+                node.add_action(*action);
+            }
+            node
+        };
+        let mut tree = AccessibilityTree::default();
+        tree.apply(TreeUpdate {
+            nodes: vec![
+                (root_id, root),
+                (end_id, node(Role::Button, &[Action::Focus, Action::Click])),
+                (
+                    field_id,
+                    node(Role::TextInput, &[Action::Focus, Action::Click]),
+                ),
+                (picture_id, node(Role::Video, &[Action::Focus])),
+            ],
+            tree: Some(TreeInfo::new(root_id)),
+            tree_id: TreeId::ROOT,
+            focus: end_id,
+        });
+        assert_eq!(tree.focused_button(), Some(end_id));
+        for id in [root_id, field_id, picture_id] {
+            tree.focus = Some(id);
+            assert_eq!(tree.focused_button(), None);
+        }
     }
 
     #[test]

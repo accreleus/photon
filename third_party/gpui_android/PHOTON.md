@@ -311,6 +311,14 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    `src/android/keyboard.rs`). A letter or sign is named by what the layout has on the key, for the key
    bindings; by its key code where that is no ASCII character, and so are the digits. Without Num Lock the
    keypad typed its digits; it now does what is written below them, and its 5 nothing.
+50. **A screen reader's cursor and the keys that press** (`src/reader_cursor.rs`, new, tested on any host;
+   `src/accessibility.rs`; `src/android/jni.rs`; `GpuiActivity.java`: `performAction`, `callReaderToFocus`).
+   TalkBack's cursor takes the focus along to a button. When the cursor had gone on to something that takes no
+   focus, or Tab had moved the focus, Return pressed a button that the person did not hear. With the cursor
+   anywhere but on the focused button, the first Return or Space now brings it there, and the next one
+   presses. The focus itself stays, for text fields and for a dialog's keys. Android's word that the cursor
+   has left an element is also heard for an element that is gone, and no longer wipes out where the cursor
+   has come to.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the system's emoji font
@@ -321,11 +329,11 @@ that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/font_weight.rs`, `src/insets.rs`, `src/key_layout.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and
-`src/text_input.rs` stand alone and their tests run anywhere:
+`src/font_weight.rs`, `src/insets.rs`, `src/key_layout.rs`, `src/lifecycle.rs`, `src/raw_input.rs`,
+`src/reader_cursor.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages font_weight insets key_layout lifecycle raw_input text_input; do
+for f in event_stages font_weight insets key_layout lifecycle raw_input reader_cursor text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -335,7 +343,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 49 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 50 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

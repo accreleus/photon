@@ -874,6 +874,13 @@ fn process_input_events(app: &AndroidApp) {
                             }) {
                                 return android_activity::InputStatus::Handled;
                             }
+                            if !crate::accessibility::passes_key(
+                                key_code as i32,
+                                direction == KeyDirection::Press,
+                                repeat,
+                            ) {
+                                return android_activity::InputStatus::Handled;
+                            }
 
                             let device = key_event.device_id();
                             let types =
@@ -1127,6 +1134,7 @@ fn apply_app_change(change: AppChange) {
     log::info!("app: {change:?}");
     if change == AppChange::Deactivated {
         crate::TEXT_INPUT.lock().keys_left();
+        crate::accessibility::keys_left();
     }
     if let Some(platform) = PLATFORM.get() {
         match change {
@@ -2062,6 +2070,24 @@ pub fn notify_accessibility_changed() {
     }
 }
 
+/// Asks the screen reader's cursor to come to what has the focus by then.
+pub fn call_reader_to_focus() {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiCallReaderToFocus"),
+            jni::jni_sig!("()V"),
+            &[],
+        )
+        .e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("gpuiCallReaderToFocus failed: {error}");
+    }
+}
+
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 // ── JNI export for GpuiActivity splash screen ────────────────────────────────
@@ -2601,6 +2627,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDeviceGone
 ) {
     KEY_LAYOUTS.changed(id);
     crate::TEXT_INPUT.lock().device_gone(id);
+    crate::accessibility::keys_left();
     report_raw_input(crate::raw_input::RawInput::DeviceGone(id));
 }
 
