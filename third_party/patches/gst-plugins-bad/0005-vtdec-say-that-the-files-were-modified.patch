@@ -1,0 +1,32 @@
+From: Photon <noreply@accreleus.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] vtdec: say that the files were modified
+
+NOT FOR UPSTREAM. The patches before this one changed vtdec.c and vtdec.h
+on 2026-09-03. Both files say so in their header now, by whom and when.
+
+Only one empty line of each header comment changes, and no line moves, so
+the compiled plugin stays the same.
+---
+--- a/sys/applemedia/vtdec.c
++++ b/sys/applemedia/vtdec.c
+@@ -1,7 +1,7 @@
+ /* GStreamer
+  * Copyright (C) 2010, 2013 Ole André Vadla Ravnås <oleavr@soundrop.com>
+  * Copyright (C) 2012-2016 Alessandro Decina <alessandro.d@gmail.com>
+- *
++ * Modified by Photon on 2026-09-03: HEVC and AV1 reorder depth, av1C without codec_data, a marker.
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+  * License as published by the Free Software Foundation; either
+--- a/sys/applemedia/vtdec.h
++++ b/sys/applemedia/vtdec.h
+@@ -1,7 +1,7 @@
+ /* GStreamer
+  * Copyright (C) 2010, 2013 Ole André Vadla Ravnås <oleavr@soundrop.com>
+  * Copyright (C) 2012, 2013 Alessandro Decina <alessandro.d@gmail.com>
+- *
++ * Modified by Photon on 2026-09-03: the sequence header's fields for av1C.
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+  * License as published by the Free Software Foundation; either

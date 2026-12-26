@@ -61,6 +61,13 @@
           "subject": "vtdec: do not hold AV1 frames for the reference frame count",
           "issue": "https://github.com/accreleus/photon/issues/125",
           "upstream_candidate": true
+        },
+        {
+          "path": "third_party/patches/gst-plugins-bad/0005-vtdec-say-that-the-files-were-modified.patch",
+          "sha256": "7f336e1734ddd044d23b848ea6d6ae932853c21275cbfd4f1a6d2ecec5e7718d",
+          "subject": "vtdec: say that the files were modified",
+          "upstream_candidate": false,
+          "_comment": "Local only. One line in the header comment of vtdec.c and vtdec.h: modified, by whom and when. No line moves, so the plugin is compiled to the same bytes."
         }
       ],
       "links_against": "the pinned Homebrew gstreamer 1.28.10 libraries, libgstcodecparsers included"
