@@ -283,10 +283,12 @@ No real device has run them.
    the system does not let be followed is read again with the others.
 43. **Where the text cursor is** (`src/android/window.rs`: `update_ime_position`; `src/android/jni.rs`:
    `set_cursor`; `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetCursor`;
-   `src/event_stages.rs`: `Scale::cursor`). The input method was never told: the positions had no matrix,
-   which `CursorAnchorInfo.Builder.build` refuses, and were given for the decor view, not the one with the
-   input connection. They were logical pixels, too. They are the window's own now, with the matrix that
-   takes them to the screen.
+   `src/event_stages.rs`: `Scale::cursor`). The positions had no matrix, which
+   `CursorAnchorInfo.Builder.build` refuses, and were given for the decor view, not the one with the input
+   connection. They were logical pixels, too. They are the window's own now, with the matrix that takes
+   them to the screen. **Nothing asks for them yet:** GPUI calls `update_ime_position` only after
+   `Window::invalidate_character_coordinates`, and no widget calls that, so the input method is still not
+   told where the cursor is (#449).
 44. **Deletions after an outside change** (`src/text_input.rs`: `Reach::unseen`, `Kept`). One that was queued
    before a change by something else was noticed, such as an arrow of a hardware keyboard, kept the width
    it had in the old view of the text, and could take a character too many or too few. It goes back to what

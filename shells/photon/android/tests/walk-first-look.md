@@ -67,7 +67,7 @@ adb logcat -s gpui-android RustStdoutStderr > "$W/log.txt" &    # W: a directory
 | 4.1 | Library: tap the first and the last tile, the strip's Search, the corner controls | what was tapped, not its neighbour | |
 | 4.2 | TalkBack on; move through the strip and a row (or `agent-device snapshot`) | each frame is around its control, on A, C and D (image owed), upright and on its side | screenshot |
 | 4.3 | `photon-build.sh android --video-probe`; rotate, with a cutout | the bars of the probe are centred in the display, and its frame meets GPUI's | screenshot |
-| 4.4 | Search, with a keyboard that puts a window of its own at the cursor (a Japanese or Chinese one, with a hardware keyboard) | that window is under the cursor, upright and on its side. It never had the position before | screenshot |
+| 4.4 | Search, with a keyboard that puts a window of its own at the cursor (a Japanese or Chinese one, with a hardware keyboard) | that window is under the cursor, upright and on its side. Not before #449: nothing tells it the position yet | screenshot |
 
 ## 5. Text weight
 
