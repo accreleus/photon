@@ -6104,6 +6104,35 @@ fn a_closing_hud_gives_focus_back_by_form() {
     }
 }
 
+/// A section that closes back to the bar asks for its own button, on every form: what had the
+/// focus inside it is drawn no longer, and a key would go nowhere from there. By Escape's step
+/// back and by a press on the section's button.
+#[test]
+fn a_section_closing_to_the_bar_asks_for_its_own_button() {
+    use super::hud::HudTab;
+    use super::FocusTarget;
+    let store = Store::new();
+    let stats = crate::elements::hud_tab(HudTab::Stats);
+    for form in [Form::Mac, Form::Pad, Form::Tv] {
+        for way in ["Escape", "its button"] {
+            let (mut rig, _runtime) = hud_rig_on(&store, form);
+            rig.model.hud_summon().expect("summoned");
+            rig.model.activate(&stats).expect("the section opens");
+            let _ = rig.model.take_focus();
+            match way {
+                "Escape" => assert!(rig.model.hud_escape(), "{form:?}: a step back"),
+                _ => rig.model.activate(&stats).expect("the section closes"),
+            }
+            assert_eq!(hud_of(&rig).level.name(), "bar", "{form:?}, {way}");
+            assert_eq!(
+                rig.model.take_focus(),
+                Some(FocusTarget::Element(stats.clone())),
+                "{form:?}, {way}"
+            );
+        }
+    }
+}
+
 /// Another session in this one's place, with no screen between them: the resting focus is asked
 /// for on the desktop too, where the old session's End session stays drawn and would stay chosen.
 /// (Under a loader: `loading_tests`.)
