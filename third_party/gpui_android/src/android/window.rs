@@ -54,13 +54,16 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, LazyLock, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
 use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
 use crate::lifecycle::{active_state_changed, restore_taken_value};
 use crate::momentum::{MomentumScroller, VelocityTracker};
+use crate::text_input::{
+    self, FieldEdit, FieldState, ImeEvent, Key, Target, TextInput, field_edits,
+};
 
 /// Lightweight, owned window handle for wgpu surface creation.
 /// Stores the raw ANativeWindow pointer and implements the traits
@@ -194,13 +197,13 @@ fn load_set_frame_rate_with_change_strategy() -> Option<SetFrameRateWithChangeSt
 /// Request 120 Hz refresh rate from the native window when the platform exposes the API.
 ///
 /// The NDK entry points are resolved with `dlsym` so this library still loads
-/// on pre-API-30/31 devices where the symbols do not exist.
+/// on pre-API-30/31 devices where the symbols do not exist; whether they are
+/// there is the only version check needed.
 fn request_high_frame_rate(window: &NativeWindow) {
-    let api_level = unsafe { ndk_sys::android_get_device_api_level() };
     let native_window = window.ptr().as_ptr();
 
-    let status = if api_level >= 31 {
-        load_set_frame_rate_with_change_strategy().map(|set_frame_rate| unsafe {
+    let status = if let Some(set_frame_rate) = load_set_frame_rate_with_change_strategy() {
+        Some(unsafe {
             set_frame_rate(
                 native_window,
                 HIGH_FRAME_RATE,
@@ -208,7 +211,7 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 ONLY_IF_SEAMLESS,
             )
         })
-    } else if api_level >= 30 {
+    } else {
         load_set_frame_rate().map(|set_frame_rate| unsafe {
             set_frame_rate(
                 native_window,
@@ -216,14 +219,12 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 DEFAULT_FRAME_RATE_COMPATIBILITY,
             )
         })
-    } else {
-        None
     };
 
     match status {
         Some(0) => log::info!("Requested 120 Hz frame rate"),
         Some(status) => log::warn!("ANativeWindow_setFrameRate* failed with status {status}"),
-        None => log::debug!("Skipping high frame rate request on API {api_level}"),
+        None => log::debug!("Skipping high frame rate request: this Android has no such call"),
     }
 }
 
@@ -1454,10 +1455,155 @@ struct ImeJniCache {
 struct MainThreadInputHandler(Option<PlatformInputHandler>);
 
 // SAFETY: AndroidWindow invokes request-frame callbacks only on the native
-// GPUI main thread. Other threads can enqueue plain ImeEvent values but never
+// GPUI main thread. Other threads can queue plain edits in TEXT_INPUT but never
 // access this handler. This wrapper exists solely because AndroidWindow's
 // callback registry uses a Send bound for all callbacks.
 unsafe impl Send for MainThreadInputHandler {}
+
+type HandlerSlot = Arc<Mutex<MainThreadInputHandler>>;
+
+/// The window as `text_input::deliver` needs it. Only on GPUI's thread.
+struct TextTarget<'a> {
+    slot: &'a HandlerSlot,
+    dispatch: &'a mut dyn FnMut(gpui::PlatformInput),
+}
+
+impl TextTarget<'_> {
+    /// Out of its slot while `f` runs, as elsewhere in GPUI: an edit may come
+    /// back to the window for it.
+    fn with_handler<R>(&self, f: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {
+        let mut handler = self.slot.lock().0.take()?;
+        let result = f(&mut handler);
+        let mut slot = self.slot.lock();
+        if slot.0.is_none() {
+            slot.0 = Some(handler);
+        }
+        Some(result)
+    }
+}
+
+impl Target for TextTarget<'_> {
+    type Field = Option<gpui::FocusId>;
+
+    fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<Self::Field>) -> R) -> R {
+        f(&mut crate::TEXT_INPUT.lock())
+    }
+
+    fn field(&mut self) -> Option<(Self::Field, FieldState)> {
+        self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
+    }
+
+    fn edit(&mut self, event: ImeEvent) {
+        self.with_handler(|handler| {
+            let marked = handler.marked_text_range();
+            let selection = handler
+                .selected_text_range(true)
+                .map(|selection| selection.range);
+            let mut text_at =
+                |range: std::ops::Range<usize>| handler.text_for_range(range, &mut None);
+            for edit in field_edits(event, marked, selection, &mut text_at) {
+                apply_field_edit(handler, edit);
+            }
+        });
+    }
+
+    fn key(&mut self, key: Key) {
+        dispatch_key(key, self.dispatch);
+    }
+}
+
+fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
+    use std::hash::BuildHasher as _;
+    // With a key of this process's own: the text may be a password's.
+    static HASHER: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
+    FieldState::read(
+        handler,
+        |handler| {
+            handler
+                .selected_text_range(true)
+                .map(|selection| selection.range)
+        },
+        |handler| {
+            let text = handler.text_for_range(0..usize::MAX, &mut None);
+            HASHER.hash_one(text.as_deref().unwrap_or_default())
+        },
+    )
+}
+
+fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
+    use crate::android::keyboard::android_key_to_keystroke;
+
+    let unicode = key.unicode;
+
+    // On KeyDown, dispatch text through the global callback so
+    // custom TextInput components (PENDING_TEXT) receive it.
+    if key.down {
+        match key.code {
+            67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
+            21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
+            22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
+            122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
+            123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
+            _ => char::from_u32(unicode)
+                .filter(|character| *character != '\0')
+                .is_some_and(|character| crate::dispatch_text_input(&character.to_string())),
+        };
+    }
+
+    // None: a modifier alone, or a key without a name.
+    if let Some(keystroke) = android_key_to_keystroke(key.code, key.meta, unicode) {
+        dispatch(if key.down {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: key.character().is_some(),
+            })
+        } else {
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+        });
+    }
+}
+
+fn apply_field_edit(handler: &mut PlatformInputHandler, edit: FieldEdit) {
+    match edit {
+        FieldEdit::Replace(range, text) => {
+            handler.replace_text_in_range(range, &text);
+            handler.unmark_text();
+        }
+        // No selection of its own: the field leaves the cursor after the text.
+        FieldEdit::Compose(range, text) => {
+            handler.replace_and_mark_text_in_range(range, &text, None);
+        }
+        FieldEdit::Unmark => handler.unmark_text(),
+        FieldEdit::Select(range) => select_in_field(handler, range),
+    }
+}
+
+/// Select `range`. A field has no call for that, but an edit leaves a selection:
+/// one that puts back the text that is there.
+fn select_in_field(handler: &mut PlatformInputHandler, range: std::ops::Range<usize>) {
+    if range.is_empty() {
+        handler.replace_text_in_range(Some(range), "");
+        return;
+    }
+    let mut adjusted = None;
+    let Some(text) = handler.text_for_range(range.clone(), &mut adjusted) else {
+        return;
+    };
+    let range = adjusted.unwrap_or(range);
+    // Fields differ in what the new selection counts from: the start of the
+    // field's text, or of the text put in.
+    for selected in [range.clone(), 0..range.len()] {
+        handler.replace_and_mark_text_in_range(Some(range.clone()), &text, Some(selected));
+        handler.unmark_text();
+        if handler
+            .selected_text_range(true)
+            .is_some_and(|selection| selection.range == range)
+        {
+            return;
+        }
+    }
+}
 
 /// The GPUI main (event-loop) thread, pinned by the first confined
 /// callback construction (all `PlatformWindow::on_*` registrations run
@@ -1662,7 +1808,6 @@ impl PlatformWindow for AndroidPlatformWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.input_handler.lock().0 = Some(input_handler);
-        crate::android::jni::reset_ime_shadow();
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1759,37 +1904,14 @@ impl PlatformWindow for AndroidPlatformWindow {
         let render_all = Arc::clone(&self.window.render_all);
 
         self.window.on_request_frame(move || {
-            {
-                let events = crate::drain_ime_events();
-                if !events.is_empty()
-                    && let Some(handler) = input_handler.lock().0.as_mut()
-                {
-                    for event in events {
-                        match event {
-                            crate::ImeEvent::Commit(text) => {
-                                handler.replace_text_in_range(None, &text);
-                                handler.unmark_text();
-                            }
-                            crate::ImeEvent::SetComposing(text) => {
-                                let selected = text.encode_utf16().count();
-                                handler.replace_and_mark_text_in_range(
-                                    None,
-                                    &text,
-                                    Some(selected..selected),
-                                );
-                            }
-                            crate::ImeEvent::FinishComposing => handler.unmark_text(),
-                            crate::ImeEvent::DeleteSurrounding { before, after } => {
-                                if let Some(selection) = handler.selected_text_range(true) {
-                                    let start = selection.range.start.saturating_sub(before);
-                                    let end = selection.range.end.saturating_add(after);
-                                    handler.replace_text_in_range(Some(start..end), "");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let mut dispatch = |input| {
+                let _ = (*input_cb.lock())(input);
+            };
+            let mut text = TextTarget {
+                slot: &input_handler,
+                dispatch: &mut dispatch,
+            };
+            text_input::deliver(&mut text);
 
             // ── Drain coalesced touch-scroll deltas ──────────────────
             // The touch callback accumulates scroll deltas into
@@ -1907,6 +2029,20 @@ impl PlatformWindow for AndroidPlatformWindow {
                 signal_at: None,
                 signal_source: gpui::FrameRequestSource::LocalSchedule,
             });
+            drop(cb);
+
+            let mut dispatch = |_| {};
+            let mut text = TextTarget {
+                slot: &input_handler,
+                dispatch: &mut dispatch,
+            };
+            let after = text_input::frame_drawn(&mut text);
+            if after.restart {
+                crate::android::jni::restart_text_input();
+            }
+            if after.again {
+                crate::android::jni::wake_for_text();
+            }
         });
     }
 
@@ -1943,7 +2079,19 @@ impl PlatformWindow for AndroidPlatformWindow {
             let touch_state = Mutex::new(AndroidTouchState::default());
             let claimed_contacts = Arc::clone(&self.window.direct_contact_claims);
 
+            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_touch(move |touch| {
+                // A tap may move the cursor, or take the field's focus.
+                if crate::TEXT_INPUT.lock().is_waiting() {
+                    let mut dispatch = |input| {
+                        let _ = (*cb.lock())(input);
+                    };
+                    let mut text = TextTarget {
+                        slot: &input_handler,
+                        dispatch: &mut dispatch,
+                    };
+                    text_input::deliver(&mut text);
+                }
                 let logical_x = touch.x / scale_factor;
                 let logical_y = touch.y / scale_factor;
                 let modifiers = gpui::Modifiers::default();
@@ -2244,55 +2392,29 @@ impl PlatformWindow for AndroidPlatformWindow {
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
+            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_key_event(move |key_event| {
-                use crate::android::keyboard::{
-                    AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP, android_key_to_keystroke,
+                use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP};
+
+                let down = match key_event.action {
+                    AKEY_EVENT_ACTION_DOWN => true,
+                    AKEY_EVENT_ACTION_UP => false,
+                    _ => return, // ACTION_MULTIPLE or unknown
                 };
-
-                // On KeyDown, dispatch text through the global callback so
-                // custom TextInput components (PENDING_TEXT) receive it.
-                if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    match key_event.key_code {
-                        67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
-                        21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
-                        22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
-                        122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
-                        123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
-                        _ => {
-                            if key_event.unicode_char != 0 {
-                                if let Some(c) = char::from_u32(key_event.unicode_char) {
-                                    let s = c.to_string();
-                                    crate::dispatch_text_input(&s);
-                                }
-                            }
-                            false
-                        }
-                    };
-                }
-
-                let keystroke = match android_key_to_keystroke(
-                    key_event.key_code,
-                    key_event.meta_state,
-                    key_event.unicode_char,
-                ) {
-                    Some(ks) => ks,
-                    None => return, // Modifier-only or unmapped key
+                let mut dispatch = |input| {
+                    let _ = (*cb.lock())(input);
                 };
-
-                let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke,
-                        is_held: false,
-                        prefer_character_input: key_event.unicode_char != 0,
-                    })
-                } else if key_event.action == AKEY_EVENT_ACTION_UP {
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
-                } else {
-                    return; // ACTION_MULTIPLE or unknown
+                let mut text = TextTarget {
+                    slot: &input_handler,
+                    dispatch: &mut dispatch,
                 };
-
-                let mut guard = cb.lock();
-                let _ = guard(event);
+                let key = Key {
+                    code: key_event.key_code,
+                    down,
+                    meta: key_event.meta_state,
+                    unicode: key_event.unicode_char,
+                };
+                text_input::deliver_key(&mut text, key);
             });
         }
     }
@@ -2960,9 +3082,9 @@ mod tests {
     }
 
     #[test]
-    fn gpu_info_none_for_headless() {
+    fn gpu_specs_none_for_headless() {
         let w = AndroidWindow::headless(1080, 1920, 2.0);
-        assert!(w.gpu_info().is_none());
+        assert!(w.gpu_specs().is_none());
     }
 
     #[test]

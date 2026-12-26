@@ -41,6 +41,8 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 #[path = "../../apple-mobile/src/seed.rs"]
 mod seed;
 
+mod taps;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -81,6 +83,26 @@ const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
 
 /// The launch intent's string extra that names a seed (debug builds with the `seed` feature).
 const SEED_EXTRA: &str = "photon.seed";
+
+/// Whether this launch asked for the fake engine without a seed: the string extra
+/// `photon.fake_engine` = `1`, which only `photon-build.sh android --fake-quasar` sends. A test
+/// hook for a run against `fake-quasar`, never for a real server, which would plan a stream from
+/// decoders this app does not have. Only a debug build with the `fake-engine` feature reads it.
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+fn fake_engine_opted_in() -> bool {
+    let asked = host::launch_intent_string_extra("photon.fake_engine").as_deref() == Some("1");
+    if asked {
+        photon::log_line!(
+            "photon-android: WARNING: fake engine opted in: decoder claims are synthetic"
+        );
+    }
+    asked
+}
+
+#[cfg(not(all(feature = "fake-engine", debug_assertions)))]
+fn fake_engine_opted_in() -> bool {
+    false
+}
 
 /// The activity's native entry point, called by android-activity on the thread that becomes GPUI's
 /// main thread. Returns only when the activity is destroyed.
@@ -208,10 +230,8 @@ struct AndroidView {
     model: AppModel,
     focus: Focus,
     safe_area: Edges<Pixels>,
-    /// The software keyboard as last asked for: the focused field's, or none.
-    keyboard: Option<Keyboard>,
-    /// There was a tap since the last frame.
-    tapped: bool,
+    /// The software keyboard: raised for the focused text field, dismissed when none has focus.
+    keyboards: taps::Keyboards,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
     /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
@@ -262,7 +282,7 @@ impl AndroidView {
             cx.notify();
         });
 
-        // Which seed, before the device: only a seeded run claims decoders.
+        // Which seed, before the device: a seeded run claims decoders.
         let asked = if cfg!(debug_assertions) {
             host::launch_intent_string_extra(SEED_EXTRA)
         } else {
@@ -279,7 +299,9 @@ impl AndroidView {
             photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
         }
 
-        let device = device(window).seeded(seeded);
+        let device = device(window)
+            .seeded(seeded)
+            .synthetic_decoders(fake_engine_opted_in());
         photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
@@ -366,8 +388,7 @@ impl AndroidView {
             model,
             focus,
             safe_area: safe_area(),
-            keyboard: None,
-            tapped: false,
+            keyboards: taps::Keyboards::default(),
             drawn_map: Arc::default(),
             awake,
             #[cfg(feature = "seed")]
@@ -380,22 +401,6 @@ impl AndroidView {
             _appearance: appearance,
             _palette_escape: palette_escape,
             _keys_without_focus: keys_without_focus,
-        }
-    }
-
-    /// Raise the software keyboard the focused text field asks for, or dismiss it when none has
-    /// focus. Asked of the activity only when that changed, or after a tap that left a field with
-    /// focus: the person may have dismissed the keyboard themselves, which nothing here is told,
-    /// and tapped the field to have it back.
-    fn follow_keyboard(&mut self, wanted: Option<Keyboard>) {
-        let tapped = std::mem::take(&mut self.tapped);
-        if self.keyboard == wanted && !(tapped && wanted.is_some()) {
-            return;
-        }
-        self.keyboard = wanted;
-        match wanted {
-            Some(keyboard) => gpui_android::show_keyboard_with_type(keyboard_type(keyboard)),
-            None => gpui_android::hide_keyboard(),
         }
     }
 }
@@ -528,17 +533,20 @@ impl Render for AndroidView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        let field = view::focused_text_field(&screen, &self.focus, window, cx)
-            .and_then(|id| photon::elements::keyboard_for(&screen, &id));
-        self.follow_keyboard(field);
-        // Every tap, before it reaches what it lands on (`follow_keyboard`). A tap outside the
-        // field takes its focus first, so only one on a field finds a field with focus.
-        gpui::div()
-            .size_full()
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
-                view.tapped = true;
-                cx.notify();
-            }))
-            .child(screens::render(&screen, &ui, cx))
+        self.keyboards.follow(
+            &screen,
+            &self.focus,
+            window,
+            cx,
+            |keyboard| match keyboard {
+                Some(kind) => gpui_android::show_keyboard_with_type(keyboard_type(kind)),
+                None => gpui_android::hide_keyboard(),
+            },
+        );
+        taps::watched(
+            screens::render(&screen, &ui, cx),
+            |view: &mut Self| &mut view.keyboards,
+            cx,
+        )
     }
 }

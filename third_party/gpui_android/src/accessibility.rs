@@ -63,11 +63,15 @@ impl AccessibilityTree {
                 let bounds = node
                     .bounds()
                     .map(|bounds| json!([bounds.x0, bounds.y0, bounds.x1, bounds.y1]));
+                let role = format!("{:?}", node.role());
+                let text = crate::text_input::node_text(&role, node.value());
                 json!({
                     "id": encode_node_id(*id),
-                    "role": format!("{:?}", node.role()),
+                    "role": role,
                     "label": node.label(),
-                    "value": node.value(),
+                    "value": text.value,
+                    "editable": text.editable,
+                    "password": text.password,
                     "description": node.description(),
                     "disabled": node.is_disabled(),
                     "bounds": bounds,
@@ -148,6 +152,42 @@ pub(crate) fn perform_action(node_id: u64, action_code: i32) -> bool {
 mod tests {
     use super::*;
     use accesskit::{Node, Rect, Role, TreeInfo};
+
+    #[test]
+    fn a_password_field_is_marked_and_its_value_masked() {
+        let password_id = NodeId(1);
+        let email_id = NodeId(2);
+        let mut password = Node::new(Role::PasswordInput);
+        password.set_value("s\u{eb}cret");
+        password.set_children(vec![email_id]);
+        let mut email = Node::new(Role::EmailInput);
+        email.set_value("player@example.com");
+
+        let mut tree = AccessibilityTree::default();
+        tree.apply(TreeUpdate {
+            nodes: vec![(password_id, password), (email_id, email)],
+            tree: Some(TreeInfo::new(password_id)),
+            tree_id: TreeId::ROOT,
+            focus: password_id,
+        });
+        let text = tree.snapshot();
+        assert!(!text.contains("cret"));
+        let snapshot: Value = serde_json::from_str(&text).unwrap();
+        let node = |id| {
+            snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"] == encode_node_id(id))
+                .unwrap()
+        };
+        assert_eq!(node(password_id)["password"], true);
+        assert_eq!(node(password_id)["value"], "\u{2022}".repeat(6));
+        assert_eq!(node(password_id)["editable"], true);
+        assert_eq!(node(email_id)["password"], false);
+        assert_eq!(node(email_id)["editable"], true);
+        assert_eq!(node(email_id)["value"], "player@example.com");
+    }
 
     #[test]
     fn snapshot_contains_gpui_nodes_actions_and_bounds() {

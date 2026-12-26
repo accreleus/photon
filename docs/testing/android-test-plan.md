@@ -1,0 +1,166 @@
+# Android test plan
+
+What of Photon on Android ([ADR-0008](../adr/0008-android-client-route.md)) has been checked on the
+emulator with no real server, and what waits for one or for a device. "Seen" means on an arm64
+Android 15 phone emulator (API 35). No physical device has run any of this.
+
+## Set up
+
+The JDK, SDK, NDK and emulator are in [`shells/photon/android/README.md`](../../shells/photon/android/README.md);
+`scripts/build/photon-build.sh doctor android` says what is missing.
+
+```sh
+scripts/dev/fake-catalogue.sh --apps 50                     # one terminal: the fake server
+scripts/build/photon-build.sh android --fake-quasar         # another: build, forward, launch
+```
+
+The first prints a certificate fingerprint and the test account. The second forwards the emulator's
+`127.0.0.1:47443` to the server and prints the address to type. `fake-quasar` listens on this
+machine's loopback only, so without the forward the emulator cannot reach it. For the small
+fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE_QUASAR_PORT`.
+
+`--fake-quasar` also sends the launch extra `photon.fake_engine` = `1`. **It is a debug-only test
+hook, never for a real server.** With it the app claims decoders it does not have, so that the fake
+engine is offered a Launch. The app logs
+`fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
+`fake-engine` feature contains it. Debug builds are not for distribution.
+
+## Offline, on the emulator
+
+| Step | Expect | State |
+|---|---|---|
+| Start a new install | the Add a server form | seen |
+| Type `https://127.0.0.1:<port>`, Continue | the certificate review, with the fingerprint the server printed | seen |
+| Trust this certificate | the sign-in form | seen |
+| Sign in as the test account | Home, with "This sign-in will not be remembered" | seen |
+| Library | 14 apps for the fixtures, with covers; two pages are fetched | seen |
+| Open a title | its hero, logo and details | seen |
+| Play, launched with `--fake-quasar` | the loader, then a session: HUD, on-screen controls, no picture | seen |
+| End session | the title's page, with the session summary | seen |
+| Play, launched any other way | no Play button, "Streams cannot be played here yet" | seen |
+| Artwork cache | files under the app's `cache/` directory | seen |
+| Password field input type and accessibility | those of the platform's password field, with Gboard | seen before the rewrite; owed (below) |
+| Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen before the rewrite; owed (below) |
+| Stop the app and start it again | sign-in for the last server; signing in is refused (below) | seen |
+| The toolkit's unit tests (below) | all pass, 10 ignored | 131 passed before the rewrite; owed (below) |
+| Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
+| Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
+
+**Where the launch stops.** Create, poll and end go to the server over HTTPS. The fake engine then
+stands in for the media engine, which Android does not have yet (A5): it makes up its numbers, draws
+nothing and never opens the signalling WebSocket. `fake-quasar` serves no signalling either. So no
+WebSocket, WebRTC or WebTransport connection has been made on Android.
+
+**After a restart.** The server list is a file and is kept. The certificate the person trusted is in
+the vault, which is memory only until the Keystore slice (A3). A server with a self-signed
+certificate is therefore still listed but refused, before anything is sent to it: "no certificate is
+pinned for this server". To go on: Change server, Remove, and add it again. A server with a public
+certificate only asks for the password.
+
+## Owed on the emulator
+
+The text input bridge was rewritten after the runs above. It has host tests and its Rust is
+type-checked for Android; the app has not been built or run with it. To do, with Gboard unless said
+otherwise, first after `photon-build.sh android --fake-quasar`:
+
+1. Build the APK, and run the toolkit's unit tests (below).
+2. The whole flow of the table, from Add a server to End session, typing with the on-screen keyboard.
+3. Library search: type `night`, pick another suggestion, delete with the key held down, glide a
+   word, tap in the middle and type, slide on the space bar to move the cursor, select a word and
+   type over it. Each edit lands once and where the cursor is drawn. The suggestions do not blink
+   from letter to letter: `adb shell dumpsys input_method` shows no new connection for each.
+4. Password field: with it focused, `adb shell dumpsys input_method` shows `inputType=0x80081` and
+   `imeOptions=0x11000001`, and with Email focused `0x21` and `0x10000001`. The keyboard shows its
+   password layout and no suggestions.
+5. Sign-in, Enter: type the password and press Enter at once, ten times over with a wrong and a right
+   password. Every attempt sends the whole password. Only typing by hand on the
+   on-screen keyboard tests the order of its text and its Enter. `adb shell input text …` and
+   `adb shell input keyevent 66` are a hardware keyboard to the app: try them too, for that route.
+   Enter on the last field submits the form, once: from the on-screen keyboard and from a hardware
+   one. Try it with Gboard and with AOSP's LatinIME or HeliBoard, and in Add a server and the
+   library's search too. Tab moves to the next field, and Space presses a focused button.
+6. Sign-in, change of field: type in Email, tap Password at once and go on typing; then back. Every
+   letter is in the field it was typed in. On the Account page, move between the two new password
+   fields, which are of one kind, by tapping and with Tab from a hardware keyboard.
+7. Emoji and other characters of two units, in search and in the password field: type three with a
+   letter between them, delete one by one with the key, then hold it down. Each press removes one
+   character and nothing is left half.
+8. Hardware and on-screen keys mixed, in the password field: type `abcdef` on screen, delete two with
+   `adb shell input keyevent 67`, move left with `21`, delete one on screen, type `x` on screen. The
+   field has the length that gives, and signing in with the same steps for the real password works.
+9. Leave with Home while a word is being composed, come back, and type without tapping first. Do the
+   same with the notification shade and with the screen turned off and on. The word is whole, and
+   typing goes on.
+10. The keyboard after Back. Focus a field and press Back: `adb shell dumpsys input_method` shows
+    `mInputShown=false`. Tap the field: `mInputShown=true`, and typing works. Twice more, since the
+    field keeps its focus. In a form, in the library's search field, in the search palette (the
+    strip's magnifier) and in a dialog with a field (Account, rename a device); the palette and the
+    dialog are layers over the page. Do the Account page's password fields too. Then, each time
+    after focusing the field and pressing Back, with `mInputShown=false` throughout, no
+    `showSoftInput` in the log and no flash of the keyboard:
+    - in the palette, tap a group's title, the panel's padding and the footer; scroll the results;
+      tap a result row; tap the scrim;
+    - in the dialog, tap its title and its padding, and a button that leaves it open, if it has one;
+    - in a session, tap the picture and the HUD's controls.
+11. The accessibility tree of the sign-in form and of the library (`agent-device snapshot`): every
+    control is there after repeated reads. Turn TalkBack on and move through both.
+12. Steps 3 and 5 with a keyboard that composes, for example one for Japanese or Chinese. The app
+    never calls `InputMethodManager.updateSelection`, so also with one that relies on it (AOSP's
+    LatinIME, or HeliBoard): after a tap in the middle and after an arrow key, the next letters and
+    deletes land at the cursor.
+13. No keyboard without a field. Android shows one by itself for a text editor that has the focus when the
+    window opens, and gives the focus at the start only after a hardware key, not after a touch. So, signed
+    in: `adb shell am force-stop` the app, `adb shell input keyevent 3`, `adb shell input keyevent 61` (a Tab
+    for the launcher, which leaves touch mode), then `adb shell am start` it, ten times. Home shows, and no
+    keyboard: `mInputShown=false`, and no `onRequestShow` in
+    `adb logcat -s ImeTracker`. Then `adb shell input keyevent 61` (Tab) once: the focus ring shows at the
+    first press, and no keyboard. Go to Search, type, leave the field and press Home and Photon's icon: no
+    keyboard, and `adb shell dumpsys input_method` shows `inputType=0x0` and not the field's.
+
+## The vendored toolkit's unit tests
+
+The two files that need nothing of Android's run on any host
+([`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it"). The rest of
+`third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
+running and `ANDROID_HOME` set:
+
+```sh
+bin=$(echo "$ANDROID_HOME"/ndk/27.2.12479018/toolchains/llvm/prebuilt/*/bin)
+export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
+export CXX_aarch64_linux_android="$bin/aarch64-linux-android28-clang++"
+export AR_aarch64_linux_android="$bin/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+cargo +1.100.0 test --locked --target aarch64-linux-android -p gpui-android --lib --no-run
+adb push <the executable it names> /data/local/tmp/gpui_t
+adb shell /data/local/tmp/gpui_t
+```
+
+Ten are ignored, each with its reason in the output: `clipboard_overwrite`, `clipboard_round_trip`,
+`credentials_delete`, `credentials_missing_returns_none` and `credentials_round_trip` need an
+activity; `bounds_origin_is_zero`, `debug_format_contains_dimensions`, `display_list_primary`,
+`headless_display_geometry` and `logical_size_divides_by_scale` expect a size that the toolkit's
+headless display ignores.
+
+## Needs a real Quasar server
+
+- Signing in with a real account, with a public certificate and with a self-signed one.
+- The signalling WebSocket over TLS, with a pinned certificate.
+- WebRTC (ICE, DTLS, SRTP) and WebTransport, and everything of a stream after "Connecting".
+- The capability report: it is not sent while there is no device key (A3), and must claim only what
+  the device decodes (A5).
+- Dropping and rejoining the network during a session, and leaving the app during one (A6).
+- A large real library, and artwork over a real network.
+
+An emulator reaches a server on the local network; none of this has been tried.
+
+## Needs a physical device
+
+- Hardware decode: H.264, HEVC, 10-bit and AV1, and vendor decoder faults.
+- Latency and frame pacing against ADR-0008 §2's gate, at 60 and 120 Hz.
+- Audio output and its latency, Bluetooth audio, the microphone and its permission.
+- Controllers over USB and Bluetooth, several at once, and rumble.
+- A hardware keyboard and mouse, and touch with several fingers.
+- Android 9 (API 28), the oldest version the APK claims: its library now imports nothing newer, but
+  it has not been started there.
+- 16 KB pages, GPUs that lack Vulkan, display cutouts, heat and battery.
+- The input methods and password managers people use; only Gboard has been looked at.

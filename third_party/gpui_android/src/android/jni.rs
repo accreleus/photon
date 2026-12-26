@@ -84,9 +84,10 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
+use crate::text_input::{Key, Outcome, Query, Request, key_request};
 
 use jni::JavaVM;
-use jni::objects::{Global, JObject, JString, JValue};
+use jni::objects::{Global, JIntArray, JObject, JString, JValue};
 
 // ── JNI helpers (safe `jni` crate wrappers) ──────────────────────────────────
 
@@ -152,7 +153,8 @@ pub fn get_string(env: &mut jni::Env<'_>, obj: &JObject<'_>) -> String {
         return String::new();
     }
     let jstr = unsafe { JString::from_raw(env, obj.as_raw()) };
-    jstr.to_string()
+    // Not `to_string`: that puts a text of its own in place of an error.
+    jstr.try_to_string(env).unwrap_or_default()
 }
 
 /// Read a string extra from the Activity's launch Intent.
@@ -644,16 +646,6 @@ fn process_input_events(app: &AndroidApp) {
                                 action,
                                 meta_state as i32,
                             );
-
-                            if unicode_char != 0 {
-                                log::trace!(
-                                    "dispatch_key_event: code={} action={} meta={:#x} → unicode=U+{:04X}",
-                                    key_code,
-                                    action,
-                                    meta_state,
-                                    unicode_char
-                                );
-                            }
 
                             let key_event = crate::android::AndroidKeyEvent {
                                 key_code: key_code as i32,
@@ -1539,23 +1531,15 @@ pub fn set_system_chrome(style: &crate::SystemChromeStyle) {
 ///
 /// The activity owns a real editor view and dispatches the UI-thread work.
 pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
-    let input_type = match keyboard_type {
-        crate::KeyboardType::Default => 1,
-        crate::KeyboardType::EmailAddress => 33,
-        crate::KeyboardType::Phone => 3,
-        crate::KeyboardType::NumberPad => 2,
-        crate::KeyboardType::URL => 17,
-        crate::KeyboardType::Decimal => 8194,
-        // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
-        crate::KeyboardType::Password => 129,
-    };
+    // Here, not on the UI thread: the connection of the field before ends now.
+    crate::TEXT_INPUT.lock().focus(Some(keyboard_type));
     let result = with_env(|env| {
         let activity = activity(env)?;
         env.call_method(
             &activity,
             jni::jni_str!("gpuiShowKeyboard"),
-            jni::jni_sig!("(I)V"),
-            &[JValue::Int(input_type)],
+            jni::jni_sig!("()V"),
+            &[],
         )
         .e()?;
         Ok(())
@@ -1568,6 +1552,7 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
 /// Hide the software keyboard on Android.
 ///
 pub fn hide_keyboard_android() {
+    crate::TEXT_INPUT.lock().focus(None);
     let result = with_env(|env| {
         let activity = activity(env)?;
         env.call_method(
@@ -1581,6 +1566,25 @@ pub fn hide_keyboard_android() {
     });
     if let Err(error) = result {
         log::warn!("gpuiHideKeyboard failed: {error}");
+    }
+}
+
+/// Have the input method open another connection to the same field, with the
+/// keyboard as it is.
+pub(crate) fn restart_text_input() {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiRestartInput"),
+            jni::jni_sig!("()V"),
+            &[],
+        )
+        .e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("gpuiRestartInput failed: {error}");
     }
 }
 
@@ -1598,25 +1602,6 @@ pub fn notify_accessibility_changed() {
     });
     if let Err(error) = result {
         log::warn!("gpuiAccessibilityChanged failed: {error}");
-    }
-}
-
-/// Reset the Android IME's bounded local context after GPUI switches the
-/// focused input handler. The shadow never determines Rust-side edit ranges.
-pub fn reset_ime_shadow() {
-    let result = with_env(|env| {
-        let activity = activity(env)?;
-        env.call_method(
-            &activity,
-            jni::jni_str!("gpuiResetInputShadow"),
-            jni::jni_sig!("()V"),
-            &[],
-        )
-        .e()?;
-        Ok(())
-    });
-    if let Err(error) = result {
-        log::warn!("gpuiResetInputShadow failed: {error}");
     }
 }
 
@@ -1681,81 +1666,354 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
     });
 }
 
-fn enqueue_string_ime_event(
-    value: *mut std::ffi::c_void,
-    make_event: impl FnOnce(String) -> crate::ImeEvent,
-) {
-    let value_raw = value as jni::sys::jobject;
-    let queued = with_env(|env| {
-        let value = unsafe { JObject::from_raw(env, value_raw) };
-        crate::enqueue_ime_event(make_event(get_string(env, &value)));
-        Ok(())
-    })
-    .is_ok();
-    if queued && let Some(platform) = PLATFORM.get() {
-        // IME callbacks can arrive while the native loop is idle. Wake its
-        // registered looper pipe so the next frame drains the queued event.
+// ── text input ───────────────────────────────────────────────────────────────
+//
+// `GpuiActivity`'s `InputConnection` passes every call to one of these with the
+// number `nativeOpenConnection` gave it. What they do is `text_input`'s.
+
+/// Pass a request on, and wake the event loop when an edit is waiting: it may be
+/// idle, and the next frame takes the queue. Returns JNI's boolean, false when
+/// the connection is not the open one.
+fn request_text(connection: i64, request: Request) -> u8 {
+    let outcome = crate::TEXT_INPUT.lock().request(connection, request);
+    if outcome == Outcome::Queued {
+        wake_for_text();
+    }
+    u8::from(outcome != Outcome::Refused)
+}
+
+/// Ask for a frame, which delivers what is queued.
+pub(crate) fn wake_for_text() {
+    crate::TEXT_INPUT_DIRTY.store(true, Ordering::Release);
+    if let Some(platform) = PLATFORM.get() {
         platform
             .foreground_executor()
             .dispatch_on_main_thread(|| {});
     }
 }
 
-/// Commit finalized text from Android's `InputConnection`.
+/// Run `f` in the caller's own local frame. `None` when it fails or panics.
+///
+/// `with_env` pushes a frame of its own and frees every local reference in it
+/// before it returns, so an object made there is gone by the time Java sees it.
+///
+/// # Safety
+/// `env` is the `JNIEnv` the native method was called with.
+unsafe fn with_callers_env<T>(
+    env: *mut std::ffi::c_void,
+    f: impl FnOnce(&mut jni::Env<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env.cast()) };
+    match env.with_env(f).into_outcome() {
+        jni::Outcome::Ok(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The string a native method was called with; empty for null and on an error.
+///
+/// # Safety
+/// As [`with_callers_env`], and `value` is an argument of the same call.
+unsafe fn argument(env: *mut std::ffi::c_void, value: *mut std::ffi::c_void) -> String {
+    let string = unsafe {
+        with_callers_env(env, |env| {
+            let value = JObject::from_raw(env, value as jni::sys::jobject);
+            Ok(get_string(env, &value))
+        })
+    };
+    string.unwrap_or_default()
+}
+
+/// Write `values` to the `int[]` a native method was called with. False when it
+/// could not be.
+///
+/// # Safety
+/// As [`argument`].
+unsafe fn answer_with(
+    env: *mut std::ffi::c_void,
+    array: *mut std::ffi::c_void,
+    values: &[i32],
+) -> bool {
+    let written = unsafe {
+        with_callers_env(env, |env| {
+            let array = JIntArray::from_raw(env, array as jni::sys::jintArray);
+            array.set_region(env, 0, values)
+        })
+    };
+    written.is_some()
+}
+
+/// A Java string for a native method to return, or null.
+///
+/// # Safety
+/// As [`with_callers_env`].
+unsafe fn returned_string(env: *mut std::ffi::c_void, text: &str) -> *mut std::ffi::c_void {
+    let string = unsafe {
+        with_callers_env(env, |env| {
+            env.new_string(text).map(|string| string.into_raw())
+        })
+    };
+    string.map_or(std::ptr::null_mut(), |string| string.cast())
+}
+
+/// The number of a new connection to the focused field, and in `options` its
+/// `EditorInfo.inputType` and `imeOptions`; 0 without a field.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOpenConnection(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    options: *mut std::ffi::c_void,
+) -> i64 {
+    let opened = crate::TEXT_INPUT.lock().open();
+    // The connection before may have left an edit.
+    wake_for_text();
+    let Some(opened) = opened else {
+        return 0;
+    };
+    let values = [opened.options.input_type, opened.options.ime_options];
+    if unsafe { answer_with(env, options, &values) } {
+        opened.connection
+    } else {
+        0
+    }
+}
+
+/// Whether a text field has focus: only then has the activity a text editor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeHasTextField(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> u8 {
+    u8::from(crate::TEXT_INPUT.lock().has_field())
+}
+
+/// The activity is leaving the foreground.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSuspendTextInput(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    crate::TEXT_INPUT.lock().suspend();
+}
+
+/// `InputConnection.commitText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
+    connection: i64,
     text: *mut std::ffi::c_void,
-) {
-    enqueue_string_ime_event(text, crate::ImeEvent::Commit);
+    cursor: i32,
+) -> u8 {
+    request_text(
+        connection,
+        Request::Commit {
+            text: unsafe { argument(env, text) },
+            cursor,
+        },
+    )
 }
 
-/// Update the active marked/composing text.
+/// `InputConnection.setComposingText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetComposingText(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
+    connection: i64,
     text: *mut std::ffi::c_void,
-) {
-    enqueue_string_ime_event(text, crate::ImeEvent::SetComposing);
+    cursor: i32,
+) -> u8 {
+    request_text(
+        connection,
+        Request::Compose {
+            text: unsafe { argument(env, text) },
+            cursor,
+        },
+    )
 }
 
-/// Finish the active marked-text session.
+/// `InputConnection.setComposingRegion`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetComposingRegion(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    start: i32,
+    end: i32,
+) -> u8 {
+    request_text(connection, Request::ComposeRegion { start, end })
+}
+
+/// `InputConnection.finishComposingText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeFinishComposingText(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
-) {
-    crate::enqueue_ime_event(crate::ImeEvent::FinishComposing);
+    connection: i64,
+) -> u8 {
+    request_text(connection, Request::FinishComposing)
 }
 
-/// Delete UTF-16 code units around the current selection.
+/// `InputConnection.deleteSurroundingText`, or with `code_points` its
+/// `InCodePoints`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeDeleteSurroundingText(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
+    connection: i64,
     before: i32,
     after: i32,
-) {
-    crate::enqueue_ime_event(crate::ImeEvent::DeleteSurrounding {
-        before: before.max(0) as usize,
-        after: after.max(0) as usize,
-    });
+    code_points: u8,
+) -> u8 {
+    request_text(
+        connection,
+        if code_points != 0 {
+            Request::DeleteCodePoints { before, after }
+        } else {
+            Request::Delete { before, after }
+        },
+    )
 }
 
+/// `InputConnection.replaceText`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeAccessibilitySnapshot(
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeReplaceText(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    start: i32,
+    end: i32,
+    text: *mut std::ffi::c_void,
+    cursor: i32,
+) -> u8 {
+    request_text(
+        connection,
+        Request::Replace {
+            start,
+            end,
+            text: unsafe { argument(env, text) },
+            cursor,
+        },
+    )
+}
+
+/// `InputConnection.setSelection`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetSelection(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
+    connection: i64,
+    start: i32,
+    end: i32,
+) -> u8 {
+    request_text(connection, Request::Select { start, end })
+}
+
+/// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is the
+/// character the key types, if any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    key_code: i32,
+    down: u8,
+    meta: i32,
+    unicode: i32,
+) -> u8 {
+    let key = Key {
+        code: key_code,
+        down: down != 0,
+        meta,
+        // Negative: a dead key's accent.
+        unicode: unicode.max(0).unsigned_abs(),
+    };
+    match key_request(key) {
+        Some(request) => request_text(connection, request),
+        None => u8::from(crate::TEXT_INPUT.lock().is_open(connection)),
+    }
+}
+
+/// `InputConnection.getTextBeforeCursor`; null from a connection that is not
+/// open, as from the queries below.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeTextBeforeCursor(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    length: i32,
 ) -> *mut std::ffi::c_void {
-    let snapshot = crate::accessibility::snapshot();
-    let mut result = std::ptr::null_mut();
-    let _ = with_env(|env| {
-        result = env.new_string(snapshot).e()?.into_raw().cast();
-        Ok(())
-    });
-    result
+    unsafe { answer(env, connection, Query::BeforeCursor(length)) }
+}
+
+/// `InputConnection.getTextAfterCursor`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeTextAfterCursor(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    length: i32,
+) -> *mut std::ffi::c_void {
+    unsafe { answer(env, connection, Query::AfterCursor(length)) }
+}
+
+/// `InputConnection.getSelectedText`; empty without a selection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSelectedText(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+) -> *mut std::ffi::c_void {
+    unsafe { answer(env, connection, Query::Selected) }
+}
+
+/// The text around the selection, and in `ranges` the selection's start and end
+/// in it and where it starts in all of the text; null as above, and for lengths
+/// below zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSurroundingText(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    before: i32,
+    after: i32,
+    ranges: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    let surrounding = crate::TEXT_INPUT
+        .lock()
+        .surrounding(connection, before, after);
+    let Some(around) = surrounding else {
+        return std::ptr::null_mut();
+    };
+    let values = [around.start, around.end, around.offset];
+    if unsafe { answer_with(env, ranges, &values) } {
+        unsafe { returned_string(env, &around.text) }
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// # Safety
+/// As [`returned_string`].
+unsafe fn answer(
+    env: *mut std::ffi::c_void,
+    connection: i64,
+    query: Query,
+) -> *mut std::ffi::c_void {
+    let answer = crate::TEXT_INPUT.lock().query(connection, query);
+    match answer {
+        Some(text) => unsafe { returned_string(env, &text) },
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// The accessibility tree as JSON.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeAccessibilitySnapshot(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    unsafe { returned_string(env, &crate::accessibility::snapshot()) }
 }
 
 #[unsafe(no_mangle)]

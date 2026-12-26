@@ -47,6 +47,24 @@ PHOTON_ANDROID_SEED=library scripts/build/photon-build.sh android
 `account`, and `launch`, which plays the first game with the fake engine: the loader, then a session
 with its HUD and no picture. Without a seed the app starts as a new install would.
 
+## Against fake-quasar
+
+With the offline server ([`../fake-quasar`](../fake-quasar/README.md)) running on this machine, the
+real sign-in, library and launch, over HTTPS:
+
+```sh
+scripts/build/photon-build.sh android --fake-quasar   # PHOTON_FAKE_QUASAR_PORT if not 47443
+```
+
+It forwards the port to the emulator and prints the address to type and the test account; it starts
+no server. It also launches the app with the string extra `photon.fake_engine` = `1`, which lets the
+fake engine play without a seed. That is a debug-only test hook, **never for a real server**: the
+app then claims decoders it does not have, and logs a warning that it does. Without the extra (or a
+seed) the app claims none and offers no Launch.
+
+[`docs/testing/android-test-plan.md`](../../../docs/testing/android-test-plan.md) lists what has been
+checked this way and what still needs a real server or a device.
+
 ## Life cycle
 
 - **Leaving and coming back** keeps the window, the model and the renderer; only the surface goes.
@@ -59,4 +77,5 @@ with its HUD and no picture. Without a seed the app starts as a new install woul
 - **Split screen** is not offered yet: the activity is not resizable, because the display's size and
   the phone or tablet form are read once, when the window opens.
 - **Signing in** lasts as long as the process: without the Keystore (A3) no token or password is
-  kept, and the app says so.
+  kept, and the app says so. The trust given to a self-signed certificate goes too, while the server
+  stays listed: remove it and add it again.
