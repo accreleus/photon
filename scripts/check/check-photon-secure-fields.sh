@@ -39,12 +39,14 @@ source "$REPO_ROOT/scripts/lib/some-tests.sh"
 
 cargo_photon() { (cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" "$@"); }
 
+# Not through `some_tests`: it adds up all three packages, and the shell's tests alone would do.
+# That the kit's and the backend's are picked here is for `check-tests-have-a-gate.py`.
 if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "==> [secure fields 1] every unit test of the kit and the macOS backend"
-    some_tests cargo_photon test --locked -p photon -p gpui-ui-kit -p sotf-gpui-toolkit-gpui-macos --features photon/snapshots --lib
+    cargo_photon test --locked -p photon -p gpui-ui-kit -p sotf-gpui-toolkit-gpui-macos --features photon/snapshots --lib
 else
     echo "==> [secure fields 1] every unit test of the kit; the macOS backend is built on macOS only"
-    some_tests cargo_photon test --locked -p photon -p gpui-ui-kit --features photon/snapshots --lib
+    cargo_photon test --locked -p photon -p gpui-ui-kit --features photon/snapshots --lib
 fi
 
 echo "==> [secure fields 2] the code that asks the rules"

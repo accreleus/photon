@@ -1,21 +1,56 @@
 # Rust tests that no gate runs, and why. Read by check-tests-have-a-gate.py.
 #
-#   <file, folder/ or file::test> | <reason>
+#   <file, folder/ or file::test> | <number of tests> | <reason>
 #
-# The reason has an issue number, or the words "vendored, not built here": the test is in a vendored
-# crate and no gate builds that crate's tests, or not with that feature or for that system. A folder
-# also covers tests that are added to it later, so name files where Photon adds its own. A line that no
-# longer holds back any test fails the check: take it out.
+# The number is of the tests that the line holds back. Any other number fails the check: a test that is
+# added there needs a gate, or a decision that it stays without one.
+#
+# The reason has an issue number, or the words "vendored, not built here": upstream's own test in a
+# vendored crate, and no gate builds that crate's tests, or not with that feature or for that system.
+# Only such a line may leave out the number.
 
-shells/photon/src/platform/linux/ | needs the real Linux shell in ci's Fedora job (#439)
+shells/photon/src/platform/linux/ | 36 | needs the real Linux shell in ci's Fedora job (#439)
 
-# A device or a browser would have to run these; what they check is small and has no other home.
-core/src/capability.rs::an_android_build_names_itself_and_claims_no_decoder | runs on Android only; constant assertions beside it hold for every Android build (#437)
-core/src/capability.rs::the_macos_report_matches_its_golden_fixture | a Mac build without the media engine, which nothing ships (#437)
-shells/photon-web/src/wt.rs | the module is wasm only, and no gate has a test runner for wasm (#437)
+core/src/capability.rs::an_android_build_names_itself_and_claims_no_decoder | 1 | runs on Android only; constant assertions beside it hold for every Android build (#440)
+core/src/capability.rs::the_macos_report_matches_its_golden_fixture | 1 | a Mac build without the media engine, which nothing ships (#440)
+shells/photon-web/src/wt.rs | 1 | the module is wasm only, and no gate has a test runner for wasm (#440)
 
-third_party/gpui_android/ | the Android backend: vendored, not built here
-third_party/gpui_ios/ | the iOS and tvOS backend: vendored, not built here
+# The mobile backends, a line for each file so that two branches seldom change the same one.
+third_party/gpui_android/src/accessibility.rs | 3 | no device condition (#441)
+third_party/gpui_android/src/android/dispatcher.rs | 4 | compiled for Android only (#441)
+third_party/gpui_android/src/android/display.rs | 11 | compiled for Android only (#441)
+third_party/gpui_android/src/android/foreign_parent.rs | 4 | compiled for Android only (#441)
+third_party/gpui_android/src/android/jni.rs | 6 | compiled for Android only (#441)
+third_party/gpui_android/src/android/keyboard.rs | 24 | compiled for Android only (#441)
+third_party/gpui_android/src/android/platform.rs | 30 | compiled for Android only (#441)
+third_party/gpui_android/src/android/platform_view.rs | 1 | compiled for Android only (#441)
+third_party/gpui_android/src/android/window.rs | 22 | compiled for Android only (#441)
+third_party/gpui_android/src/event_stages.rs | 11 | no device condition (#441)
+third_party/gpui_android/src/lib.rs | 1 | no device condition (#441)
+third_party/gpui_android/src/lifecycle.rs | 3 | no device condition (#441)
+third_party/gpui_android/src/momentum.rs | 4 | no device condition (#441)
+third_party/gpui_android/src/packages.rs | 4 | no device condition (#441)
+third_party/gpui_android/src/platform_view.rs | 1 | no device condition (#441)
+third_party/gpui_ios/src/accessibility/accesskit_bridge.rs | 4 | no device condition (#441)
+third_party/gpui_ios/src/accessibility/tests.rs | 13 | no device condition (#441)
+third_party/gpui_ios/src/haptics.rs | 3 | no device condition (#441)
+third_party/gpui_ios/src/hot_reload.rs | 1 | no device condition (#441)
+third_party/gpui_ios/src/instrumentation.rs | 3 | no device condition (#441)
+third_party/gpui_ios/src/ios/ffi/foreign_parent.rs | 2 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/ios/ffi/tests.rs | 2 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/ios/text_input.rs | 5 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/ios/text_system/tests.rs | 5 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/ios/window/fallback_atlas.rs | 2 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/ios/window/types.rs | 5 | compiled for iOS and tvOS only (#441)
+third_party/gpui_ios/src/lib.rs | 4 | no device condition (#441)
+third_party/gpui_ios/src/local_auth.rs | 5 | no device condition (#441)
+third_party/gpui_ios/src/momentum.rs | 4 | no device condition (#441)
+third_party/gpui_ios/src/native.rs | 5 | no device condition (#441)
+third_party/gpui_ios/src/notifications.rs | 5 | no device condition (#441)
+third_party/gpui_ios/src/pencil.rs | 2 | no device condition (#441)
+third_party/gpui_ios/src/platform_view/tests.rs | 3 | no device condition (#441)
+third_party/gpui_ios/src/widget.rs | 3 | no device condition (#441)
+
 third_party/gpui_wgpu/ | the renderer of Linux and the browser: vendored, not built here
 third_party/gpui_web/src/canvas_fallback.rs | upstream's tests of the web backend: vendored, not built here
 third_party/gpui_web/src/canvas_size.rs | upstream's tests of the web backend: vendored, not built here
@@ -23,6 +58,6 @@ third_party/gpui_web/src/events.rs | upstream's test of the web backend, wasm on
 third_party/gpui_web/src/glyph_cache.rs | upstream's tests of the web backend: vendored, not built here
 third_party/gpui_web/src/run_replacements.rs | upstream's tests of the web backend: vendored, not built here
 third_party/gpui_ui_kit/src/slider/tests.rs | upstream's leftover, in no module: slider.rs has a `mod tests` of its own: vendored, not built here
-third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_classic_family | neither macOS nor Windows, so a Linux run of the kit (#439)
+third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_classic_family | 1 | neither macOS nor Windows, so a Linux run of the kit (#439)
 third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_fluent_family | Windows only: vendored, not built here
 third_party/gpui_ui_kit/src/thinking_orb/ | behind the feature `vello`, which Photon leaves off: vendored, not built here

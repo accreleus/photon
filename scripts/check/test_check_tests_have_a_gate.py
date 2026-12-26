@@ -14,6 +14,7 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 LIB = "core/src/lib.rs"
+VENDORED_LIB = "third_party/kit/src/lib.rs"
 CI = ".github/workflows/ci.yml"
 HEAD = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
 MANIFEST = """[package]
@@ -90,6 +91,19 @@ class Features(Repository):
         self.write(CI, text.replace("ubuntu-latest", "macos-15"))
         self.is_green()
 
+    def test_two_tests_of_one_name_in_a_file_are_two(self):
+        windows = '#[cfg(target_os = "windows")]\nmod there {\n' + test_fn("same") + "}\n"
+        self.write(LIB, "mod here {\n" + test_fn("same") + "}\n" + windows)
+        self.says("no gate runs 1 test(s) of core/src/lib.rs", "there::same")
+
+    def test_required_features_count_without_a_path(self):
+        table = '[[test]]\nname = "far"\nrequired-features = ["unknown"]\n'
+        self.write("core/Cargo.toml", MANIFEST + table)
+        for file in ("core/tests/far.rs", "core/tests/far/main.rs"):
+            self.write(file, test_fn("far_away"))
+            self.says(f"no gate runs 1 test(s) of {file}", "far_away")
+            (self.root / file).unlink()
+
     def test_required_features_of_a_test_program_count(self):
         table = '[[test]]\nname = "far"\npath = "tests/far.rs"\nrequired-features = ["http"]\n'
         self.write("core/Cargo.toml", MANIFEST + table)
@@ -109,6 +123,15 @@ class Source(Repository):
     def test_a_file_that_no_module_names_is_found(self):
         self.write("core/src/forgotten.rs", test_fn("never_compiled"))
         self.says("core/src/forgotten.rs", "a file that no module names")
+
+    def test_programs_that_cargo_finds_by_their_place_are_read(self):
+        table = '[[bin]]\nname = "named"\nrequired-features = ["unknown"]\n'
+        self.write("core/Cargo.toml", MANIFEST + table)
+        for file in ("main.rs", "bin/tool.rs", "bin/other/main.rs"):
+            self.write(f"core/src/{file}", test_fn("in_a_program"))
+        self.is_green()
+        self.write("core/src/bin/named.rs", test_fn("in_a_program"))
+        self.says("no gate runs 1 test(s) of core/src/bin/named.rs")
 
     def test_comments_and_strings_are_no_tests(self):
         self.write(LIB, test_fn("plain") + '// #[test] fn a() {}\nconst B: &str = "#[test] {";\n')
@@ -162,6 +185,18 @@ class Commands(Repository):
         self.write(CI, HEAD.replace("    steps:\n", defaults) + own + "      - run: cargo test\n")
         self.is_green()
 
+    def test_a_file_compiled_by_itself_has_no_conditions_around_it(self):
+        self.write(LIB, test_fn("plain") + '#[cfg(target_family = "wasm")]\nmod rules;\n')
+        windows = test_fn("elsewhere", 'cfg(target_os = "windows")')
+        self.write("core/src/rules.rs", test_fn("rule") + windows)
+        self.gate("cargo test --workspace", "rustc --test core/src/rules.rs -o rules")
+        self.says("no gate runs 1 test(s) of core/src/rules.rs", "elsewhere")
+
+    def test_a_package_the_check_cannot_name_is_refused(self):
+        self.gate("cargo test -p $pkg --lib")
+        with self.assertRaisesRegex(mod.Unreadable, r"ci\.yml: no package \$pkg .*-p \$pkg --lib"):
+            mod.check(self.root)
+
     def test_an_option_the_check_does_not_know_is_refused(self):
         self.gate("cargo test --all-features")
         with self.assertRaisesRegex(mod.Unreadable, "--all-features"):
@@ -173,24 +208,68 @@ class Exceptions(Repository):
         super().setUp()
         self.write(LIB, test_fn("plain") + test_fn("lost", 'cfg(feature = "unknown")'))
 
+    def only_a_vendored_test_is_lost(self):
+        self.write(LIB, test_fn("plain"))
+        self.write("third_party/kit/Cargo.toml", '[package]\nname = "kit"\n')
+        self.write(VENDORED_LIB, test_fn("upstreams"))
+
     def test_a_file_a_folder_or_one_test_can_be_excepted(self):
         for place in (LIB, "core/src/", f"{LIB}::lost"):
-            self.write(mod.EXCEPTIONS, f"# why\n\n{place} | needs a device (#1)\n")
+            self.write(mod.EXCEPTIONS, f"# why\n\n{place} | 1 | needs a device (#1)\n")
             self.is_green()
 
     def test_an_exception_for_one_test_does_not_cover_another(self):
-        self.write(mod.EXCEPTIONS, f"{LIB}::plain | needs a device (#1)\n")
+        self.write(mod.EXCEPTIONS, f"{LIB}::plain | 1 | needs a device (#1)\n")
         self.says("lost", "nothing is held back any more by core/src/lib.rs::plain")
 
     def test_an_exception_that_no_longer_applies_is_an_error(self):
-        self.write(mod.EXCEPTIONS, f"{LIB} | needs a device (#1)\n")
+        self.write(mod.EXCEPTIONS, f"{LIB} | 1 | needs a device (#1)\n")
         self.write(LIB, test_fn("plain"))
         self.says("nothing is held back any more by core/src/lib.rs")
 
-    def test_a_reason_needs_a_number_or_the_vendored_words(self):
-        self.write(mod.EXCEPTIONS, f"{LIB} | upstream's: vendored, not built here\n")
+    def test_an_exception_does_not_hide_a_new_test(self):
+        for place in (LIB, "core/src/"):
+            self.write(mod.EXCEPTIONS, f"{place} | 1 | needs a device (#1)\n")
+            self.write(LIB, test_fn("lost", 'cfg(feature = "unknown")') + test_fn("plain"))
+            self.is_green()
+            more = test_fn("new", 'cfg(feature = "unknown")')
+            self.write(LIB, (self.root / LIB).read_text() + more)
+            self.says(f"{place} holds back 2 tests, not 1")
+
+    def test_only_a_vendored_crates_exception_may_leave_out_the_number(self):
+        for line in ("needs a device (#1)", "many | needs a device (#1)"):
+            self.write(mod.EXCEPTIONS, f"{LIB} | {line}\n")
+            with self.assertRaisesRegex(mod.Unreadable, "no number of tests"):
+                mod.check(self.root)
+        self.only_a_vendored_test_is_lost()
+        self.write(mod.EXCEPTIONS, f"{VENDORED_LIB} | upstream's: vendored, not built here\n")
         self.is_green()
-        for line in (LIB, f"{LIB} | later"):
+        self.write(mod.EXCEPTIONS, f"{VENDORED_LIB} | 2 | upstream's: vendored, not built here\n")
+        self.says("holds back 1 tests, not 2")
+
+    def test_the_vendored_words_are_no_reason_for_our_own_tests(self):
+        for count in ("", "1 | "):
+            self.write(mod.EXCEPTIONS, f"{LIB} | {count}vendored, not built here\n")
+            with self.assertRaisesRegex(mod.Unreadable, "no issue number.*third_party/"):
+                mod.check(self.root)
+        self.write(mod.EXCEPTIONS, f"{LIB} | vendored, not built here (#1)\n")
+        with self.assertRaisesRegex(mod.Unreadable, "no number of tests"):
+            mod.check(self.root)
+
+    def test_a_red_answer_ends_with_what_to_do(self):
+        lines, good = mod.check(self.root)
+        self.assertFalse(good)
+        self.assertRegex(lines[-1], "What to do: add a gate .*tests-without-a-gate.txt.*--gates")
+
+    def test_a_line_without_a_reason_is_refused(self):
+        self.write(mod.EXCEPTIONS, LIB + "\n")
+        with self.assertRaisesRegex(mod.Unreadable, "no reason"):
+            mod.check(self.root)
+
+    def test_a_reason_needs_a_number_or_the_vendored_words(self):
+        self.write(mod.EXCEPTIONS, f"{LIB} | 1 | needs a device (#1)\n")
+        self.is_green()
+        for line in (f"{LIB} | 1", f"{LIB} | 1 | later"):
             self.write(mod.EXCEPTIONS, line + "\n")
             with self.assertRaisesRegex(mod.Unreadable, "no issue number"):
                 mod.check(self.root)
