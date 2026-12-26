@@ -59,8 +59,9 @@ else
 fi
 
 echo "==> [secure fields 1] build the kit's and the backend's unit tests"
+# This format has Cargo print the compiler's errors on stderr; plain `json` puts them in `messages`.
 messages="$(cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" test --locked "${packages[@]}" \
-    --features photon/snapshots --lib --no-run --message-format=json)"
+    --features photon/snapshots --lib --no-run --message-format=json-render-diagnostics)"
 
 kit="$(test_binary gpui_ui_kit <<<"$messages")"
 [[ -x "$kit" ]] || { echo "check-photon-secure-fields: no gpui_ui_kit test binary" >&2; exit 1; }
