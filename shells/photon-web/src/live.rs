@@ -124,6 +124,8 @@ pub struct LiveView {
     address: AddressBar,
     /// The browser's Back or Forward, heard and not yet followed, oldest first.
     moved: Rc<RefCell<Vec<page::Moved>>>,
+    /// A shortcut that is held acts once ([`view::install_held_shortcuts`]).
+    _held_shortcuts: gpui::Subscription,
     _refresh: Task<()>,
     _follow: Task<()>,
 }
@@ -142,13 +144,18 @@ impl LiveView {
     /// The view over `storage` (`seed::storage`).
     pub fn new(storage: AppStorage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let clock = Arc::new(SystemClock);
+        let input = crate::input::WebInput::install();
+        let held_shortcuts = {
+            let input = Rc::clone(&input);
+            view::install_held_shortcuts(move || input.repeats().now(), cx)
+        };
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
             clock,
             runtimes: Rc::new(WebRuntimes),
             reviewer: Arc::new(NoReview),
             video: Rc::new(crate::video::WebVideo::new(cx)),
-            input: crate::input::WebInput::install(),
+            input,
             device: Rc::new(WebDevice),
             lifecycle: Lifecycle::DESKTOP,
             dev_login: false,
@@ -224,6 +231,7 @@ impl LiveView {
             sign_out_pressed,
             address,
             moved,
+            _held_shortcuts: held_shortcuts,
             _refresh: view::refresh(cx),
             _follow: follow(wake, cx),
         }

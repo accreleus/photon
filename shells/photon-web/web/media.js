@@ -1187,8 +1187,13 @@ function installInput(glue) {
   };
   const onKey = (event) => {
     const code = EVDEV[event.code];
-    if (code === undefined) return;
     const down = event.type === "keydown";
+    if (code === undefined) {
+      // No key of the game's. The UI gets it, and is told whether it repeats: the key before it
+      // may have been held, with its release lost.
+      send("other-key", 0, down ? 1 : 0, event.repeat ? 1 : 0);
+      return;
+    }
     const taken = send("key", code, down ? 1 : 0, event.repeat ? 1 : 0);
     if (taken && down) held.add(code);
     if (!down) held.delete(code);

@@ -450,6 +450,28 @@ pub fn install_keys_without_focus<V: ModelView>(
     })
 }
 
+/// One press of a shortcut that turns something on and off is one action, however long its key is
+/// held ([`crate::screens::acts_once`]): GPUI runs a key's binding for each repeat as for the press,
+/// and neither the action nor this interceptor is told which it was. `repeats` says, while a key is
+/// dispatched, whether it is a repeat. For the hosts whose repeats reach GPUI: the Mac, Linux on
+/// Wayland and the browser (Android's backend drops those of a key that acts, and iOS and tvOS send
+/// none). On X11 nothing marks a repeat, and there a held shortcut still acts again and again.
+///
+/// Nothing here waits for the key to be let go. A press is never marked as a repeat, so the next
+/// one acts at once, whether or not the release was seen, and the repeats of a press that the game
+/// or another program had do not act.
+///
+/// It is an interceptor, so a repeat it takes reaches no binding, and on the Mac not the menu bar's
+/// item for the same keys either.
+#[must_use = "it lives as long as this subscription: keep it on the view"]
+pub fn install_held_shortcuts(repeats: impl Fn() -> bool + 'static, cx: &mut App) -> Subscription {
+    cx.intercept_keystrokes(move |event, _, cx| {
+        if repeats() && crate::screens::acts_once(&event.keystroke, &event.context_stack, cx) {
+            cx.stop_propagation();
+        }
+    })
+}
+
 /// A press of what GPUI calls Escape, on a system whose own Back arrives as the same key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EscapePress {
