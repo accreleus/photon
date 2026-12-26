@@ -631,8 +631,8 @@ final class HostViewController: HostViewControllerBase {
     /// iOS, gpui-toolkit issue 122: the software keyboard follows GPUI's focus. gpui-ios routes
     /// typed text from its hidden `UIKeyInput` view (the GPUI view's first subview) to the focused
     /// input, but in foreign-parent mode nothing makes that view first responder when a field
-    /// gains focus. (Return on that keyboard inserts a newline instead of submitting, issue 123;
-    /// the Continue and Sign in buttons submit.) Any GPUI text field raises it
+    /// gains focus. (gpui-ios takes Return on that keyboard for the key, which submits, as the
+    /// Continue and Sign in buttons do.) Any GPUI text field raises it
     /// (`photon_mobile_text_field_focused`); its traits are gpui-ios's, set for each field with the
     /// frame that focused it, so before this.
     private func syncKeyboard() {

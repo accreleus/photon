@@ -70,10 +70,13 @@ final class TextFieldTests: XCTestCase {
         keyboard.buttons.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch.tap()
         XCTAssertTrue(wait { !keyboard.exists }, "the keyboard goes with the form")
         // Behind sign-in only: the palette and its field.
-        app.typeKey("k", modifierFlags: .command)
+        let palette = app.textViews["Search games and pages"].firstMatch
         XCTAssertTrue(
-            wait { self.app.textViews["Search games and pages"].firstMatch.exists },
-            "the form has been sent, and the app is signed in")
+            wait {
+                if palette.exists { return true }
+                self.app.typeKey("k", modifierFlags: .command)
+                return palette.waitForExistence(timeout: 2)
+            }, "the form has been sent, and the app is signed in")
     }
 
     // MARK: Focus

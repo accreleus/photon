@@ -341,28 +341,32 @@ enum Leftover {
     None,
     /// An edit of the text the view held: more may follow, until something is typed.
     Document,
-    /// Of a composition: what is typed next ends it, and is part of it.
+    /// Of a composition: every edit is dropped.
     Composition,
 }
 
 /// How long what is left of another field's composition is dropped for after the view was set up: for
-/// this many display-link frames and for [`LEFT_COMPOSITION_TIME`], whichever is longer. UIKit hands it
-/// over as it reloads the keyboard, in the turns of the run loop that follow. That these are long
-/// enough is an assumption: nobody has measured it.
+/// this many display-link frames and for [`LEFT_COMPOSITION_TIME`], whichever is longer.
 ///
-/// `insertText:` with nothing marked before it is dropped for the frames alone: it may as well be a
-/// letter that the person types. Text marked in the secure field that was left counts as marked
-/// before.
+/// A margin, not a measured time: on the iPhone and iPad simulators UIKit sent nothing more of a Kana or
+/// Pinyin composition once the view was set up for the next field, which empties it (ten rounds for
+/// each device and keyboard). A device was not measured, nor was every keyboard. It is meant to be
+/// shorter than the way of a finger from the field to a key.
 ///
 /// What it costs, and in a password only a missing dot shows it: a letter typed on the on-screen
-/// keyboard within these frames is lost, and after marked text the first one within the time. A
-/// replacement or a whole value that the system sets within the time is lost too, and maybe what is
+/// keyboard within the wait is lost, for the session cannot tell it from the text that commits the
+/// composition. A replacement or a whole value that the system sets is lost too, and maybe what is
 /// pasted into an ordinary field. A hardware key that types, a Backspace and a paste into a secure
-/// field go through, and the wait goes on.
+/// field go through.
 const LEFT_COMPOSITION_FRAMES: u8 = 6;
-const LEFT_COMPOSITION_TIME: Duration = Duration::from_millis(250);
+const LEFT_COMPOSITION_TIME: Duration = Duration::from_millis(100);
 
 /// Marked text in a secure field: GPUI's field and the native view are given none.
+///
+/// The keyboard may go on with a composition that has ended here (`Ended`), or whose field has lost
+/// focus (`Left`): the rest of it is waited for. **Only time and frames end that wait; no edit does.**
+/// While it runs, what the keyboard inserts is taken in the composition's own field and in no other.
+/// [`Leftover::Composition`] is the same between two ordinary fields, up to the next frame.
 #[derive(Default)]
 enum SecureMarks {
     #[default]
@@ -372,16 +376,11 @@ enum SecureMarks {
     /// A key, a paste or a replacement has ended it, and the keyboard may still go on with it.
     Ended(Wait),
     /// Focus came from a field in the middle of a composition, which may still go on.
-    Left(Left),
-}
-
-/// The wait for the rest of a composition that was left.
-struct Left {
-    /// Some of it was marked in a secure field, or has come here: the text that commits it is of it.
-    marked: bool,
-    /// It was begun in a secure field: an ordinary one waits for the rest of it too.
-    of_secure: bool,
-    wait: Wait,
+    Left {
+        /// It was begun in a secure field: an ordinary one waits for the rest of it too.
+        of_secure: bool,
+        wait: Wait,
+    },
 }
 
 /// How long a composition may still go on ([`LEFT_COMPOSITION_FRAMES`]).
@@ -531,31 +530,35 @@ impl TextSession {
     /// secure one.
     fn leave_composition(&self) {
         let composing = self.composing.replace(false);
-        let (left, marked, of_secure) = match &*self.secure_marks.borrow() {
-            SecureMarks::None => (composing, false, false),
-            SecureMarks::Own(_) | SecureMarks::Ended(_) => (true, true, true),
-            SecureMarks::Left(left) => (true, left.marked, left.of_secure),
+        let (left, of_secure) = match &*self.secure_marks.borrow() {
+            SecureMarks::None => (
+                composing || self.leftover.get() == Leftover::Composition,
+                false,
+            ),
+            SecureMarks::Own(_) | SecureMarks::Ended(_) => (true, true),
+            SecureMarks::Left { of_secure, .. } => (true, *of_secure),
         };
-        let marked = marked || self.leftover.get() == Leftover::Composition;
-        let waits = (left || marked) && (of_secure || self.receiver() == Receiver::Secure);
+        if !left {
+            return;
+        }
+        let waits = of_secure || self.receiver() == Receiver::Secure;
         self.secure_marks.replace(if waits {
-            self.left(marked, of_secure)
+            self.left(of_secure)
         } else {
             SecureMarks::None
         });
-        if waits {
-            self.leftover.set(Leftover::None);
-        } else if marked {
-            self.leftover.set(Leftover::Composition);
-        }
+        self.leftover.set(if waits {
+            Leftover::None
+        } else {
+            Leftover::Composition
+        });
     }
 
-    fn left(&self, marked: bool, of_secure: bool) -> SecureMarks {
-        SecureMarks::Left(Left {
-            marked,
+    fn left(&self, of_secure: bool) -> SecureMarks {
+        SecureMarks::Left {
             of_secure,
             wait: self.wait(),
-        })
+        }
     }
 
     fn wait(&self) -> Wait {
@@ -568,7 +571,7 @@ impl TextSession {
     /// A frame has followed the one that set the view up.
     fn count_frame(&self) {
         let mut marks = self.secure_marks.borrow_mut();
-        let (SecureMarks::Left(Left { wait, .. }) | SecureMarks::Ended(wait)) = &mut *marks else {
+        let (SecureMarks::Left { wait, .. } | SecureMarks::Ended(wait)) = &mut *marks else {
             return;
         };
         if wait.is_over((self.clock)()) {
@@ -670,18 +673,12 @@ impl TextSession {
             Current::Busy => return None,
         }
         self.note_focus(target);
-        let composing = self.composing.get()
-            || matches!(
-                *self.secure_marks.borrow(),
-                SecureMarks::Own(_) | SecureMarks::Ended(_)
-            );
         let moved = self.catch_up(view);
-        let left_now = moved && composing;
-        let waits = matches!(*self.secure_marks.borrow(), SecureMarks::Left(_));
+        let waits = matches!(*self.secure_marks.borrow(), SecureMarks::Left { .. });
         let taken = if waits || self.receiver() == Receiver::Secure {
-            self.secure_takes(kind, moved, left_now)
+            self.secure_takes(kind, moved)
         } else {
-            !self.is_leftover(kind, moved, left_now)
+            !self.is_leftover(kind, moved)
         };
         if !taken || self.form_not_shown() {
             return None;
@@ -696,18 +693,16 @@ impl TextSession {
         })
     }
 
-    /// Whether an edit belongs to an input whose field has lost focus, from under a composition just now
-    /// (`left_now`) or earlier in this frame.
-    fn is_leftover(&self, kind: Kind, moved: bool, left_now: bool) -> bool {
+    /// Whether an edit belongs to an input whose field has lost focus, by this edit (`moved`) or earlier
+    /// in this frame.
+    fn is_leftover(&self, kind: Kind, moved: bool) -> bool {
         let leftover = self.leftover.get();
-        let of_composition = left_now || leftover == Leftover::Composition;
         let (dropped, next) = match kind {
-            Kind::Typed => (of_composition, Leftover::None),
-            Kind::Unmark => (moved || leftover != Leftover::None, Leftover::None),
-            // None of these is its end, so that is still waited for.
-            _ if of_composition => (true, Leftover::Composition),
+            _ if leftover == Leftover::Composition => (true, leftover),
+            Kind::Typed => (false, Leftover::None),
             Kind::Key | Kind::Backspace | Kind::Paste => (false, leftover),
             Kind::Mark => (false, Leftover::None),
+            Kind::Unmark => (moved || leftover != Leftover::None, Leftover::None),
             Kind::Document if moved => (true, Leftover::Document),
             Kind::Document => (leftover == Leftover::Document, leftover),
         };
@@ -717,17 +712,16 @@ impl TextSession {
 
     /// Whether a secure field takes an edit, or any field that waits. A composition begun in it ends with
     /// every edit but its own: the text that commits it is taken, and a Backspace takes it back. One
-    /// that another field was left in the middle of (`left_now`, by this edit) is dropped until the wait
-    /// is over, its end included. Text inserted with none of it marked here may be the rest of it, or a
-    /// letter: it is dropped for the first frames of the wait only. A Backspace and a paste go through,
-    /// and it is waited for as before.
-    fn secure_takes(&self, kind: Kind, moved: bool, left_now: bool) -> bool {
+    /// that another field was left in the middle of is dropped until the wait is over, and all that is
+    /// inserted with it. A Backspace and a paste go through, but not the one that finds the focus moved
+    /// (`moved`): it was for the field before.
+    fn secure_takes(&self, kind: Kind, moved: bool) -> bool {
         let mut marks = self.secure_marks.borrow_mut();
-        let (taken, next) = match (&mut *marks, kind) {
+        let (taken, next) = match (&*marks, kind) {
             (SecureMarks::None, Kind::Mark) if self.form_not_shown() => {
-                (false, Some(self.left(true, true)))
+                (false, Some(self.left(true)))
             }
-            (SecureMarks::None, kind) => (!self.is_leftover(kind, moved, false), None),
+            (SecureMarks::None, kind) => (!self.is_leftover(kind, moved), None),
             // `mark`, `unmark` and `press` go on with it.
             (SecureMarks::Own(_), Kind::Mark | Kind::Unmark | Kind::Key) => (true, None),
             // The keyboard did not make these, and may still go on with it.
@@ -735,29 +729,25 @@ impl TextSession {
                 (true, Some(SecureMarks::Ended(self.wait())))
             }
             (SecureMarks::Own(_), kind) => (kind != Kind::Backspace, Some(SecureMarks::None)),
-            // A key is never the text that commits a composition, so that one is still waited for. It
-            // can be the key that confirms it, and is dropped: no form goes without that text.
-            (SecureMarks::Ended(_) | SecureMarks::Left(_), Kind::Key) => (false, None),
-            // These are no part of it, and it may still come.
-            (SecureMarks::Ended(_), Kind::Backspace | Kind::Paste | Kind::Document) => (true, None),
-            (SecureMarks::Left(_), Kind::Backspace | Kind::Paste) => (!left_now, None),
-            (SecureMarks::Ended(_), _) => (true, Some(SecureMarks::None)),
-            (SecureMarks::Left(left), Kind::Typed) if left.marked => {
-                left.marked = false;
-                (false, None)
-            }
-            (SecureMarks::Left(left), Kind::Typed) if left.wait.frames > 0 => (false, None),
-            (SecureMarks::Left(left), Kind::Mark) => {
-                left.marked = true;
-                (false, None)
-            }
-            (SecureMarks::Left(_), Kind::Unmark | Kind::Document) => (false, None),
-            (SecureMarks::Left(_), Kind::Typed) => (true, Some(SecureMarks::None)),
+            // Its own field takes what comes. (`mark` begins another.) A key can be the one that confirms
+            // the composition: no form goes without that text.
+            (SecureMarks::Ended(_), kind) => (kind != Kind::Key, None),
+            (SecureMarks::Left { .. }, Kind::Backspace | Kind::Paste) => (!moved, None),
+            (SecureMarks::Left { .. }, _) => (false, None),
         };
         if let Some(next) = next {
             *marks = next;
         }
         taken
+    }
+
+    /// The composition held here, which ends. A wait for one goes on.
+    fn take_held(&self) -> SecureMarks {
+        let mut marks = self.secure_marks.borrow_mut();
+        match &*marks {
+            SecureMarks::Own(_) => std::mem::take(&mut *marks),
+            _ => SecureMarks::None,
+        }
     }
 
     /// The view has made an edit that may have ended an ordinary field's composition.
@@ -802,7 +792,7 @@ impl TextSession {
         if self.composing.replace(false) {
             view.unmark();
             target.unmark();
-        } else if let SecureMarks::Own(text) = &self.secure_marks.take() {
+        } else if let SecureMarks::Own(text) = &self.take_held() {
             target.insert(text);
         } else if self.is_settled(target) {
             target.press(key);
@@ -880,11 +870,10 @@ impl TextSession {
         let kind = if begun { Kind::Mark } else { Kind::Unmark };
         if let Some(edit) = self.begin(kind, view, target) {
             if edit.storage == TextStorage::Discard {
-                self.secure_marks.replace(if begun {
-                    SecureMarks::Own(text.to_owned())
-                } else {
-                    SecureMarks::None
-                });
+                self.take_held();
+                if begun {
+                    self.secure_marks.replace(SecureMarks::Own(text.to_owned()));
+                }
                 return;
             }
             self.composing.set(begun);
@@ -896,7 +885,7 @@ impl TextSession {
     pub fn unmark(&self, view: &dyn NativeText, target: &dyn TextTarget, native: impl FnOnce()) {
         if let Some(edit) = self.begin(Kind::Unmark, view, target) {
             self.composing.set(false);
-            let marks = self.secure_marks.take();
+            let marks = self.take_held();
             self.finish(edit, native, || match &marks {
                 SecureMarks::Own(text) => target.insert(text),
                 _ => target.unmark(),
