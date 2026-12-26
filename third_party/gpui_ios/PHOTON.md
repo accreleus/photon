@@ -62,11 +62,10 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
      first). What the view does while it is set up is no edit. An edit made while GPUI is drawing or
      handling an event is dropped.
    - **What is typed** (an insertion, a Backspace, a new composition) goes to the field focused now.
-     What continues text the view was holding (a composition, a replaced range, a whole value) is
-     dropped if focus has moved, and so is what follows from it until the next display-link frame:
-     after a composition every edit, after another edit such edits until something is typed. That
-     frame has the view set up for the new field, which ends the keyboard's composition, so what
-     comes after it is new. A key event that had to wait is dropped if focus has moved.
+     What continues text the view was holding (a replaced range, a whole value) is dropped if focus
+     has moved, and so are such edits until something is typed or the next display-link frame has
+     the view set up for the new field. For a composition see below. A key event that had to wait is
+     dropped if focus has moved.
    - **Forms.** The app says on every render how many forms with a secure field have ended
      (`set_text_form`). Until a display-link frame has shown the form there is now, nothing that is
      typed reaches a secure field, by the keyboard or by a key: the draw that an edit makes itself is
@@ -87,24 +86,28 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
      inserts what is held. `deleteBackward` takes the composition back and nothing else. A paste, a
      replacement or any hardware key ends it and goes through; what the keyboard still sends of it is
      dropped if focus has moved (see the next point). What is held is wiped as it ends.
-   - **Focus that comes from a field in the middle of a composition** to a secure field, or from a
-     secure field in the middle of one to any: what is left of that composition is dropped, with the
-     text that commits it, and so are `unmarkText`, replacements and a value the system fills in.
-     This lasts for 6 frames and 100 ms after the view was set up, whichever is longer
-     (`LEFT_COMPOSITION_FRAMES` for a slow device, `LEFT_COMPOSITION_TIME` for a display of 120 Hz).
-     It is a margin, not a measured time: on the iPhone and iPad simulators UIKit sent nothing more
-     of a Kana or Pinyin composition once the view was set up for the next field, which empties it
-     (ten rounds for each device and keyboard). A device was not measured, nor was every keyboard.
-     **Only time and frames end the wait; no edit does**, and while it runs no `insertText:` is
-     taken: the session cannot tell a letter from the text that commits the composition. This has a
-     cost, which in a password only a missing dot shows: a letter typed on the on-screen keyboard
-     within the wait is lost. The wait is meant to be shorter than the way of a finger from the
-     field to a key. A Backspace, a paste into a secure field and a hardware key that types go
-     through (an ordinary field's paste is the view's own, and may come as text it inserts). The
+   - **A field that is left in the middle of a composition**, of either kind: the rest of it is
+     waited for, whatever has the focus now, no field included. This lasts for 6 frames and 100 ms,
+     whichever is longer (`LEFT_COMPOSITION_FRAMES` for a slow device, `LEFT_COMPOSITION_TIME` for a
+     display of 120 Hz), from the moment the view was set up for that. **Only time and frames end
+     the wait; no edit does.** It starts again each time focus moves on, and with the first frame
+     after the app was in the background. While it runs, a secure field takes nothing that the
+     keyboard inserts or marks, no `unmarkText`, no replacement and no value the system fills in:
+     the session cannot tell a letter from the text that commits the composition. An ordinary field
+     does the same if the composition was begun in a secure one. If it was begun in an ordinary one,
+     an ordinary field takes no edit until a frame has shown it, and everything after that, while
+     the wait goes on for a secure field that may follow. A Backspace, a paste into a secure field
+     and a hardware key that types go through once a frame has shown the field (an ordinary field's
+     paste is the view's own, and may come as text it inserts). The wait is a margin, not a measured
+     time: on the iPhone and iPad simulators UIKit sent nothing more of a Kana or Pinyin composition
+     once the view was set up for the next field, which empties it (ten rounds for each device and
+     keyboard). A device was not measured, nor was every keyboard. It has a cost, which in a
+     password only a missing dot shows: a letter typed on the on-screen keyboard within the wait is
+     lost. The wait is meant to be shorter than the way of a finger from the field to a key. The
      same wait begins where a hardware key, a paste or a replacement has ended a composition in its
      own secure field: what the keyboard still sends is taken there, and dropped once focus has
      moved. A new composition begun there takes the place of that wait: the keyboard has one at a
-     time. Between two ordinary fields the wait lasts until the next frame.
+     time.
    - Whether an ordinary field is still in the middle of a composition after a Backspace, a replacement or
      a new value is asked of the view (`markedTextRange`), for this wait only: what gives a composition up
      still reaches GPUI's field while that has marked text.
