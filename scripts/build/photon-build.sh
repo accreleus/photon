@@ -358,8 +358,11 @@ build_android() {
     # (vkSetDebugUtilsObjectNameEXT). A release build names none.
     local unnamed='profile.dev.package."sotf-wgpu-types".debug-assertions=false'
     local features=seed,fake-engine
-    # None from an earlier build in an APK without the engine.
-    rm -f "$packaged"
+    # None from an earlier build in an APK without the engine. And not the app's own: cargo-ndk copies the
+    # one that cargo built only if it is newer than what lies there, so after a build with other features
+    # an older one of the right kind would be left out.
+    local library="${packaged%/*}/libphoton_android.so"
+    rm -f "$packaged" "$library"
     if [[ -n "$gstreamer" ]]; then
         features=seed,gstreamer
         gstreamer="$(cd "$(dirname "$gstreamer")" && pwd)/libgstreamer_android.so"
@@ -381,6 +384,19 @@ build_android() {
     rm -f "$apk"
     (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
     python3 "$licences" check android "$apk"
+    # Which engine the APK has, by what its own app library asks for.
+    local engine=fake asked=fake asks readelf=("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf)
+    [[ -z "$gstreamer" ]] || asked=real
+    unzip -p "$apk" lib/arm64-v8a/libphoton_android.so >"$gradle/app/build/photon-in-apk.so"
+    asks="$("${readelf[0]}" -d "$gradle/app/build/photon-in-apk.so")"
+    rm "$gradle/app/build/photon-in-apk.so"
+    [[ "$asks" != *"[libgstreamer_android.so]"* ]] || engine=real
+    if [[ "$engine" != "$asked" ]]; then
+        echo "photon-build.sh: the APK's libphoton_android.so has the $engine engine, and this build" >&2
+        echo "  asked for the $asked one: $apk" >&2
+        exit 1
+    fi
+    echo "==> the APK has the $engine engine"
     if [[ -n "$gstreamer" ]]; then
         # The licence check compares it with the library that was built (#374).
         unzip -p "$apk" lib/arm64-v8a/libgstreamer_android.so | cmp - "$gstreamer" || {
