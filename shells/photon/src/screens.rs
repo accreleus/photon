@@ -36,6 +36,8 @@ use crate::model::nav::{Destination, Route};
 use crate::model::spatial::Direction;
 use crate::platform::keys::{self, Chord, Os};
 use crate::theme::{self, color, len, metrics, text_len, tokens};
+use setup_view::{centered, heard, in_view};
+pub use setup_view::{out_of_sight, SetupScroll};
 
 #[path = "account_view.rs"]
 mod account_view;
@@ -55,6 +57,8 @@ mod library_view;
 mod loader_view;
 #[path = "play_view.rs"]
 mod play_view;
+#[path = "setup_view.rs"]
+mod setup_view;
 #[path = "touch_view.rs"]
 mod touch_view;
 pub use home_view::rail_viewport;
@@ -881,6 +885,12 @@ impl Screen {
     /// The session screen leaves its video region unpainted so the layer below shows through.
     pub fn is_session(&self) -> bool {
         matches!(self, Screen::Session(_))
+    }
+
+    /// Whether this is one of the setup forms: sign-in, a server's address and what follows it,
+    /// the saved servers.
+    pub fn is_setup(&self) -> bool {
+        setup_view::form(self).is_some()
     }
 
     /// What is on screen, as the automation driver names it (`state`'s `screen.kind`, the
@@ -1937,6 +1947,8 @@ pub struct Focus {
     pub hud_games: gpui::ScrollHandle,
     /// The cover the ring was on when the row was last drawn (its index).
     pub hud_games_shown: Rc<std::cell::Cell<Option<usize>>>,
+    /// The setup forms' scroll (they scroll where the window is lower than the form).
+    pub setup_scroll: SetupScroll,
 }
 
 fn rail_scroll_for(
@@ -1997,6 +2009,7 @@ impl Focus {
             hud_section: Rc::default(),
             hud_games: gpui::ScrollHandle::new(),
             hud_games_shown: Rc::default(),
+            setup_scroll: SetupScroll::default(),
         }
     }
 }
@@ -2298,31 +2311,6 @@ fn problem(_id: impl Into<SharedString>, message: impl Into<SharedString>) -> gp
     kit::notice(kit::NoticeTone::Danger, message)
 }
 
-fn centered(ui: &Ui, body: impl IntoElement) -> gpui::Div {
-    let centre = |area: gpui::Div| {
-        area
-            // Clear of the window's edges when the window is narrower than the panel (a phone).
-            .p(len(tokens::S4))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(body)
-    };
-    // A touch form (a phone held landscape, a pad with the keyboard up) can be shorter than the
-    // panel: there it scrolls from its top under the bar rather than rising over it. A desktop
-    // window keeps its own minimum height.
-    if theme::touch_target(ui.form).is_none() {
-        return centre(div().size_full());
-    }
-    div().size_full().child(
-        div()
-            .id("setup.scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .child(centre(div().min_h_full().w_full())),
-    )
-}
-
 /// A form: Tab and Shift-Tab cycle through `targets` (the kit's `FocusTrap`), Return submits.
 /// With `Chrome::arrow_focus`, Up/Down move through the same targets too (`arrow_cycle`).
 fn form(
@@ -2484,6 +2472,20 @@ fn text_input(
         .build(cx)
 }
 
+/// A row of `buttons` on a setup form, brought into view when focus gets to one of `ids`.
+fn button_row(
+    ids: &[&'static str],
+    buttons: impl IntoIterator<Item = kit::ActionButton>,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
+    let handles = ids
+        .iter()
+        .map(|id| Button::focus_handle_for(*id, cx))
+        .collect();
+    in_view(row().children(buttons), handles, ui)
+}
+
 // --- rendering ---------------------------------------------------------------------------------
 
 /// The window: the title bar, then the screen. The area below the bar is opaque except where the
@@ -2548,6 +2550,7 @@ fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     if !matches!(screen, Screen::Frame(_)) {
         ui.focus.account_nav_shown.take();
     }
+    ui.focus.setup_scroll.open(setup_view::form(screen));
     let content = match screen {
         Screen::Servers(screen) => servers(screen, ui, cx),
         Screen::AddServer(screen) => add_server(screen, ui, cx),
@@ -2748,12 +2751,17 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                     .when(*held_launch, |stack| {
                         stack
                             .child(kit::notice(kit::NoticeTone::Info, HELD_LAUNCH))
-                            .child(row().child(kit::action_button(
-                                ActionId::LaunchCancel,
-                                kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
+                            .child(button_row(
+                                &[elements::ADD_SERVER_CANCEL_LAUNCH],
+                                [kit::action_button(
+                                    ActionId::LaunchCancel,
+                                    kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
+                                    ui,
+                                    cx,
+                                )],
                                 ui,
                                 cx,
-                            )))
+                            ))
                     }),
             ),
         )
@@ -2786,23 +2794,27 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                             tokens::T_BASE,
                         ))
                         .child(small(format!("Address: {input}")))
-                        .child(
-                            row()
-                                .child(kit::button(
+                        .child(button_row(
+                            &[elements::LAN_ACCEPT, elements::LAN_BACK],
+                            [
+                                kit::button(
                                     kit::Plain::new(elements::LAN_ACCEPT),
                                     "Continue over HTTP",
                                     Tone::Primary,
                                     ui,
                                     cx,
-                                ))
-                                .child(kit::button(
+                                ),
+                                kit::button(
                                     kit::Plain::new(elements::LAN_BACK),
                                     "Back",
                                     Tone::Secondary,
                                     ui,
                                     cx,
-                                )),
-                        ),
+                                ),
+                            ],
+                            ui,
+                            cx,
+                        )),
                 ),
                 false,
             ),
@@ -2833,22 +2845,29 @@ fn other_server(name: &str, last: Option<&str>, ui: &Ui, cx: &mut App) -> AnyEle
             .child(small(format!(
                 "If you switch, Photon opens {name} now and the next time it starts."
             )))
-            .child(
-                row()
-                    .child(kit::button(
+            .child(button_row(
+                &[
+                    elements::ADD_SERVER_SWITCH,
+                    elements::ADD_SERVER_CANCEL_LAUNCH,
+                ],
+                [
+                    kit::button(
                         kit::Plain::new(elements::ADD_SERVER_SWITCH),
                         SWITCH_SERVER,
                         Tone::Primary,
                         ui,
                         cx,
-                    ))
-                    .child(kit::action_button(
+                    ),
+                    kit::action_button(
                         ActionId::LaunchCancel,
                         kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
                         ui,
                         cx,
-                    )),
-            ),
+                    ),
+                ],
+                ui,
+                cx,
+            )),
     );
     centered(ui, arrow_cycle(ui, targets, body, false)).into_any_element()
 }
@@ -2887,26 +2906,38 @@ fn entry(
             "The server's address, for example https://quasar.example:8443. Without a scheme, \
              https:// is used.",
         ))
-        .child(text_input(
-            "Server address",
-            elements::ADD_SERVER_ADDRESS,
-            &ui.focus.address,
-            &screen.address,
-            "https://quasar.example:8443",
-            &actions.address_changed,
-            cx,
+        .child(in_view(
+            text_input(
+                "Server address",
+                elements::ADD_SERVER_ADDRESS,
+                &ui.focus.address,
+                &screen.address,
+                "https://quasar.example:8443",
+                &actions.address_changed,
+                cx,
+            ),
+            vec![ui.focus.address.clone()],
+            ui,
         ))
-        .children(error.map(|message| problem("address-error", message.to_owned())))
+        .children(error.map(|message| {
+            let notice = problem("address-error", message.to_owned());
+            heard(notice, message.to_owned(), ui)
+        }))
         // The raw socket or TLS error, under a quiet Details row (§3.2: the sentence first).
         .children(detail.map(|(detail, open)| {
             stack()
-                .child(div().flex().child(kit::disclosure(
-                    kit::Plain::new(elements::ADD_SERVER_DETAILS),
-                    if open { "Hide details" } else { "Details" },
-                    open,
+                .child(button_row(
+                    &[elements::ADD_SERVER_DETAILS],
+                    [kit::disclosure(
+                        kit::Plain::new(elements::ADD_SERVER_DETAILS),
+                        if open { "Hide details" } else { "Details" },
+                        open,
+                        ui,
+                        cx,
+                    )],
                     ui,
                     cx,
-                )))
+                ))
                 .when(open, |details| {
                     details.child(
                         div()
@@ -2917,25 +2948,33 @@ fn entry(
                     )
                 })
         }))
-        .child(
-            row()
-                .child(kit::button(
-                    kit::Plain::new(elements::ADD_SERVER_SUBMIT),
-                    "Continue",
-                    Tone::Primary,
+        .child({
+            let go_on = kit::button(
+                kit::Plain::new(elements::ADD_SERVER_SUBMIT),
+                "Continue",
+                Tone::Primary,
+                ui,
+                cx,
+            );
+            let saved = screen.has_saved_servers.then(|| {
+                kit::button(
+                    kit::Plain::new(elements::ADD_SERVER_SAVED_SERVERS),
+                    "Saved servers",
+                    Tone::Secondary,
                     ui,
                     cx,
-                ))
-                .children(screen.has_saved_servers.then(|| {
-                    kit::button(
-                        kit::Plain::new(elements::ADD_SERVER_SAVED_SERVERS),
-                        "Saved servers",
-                        Tone::Secondary,
-                        ui,
-                        cx,
-                    )
-                })),
-        );
+                )
+            });
+            button_row(
+                &[
+                    elements::ADD_SERVER_SUBMIT,
+                    elements::ADD_SERVER_SAVED_SERVERS,
+                ],
+                std::iter::once(go_on).chain(saved),
+                ui,
+                cx,
+            )
+        });
     centered(
         ui,
         panel(form(ui, targets, Rc::clone(&actions.submit_address), body)),
@@ -3112,7 +3151,7 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
             let id = server.id;
             // One line makes every row's card, so each says which it is (the kit's cards
             // take their id from the line that makes them).
-            Card::new().id(format!("servers.row.{id}")).content(
+            let card = Card::new().id(format!("servers.row.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -3151,7 +3190,11 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                                 cx,
                             )),
                     ),
-            )
+            );
+            let handles = [open_id(id), remove_id(id)]
+                .map(|id| Button::focus_handle_for(id, cx))
+                .to_vec();
+            in_view(div().child(card), handles, ui)
         })
         .collect();
     let set_aside: Vec<_> = screen
@@ -3160,7 +3203,7 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .map(|server| {
             let id = server.id;
             // As the rows above: each card says which it is.
-            Card::new().id(format!("servers.set-aside.{id}")).content(
+            let card = Card::new().id(format!("servers.set-aside.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -3185,7 +3228,9 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                         ui,
                         cx,
                     ))),
-            )
+            );
+            let remove = Button::focus_handle_for(remove_id(id), cx);
+            in_view(div().child(card), vec![remove], ui)
         })
         .collect();
     centered(
@@ -3199,12 +3244,10 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                         theme::TypeRole::PanelHeading,
                         SERVERS_TITLE,
                     ))
-                    .children(
-                        screen
-                            .problem
-                            .as_ref()
-                            .map(|message| problem("servers-problem", message.clone())),
-                    )
+                    .children(screen.problem.as_ref().map(|message| {
+                        let notice = problem("servers-problem", message.clone());
+                        heard(notice, message.clone(), ui)
+                    }))
                     .children(
                         screen
                             .set_aside_notice
@@ -3222,13 +3265,18 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                                 .children(set_aside),
                         )
                     })
-                    .child(row().child(kit::button(
-                        kit::Plain::new(elements::SERVERS_ADD),
-                        ADD_SERVER_TITLE,
-                        Tone::Secondary,
+                    .child(button_row(
+                        &[elements::SERVERS_ADD],
+                        [kit::button(
+                            kit::Plain::new(elements::SERVERS_ADD),
+                            ADD_SERVER_TITLE,
+                            Tone::Secondary,
+                            ui,
+                            cx,
+                        )],
                         ui,
                         cx,
-                    ))),
+                    )),
             ),
             false,
         ),
@@ -3334,40 +3382,41 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
         Button::focus_handle_for(elements::SIGN_IN_SUBMIT, cx),
         Button::focus_handle_for(elements::SIGN_IN_CHANGE_SERVER, cx),
     ];
-    let body =
-        stack()
-            .child(theme::type_role(
-                theme::TypeRole::PanelHeading,
-                SIGN_IN_TITLE,
-            ))
-            .child(small(screen.server.clone()))
-            .children(screen.saved_elsewhere.then(|| {
-                warning(
-                    "saved-elsewhere",
-                    SAVED_ELSEWHERE_TITLE,
-                    SAVED_ELSEWHERE_MESSAGE,
-                    None,
-                    ui,
-                    cx,
-                )
-            }))
-            .children(screen.not_remembered.then(|| {
-                warning(
-                    elements::ALERT_NOT_REMEMBERED,
-                    NOT_REMEMBERED_TITLE,
-                    not_remembered_message(ui.form),
-                    Some(elements::ALERT_NOT_REMEMBERED_DISMISS),
-                    ui,
-                    cx,
-                )
-            }))
-            .children(
-                screen
-                    .notice
-                    .as_ref()
-                    .map(|message| problem("sign-in-notice", message.clone())),
-            )
-            .child(text_input(
+    let body = stack()
+        .child(theme::type_role(
+            theme::TypeRole::PanelHeading,
+            SIGN_IN_TITLE,
+        ))
+        .child(small(screen.server.clone()))
+        .children(screen.saved_elsewhere.then(|| {
+            let alert = warning(
+                "saved-elsewhere",
+                SAVED_ELSEWHERE_TITLE,
+                SAVED_ELSEWHERE_MESSAGE,
+                None,
+                ui,
+                cx,
+            );
+            heard(alert, SAVED_ELSEWHERE_TITLE, ui)
+        }))
+        .children(screen.not_remembered.then(|| {
+            let alert = warning(
+                elements::ALERT_NOT_REMEMBERED,
+                NOT_REMEMBERED_TITLE,
+                not_remembered_message(ui.form),
+                Some(elements::ALERT_NOT_REMEMBERED_DISMISS),
+                ui,
+                cx,
+            );
+            let close = Button::focus_handle_for(elements::ALERT_NOT_REMEMBERED_DISMISS, cx);
+            heard(in_view(alert, vec![close], ui), NOT_REMEMBERED_TITLE, ui)
+        }))
+        .children(screen.notice.as_ref().map(|message| {
+            let notice = problem("sign-in-notice", message.clone());
+            heard(notice, message.clone(), ui)
+        }))
+        .child(in_view(
+            text_input(
                 "Email",
                 elements::SIGN_IN_EMAIL,
                 &ui.focus.email,
@@ -3375,8 +3424,12 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
                 "Email",
                 &actions.email_changed,
                 cx,
-            ))
-            .child(text_input(
+            ),
+            vec![ui.focus.email.clone()],
+            ui,
+        ))
+        .child(in_view(
+            text_input(
                 "Password",
                 elements::SIGN_IN_PASSWORD,
                 &ui.focus.password,
@@ -3384,47 +3437,56 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
                 "Password",
                 &actions.password_changed,
                 cx,
-            ))
-            .child({
-                let changed = Rc::clone(&actions.remember_changed);
-                // The toolkit's own control, which answers a screen reader's press itself: not
-                // behind the on-screen keyboard, as `kit::pressable`.
-                let behind_keyboard = ui.keyboard.is_some();
-                Checkbox::new(elements::SIGN_IN_REMEMBER)
-                    .focus_handle(ui.focus.remember.clone())
-                    .checked(screen.remember_password)
-                    .label(format!("Remember password on {}", ui.form.noun()))
-                    .on_change(move |checked, window, cx| {
-                        if !behind_keyboard {
-                            changed(checked, window, cx);
-                        }
-                    })
-            })
-            .children(screen.problems.iter().enumerate().map(|(index, message)| {
-                problem(format!("sign-in-problem-{index}"), message.clone())
-            }))
-            .child(
-                row()
-                    .child(kit::button(
-                        kit::Plain::new(elements::SIGN_IN_SUBMIT)
-                            .enabled(elements::sign_in_submit_enabled(screen)),
-                        if screen.signing_in {
-                            "Signing in…"
-                        } else {
-                            "Sign in"
-                        },
-                        Tone::Primary,
-                        ui,
-                        cx,
-                    ))
-                    .child(kit::button(
-                        kit::Plain::new(elements::SIGN_IN_CHANGE_SERVER),
-                        "Change server",
-                        Tone::Secondary,
-                        ui,
-                        cx,
-                    )),
-            );
+            ),
+            vec![ui.focus.password.clone()],
+            ui,
+        ))
+        .child({
+            let changed = Rc::clone(&actions.remember_changed);
+            // The toolkit's own control, which answers a screen reader's press itself: not
+            // behind the on-screen keyboard, as `kit::pressable`.
+            let behind_keyboard = ui.keyboard.is_some();
+            let remember = Checkbox::new(elements::SIGN_IN_REMEMBER)
+                .focus_handle(ui.focus.remember.clone())
+                .checked(screen.remember_password)
+                .label(format!("Remember password on {}", ui.form.noun()))
+                .on_change(move |checked, window, cx| {
+                    if !behind_keyboard {
+                        changed(checked, window, cx);
+                    }
+                });
+            in_view(div().child(remember), vec![ui.focus.remember.clone()], ui)
+        })
+        .children(screen.problems.iter().enumerate().map(|(index, message)| {
+            let notice = problem(format!("sign-in-problem-{index}"), message.clone());
+            heard(notice, message.clone(), ui)
+        }))
+        .child(button_row(
+            &[elements::SIGN_IN_SUBMIT, elements::SIGN_IN_CHANGE_SERVER],
+            [
+                kit::button(
+                    kit::Plain::new(elements::SIGN_IN_SUBMIT)
+                        .enabled(elements::sign_in_submit_enabled(screen)),
+                    if screen.signing_in {
+                        "Signing in…"
+                    } else {
+                        "Sign in"
+                    },
+                    Tone::Primary,
+                    ui,
+                    cx,
+                ),
+                kit::button(
+                    kit::Plain::new(elements::SIGN_IN_CHANGE_SERVER),
+                    "Change server",
+                    Tone::Secondary,
+                    ui,
+                    cx,
+                ),
+            ],
+            ui,
+            cx,
+        ));
     centered(
         ui,
         panel(form(ui, targets, Rc::clone(&actions.sign_in), body)),
