@@ -23,6 +23,9 @@ scripts/build/photon-build.sh android             # build, install and launch on
 scripts/build/photon-build.sh android --no-install   # stop at the APK
 ```
 
+The NDK is r29 (`29.0.14206865`), the one GStreamer's Android binaries are built with, for the Rust
+build, Gradle and CI alike.
+
 An emulator, once (`sdkmanager` and `avdmanager` are in `$ANDROID_HOME/cmdline-tools/latest/bin`):
 
 ```sh
@@ -32,9 +35,9 @@ avdmanager create avd -n photon -k "system-images;android-35;google_apis;arm64-v
 ```
 
 The package is `dev.accreleus.photon.debug`, `arm64-v8a`, Android 9 (API 28) and later, linked for
-16 KB pages. `PHOTON_ANDROID_ID_SUFFIX=.two` in Gradle's environment adds to the package's name, to
-install one build beside another. Photon's log lines are under the logcat tag `RustStdoutStderr`, GPUI's under
-`gpui-android`.
+16 KB pages (the NDK's default since r28). `PHOTON_ANDROID_ID_SUFFIX=.two` in Gradle's environment adds
+to the package's name, to install one build beside another. Photon's log lines are under the logcat tag
+`RustStdoutStderr`, GPUI's under `gpui-android`.
 
 ## Seeds
 
