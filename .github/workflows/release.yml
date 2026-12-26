@@ -136,7 +136,8 @@ jobs:
           sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
           # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at
           # other versions, installs every package of the runtime table and checks each one.
-          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf
+          # Meson and Ninja are for the build scripts that the source archive's step runs.
+          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf meson ninja
           bash scripts/release/verify-gstreamer-release-toolchain.sh
 
       - name: Metal toolchain (GPUI compiles its shaders with it)

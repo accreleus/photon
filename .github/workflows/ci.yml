@@ -159,8 +159,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Media compliance approval self-test
         run: scripts/release/test-gstreamer-compliance.sh
-      - name: Own build folders self-test
-        run: scripts/release/test-gather-own-builds.sh
+      - name: Own build folders self-tests
+        run: |
+          scripts/release/test-gather-own-builds.sh
+          python3 -B scripts/release/test_own_build_tools.py
       - name: Source archive self-test
         run: scripts/release/test-cache-gitlab-sources.sh
 
