@@ -1,0 +1,113 @@
+# Photon Android GStreamer redistribution record
+
+**No APK with GStreamer has been given out, and none may be before `scripts/release/check-android-apk.py` has
+passed on that exact file.** Today it cannot pass; [what is missing](#what-is-missing) says why.
+
+Photon's own source is MIT licensed. On Android its media engine uses GStreamer and what GStreamer needs, all of
+it in one shared library, `libgstreamer_android.so`, that holds nothing of Photon. Photon's library,
+`libphoton_android.so`, loads it and holds nothing of GStreamer, so a person can build the one again, changed,
+and leave the other as it is.
+
+| File | What it records |
+|---|---|
+| `gstreamer-android-lock.json` | what is downloaded, with its SHA-256; OpenSSL's options and the lowest version allowed; the native libraries of the APK |
+| `gstreamer-android-libraries.tsv` | **every archive that is linked**, with its SHA-256, licence and GPL class; no other may be |
+| `gstreamer-android-runtime.tsv` | the source archive of each package, with its SHA-256 |
+| `packaging/licenses/gstreamer-android/` | the licence texts, from those source archives, and the notice for the app |
+
+## Where it is from
+
+- **GStreamer 1.28.10** and the libraries below it: the arm64 part of the project's official Android binaries.
+  `scripts/build/fetch-android-gstreamer.sh` refuses another SHA-256, and compares each library with the list.
+- **OpenSSL 3.5.10**: built by `scripts/build/build-openssl-android.sh` from OpenSSL's own release, unmodified, so
+  that its version can be raised without a new GStreamer. It is of the 3.5 series that GStreamer's binaries are
+  built for. Parts that nothing here uses are left out; the lock has the options.
+
+The library is linked by `scripts/build/link-gstreamer-android.py`, a script of Photon's own and not the
+makefiles that come with the binaries, because the check needs to know exactly what was linked. It compares the linker's
+map with the list, both ways, and writes the result to `build-record.json`, which goes into the APK.
+
+## The list
+
+14 plugins: `coreelements`, `app`, `audioconvert`, `audioresample`, `opus`, `rtp`, `rtpmanager`,
+`videoparsersbad`, `webrtc`, `nice`, `dtls`, `srtp`, `sctp` and `opensles`, and 30 libraries. There is no
+video decoder among them: Android's own decodes H.264 and HEVC. AV1 is left out at first. Its depayloader is a plugin of its own, in
+Rust, with about 60 crates.
+
+**The rule is a list of names, not a filter by licence.** The archive also holds x264, x265, a52dec, dtsdec, FFmpeg
+and OpenH264. A filter would not be enough: the `mpegpsmux` plugin calls itself LGPL and compiles a header that is under the GPL.
+
+### How the licences were judged
+
+By the source files that are compiled, not by what a package says of itself. The debug information of the binaries
+names them, they were found in the pinned source archives, and the headers they include were added. The words of
+each file were read by a program, and those that stood out by a person.
+
+- **Nothing is under the AGPL**, and nothing under the GPL without a choice.
+- **"GPL with the Bison exception", allowed by name: `gst/parse/grammar.tab.c`** in libgstreamer, the parser that
+  GNU Bison 3.8.2 generates for `gst_parse_launch`. It is under GPL-3.0-or-later with this exception:
+
+  > As a special exception, you may create a larger work that contains part or all of the Bison parser skeleton
+  > and distribute that work under terms of your choice, so long as that work isn't itself a parser generator using
+  > the skeleton or a modified version thereof as a parser skeleton.
+
+  GStreamer is no parser generator. Every GStreamer with this function has the file.
+- **"GPL as one of two choices": the SHA-2 assembly of OpenSSL for arm64** is under Apache-2.0 and also permits use
+  under the GPL version 2. Photon uses it under Apache-2.0.
+- `gstrtpmp4adepay.c` (LGPL 2.0) and `gstvc1parse.c` (LGPL 2.1) do not say "or later".
+- `libintl` is proxy-libintl, not GNU gettext.
+
+Not established:
+
+- The generated Bison parser is not in the archive. That it was made with Bison 3.8.2 is from the build recipe.
+- GLib's `gcharset.c` says that it is partly taken from the gettext package. GLib gives it out under LGPL-2.1-or-later;
+  this could not be checked further.
+- Two objects have no debug information; they were judged by their package.
+- A header that was found by its name may be one too many.
+- The sources were read as released, before the changes below.
+- OpenSSL is built here, so its licences were read in every file of the release that is common or for arm64, compiled or not.
+
+`libclang_rt.builtins`, arithmetic that the compiler adds to every program, is from the Android NDK. It is under
+Apache-2.0 with the LLVM exception, which asks for no notice in what is compiled.
+
+## Changes to the sources
+
+Photon changes none. GStreamer's makers apply patches before they build the binaries: to GLib 14, PCRE2 4, zlib 3,
+Opus 2, and libiconv and proxy-libintl 1 each. None is applied to GStreamer itself,
+libnice, libsrtp or Orc. The patches and the settings of each build are in the project's build recipes, cerbero, at the
+commit that the lock names.
+
+## Build it again and put it into the app
+
+Not yet tried from start to finish by somebody who did not write it; #374 asks for that.
+
+1. Get the Android SDK with the NDK that `scripts/build/photon-build.sh` names, then run:
+
+   ```sh
+   scripts/build/fetch-android-gstreamer.sh
+   scripts/build/build-openssl-android.sh
+   scripts/build/link-gstreamer-android.py
+   ```
+
+2. To change a library, build it from its source with the recipes, put the `.a` file in its place under
+   `build/android-deps/gstreamer/lib`, and enter its new SHA-256 in `gstreamer-android-libraries.tsv`.
+3. Put `build/android-deps/library/libgstreamer_android.so` into the APK as
+   `lib/arm64-v8a/libgstreamer_android.so`, uncompressed (`zip -0`).
+4. Align and sign it with a key of your own, with the SDK's build tools:
+   `zipalign -P 16 4 <in.apk> <out.apk>`, then `apksigner sign --ks <keystore> <out.apk>`. Android installs it only
+   after an app with another signature has been removed, and that removes the app's data.
+
+## The check
+
+`scripts/release/check-android-apk.py <app.apk>` compares the finished APK with everything above and names each
+difference. It reads the plugins and the OpenSSL version from the finished library, and fails for a version below the lock's lowest. It cannot
+see the archives in a stripped library; for those it relies on the build record. Its tests,
+`scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
+
+## What is missing
+
+- `SOURCE-NOTICES.txt`, the notices that stand only in source files, as on Linux.
+- The texts and the build record in the APK, and a page in the app that shows them.
+- The source archive that goes with each release, and the SBOM.
+- The rebuild, tried by somebody else.
+- The engine itself: no build loads this library yet.

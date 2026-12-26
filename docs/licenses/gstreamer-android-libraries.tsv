@@ -1,0 +1,45 @@
+# kind	name	package	archive	SHA256	link	SPDX license (as the compiled source files say)	GPL class
+plugin	gstcoreelements	gstreamer	gstreamer/lib/gstreamer-1.0/libgstcoreelements.a	57e205e2da6aeb6dea0b4a9571807ff090f969099dd8c6179badf256251a9416	used	LGPL-2.0-or-later AND LGPL-2.1-or-later	none
+plugin	gstapp	gst-plugins-base	gstreamer/lib/gstreamer-1.0/libgstapp.a	f471fdf793e35d399380b8a461a7d858806c8a41724eec62c58d02b70bbfbc27	used	LGPL-2.0-or-later	none
+plugin	gstaudioconvert	gst-plugins-base	gstreamer/lib/gstreamer-1.0/libgstaudioconvert.a	0b50397fdeaa6a74d47cbe3564643150fb0d796dd316404a8d626a9dd31ff10b	used	LGPL-2.0-or-later	none
+plugin	gstaudioresample	gst-plugins-base	gstreamer/lib/gstreamer-1.0/libgstaudioresample.a	238f2623fd36e7ff1e981fcd0213792ab382c31638bbb15fcdcdd08b60ef12e0	used	LGPL-2.0-or-later	none
+plugin	gstopus	gst-plugins-base	gstreamer/lib/gstreamer-1.0/libgstopus.a	fa438b68abed5ea2121f4068b5004346e1df2c213bd2e9688c0d8379427a9896	used	LGPL-2.0-or-later AND BSD-2-Clause	none
+plugin	gstrtp	gst-plugins-good	gstreamer/lib/gstreamer-1.0/libgstrtp.a	87586affa92006346eef5d7b27e1767aef9b01033bbc59bbb9f99ce052ef913b	used	LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.0-only AND BSD-3-Clause	none
+plugin	gstrtpmanager	gst-plugins-good	gstreamer/lib/gstreamer-1.0/libgstrtpmanager.a	5d65fc476c2298dff46ae39bf361b0e4aa1f9eee18f0bc68694dc0294ba68851	used	LGPL-2.0-or-later	none
+plugin	gstvideoparsersbad	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstvideoparsersbad.a	ecf71fcdb01f237ace5f5cc94f99615dc3c37386b808bd64f023474f0e186379	used	LGPL-2.0-or-later AND LGPL-2.1-only	none
+plugin	gstwebrtc	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstwebrtc.a	5df2f4153fd7b4cd80c7bdc42e7852e4c900ce67ad1fe11caf9061dadf67ae98	used	LGPL-2.0-or-later	none
+plugin	gstnice	libnice	gstreamer/lib/gstreamer-1.0/libgstnice.a	47866f1c0aed40d3de9ad670f312be4de1b09856d503d0802e2183d75c2ff60b	used	LGPL-2.1-or-later OR MPL-1.1	none
+plugin	gstdtls	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstdtls.a	7bf2d71253f1f9dfc1c3fa9e14a737399f74e9552795e3b5de1267a008a7cfa8	used	BSD-2-Clause AND LGPL-2.0-or-later	none
+plugin	gstsrtp	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstsrtp.a	512622e1327f6cb82420f77818a6f6f1d47b6de706dad7cf6d1376420a2636bd	used	LGPL-2.0-or-later AND MIT	none
+plugin	gstsctp	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstsctp.a	a5703c4d0308bacbf7768ffd97fdbad0382e149e1169d56abe06c0ab8f97c0ba	used	BSD-2-Clause AND BSD-3-Clause AND LGPL-2.0-or-later	none
+plugin	gstopensles	gst-plugins-bad	gstreamer/lib/gstreamer-1.0/libgstopensles.a	e8f52822200ef14e508e088176c9f40030a65d3e975d3fd8fd95df53c1c206c3	used	LGPL-2.0-or-later	none
+library	srtp2	libsrtp	gstreamer/lib/libsrtp2.a	d4e6ddd282a92e3c290f18e0ab4eca30526a744caa83b5a4a7dbba04264203cb	used	BSD-3-Clause	none
+library	gstwebrtcnice-1.0	gst-plugins-bad	gstreamer/lib/libgstwebrtcnice-1.0.a	f019527715cc1b852b8481a9c89cd0176aff73574c47b67ff8075e1847a13499	used	LGPL-2.0-or-later	none
+library	gstsctp-1.0	gst-plugins-bad	gstreamer/lib/libgstsctp-1.0.a	f543e1fc443653d2e02851e090385049713db475653212cc7f93997d3124d076	used	BSD-2-Clause AND LGPL-2.0-or-later	none
+library	gstwebrtc-1.0	gst-plugins-bad	gstreamer/lib/libgstwebrtc-1.0.a	623e4f4adfcca4a36171d0d9ac665c07a40ffa3c8ba9aaf445e19754aaa9f855	whole	LGPL-2.0-or-later	none
+library	gstsdp-1.0	gst-plugins-base	gstreamer/lib/libgstsdp-1.0.a	bebf13945ac605f09c92ba7cba513841fa72c3fa8a88d036739a36d63111a382	whole	LGPL-2.0-or-later AND MIT	none
+library	nice	libnice	gstreamer/lib/libnice.a	0e240803bf15a150cb49f3a90fb3818126cd186c5e617b16293b14c6e640faed	used	(LGPL-2.1-or-later OR MPL-1.1) AND BSD-3-Clause	none
+library	ssl	openssl	openssl/lib/libssl.a	built	used	Apache-2.0	none
+library	crypto	openssl	openssl/lib/libcrypto.a	built	used	Apache-2.0 AND BSD-2-Clause	GPL as one of two choices
+library	gstcodecparsers-1.0	gst-plugins-bad	gstreamer/lib/libgstcodecparsers-1.0.a	ff751983b60f78cf22e60127683fd9205dd5a1c6bc4ff92873d5171454b603a9	used	LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause	none
+library	gstnet-1.0	gstreamer	gstreamer/lib/libgstnet-1.0.a	6ad8d68e70bd8f4a83e1519ce1288b2364eeb24b544c22aa2a06e0c09e7d38a3	used	LGPL-2.0-or-later	none
+library	gio-2.0	glib	gstreamer/lib/libgio-2.0.a	e3067a0a7e6d90d72a3f6b4085ce67a2b922904e69b5679ba518d3b4efb97670	whole	LGPL-2.1-or-later	none
+library	gstrtp-1.0	gst-plugins-base	gstreamer/lib/libgstrtp-1.0.a	5998f7131ee085b732afe971bb6b6880fcc33873748e9c5d616c130a5d91ead4	whole	LGPL-2.0-or-later	none
+library	opus	opus	gstreamer/lib/libopus.a	c0094ecd45dde7791fe94dedbd63595aa777e44dad94ee3c2ece5657452690b1	used	BSD-3-Clause AND BSD-2-Clause	none
+library	gstpbutils-1.0	gst-plugins-base	gstreamer/lib/libgstpbutils-1.0.a	dbe0ddbd276d9a78906ea278ed319a0e3426b41711f91d99554b61e82732e11a	used	LGPL-2.0-or-later	none
+library	gstvideo-1.0	gst-plugins-base	gstreamer/lib/libgstvideo-1.0.a	87bbe17efd0c9cd1d565800adb908f64db399f096bee5b19c4ce6b5772cd1fdd	whole	LGPL-2.0-or-later	none
+library	gstallocators-1.0	gst-plugins-base	gstreamer/lib/libgstallocators-1.0.a	49c9942810f33e174c22f27f6d11cd23d563276d176c36e4a4e55a0ea58be61f	used	LGPL-2.0-or-later	none
+library	gstaudio-1.0	gst-plugins-base	gstreamer/lib/libgstaudio-1.0.a	912efc5c44d1d463ac49b548f7c46e2481b66e1c48d31df7d87fa13713117e6b	used	LGPL-2.0-or-later AND LicenseRef-Ooura	none
+library	orc-0.4	orc	gstreamer/lib/liborc-0.4.a	139e39eec231d2a142fd03c3640fa9ff6efe165dbf7c8d7d8eda2060f99d2998	used	BSD-2-Clause	none
+library	gstapp-1.0	gst-plugins-base	gstreamer/lib/libgstapp-1.0.a	39bb988b2c4b9aa5b44a1d3d9352be204a66eaf89c646aa7373f9c40b53cff35	whole	LGPL-2.0-or-later	none
+library	gsttag-1.0	gst-plugins-base	gstreamer/lib/libgsttag-1.0.a	765f71e0e6a3f04d2a2b2ca93c6328595dce79dc770016cddb9975f21ab8fe55	used	LGPL-2.0-or-later	none
+library	z	zlib	gstreamer/lib/libz.a	9183b832b51a5e193979e0bdffbd5e35ba7d22140cbcf7004ed9c7992bf04c6d	used	Zlib	none
+library	gstbase-1.0	gstreamer	gstreamer/lib/libgstbase-1.0.a	984a1352239a4d6ac3ebb9d16329753544f6245443e83b81fbfd474e56e6a2b6	whole	LGPL-2.0-or-later AND LGPL-2.1-or-later	none
+library	gstreamer-1.0	gstreamer	gstreamer/lib/libgstreamer-1.0.a	81fd6b3fdae5d79b5caef8ae72a9f07f178647e2cdcb2eb7f702f0496d7e145f	whole	LGPL-2.0-or-later AND BSD-3-Clause AND (GPL-3.0-or-later WITH Bison-exception-2.2)	GPL with the Bison exception
+library	gobject-2.0	glib	gstreamer/lib/libgobject-2.0.a	ace314f4e56adfd24ac4fbd66c3f1e2f976b73e209153e7c99db8603b29336b4	whole	LGPL-2.1-or-later	none
+library	intl	proxy-libintl	gstreamer/lib/libintl.a	b06f80fd167f1449798e13f4c4ce848ae4d83cd4ec86e65ce87274d312a351ce	used	LGPL-2.0-or-later	none
+library	gmodule-2.0	glib	gstreamer/lib/libgmodule-2.0.a	d7bfdbead0f9c5328680e8690b53c08b334e3b89badf61b4c1d862ed24a91d27	whole	LGPL-2.1-or-later	none
+library	glib-2.0	glib	gstreamer/lib/libglib-2.0.a	76523592924e9dbf1db4224e8dd63492158f8bdcf0251514f7fa550f2961349b	whole	LGPL-2.1-or-later AND LGPL-2.0-or-later AND CC0-1.0 AND MIT	none
+library	pcre2-8	pcre2	gstreamer/lib/libpcre2-8.a	2fe090b1992dcdb6de8fbee69011f23836bbb99e59591842724d8075520cc9ef	used	BSD-3-Clause	none
+library	ffi	libffi	gstreamer/lib/libffi.a	0c2edd157f823fb0a1ed2eb78c3ed64452dd83d651274fa2f9c64594037eacf8	used	MIT AND LicenseRef-Public-Domain	none
+library	iconv	libiconv	gstreamer/lib/libiconv.a	7f07bc4ee4c023c161b24c6088f416851b7c529e12a3d565453f1fbbcce1a839	used	LGPL-2.0-or-later	none

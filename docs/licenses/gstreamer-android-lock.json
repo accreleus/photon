@@ -1,0 +1,28 @@
+{
+  "gstreamer": {
+    "version": "1.28.10",
+    "url": "https://gstreamer.freedesktop.org/data/pkg/android/1.28.10/gstreamer-1.0-android-universal-1.28.10.tar.xz",
+    "sha256": "3d009925764625f582ff6185af5b3e3083445ef23c6116b2c9576e069a9a56ad",
+    "recipes": "https://gitlab.freedesktop.org/gstreamer/cerbero.git",
+    "recipes_commit": "811bceb2e12b24f087e1bcb04b99093421fe3870"
+  },
+  "openssl": {
+    "version": "3.5.10",
+    "lowest": "3.5.10",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "options": [
+      "no-shared", "no-apps", "no-docs", "no-tests", "no-module", "no-legacy", "no-ui-console",
+      "no-quic", "no-cms", "no-cmp", "no-ts", "no-ocsp", "no-http", "no-rfc3779", "no-srp", "no-comp",
+      "no-seed", "no-sm2", "no-sm3", "no-sm4", "no-idea", "no-mdc2"
+    ]
+  },
+  "library": {
+    "name": "libgstreamer_android.so",
+    "needed": ["libOpenSLES.so", "libc.so", "libdl.so", "liblog.so", "libm.so"]
+  },
+  "apk": {
+    "native_libraries": ["libgstreamer_android.so", "libphoton_android.so"],
+    "own_library": "libphoton_android.so"
+  }
+}
