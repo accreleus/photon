@@ -315,7 +315,8 @@ jobs:
     name: photon GPUI shell (check-photon-macos)
     if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-15
-    timeout-minutes: 60
+    # The gate takes 52 to 62 minutes on these runners, most of it in compiling and the snapshots.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
