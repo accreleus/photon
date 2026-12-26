@@ -1111,6 +1111,59 @@ fn an_ordinary_field_takes_text_while_the_wait_goes_on() {
     assert_eq!(rig.gpui.value(PASSWORD), "");
 }
 
+/// That is for a way from one ordinary field to another alone. From a password field to an ordinary one
+/// or to another password field, the whole wait holds (`WAITS`: to just before its end, and after it).
+/// From an ordinary field to a password field it is
+/// `text_inserted_while_a_composition_is_awaited_is_dropped`.
+#[test]
+fn the_whole_wait_holds_from_a_password_field_to_any() {
+    for (window, (to, (frames, apart, over))) in (390..).zip(
+        [SEARCH, CONFIRM]
+            .into_iter()
+            .flat_map(|to| WAITS.map(|wait| (to, wait))),
+    ) {
+        let rig = composing_in_a_secure_field(window);
+        rig.gpui.focus(Some(to));
+        rig.tick();
+        rig.frames(frames, apart);
+        rig.insert("p");
+        let expected = if over { "p" } else { "" };
+        let value = rig.gpui.value(to);
+        assert_eq!(value, expected, "{to}, {frames} frames, {apart} ms");
+    }
+}
+
+/// An ordinary field that takes text again turns into a password field: it is treated as one that focus
+/// has just come to, and the whole wait holds from then on.
+#[test]
+fn the_whole_wait_holds_in_a_field_that_turns_into_a_password_field() {
+    // Left for an ordinary field, which takes text again: the wait goes on.
+    let turned = |window| {
+        let rig = Rig::on(window, SEARCH);
+        rig.mark("ni");
+        rig.gpui.focus(Some(ADDRESS));
+        rig.tick();
+        rig.insert("a");
+        assert_eq!(rig.gpui.value(ADDRESS), "a", "still an ordinary one");
+        rig.frames(3, 8);
+        toolkit_says(WindowId::from(window), true);
+        rig
+    };
+    for (window, (frames, apart, over)) in (404..).zip(WAITS) {
+        let rig = turned(window);
+        rig.tick();
+        rig.frames(frames, apart);
+        rig.insert("p");
+        let expected = if over { "ap" } else { "a" };
+        let value = rig.gpui.value(ADDRESS);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+    }
+    // Before a frame has shown it as one, too.
+    let rig = turned(411);
+    rig.insert("ni hao");
+    assert_eq!(rig.gpui.value(ADDRESS), "a");
+}
+
 /// Focus moves on just before the wait is over: it starts again.
 #[test]
 fn the_wait_starts_again_with_every_move_of_the_focus() {
@@ -1158,6 +1211,7 @@ fn a_composition_is_awaited_after_the_background_too() {
             rig.tick();
         }
         rig.session.suspend(&rig.view);
+        assert!(!holds_marked_text(&rig), "wiped at once, not with a frame");
         rig.gpui.focus(Some(to));
         NOW.set(NOW.get() + Duration::from_secs(5));
         rig.tick();
