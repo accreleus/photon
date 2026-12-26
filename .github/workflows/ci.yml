@@ -60,6 +60,16 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      # `--workspace` builds core as the harness uses it: without its HTTP client, its artwork cache
+      # and WebTransport. These two do not need a Mac or a media engine (#437).
+      - name: clippy (core's HTTP client, artwork, WebTransport)
+        run: >
+          cargo clippy -p quasar-client-core --features artwork,webtransport-agent
+          --all-targets -- -D warnings
+      - name: test (core's HTTP client, artwork, WebTransport)
+        run: cargo test -p quasar-client-core --features artwork,webtransport-agent
+      - name: A name filter that matches no test fails (self-test)
+        run: scripts/check/test-some-tests.sh
       - name: All scripts pass shellcheck (BLD-08)
         # -x: follow `source`d files (scripts under scripts/ source scripts/lib/*.sh; without -x
         # shellcheck can't resolve that relative to $REPO_ROOT and downgrades to an SC1091 info
@@ -275,7 +285,9 @@ jobs:
       # output from passing tests, so without this step the skip would be invisible and a
       # silently-skipping suite would look identical to a passing one.
       - name: Hardware VideoToolbox gate
-        run: cargo test -p quasar-client-core --features gstreamer-macos hardware_gate_status_is_reported -- --nocapture
+        run: |
+          source scripts/lib/some-tests.sh
+          some_tests cargo test -p quasar-client-core --features gstreamer-macos hardware_gate_status_is_reported -- --nocapture
       - name: test --features gstreamer-macos
         run: cargo test -p quasar-client-core --features gstreamer-macos
       - name: harness clippy --features candidate-gstreamer
