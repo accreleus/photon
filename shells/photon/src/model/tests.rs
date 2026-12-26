@@ -701,8 +701,8 @@ struct Store {
     slow: Arc<AtomicBool>,
 }
 
-/// How long a slow vault write takes.
-const SLOW_WRITE: Duration = Duration::from_millis(300);
+/// How long a slow vault write takes. A sign-out makes three of them, under one lock.
+const SLOW_WRITE: Duration = Duration::from_millis(500);
 
 impl Store {
     fn new() -> Self {
@@ -810,14 +810,20 @@ fn pinned(sha: u8) -> StoredTrust {
     }
 }
 
-/// macOS's quit budget, and a background budget short enough for a test to wait it out.
+/// macOS's quit budget, and a background budget whose session part is short enough for a test to
+/// wait it out. The storage part is only ever waited for until a slow sign-out has landed (1.5 s).
 const TEST_LIFECYCLE: Lifecycle = Lifecycle {
     quit: QuitBudget::MACOS,
     background: BackgroundBudget {
-        session: Duration::from_millis(300),
-        storage: Duration::from_secs(2),
+        session: Duration::from_secs(1),
+        storage: Duration::from_secs(5),
     },
 };
+
+/// "At once", on a machine that may be busy (#432). Half of the session's part of
+/// [`TEST_LIFECYCLE`] and a third of a slow sign-out, so a call that waits for either is told
+/// apart.
+const AT_ONCE: Duration = Duration::from_millis(500);
 
 impl Rig {
     fn new(store: &Store, reviewer: TableReviewer) -> Rig {
@@ -2236,7 +2242,7 @@ fn a_slow_release_does_not_block_the_caller() {
     let started = quasar_client_core::timing::Instant::now();
     let backgrounding = rig.model.entered_background();
     assert!(
-        started.elapsed() < Duration::from_millis(100),
+        started.elapsed() < AT_ONCE,
         "the UI thread waited {:?}",
         started.elapsed()
     );
@@ -2246,10 +2252,7 @@ fn a_slow_release_does_not_block_the_caller() {
         .unwrap();
     assert_eq!(outcome.session, Release::NotReleased);
     let took = started.elapsed();
-    assert!(
-        took < TEST_LIFECYCLE.background.total() + Duration::from_millis(300),
-        "waited {took:?}"
-    );
+    assert!(took < TEST_LIFECYCLE.background.total(), "waited {took:?}");
     // The sign-out still reached the vault meanwhile.
     assert!(outcome.storage_written);
     assert!(!store.open().has_sign_in(a).unwrap());
@@ -2304,7 +2307,11 @@ fn a_signed_out_app_has_nothing_to_release() {
             storage_written: true,
         }
     );
-    assert!(started.elapsed() < Duration::from_millis(100));
+    assert!(
+        started.elapsed() < AT_ONCE,
+        "waited {:?} with nothing to release",
+        started.elapsed()
+    );
 }
 
 /// Sign out, then the app leaves the foreground at once: by the time the wait returns, the stored
@@ -2555,8 +2562,9 @@ fn a_release_that_fails_once_is_retried_inside_the_budget() {
     let (mut rig, runtime) = rig_over_a_real_player(&store, &server, Duration::from_secs(3));
     let launched = launch_and_hold(runtime.as_ref(), &server);
     let backgrounding = rig.model.entered_background();
-    launched.send(()).unwrap();
+    // Read before the release can begin, so a late test thread only makes the wait look longer.
     let started = quasar_client_core::timing::Instant::now();
+    launched.send(()).unwrap();
     let outcome = backgrounding.wait();
     assert_eq!(outcome.session, Release::Released, "{outcome:?}");
     assert_eq!(
@@ -2767,10 +2775,10 @@ fn a_release_refused_at_a_sign_out_says_nothing_on_the_form() {
 
 /// Quitting waits within the platform's budget and in its order: on iOS and tvOS the session
 /// first, for at most 2 s, then the storage queue; on macOS the storage queue first (here a
-/// 300 ms Keychain write), then the session for up to 12 s, as always.
+/// 1 s Keychain write), then the session for up to 12 s, as always.
 #[test]
 fn quitting_waits_within_the_platforms_budget() {
-    let storage_hold = Duration::from_millis(300);
+    let storage_hold = Duration::from_secs(1);
     for lifecycle in [Lifecycle::MOBILE, Lifecycle::MACOS] {
         let store = Store::new();
         let mut rig =
@@ -2778,11 +2786,12 @@ fn quitting_waits_within_the_platforms_budget() {
         rig.add(A);
         let runtime = rig.runtime(0);
         runtime.finished.set(true);
+        // Read before the write begins, so the write never ends sooner than `storage_hold` after it.
+        let started = quasar_client_core::timing::Instant::now();
         rig.model
             .local
             .run(move || std::thread::sleep(storage_hold))
             .unwrap();
-        let started = quasar_client_core::timing::Instant::now();
         rig.model.quit_handle().quit();
         let waits = runtime.waits.borrow().clone();
         assert_eq!(waits.len(), 1, "{lifecycle:?}");
@@ -2798,10 +2807,13 @@ fn quitting_waits_within_the_platforms_budget() {
                     after < storage_hold,
                     "{lifecycle:?}: the session waited {after:?} for storage"
                 );
-                assert!(budget > lifecycle.quit.sessions - Duration::from_millis(100));
+                assert!(
+                    budget > lifecycle.quit.sessions / 2,
+                    "{lifecycle:?}: the session was given only {budget:?}"
+                );
             }
             QuitOrder::StorageFirst => assert!(
-                after >= storage_hold - Duration::from_millis(20),
+                after >= storage_hold,
                 "{lifecycle:?}: the session was waited for before storage ({after:?})"
             ),
         }

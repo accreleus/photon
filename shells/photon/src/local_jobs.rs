@@ -261,6 +261,7 @@ pub fn wind_down<'a, S: EndsSession + ?Sized + 'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
@@ -353,11 +354,13 @@ mod tests {
             .run(move || {
                 let _keychain = held.lock().unwrap();
                 holding_tx.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(1200));
+                std::thread::sleep(Duration::from_millis(2700));
             })
             .unwrap();
         holding.recv().unwrap();
-        // The session's worker: blocked on the Keychain, then 300 ms of teardown.
+        // The session's worker: blocked on the Keychain, then 300 ms of teardown, so it ends 3 s
+        // after quitting begins. Its time runs from 2 s to 4 s. Counted from the start of quitting
+        // it would be over at 2 s.
         let (done_tx, done) = mpsc::channel();
         let waiting = Arc::clone(&keychain);
         std::thread::spawn(move || {
@@ -372,8 +375,8 @@ mod tests {
             [&session],
             QuitBudget {
                 order: QuitOrder::StorageFirst,
-                storage: Duration::from_secs(1),
-                sessions: Duration::from_secs(1),
+                storage: Duration::from_secs(2),
+                sessions: Duration::from_secs(2),
             },
         );
         assert!(
@@ -383,14 +386,34 @@ mod tests {
         assert_eq!(quit.sessions_left, 0, "the session was given no time");
     }
 
-    /// A session whose teardown ends when the test says so, or never.
-    struct EndsWhenTold(Mutex<mpsc::Receiver<()>>);
+    /// A session whose teardown never ends.
+    struct NeverEnds(mpsc::Receiver<()>);
 
-    impl EndsSession for EndsWhenTold {
+    impl EndsSession for NeverEnds {
         fn wait_finished(&self, budget: Duration) -> bool {
-            self.0.lock().unwrap().recv_timeout(budget).is_ok()
+            self.0.recv_timeout(budget).is_ok()
         }
     }
+
+    /// A session that has ended when it is waited for, and notes whether the storage queue was
+    /// still open then: quitting closes the queue as soon as it turns to it.
+    struct NotesTheQueue<'a> {
+        local: &'a LocalJobs,
+        open: Cell<Option<bool>>,
+    }
+
+    impl EndsSession for NotesTheQueue<'_> {
+        fn wait_finished(&self, _: Duration) -> bool {
+            self.open.set(Some(self.local.run(|| {}).is_ok()));
+            true
+        }
+    }
+
+    /// How late a quit may come back here, beyond its budget. A wait ends late on a busy machine
+    /// (a hosted runner was 305 ms late, #432). Under a second, so that a quit that takes a second
+    /// too long still fails; and the mobile budget's 3 s with it stay clearly inside the about
+    /// 5 s that iOS and tvOS allow ([`QuitBudget::MOBILE`]).
+    const LATE: Duration = Duration::from_millis(900);
 
     /// A storage job that holds the queue for `hold`.
     fn hold_storage(local: &LocalJobs, hold: Duration) {
@@ -399,8 +422,7 @@ mod tests {
 
     /// iOS and tvOS: quitting with a session that never ends and a storage change that never
     /// finishes returns within the mobile budget (3 s, inside the ~5 s the system allows), and the
-    /// session is waited for first: one that ends after 1.5 s is seen to end even though storage
-    /// never drains.
+    /// session is waited for first: before the storage queue is closed.
     #[test]
     fn the_mobile_quit_budget_is_honoured_session_first() {
         let budget = QuitBudget::MOBILE;
@@ -414,7 +436,7 @@ mod tests {
         let local = LocalJobs::start();
         hold_storage(&local, Duration::from_secs(30));
         let (_never, never) = mpsc::channel();
-        let stuck = EndsWhenTold(Mutex::new(never));
+        let stuck = NeverEnds(never);
         let started = Instant::now();
         let quit = wind_down(&local, [&stuck], budget);
         let took = started.elapsed();
@@ -426,22 +448,28 @@ mod tests {
             }
         );
         assert!(
-            took <= budget.total() + Duration::from_millis(300),
+            took <= budget.total() + LATE,
             "quitting took {took:?}, over the mobile budget"
         );
 
         let local = LocalJobs::start();
         hold_storage(&local, Duration::from_secs(30));
-        let (ends_tx, ends) = mpsc::channel();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            let _ = ends_tx.send(());
-        });
-        let ending = EndsWhenTold(Mutex::new(ends));
-        let quit = wind_down(&local, [&ending], budget);
+        let session = NotesTheQueue {
+            local: &local,
+            open: Cell::new(None),
+        };
+        let quit = wind_down(&local, [&session], budget);
         assert_eq!(
-            quit.sessions_left, 0,
+            session.open.get(),
+            Some(true),
             "the session was not waited for first"
+        );
+        assert_eq!(
+            quit,
+            Quit {
+                storage_drained: false,
+                sessions_left: 0
+            }
         );
     }
 

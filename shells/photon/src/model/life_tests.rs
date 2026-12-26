@@ -1096,28 +1096,24 @@ fn backgrounding_waits_for_the_detach_within_the_budget() {
     let started = quasar_client_core::timing::Instant::now();
     assert_eq!(backgrounding.wait().session, Release::LeftRunning);
     assert!(
-        started.elapsed() < Duration::from_millis(100),
+        started.elapsed() < AT_ONCE,
         "waited {:?} for a detach already done",
         started.elapsed()
     );
 
     let store = Store::new();
     let (mut rig, _runtime) = backgrounding_rig(&store);
-    let backgrounding = rig.model.entered_background();
+    let budget = TEST_LIFECYCLE.background.session;
+    // Read before the budget begins to run, so the wait never ends sooner than `budget` after it.
     let started = quasar_client_core::timing::Instant::now();
+    let backgrounding = rig.model.entered_background();
     let outcome = std::thread::spawn(move || backgrounding.wait())
         .join()
         .unwrap();
     let took = started.elapsed();
     assert_eq!(outcome.session, Release::LeftRunning);
-    assert!(
-        took >= Duration::from_millis(250),
-        "did not wait for the detach: {took:?}"
-    );
-    assert!(
-        took < Duration::from_millis(300) + Duration::from_millis(500),
-        "waited past the budget: {took:?}"
-    );
+    assert!(took >= budget, "did not wait for the detach: {took:?}");
+    assert!(took < budget * 2, "waited past the budget: {took:?}");
 }
 
 /// The first refresh after the return acts on it and asks for a redraw: the loader (within the
