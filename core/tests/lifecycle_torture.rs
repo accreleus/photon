@@ -26,6 +26,10 @@
 //! Every sequence is a seed. A failure prints the seed and the exact step list, and
 //! [`replay_the_recorded_failure`] takes a seed back — so a red run reproduces on the first try
 //! rather than after a hunt.
+//!
+//! The per-step latency is the one thing here that is measured in wall time, and a shared machine
+//! can stand still for longer than a step may take. So a late step is a failure only when the same
+//! sequence is late again each time ([`unless_late_every_time`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -271,6 +275,8 @@ struct ControlLog {
     /// control plane that refuses forever legitimately produces an unreleased session, and the
     /// release invariant would then be asserting the wrong thing.
     stop_failures: usize,
+    /// How long a launch keeps its caller waiting: nothing, except where a test wants a late step.
+    launch_takes: Duration,
     signed_out: bool,
 }
 
@@ -374,6 +380,10 @@ impl ControlPlane for FakeControl {
         intent: &LaunchIntent,
         _cancel: &CancellationToken,
     ) -> Result<LaunchResult, ControlFailure> {
+        let launch_takes = self.log.lock().expect("log").launch_takes;
+        if !launch_takes.is_zero() {
+            std::thread::sleep(launch_takes);
+        }
         let id = Uuid::from_u128(self.next_session);
         self.next_session += 1;
         self.log.lock().expect("log").launched.push(id);
@@ -951,7 +961,45 @@ impl Harness {
     }
 }
 
-/// Run one sequence. Returns the violations, with the step that produced them.
+/// How long a step may keep its caller, in wall time.
+const STEP_BUDGET: Duration = Duration::from_millis(250);
+
+/// How often a sequence is run before a late step in it is a failure (#444).
+const RUNS_WHEN_LATE: usize = 3;
+
+/// What was wrong with one run of a sequence.
+#[derive(Debug)]
+enum Failure {
+    /// A step was over [`STEP_BUDGET`], and nothing else was wrong up to the end of the sequence.
+    /// That is the player, or the machine standing still.
+    Late(String),
+    /// Anything else, late or not.
+    Broken(String),
+}
+
+/// Run a sequence, and again while a step in it is late. A player that blocks does so in every run
+/// of the same steps, and a machine that stood still for a moment does not, so only a sequence that
+/// is late [`RUNS_WHEN_LATE`] times has failed. Any other failure is one at once, in whichever run.
+fn unless_late_every_time(mut attempt: impl FnMut() -> Result<(), Failure>) -> Option<String> {
+    let mut late = Vec::new();
+    while late.len() < RUNS_WHEN_LATE {
+        match attempt() {
+            Ok(()) => return None,
+            Err(Failure::Broken(why)) => return Some(why),
+            Err(Failure::Late(why)) => {
+                println!("late, so the sequence is run again: {why}");
+                late.push(why);
+            }
+        }
+    }
+    Some(format!(
+        "late in each of {RUNS_WHEN_LATE} runs: {}",
+        late.join("; ")
+    ))
+}
+
+/// Run one sequence by the rule of [`unless_late_every_time`]. Returns the violations, with the
+/// step that produced them.
 fn run(
     seed: u64,
     steps: &[Step],
@@ -961,23 +1009,35 @@ fn run(
 ) -> Option<String> {
     // A different, deterministic transient-failure budget per sequence, always below the release
     // budget so an unreleased session is a bug rather than the designed give-up.
-    let mut harness = Harness::new((seed % 4) as usize);
-    let step_budget = Duration::from_millis(250);
+    let harness = || Harness::new((seed % 4) as usize);
+    unless_late_every_time(|| run_once(harness(), steps, legal, visited, max_outstanding))
+}
 
+/// One run of a sequence on a fresh harness. A late step does not end it: the player's own clocks
+/// moved with the stall, and what that breaks may show only later. Only a run with nothing wrong
+/// adds to `visited` and `max_outstanding`, so a sequence that was run again counts once.
+fn run_once(
+    mut harness: Harness,
+    steps: &[Step],
+    legal: &BTreeSet<&'static str>,
+    visited: &mut BTreeSet<&'static str>,
+    max_outstanding: &mut usize,
+) -> Result<(), Failure> {
+    let mut late = None;
     for (index, step) in steps.iter().enumerate() {
         let started = Instant::now();
         harness.apply(*step);
         let elapsed = started.elapsed();
-        if elapsed > step_budget {
-            return Some(format!(
-                "step {index} ({step:?}) took {elapsed:?}, past the {step_budget:?} budget"
-            ));
-        }
         let violations = harness.check(legal);
         if !violations.is_empty() {
-            return Some(format!(
+            return Err(Failure::Broken(format!(
                 "after step {index} ({step:?}): {}",
                 violations.join("; ")
+            )));
+        }
+        if elapsed > STEP_BUDGET && late.is_none() {
+            late = Some(format!(
+                "step {index} ({step:?}) took {elapsed:?}, past the {STEP_BUDGET:?} budget"
             ));
         }
     }
@@ -994,7 +1054,10 @@ fn run(
         harness.apply(Step::Synchronize(teardown_from + tick * 1_000));
         let violations = harness.check(legal);
         if !violations.is_empty() {
-            return Some(format!("during teardown: {}", violations.join("; ")));
+            return Err(Failure::Broken(format!(
+                "during teardown: {}",
+                violations.join("; ")
+            )));
         }
     }
 
@@ -1033,11 +1096,11 @@ fn run(
             .session
             .as_ref()
             .map(|session| session.phase.name());
-        return Some(format!(
+        return Err(Failure::Broken(format!(
             "sessions never released after teardown: {leaked:?} \
              (launched {:?}, attempts {:?}, released {:?}, final phase {phase:?})",
             log.launched, log.stop_attempts, log.released
-        ));
+        )));
     }
 
     // Teardown finished: nothing may still be sitting in `Stopping` once the budget has run.
@@ -1048,11 +1111,16 @@ fn run(
         .as_ref()
         .map(|session| session.phase);
     if phase == Some(PlaybackPhase::Stopping) {
-        return Some("still Stopping after the whole release budget".into());
+        return Err(Failure::Broken(
+            "still Stopping after the whole release budget".into(),
+        ));
+    }
+    if let Some(why) = late {
+        return Err(Failure::Late(why));
     }
     visited.extend(harness.visited.iter().copied());
     *max_outstanding = (*max_outstanding).max(harness.max_outstanding);
-    None
+    Ok(())
 }
 
 const SEQUENCES: u64 = 1_000;
@@ -1223,6 +1291,7 @@ fn a_thousand_lifecycles_from_held_input_hold_every_invariant() {
 /// `REPLAY_SEED=0x… cargo test … replay_the_recorded_failure -- --nocapture` reruns exactly the
 /// sequence that failed and prints its steps. Without the variable it replays the first sequence,
 /// so the replay path itself is covered by every run rather than rotting until it is needed.
+/// A late step is run again here as well ([`unless_late_every_time`]).
 #[test]
 fn replay_the_recorded_failure() {
     let seed = std::env::var("REPLAY_SEED")
@@ -1241,6 +1310,96 @@ fn replay_the_recorded_failure() {
     if let Some(failure) = run(seed, &steps, &legal_phases(), &mut BTreeSet::new(), &mut 0) {
         panic!("seed {seed:#x} failed: {failure}\nsteps: {steps:?}");
     }
+}
+
+/// A sequence is late only when it is late every time, and nothing but lateness is tried again.
+#[test]
+fn only_a_late_step_is_given_another_run() {
+    let late = || Err(Failure::Late("late".into()));
+    let broken = || Err(Failure::Broken("broken".into()));
+    let runs_of = |script: Vec<Result<(), Failure>>| {
+        let mut runs = 0;
+        let mut script = script.into_iter();
+        let failure = unless_late_every_time(|| {
+            runs += 1;
+            script.next().expect("one run too many")
+        });
+        (failure, runs)
+    };
+
+    assert_eq!(runs_of(vec![Ok(())]), (None, 1));
+    assert_eq!(runs_of(vec![late(), Ok(())]), (None, 2));
+    assert_eq!(runs_of(vec![late(), late(), Ok(())]), (None, 3));
+    let (failure, runs) = runs_of(vec![late(), late(), late()]);
+    assert_eq!(
+        failure.as_deref(),
+        Some("late in each of 3 runs: late; late; late")
+    );
+    assert_eq!(runs, 3);
+
+    assert_eq!(runs_of(vec![broken()]), (Some("broken".into()), 1));
+    assert_eq!(runs_of(vec![late(), broken()]), (Some("broken".into()), 2));
+}
+
+/// The same with real steps and the real clock: a launch that keeps its caller waiting in every
+/// run is a failure, one that does so once is not, and the sequence then counts as if it had been
+/// run once.
+#[test]
+fn a_step_that_blocks_is_a_failure_and_a_machine_that_stood_still_once_is_not() {
+    let legal = legal_phases();
+    let steps = INTO_HELD_PLAYBACK;
+    // The launch of the first `blocked` runs takes longer than a step may.
+    let run = |blocked: usize| {
+        let (mut visited, mut max_outstanding, mut runs) = (BTreeSet::new(), 0, 0);
+        let failure = unless_late_every_time(|| {
+            let harness = Harness::new(0);
+            if runs < blocked {
+                harness.log.lock().expect("log").launch_takes =
+                    STEP_BUDGET + Duration::from_millis(20);
+            }
+            runs += 1;
+            run_once(harness, &steps, &legal, &mut visited, &mut max_outstanding)
+        });
+        (failure, visited, max_outstanding)
+    };
+
+    let (failure, visited, max_outstanding) = run(usize::MAX);
+    let failure = failure.expect("a player that blocks its caller");
+    assert!(failure.starts_with("late in each of 3 runs"), "{failure}");
+    assert!(failure.contains("step 0 (Launch) took"), "{failure}");
+    assert_eq!((visited.len(), max_outstanding), (0, 0), "{visited:?}");
+
+    let (failure, visited, max_outstanding) = run(1);
+    assert_eq!(failure, None);
+    assert!(visited.contains("Playing"), "{visited:?}");
+    assert_eq!(max_outstanding, 1);
+    let (_, never_late, _) = run(0);
+    assert_eq!(visited, never_late);
+}
+
+/// What breaks after a late step is a failure at once: the late run is seen through to its end.
+#[test]
+fn a_failure_behind_a_late_step_is_not_given_another_run() {
+    // The launch is late, and a phase that only a later step reaches is not a legal one here.
+    let mut legal = legal_phases();
+    assert!(legal.remove("Playing"));
+    let mut runs = 0;
+    let failure = unless_late_every_time(|| {
+        runs += 1;
+        let harness = Harness::new(0);
+        harness.log.lock().expect("log").launch_takes = STEP_BUDGET + Duration::from_millis(20);
+        run_once(
+            harness,
+            &INTO_HELD_PLAYBACK,
+            &legal,
+            &mut BTreeSet::new(),
+            &mut 0,
+        )
+    });
+    let failure = failure.expect("the phase is not legal");
+    assert!(failure.starts_with("after step "), "{failure}");
+    assert!(failure.contains("Playing"), "{failure}");
+    assert_eq!(runs, 1);
 }
 
 /// The generator is deterministic: the same seed is the same sequence, every time.
