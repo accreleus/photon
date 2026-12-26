@@ -21,6 +21,7 @@ mod composition;
 mod display;
 mod display_link;
 mod events;
+mod key_text;
 mod keyboard;
 mod pasteboard;
 mod system_notifications;

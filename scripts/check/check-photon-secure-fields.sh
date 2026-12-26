@@ -12,7 +12,9 @@
 #   2. the macOS backend's secure event input guard (`third_party/gpui_macos`, `secure_input::`):
 #      every enable is given back; and its rule for a composition and what the input context
 #      is told (`composition::`). macOS only. One more test makes the real system calls and is
-#      ignored here: `<the gpui_macos test binary> secure_input --ignored`
+#      ignored here: `<the gpui_macos test binary> secure_input --ignored`.
+#      It also runs the backend's reading of a key from the installed keyboard layouts
+#      (`key_text::`, a dead key carries no character) and checks the two places that use it
 #   3. the web backend's rules for its hidden text element (`third_party/gpui_web`,
 #      `src/secure_mirror.rs`): plain `std`, compiled and run on the host with `rustc`
 #   4. each shell tells its backend how to learn that a secure text field has focus
@@ -78,6 +80,22 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     "$backend" secure_input::
     echo "==> [secure fields 2] the macOS backend's rule for a composition and its input context"
     "$backend" composition::
+    echo "==> [secure fields 2] the macOS backend's reading of a key from the installed layouts"
+    "$backend" key_text::
+    "$backend" events::typing_modifier_tests::
+    # The key handler asks which key is a dead one: without the question a dead key would go
+    # to the text input before GPUI, and the tests of the reading would still pass.
+    grep -Fq "crate::events::is_dead_key(native_event)" \
+        "$REPO_ROOT/third_party/gpui_macos/src/window.rs" || {
+        echo "check-photon-secure-fields: window.rs does not ask events::is_dead_key" >&2
+        exit 1
+    }
+    # And a keystroke takes its character from that reading, so a dead key has none.
+    grep -Fq "key_char = key_text_for(native_event.keyCode(), mods).typed();" \
+        "$REPO_ROOT/third_party/gpui_macos/src/events.rs" || {
+        echo "check-photon-secure-fields: events.rs does not take key_char from the key's reading" >&2
+        exit 1
+    }
     # The window's code asks these rules where it decides: a call removed there would still
     # pass the tests of the rules themselves.
     mac_window="$REPO_ROOT/third_party/gpui_macos/src/window.rs"
