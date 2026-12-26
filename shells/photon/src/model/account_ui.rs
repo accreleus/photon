@@ -10,13 +10,13 @@
 
 use quasar_client_core::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use quasar_client_core::player::{
-    AccountAction, AccountStatus, FieldKind, FieldUpdate, PasswordChange, PasswordChangeFailure,
-    PasswordChangeState, PlayerAction, PlayerProblem, PlayerState, ProblemKind,
-    ProfilePreferencesPatch, RegionInputPatch, SettingBinding, SettingValue, SettingsEditError,
-    SteamDialogs,
+    AccountAction, AccountState, AccountStatus, DeviceRecord, FieldKind, FieldUpdate,
+    PasswordChange, PasswordChangeFailure, PasswordChangeState, PlayerAction, PlayerProblem,
+    PlayerState, ProblemKind, ProfilePreferencesPatch, RegionInputPatch, SettingBinding,
+    SettingValue, SettingsEditError, SteamDialogs,
 };
 use quasar_client_core::storage::ListStore;
 use uuid::Uuid;
@@ -1076,52 +1076,11 @@ impl AppModel {
         fail_text: String,
         job: impl Fn(&mut dyn crate::runtime::WorkerPlayer) -> Answer + Send + Sync + 'static,
     ) {
-        let base = self.base_check(&shown);
         let job = SaveJob {
             run: Arc::new(job),
-            base,
+            base: Arc::default(),
         };
         self.send_save(section, shown, ok_text, fail_text, job, false);
-    }
-
-    /// What a Retry checks first, on the worker: the server's value of what `shown` changes,
-    /// read again, still equals core's confirmed value now (the base the attempt was made on).
-    /// `None` when there is no value to compare (nothing loaded yet).
-    fn base_check(&self, shown: &Shown) -> Option<Arc<BaseFn>> {
-        let account = self.runtime()?.snapshot().state.account.clone();
-        let check: Arc<BaseFn> = match shown {
-            Shown::Region(_) => {
-                let base = account.region_input.value?;
-                Arc::new(move |player: &mut dyn crate::runtime::WorkerPlayer| {
-                    player.dispatch(PlayerAction::Account(AccountAction::LoadRegionInput));
-                    player.account().region_input.value.as_ref() == Some(&base)
-                })
-            }
-            Shown::Default(_) | Shown::Steam(_) => {
-                let base = account.profile_preferences.value?;
-                Arc::new(move |player: &mut dyn crate::runtime::WorkerPlayer| {
-                    player.dispatch(PlayerAction::Account(AccountAction::LoadProfilePreferences));
-                    player.account().profile_preferences.value.as_ref() == Some(&base)
-                })
-            }
-            Shown::Trusted(device, _) | Shown::Name(device, _) => {
-                let device = *device;
-                let base = account
-                    .devices
-                    .value?
-                    .into_iter()
-                    .find(|d| d.id == device)?;
-                Arc::new(move |player: &mut dyn crate::runtime::WorkerPlayer| {
-                    player.dispatch(PlayerAction::Account(AccountAction::LoadDevices));
-                    player
-                        .account()
-                        .devices
-                        .value
-                        .is_some_and(|list| list.contains(&base))
-                })
-            }
-        };
-        Some(check)
     }
 
     /// [`Self::save`] with its job kept (a Retry sends it again).
@@ -1139,6 +1098,7 @@ impl AppModel {
         self.account.notices.retain(|n| n.section != section);
         // A new change in the section: an earlier refused attempt there gives way.
         self.drop_failed(Some(section));
+        let change = shown.clone();
         self.account.pending.push(Pending {
             seq,
             section,
@@ -1150,18 +1110,22 @@ impl AppModel {
         });
         self.account.jobs.push((seq, job.clone()));
         self.on_account_worker(move |player| {
-            // A Retry first reads the server's value again: changed since the attempt (here or
-            // on another device), the old choice is not sent over it.
-            if retry && job.base.as_ref().is_some_and(|base| !base(player)) {
-                return AccountAnswer::Saved {
-                    seq,
-                    ok: false,
-                    message: None,
-                    cause: None,
-                    retry: false,
-                    stale: true,
-                    parked_stopped: false,
-                };
+            // The first time, note what the change is made on. A Retry reads that again before it
+            // sends anything: changed since (on another device), the old choice is not sent over it.
+            if retry {
+                if job.base.get().is_some_and(|base| !base(player)) {
+                    return AccountAnswer::Saved {
+                        seq,
+                        ok: false,
+                        message: None,
+                        cause: None,
+                        retry: false,
+                        stale: true,
+                        parked_stopped: false,
+                    };
+                }
+            } else if let Some(base) = base_check(&change, player.account()) {
+                let _ = job.base.set(base);
             }
             let answer = (job.run)(player);
             AccountAnswer::Saved {
@@ -1547,12 +1511,62 @@ pub(super) struct Answer {
 #[derive(Clone)]
 pub struct SaveJob {
     run: Arc<SaveFn>,
-    /// A Retry's check that the server's value is still the one the attempt was made on.
-    base: Option<Arc<BaseFn>>,
+    /// A Retry's check that the server's value is still the one the change was made on
+    /// ([`base_check`]): set on the worker when the change is first sent, unless nothing was loaded.
+    base: Arc<OnceLock<Arc<BaseFn>>>,
 }
 
 /// What a Retry checks on the worker before it sends anything again.
 type BaseFn = dyn Fn(&mut dyn crate::runtime::WorkerPlayer) -> bool + Send + Sync;
+
+/// A Retry's check for `shown`: what it changes, read from the server again, is still as in
+/// `account`, which is what core has when the change is first sent. The worker sends changes in
+/// order, so the person's own earlier ones that were accepted are in it. `None` when there is no
+/// value to compare (nothing loaded yet).
+fn base_check(shown: &Shown, account: AccountState) -> Option<Arc<BaseFn>> {
+    match shown {
+        Shown::Region(_) => {
+            let base = account.region_input.value?;
+            Some(Arc::new(
+                move |player: &mut dyn crate::runtime::WorkerPlayer| {
+                    player.dispatch(PlayerAction::Account(AccountAction::LoadRegionInput));
+                    player.account().region_input.value.as_ref() == Some(&base)
+                },
+            ))
+        }
+        Shown::Default(_) | Shown::Steam(_) => {
+            let base = account.profile_preferences.value?;
+            Some(Arc::new(
+                move |player: &mut dyn crate::runtime::WorkerPlayer| {
+                    player.dispatch(PlayerAction::Account(AccountAction::LoadProfilePreferences));
+                    player.account().profile_preferences.value.as_ref() == Some(&base)
+                },
+            ))
+        }
+        Shown::Trusted(device, _) => device_check(*device, account, |d| d.trusted),
+        Shown::Name(device, _) => device_check(*device, account, |d| d.name.clone()),
+    }
+}
+
+/// [`base_check`] for one thing of one device: nothing else of the device is compared, which the
+/// person may have changed too, here or elsewhere.
+fn device_check<T: PartialEq + Send + Sync + 'static>(
+    device: Uuid,
+    account: AccountState,
+    thing: fn(&DeviceRecord) -> T,
+) -> Option<Arc<BaseFn>> {
+    let read = move |account: AccountState| {
+        let devices = account.devices.value?;
+        devices.iter().find(|d| d.id == device).map(thing)
+    };
+    let base = read(account)?;
+    Some(Arc::new(
+        move |player: &mut dyn crate::runtime::WorkerPlayer| {
+            player.dispatch(PlayerAction::Account(AccountAction::LoadDevices));
+            read(player.account()).as_ref() == Some(&base)
+        },
+    ))
+}
 
 /// What a Retry says when the server's value changed since the attempt.
 pub const CHANGED_ELSEWHERE: &str =

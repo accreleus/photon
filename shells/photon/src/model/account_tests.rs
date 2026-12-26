@@ -708,18 +708,18 @@ fn a_refused_save_keeps_the_choice_offers_retry_and_puts_the_cause_under_details
 
 /// Send the oldest change of a device that is waiting, and have the server refuse or take it.
 fn answer_a_device_change(rig: &mut Rig, runtime: &ScriptedRuntime, taken: bool) {
-    runtime.player.borrow_mut().account.devices = AccountResource {
-        status: if taken {
+    {
+        let devices = &mut runtime.player.borrow_mut().account.devices;
+        devices.status = if taken {
             AccountStatus::Ready
         } else {
             AccountStatus::Failed
-        },
-        value: None,
-        failure: (!taken).then(|| PlayerProblem {
+        };
+        devices.failure = (!taken).then(|| PlayerProblem {
             retryable: true,
             ..problem(ProblemKind::Control, "no")
-        }),
-    };
+        });
+    }
     assert!(runtime.run_one_job(), "a change is waiting");
     rig.model.drain();
 }
@@ -860,6 +860,152 @@ fn retry_sends_only_the_last_of_two_refused_changes() {
     });
     assert_eq!(sent.len(), 1, "one change is sent: {sent:?}");
     assert!(sent[0].contains("Barn"), "the last: {sent:?}");
+}
+
+/// Account's devices, loaded in core too, with the two changes `change` makes of device 2 waiting.
+fn two_changes(change: impl Fn(&mut Rig)) -> (Rig, Rc<ScriptedRuntime>) {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    runtime.player.borrow_mut().account.devices = account_state().account.devices;
+    change(&mut rig);
+    (rig, runtime)
+}
+
+/// Device 2 is now so in core, and on the server.
+fn device_two_is(runtime: &ScriptedRuntime, now: impl Fn(&mut DeviceRecord)) {
+    let mut player = runtime.player.borrow_mut();
+    now(&mut player.account.devices.value.as_mut().unwrap()[1]);
+}
+
+/// Press Retry, and have the server take what is sent: the changes of a device that were sent, and
+/// whether the page says that something changed since.
+fn retry_the_devices(rig: &mut Rig, runtime: &ScriptedRuntime) -> (Vec<String>, bool) {
+    let before = runtime.player.borrow().dispatched.len();
+    let retry = account::save_retry_id(Section::Devices);
+    rig.model.activate(&retry).expect("Retry is offered");
+    answer_a_device_change(rig, runtime, true);
+    let changes = ["RenameDevice", "SetDeviceTrusted"];
+    let sent = runtime.player.borrow().dispatched[before..]
+        .iter()
+        .filter(|action| changes.iter().any(|change| action.contains(change)))
+        .cloned()
+        .collect();
+    let elsewhere = crate::model::account_ui::CHANGED_ELSEWHERE;
+    let says =
+        |block: &Block| matches!(block, Block::Note { text, .. } if text.as_str() == elsewhere);
+    (sent, account_of(rig).card.blocks.iter().any(says))
+}
+
+/// The "Trusted device" switch of device 2, pressed.
+fn switch_trusted(rig: &mut Rig) {
+    let trusted = account::device_id(uuid::Uuid::from_u128(2), "trusted");
+    rig.model.activate(&trusted).unwrap();
+}
+
+/// #456: two changes of one thing were out, the server took the first and refused the second. The
+/// first is the person's own and no change from elsewhere: Retry sends the second.
+#[test]
+fn retry_knows_the_persons_own_change_before_it() {
+    let (mut rig, runtime) = two_changes(|rig| {
+        switch_trusted(rig);
+        switch_trusted(rig);
+    });
+    answer_a_device_change(&mut rig, &runtime, true);
+    device_two_is(&runtime, |device| device.trusted = true);
+    answer_a_device_change(&mut rig, &runtime, false);
+    let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+    assert!(!elsewhere, "nothing changed elsewhere");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("trusted: false"), "{sent:?}");
+
+    let (mut rig, runtime) = two_changes(|rig| {
+        rename_device(rig, 2, "Attic");
+        rename_device(rig, 2, "Barn");
+    });
+    answer_a_device_change(&mut rig, &runtime, true);
+    device_two_is(&runtime, |device| device.name = Some("Attic".into()));
+    answer_a_device_change(&mut rig, &runtime, false);
+    let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+    assert!(!elsewhere, "nothing changed elsewhere");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("Barn"), "{sent:?}");
+}
+
+/// #456: a name and a "Trusted device" of one device were out, and the server took one of them.
+/// Retry sends the other, whichever it is and whichever came first.
+#[test]
+fn retry_of_one_thing_of_a_device_is_not_stopped_by_the_other() {
+    let named = |device: &mut DeviceRecord| device.name = Some("Attic".into());
+    let trusted = |device: &mut DeviceRecord| device.trusted = true;
+
+    let (mut rig, runtime) = two_changes(|rig| {
+        rename_device(rig, 2, "Attic");
+        switch_trusted(rig);
+    });
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, true);
+    device_two_is(&runtime, trusted);
+    let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+    assert!(!elsewhere && sent.len() == 1, "{sent:?}");
+    assert!(sent[0].contains("Attic"), "{sent:?}");
+
+    let (mut rig, runtime) = two_changes(|rig| {
+        switch_trusted(rig);
+        rename_device(rig, 2, "Attic");
+    });
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, true);
+    device_two_is(&runtime, named);
+    let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+    assert!(!elsewhere && sent.len() == 1, "{sent:?}");
+    assert!(sent[0].contains("trusted: true"), "{sent:?}");
+
+    // Both refused: Retry sends both, and the first being taken does not stop the second.
+    let (mut rig, runtime) = two_changes(|rig| {
+        rename_device(rig, 2, "Attic");
+        switch_trusted(rig);
+    });
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, false);
+    let (first, _) = retry_the_devices(&mut rig, &runtime);
+    device_two_is(&runtime, named);
+    let before = runtime.player.borrow().dispatched.len();
+    answer_a_device_change(&mut rig, &runtime, true);
+    let then = runtime.player.borrow().dispatched[before..].join(" ");
+    assert!(first.len() == 1 && first[0].contains("Attic"), "{first:?}");
+    assert!(then.contains("SetDeviceTrusted"), "{then}");
+}
+
+/// A change of the same thing that was made elsewhere stops Retry, which says so. One of another
+/// thing of the device does not.
+#[test]
+fn retry_is_stopped_only_by_a_change_of_the_same_thing_elsewhere() {
+    for (elsewhere_name, stopped) in [(Some("Kitchen"), true), (None, false)] {
+        let (mut rig, runtime) = two_changes(|rig| rename_device(rig, 2, "Attic"));
+        answer_a_device_change(&mut rig, &runtime, false);
+        device_two_is(&runtime, |device| match elsewhere_name {
+            Some(name) => device.name = Some(name.into()),
+            None => device.trusted = true,
+        });
+        let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+        assert_eq!(elsewhere, stopped, "{elsewhere_name:?}: what the page says");
+        assert_eq!(sent.is_empty(), stopped, "{elsewhere_name:?}: {sent:?}");
+    }
+
+    // On, taken; off, refused; and off by someone else since: not what the person left.
+    let (mut rig, runtime) = two_changes(|rig| {
+        switch_trusted(rig);
+        switch_trusted(rig);
+    });
+    answer_a_device_change(&mut rig, &runtime, true);
+    device_two_is(&runtime, |device| device.trusted = true);
+    answer_a_device_change(&mut rig, &runtime, false);
+    device_two_is(&runtime, |device| device.trusted = false);
+    let (sent, elsewhere) = retry_the_devices(&mut rig, &runtime);
+    assert!(elsewhere && sent.is_empty(), "{sent:?}");
 }
 
 /// A refused save gives way to core's value at the next visit to Account.
@@ -1845,6 +1991,8 @@ fn refuse_flip(rig: &mut Rig, runtime: &ScriptedRuntime, problem: PlayerProblem)
         .unwrap();
     {
         let mut player = runtime.player.borrow_mut();
+        // Core keeps the value it has when a change of it is refused.
+        player.account.region_input.value = Some(region_value());
         player.account.region_input.status = AccountStatus::Failed;
         player.account.region_input.failure = Some(problem);
     }
