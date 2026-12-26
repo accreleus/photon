@@ -577,6 +577,29 @@ fn a_visible_window_without_a_surface_ends_the_session() {
     assert_eq!(rig.video.phase(), Phase::Ended);
 }
 
+/// Android takes the surface before the app hears that it is hidden, and gives the next one after it
+/// hears that it is shown: twice a gap that is visible with no surface. However often the person
+/// leaves and comes back, the gaps cost no session.
+#[test]
+fn the_gaps_around_a_hidden_app_cost_nothing() {
+    let mut rig = Rig::playing();
+    for generation in 2..50 {
+        rig.lose_surface();
+        rig.close(Why::SurfaceGone);
+        assert_eq!(rig.seconds(2), WAIT, "not hidden yet");
+        rig.facts.visible = false;
+        assert_eq!(rig.seconds(600), WAIT, "hidden");
+        rig.facts.visible = true;
+        assert_eq!(rig.seconds(1), WAIT, "no surface yet");
+        rig.new_surface(generation);
+        rig.open();
+        assert_eq!(rig.step(), WAIT_ASK, "the picture comes back by a keyframe");
+        rig.after(100);
+        assert_eq!(rig.key(), Fed::Queued);
+        assert!(matches!(rig.frame(), Show::Frame { render: true, .. }));
+    }
+}
+
 #[test]
 fn only_visible_time_with_video_and_no_surface_counts() {
     let mut rig = Rig::new();

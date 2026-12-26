@@ -66,7 +66,10 @@ impl VideoSurface for Video {
     fn set_visible(&self, visible: bool) {
         // Shown by being placed.
         if !visible && self.placement.borrow_mut().hide() {
-            self.view.hide(self.target.borrow().handle());
+            let target = self.target.borrow();
+            // First: the surface goes because of this.
+            target.set_shown(false);
+            self.view.hide(target.handle());
         }
     }
 
@@ -78,6 +81,7 @@ impl VideoSurface for Video {
             .show(rect, scale, target.picture());
         if let Some(at) = shown.place {
             self.view.place(target.handle(), at);
+            target.set_shown(true);
         }
         let (width, height) = shown.surface?;
         Some(target.native_surface(width, height))
@@ -91,6 +95,7 @@ impl VideoSurface for Video {
             .fit(region, fitted, target.picture());
         if let Some(at) = moved {
             self.view.place(target.handle(), at);
+            target.set_shown(true);
         }
     }
 

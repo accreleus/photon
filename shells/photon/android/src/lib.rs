@@ -344,6 +344,12 @@ thread_local! {
 /// loop, outside any update of the view.
 fn app_changed(change: AppChange) {
     let foreground = platform::foreground();
+    // For the media engine, which tells a video surface that is missing from one nobody could see.
+    match change {
+        AppChange::Shown => platform::AndroidSurfaceTarget::set_window_on_screen(true),
+        AppChange::Hidden => platform::AndroidSurfaceTarget::set_window_on_screen(false),
+        _ => {}
+    }
     match change {
         AppChange::Shown => foreground.shown(),
         AppChange::Activated => with_view(|view| foreground.activated(view)),
