@@ -40,6 +40,7 @@ use crate::media_candidate::{
 };
 use crate::player::{
     LaunchStage, PlaybackEvent, PlaybackPhase, PlayerProblem, PlayerState, ProblemKind,
+    ServerSessionState,
 };
 use crate::stream_health::StreamHealth;
 
@@ -470,7 +471,7 @@ pub struct ProblemRecord {
     /// A field of its own: the whole point of typing the failure was that nobody downstream should
     /// have to parse a sentence to learn which codec was unplayable, and a bundle read by a person
     /// or a script is downstream.
-    pub failure_codec: Option<String>,
+    pub failure_codec: Option<LogText>,
 }
 
 /// One mechanical recovery attempt the engine reported.
@@ -516,7 +517,7 @@ pub struct DiagnosticsRecorder {
     metrics: BTreeMap<MetricName, MetricDigest>,
     engine: Option<CandidateIdentity>,
     /// Scheme and host of the signaling URL — never its path, query, or token.
-    server_host: Option<(String, String)>,
+    server_host: Option<(&'static str, Option<String>)>,
     trust: Option<TrustPolicy>,
     /// Redactions performed while recording free text, by section name.
     redactions: BTreeMap<&'static str, usize>,
@@ -612,7 +613,7 @@ impl DiagnosticsRecorder {
             launch_stage: problem.launch_failure.as_ref().map(|failure| failure.stage),
             failure_kind: kind.map(StreamCause::from),
             failure_codec: match kind {
-                Some(FailureKind::DecodeUnsupported { codec }) => Some(codec.clone()),
+                Some(FailureKind::DecodeUnsupported { codec }) => Some(known_codec(codec)),
                 _ => None,
             },
         });
@@ -704,14 +705,9 @@ impl DiagnosticsRecorder {
                 "signaling_scheme": scheme,
                 "signaling_host": host,
                 "certificate_pinned": trust.as_ref().is_some_and(|t| t.pin.is_pinned()),
-                // The *kind* of pin, which is diagnostic, and the leaf digest when there is one.
-                // A CA pin's DER is deliberately absent: it is not a secret, but it is bulk with
-                // nothing to say to a reader, and the bundle is a document a person reads.
+                // The *kind* of pin, which is diagnostic. Not the pin: a certificate's fingerprint
+                // finds the server that presents it.
                 "pin_kind": trust.as_ref().map(|t| t.pin.kind()),
-                "pinned_leaf_sha256": trust
-                    .as_ref()
-                    .and_then(|t| t.pin.leaf_sha256())
-                    .map(|pin| crate::tls_pin::hex_lower(&pin)),
                 "insecure_http_acknowledged": trust.as_ref().is_some_and(|t| t.allow_insecure_http),
                 // Said rather than left absent: this crate emits relative paths and the injected
                 // transport resolves them, so there is no control-plane host here to omit.
@@ -725,33 +721,43 @@ impl DiagnosticsRecorder {
         root.insert("server".into(), server);
 
         let compatibility = json!({
-            "warning": state.compatibility_warning,
+            // Whether there is one: its text quotes the server.
+            "warning": state.compatibility_warning.is_some(),
             "min_client_version": state
                 .problem
                 .as_ref()
-                .and_then(|problem| problem.min_client_version.clone()),
+                .and_then(|problem| problem.min_client_version.as_deref())
+                .map(|version| known_version(version).to_string()),
             "latest_client_version": state
                 .problem
                 .as_ref()
-                .and_then(|problem| problem.latest_client_version.clone()),
+                .and_then(|problem| problem.latest_client_version.as_deref())
+                .map(|version| known_version(version).to_string()),
         });
         sections.push(section("compatibility", count_fields(&compatibility), 0));
         root.insert("compatibility".into(), compatibility);
 
-        let mut session_redactions = 0;
         let session = match state.session.as_ref() {
+            // Without `state_detail`, which is a sentence of the server's.
             Some(active) => {
-                let detail = active.state_detail.as_deref().map(redact);
-                session_redactions += detail.as_ref().map_or(0, |d| d.count);
                 json!({
                     "session_id": active.id.map(|id| id.to_string()),
                     "app_id": active.app_id.to_string(),
                     "phase": active.phase.name(),
-                    "server_state": active.server_state.as_ref().map(|state| format!("{state:?}")),
-                    "state_detail": detail.map(|d| d.text),
+                    "server_state": active
+                        .server_state
+                        .as_ref()
+                        .map(|state| known_state(state).to_string()),
                     "reconnect_attempt": active.reconnect_attempt,
+                    // Why a refused launch has not been sent again yet, which is no problem while
+                    // it waits.
+                    "launch_retry": active.progress.retry.map(|wait| json!({
+                        "kind": format!("{:?}", wait.kind),
+                        "attempt": wait.attempt,
+                    })),
                     "microphone": active.microphone,
-                    "audio_output": active.audio_output,
+                    // A device's id can hold its hardware address.
+                    "audio_output": if active.audio_output.is_some() { "chosen" } else { "default" },
                     "stream": active.stream.as_ref().map(|stream| json!({
                         "width": stream.width,
                         "height": stream.height,
@@ -764,11 +770,7 @@ impl DiagnosticsRecorder {
             }
             None => json!({ "session_id": Value::Null, "phase": Value::Null }),
         };
-        sections.push(section(
-            "session",
-            count_fields(&session),
-            session_redactions,
-        ));
+        sections.push(section("session", count_fields(&session), 0));
         root.insert("session".into(), session);
 
         let transitions: Vec<Value> = self
@@ -841,7 +843,7 @@ impl DiagnosticsRecorder {
                         .map(|reason| format!("{reason:?}")),
                     "launch_stage": problem.launch_stage.map(|stage| stage.as_str()),
                     "failure_kind": problem.failure_kind.map(|kind| kind.words()),
-                    "failure_codec": problem.failure_codec,
+                    "failure_codec": problem.failure_codec.as_ref().map(LogText::as_str),
                 })
             })
             .collect();
@@ -885,7 +887,13 @@ impl DiagnosticsRecorder {
 }
 
 /// Bumped when the bundle's shape changes, so a reader never has to guess which layout it has.
-pub const BUNDLE_SCHEMA: u32 = 1;
+///
+/// 2: a problem has a `cause` in place of its `message`; the session's `state_detail` and the
+/// server's `pinned_leaf_sha256` are gone; `compatibility.warning` is yes or no, and
+/// `session.audio_output` is `default` or `chosen`; `session.launch_retry` and a problem's
+/// `launch_refusal` and `home_in_use_reason` are new; a value this build does not know is given by
+/// its length.
+pub const BUNDLE_SCHEMA: u32 = 2;
 
 /// The assembled document plus a manifest of what is in it.
 ///
@@ -953,20 +961,101 @@ fn describe_engine(identity: &CandidateIdentity) -> Value {
     }
 }
 
-/// Split `wss://host:443/v1/signal?token=…` into `("wss", "host:443")`.
+// --- values that are open strings on the wire -----------------------------------------
+//
+// One this build knows is recorded as it is. Any other could be anything, so it is recorded as
+// that, with its length and no part of it.
+
+fn unknown(value: &str) -> LogText {
+    LogText::of(&[&"other, ", &value.chars().count(), &" characters"])
+}
+
+fn known_codec(codec: &str) -> LogText {
+    ["h264", "h265", "av1", "vp8", "vp9"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(codec))
+        .map_or_else(|| unknown(codec), LogText::from)
+}
+
+fn known_state(state: &ServerSessionState) -> LogText {
+    LogText::from(match state {
+        ServerSessionState::Pending => "Pending",
+        ServerSessionState::Assigned => "Assigned",
+        ServerSessionState::Starting => "Starting",
+        ServerSessionState::Running => "Running",
+        ServerSessionState::Stopping => "Stopping",
+        ServerSessionState::Stopped => "Stopped",
+        ServerSessionState::Failed => "Failed",
+        ServerSessionState::Unknown(other) => return unknown(other),
+    })
+}
+
+/// The longest a number of a version may be, in digits.
+const VERSION_DIGITS: usize = 5;
+
+/// A version as Photon's are written: `1.22.333`, with `-alpha`, `-beta` or `-rc` after it and one
+/// more number after that (`0.6.0-alpha.1`), or without. It is put together from the numbers read,
+/// so nothing else in the server's text can come along. Four numbers are an address and no version.
+fn known_version(version: &str) -> LogText {
+    fn number(digits: &str) -> Option<u32> {
+        let ascii = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+        (ascii && digits.len() <= VERSION_DIGITS)
+            .then(|| digits.parse().ok())
+            .flatten()
+    }
+    fn read(version: &str) -> Option<LogText> {
+        let (core, stage) = match version.split_once('-') {
+            Some((core, stage)) => (core, Some(stage)),
+            None => (version, None),
+        };
+        let mut numbers = core.split('.').map(number);
+        let (major, minor, patch) = (numbers.next()??, numbers.next()??, numbers.next()??);
+        if numbers.next().is_some() {
+            return None;
+        }
+        let Some(stage) = stage else {
+            return Some(LogText::of(&[&major, &".", &minor, &".", &patch]));
+        };
+        let (name, count) = match stage.split_once('.') {
+            Some((name, count)) => (name, Some(number(count)?)),
+            None => (stage, None),
+        };
+        let name = ["alpha", "beta", "rc"]
+            .into_iter()
+            .find(|known| *known == name)?;
+        Some(match count {
+            Some(count) => LogText::of(&[
+                &major, &".", &minor, &".", &patch, &"-", &name, &".", &count,
+            ]),
+            None => LogText::of(&[&major, &".", &minor, &".", &patch, &"-", &name]),
+        })
+    }
+    read(version).unwrap_or_else(|| unknown(version))
+}
+
+/// Split `wss://host:443/v1/signal?token=…` into `("wss", Some("host:443"))`.
+///
+/// An address with any other scheme than the four is malformed: what stands before its `://` can be
+/// a host, a path and a token, and what stands after it a part of the query. Neither is recorded.
 ///
 /// Hand-rolled rather than parsed with a URL crate because the only two components wanted are the
 /// two before the first `/`, and a parser would additionally hold the query — the part with the
 /// credential in it — in memory on the way to being discarded.
-fn split_scheme_host(url: &str) -> Option<(String, String)> {
+fn split_scheme_host(url: &str) -> Option<(&'static str, Option<String>)> {
     let (scheme, rest) = url.split_once("://")?;
+    let Some(scheme) = ["ws", "wss", "http", "https"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(scheme))
+    else {
+        return Some(("other", None));
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     if authority.is_empty() {
         return None;
     }
     // Userinfo is a credential; drop it rather than reporting it as part of the host.
     let host = authority.rsplit('@').next().unwrap_or(authority);
-    Some((scheme.to_string(), host.to_string()))
+    Some((scheme, Some(host.to_string())))
 }
 
 #[cfg(test)]
@@ -988,13 +1077,89 @@ mod tests {
     fn a_signaling_url_yields_only_its_host() {
         assert_eq!(
             split_scheme_host("wss://rig-01.example:8443/v1/signal?token=abc123"),
-            Some(("wss".into(), "rig-01.example:8443".into()))
+            Some(("wss", Some("rig-01.example:8443".into())))
         );
         assert_eq!(
             split_scheme_host("wss://user:pass@rig.example/v1/signal"),
-            Some(("wss".into(), "rig.example".into()))
+            Some(("wss", Some("rig.example".into())))
         );
         assert_eq!(split_scheme_host("not-a-url"), None);
+    }
+
+    /// The first `://` of an address without a scheme can stand in its query: what is before it
+    /// is then the host, the path and the token.
+    #[test]
+    fn a_malformed_signaling_address_puts_nothing_of_itself_into_the_bundle() {
+        let trust = TrustPolicy::system_roots_only();
+        for address in [
+            "nas.example/v1/signal?token=one-shot&next=https://x.example",
+            "nas.example/v1/signal?next=wss://x.example/v1?token=one-shot",
+            "nas.example://token=one-shot",
+        ] {
+            let mut recorder = DiagnosticsRecorder::new();
+            recorder.record_server(address, &trust);
+            let json = recorder.bundle(&PlayerState::default(), 0).json;
+            for outside in ["nas.example", "x.example", "/v1", "one-shot"] {
+                assert!(!json.contains(outside), "{address}, {outside}: {json}");
+            }
+            assert!(json.contains(r#""signaling_scheme": "other""#), "{json}");
+        }
+        assert_eq!(
+            split_scheme_host("WSS://nas.example"),
+            Some(("wss", Some("nas.example".into())))
+        );
+    }
+
+    /// The server names both versions. One that is written like a version is recorded, and of any
+    /// other text only the length.
+    #[test]
+    fn a_version_is_recorded_only_when_it_is_one() {
+        for version in [
+            "0.6.0",
+            "1.22.33333",
+            "0.6.0-alpha.1",
+            "2.0.0-rc",
+            "1.0.0-beta.12",
+        ] {
+            assert_eq!(known_version(version).as_str(), version);
+        }
+        for other in [
+            "",
+            "1.2",
+            "10.0.0.4",
+            "1.2.123456",
+            "1.2.-3",
+            "+1.2.3",
+            "1..3",
+            "1.2.3-nas.example",
+            "1.2.3-alpha.nas",
+            "1.2.3-alpha.1.2",
+            "1.2.3-",
+            "1.2.3+nas.example",
+            "1.2.3 at nas.example",
+            "nas.example",
+            "\u{0661}.2.3",
+        ] {
+            let length = other.chars().count();
+            assert_eq!(
+                known_version(other).as_str(),
+                format!("other, {length} characters")
+            );
+        }
+    }
+
+    #[test]
+    fn a_codec_or_a_state_this_build_does_not_know_leaves_its_length() {
+        assert_eq!(known_codec("AV1").as_str(), "av1");
+        assert_eq!(known_codec("nas.lan").as_str(), "other, 7 characters");
+        assert_eq!(
+            known_state(&ServerSessionState::Running).as_str(),
+            "Running"
+        );
+        assert_eq!(
+            known_state(&ServerSessionState::Unknown("nas.lan".into())).as_str(),
+            "other, 7 characters"
+        );
     }
 
     #[test]
