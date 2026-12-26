@@ -4002,6 +4002,32 @@ fn the_play_history_is_asked_for_once_the_library_loads() {
     assert_eq!(asked(&runtime), 1, "once per runtime");
 }
 
+/// The sentence under "Nothing matches" quotes the first forty letters of a long search, whole
+/// ones: an accent of its own is not cut from its letter.
+#[test]
+fn a_long_search_without_matches_is_quoted_short() {
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever"]);
+    assert!(rig.model.navigate(super::nav::Route::Search));
+    let mut quoted = |search: &str| {
+        rig.model.library_query_changed(search);
+        let library = rig.screen().library().cloned().unwrap();
+        let body = library.empty.expect("nothing matches").body;
+        let quote = body.strip_prefix("No app matches “").unwrap();
+        quote.strip_suffix("” in this filter.").unwrap().to_owned()
+    };
+    let forty = "z".repeat(40);
+    assert_eq!(quoted(&forty), forty, "not cut");
+    assert_eq!(quoted(&format!("{forty}z")), format!("{forty}…"));
+    let ends_in_a_space = format!("{} zz", "z".repeat(39));
+    assert_eq!(quoted(&ends_in_a_space), format!("{}…", "z".repeat(39)));
+    let accented = "z\u{301}";
+    assert_eq!(
+        quoted(&accented.repeat(41)),
+        format!("{}…", accented.repeat(40))
+    );
+}
+
 /// Search, kind, sort and genre are the model's: the grid follows each, and the empty state's
 /// button undoes them.
 #[test]

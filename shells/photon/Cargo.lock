@@ -4581,6 +4581,7 @@ dependencies = [
  "sotf-gpui-toolkit-gpui-linux",
  "sotf-gpui-toolkit-gpui-macos",
  "sotf-oo7",
+ "unicode-segmentation",
  "uuid",
  "wayland-backend",
  "wayland-client",

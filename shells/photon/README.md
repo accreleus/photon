@@ -2453,7 +2453,7 @@ shortcuts, arrows, Return and Tab), `tests/touch.rs`
 and focused only when the build can play), `tests/a11y_press` (a press asked for by a screen reader
 acts on the control it names, once, #274), `tests/list_scroll.rs` (a list that outgrows its room
 scrolls and follows the selection), `tests/field_scroll.rs` (a text longer than its field moves with
-its caret, #429), `tests/setup_scroll.rs` (every control of the setup forms is in
+its caret, #429, and the sentence that quotes a search without matches wraps inside the page, #453), `tests/setup_scroll.rs` (every control of the setup forms is in
 reach on a phone held sideways, #393), `tests/stats_depth.rs` (the connection
 line of the detailed statistics on a top or bottom dock, at every text size: in a 1120 x 700 window it
 takes no room of its own and needs no scrolling; there, in narrow windows, on a pad and on a phone with
