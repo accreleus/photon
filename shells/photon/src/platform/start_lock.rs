@@ -157,7 +157,7 @@ mod tests {
         drop(first);
         // Not always at once: a program another test is starting has a copy of every open file
         // until it runs.
-        let since = std::time::Instant::now();
+        let since = std::time::Instant::now(); // std-clock: a native test
         let next = loop {
             match take(&dir.0).unwrap() {
                 Held::Here(lock) => break lock,

@@ -7,9 +7,8 @@
 #   1. clippy -D warnings for wasm32-unknown-unknown, no default features, then with `artwork`
 #      (the features the browser build uses; `web-threads` needs a build with atomics and is
 #      checked by `scripts/web/build-play.sh`)
-#   2. no `std::time::Instant` / `SystemTime` in `core/src` outside `core/src/timing.rs`: std's clock panics
-#      in a browser, so core takes its clock from `crate::timing`. A file that must speak std's
-#      type (file modification times) says so on the line with `// std-clock: <why>`.
+#   2. no `std::time::Instant` / `SystemTime` in what `/play` is built from: std's clock panics in a
+#      browser (scripts/check/check-web-clock.sh, which also runs alone, without Cargo)
 #   3. no std `Mutex` / `RwLock` in browser-built code outside `core/src/sync.rs`: a contended
 #      std lock traps on the browser's page thread, so core and the shell take their locks from
 #      `core::sync` (the native-only media, WebTransport and platform backends are exempt).
@@ -33,14 +32,8 @@ echo "==> [core-wasm 1] clippy, wasm32-unknown-unknown"
     cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features --lib -- -D warnings &&
     cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features --features artwork --lib -- -D warnings)
 
-echo "==> [core-wasm 2] std's clock only through crate::timing"
-# Also a bare `use std::time;` or a `use std::time::{` that wraps onto the next lines.
-if hits=$(grep -rnE 'std::time::(\{[^}]*\b(Instant|SystemTime)\b|Instant|SystemTime)|use std::time(;|::\{[^}]*$)' "$REPO_ROOT/core/src" \
-    | grep -v '^[^:]*core/src/timing.rs:' | grep -v '// std-clock:'); then
-    echo "$hits" >&2
-    echo "std::time::Instant/SystemTime outside core/src/timing.rs (use crate::timing)" >&2
-    exit 1
-fi
+echo "==> [core-wasm 2] no std clock in what /play is built from"
+bash "$REPO_ROOT/scripts/check/check-web-clock.sh"
 echo "==> [core-wasm 3] locks only through core::sync"
 if hits=$(grep -rnE 'std::sync::(\{[^}]*\b(Mutex|RwLock)\b|Mutex\b|RwLock\b)' "$REPO_ROOT/core/src" "$REPO_ROOT/shells/photon/src" \
     | grep -vE '/core/src/(sync\.rs|media_gstreamer/|webtransport/|media_shared/|media_candidate/)' \

@@ -54,6 +54,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
 | `check-tests-have-a-gate.py` | Every Rust test is compiled and picked by a command of `ci.yml`, `photon-portable.yml` or `check-photon-macos.sh`, or stands in `tests-without-a-gate.txt` with a reason. Reads the source, builds nothing; its docstring says what it cannot see (`test_check_tests_have_a_gate.py` tests it). Needs Python 3.11. |
 | `check-photon-secure-fields.sh` | Every unit test of the vendored kit and macOS backend, and what a secure text field guarantees: the web backend's rules for its hidden text element and the code that asks each rule. No window, no browser. Run by `check-photon-macos.sh`. |
+| `check-web-clock.sh` | Nothing that `/play` is built from names std's clock, which panics in a browser. Run by `check-core-wasm.sh`. |
 | `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-protocol-pin-history.py` | Against the base branch: every commit's gitlink matches `protocol.pin`, the pin only moves forward, and a move is marked (`test_check_protocol_pin_history.py` tests it). |
