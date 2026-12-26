@@ -1577,6 +1577,28 @@ fn base_fixtures() -> Vec<Fixture> {
                 Focused::Nothing,
             )
         },
+        // A search longer than its field, the caret behind it: the line has moved to the left, and
+        // is cut at the field's edges (#429).
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "frame-search-long-phone-w390-h844",
+                frame(
+                    Route::Search,
+                    Page::Search(std::sync::Arc::new(library_of(
+                        fake_items(),
+                        Some(fake_history()),
+                        Choices {
+                            query: "the quiet harbour beyond the northern lighthouse at low tide"
+                                .to_owned(),
+                            ..Choices::default()
+                        },
+                        true,
+                    ))),
+                ),
+                Focused::Element(crate::elements::LIBRARY_SEARCH),
+            )
+        },
         // The strip's account menu, open, Change server focused (design language §3.3).
         fixture(
             "frame-account-menu",
