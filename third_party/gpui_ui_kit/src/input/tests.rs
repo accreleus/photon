@@ -167,6 +167,18 @@ fn ime_composition_sequence_retains_marked_range_until_commit() {
     assert_eq!(state.marked_range, None);
 }
 
+/// A platform replaces a whole value with a range that ends past any text.
+#[test]
+fn a_range_past_the_end_covers_the_whole_text() {
+    for text in ["", "abc", "s\u{eb}cr\u{1f600}t"] {
+        for secure in [false, true] {
+            let mut state = EditState::begin(text, secure);
+            InputEntity::replace_platform_text(&mut state, Some(0..usize::MAX), "new");
+            assert_eq!(state.text, "new");
+        }
+    }
+}
+
 #[test]
 fn utf16_positions_snap_into_graphemes_for_cursor_placement() {
     // "é" as e + combining acute: UTF-16 index 1 sits mid-cluster.

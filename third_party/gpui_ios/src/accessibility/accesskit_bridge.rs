@@ -218,7 +218,11 @@ fn build_node(
         result.label = node.value().map(str::to_owned);
     } else {
         result.label = node.label().map(str::to_owned);
-        result.value = node.value().map(str::to_owned);
+        // A secure field's value is a mask, whatever the element gave.
+        result.value = node.value().map(|value| match role {
+            IosAccessibilityRole::SecureTextField => "•".repeat(value.chars().count()),
+            _ => value.to_owned(),
+        });
     }
     result.hint = node.description().map(str::to_owned);
     result.enabled = !node.is_disabled();
@@ -296,9 +300,9 @@ fn ios_role(role: Role) -> IosAccessibilityRole {
         | Role::TimeInput
         | Role::EmailInput
         | Role::NumberInput
-        | Role::PasswordInput
         | Role::PhoneNumberInput
         | Role::UrlInput => IosAccessibilityRole::TextField,
+        Role::PasswordInput => IosAccessibilityRole::SecureTextField,
         Role::TextRun
         | Role::Label
         | Role::Paragraph
@@ -360,6 +364,32 @@ mod tests {
         assert_eq!(button.frame.width, 100.0);
         assert_eq!(button.frame.height, 50.0);
         assert_eq!(button.actions, vec![IosAccessibilityAction::Activate]);
+    }
+
+    #[test]
+    fn a_password_field_is_secure_and_its_value_a_mask() {
+        let (root_id, field_id) = (NodeId(1), NodeId(2));
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![field_id]);
+        let mut field = Node::new(Role::PasswordInput);
+        field.set_label("Password");
+        field.set_value("made up");
+        let mut tree = AccessibilityTree::default();
+        tree.apply(TreeUpdate {
+            nodes: vec![(root_id, root), (field_id, field)],
+            tree: Some(TreeInfo::new(root_id)),
+            tree_id: TreeId::ROOT,
+            focus: field_id,
+        });
+        let snapshot = tree.snapshot(1.0).expect("tree snapshot");
+        let field = &snapshot.root.children[0];
+        assert_eq!(field.role, IosAccessibilityRole::SecureTextField);
+        assert_eq!(field.label.as_deref(), Some("Password"));
+        assert_eq!(field.value.as_deref(), Some("•••••••"));
+        assert_eq!(
+            field.spoken_label().as_deref(),
+            Some("Password, secure text field")
+        );
     }
 
     #[test]

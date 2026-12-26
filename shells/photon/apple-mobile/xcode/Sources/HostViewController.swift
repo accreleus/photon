@@ -632,18 +632,13 @@ final class HostViewController: HostViewControllerBase {
     /// typed text from its hidden `UIKeyInput` view (the GPUI view's first subview) to the focused
     /// input, but in foreign-parent mode nothing makes that view first responder when a field
     /// gains focus. (Return on that keyboard inserts a newline instead of submitting, issue 123;
-    /// the Continue and Sign in buttons submit.) Any GPUI text field raises it; the keyboard's
-    /// traits follow the field (`photon_mobile_focused_field`: URL, e-mail, secure, default).
+    /// the Continue and Sign in buttons submit.) Any GPUI text field raises it
+    /// (`photon_mobile_text_field_focused`); its traits are gpui-ios's, set for each field with the
+    /// frame that focused it, so before this.
     private func syncKeyboard() {
         #if os(iOS)
             guard let input = gpuiView?.subviews.first else { return }
-            let field = photon_mobile_focused_field()
-            let wants = field != 0
-            if wants, field != keyboardField, let text = input as? UITextView {
-                applyKeyboardTraits(field, to: text)
-                if text.isFirstResponder { text.reloadInputViews() }
-            }
-            if wants { keyboardField = field }
+            let wants = photon_mobile_text_field_focused()
             if wants && !input.isFirstResponder {
                 input.becomeFirstResponder()
             } else if !wants && input.isFirstResponder {
@@ -651,36 +646,6 @@ final class HostViewController: HostViewControllerBase {
             }
         #endif
     }
-
-    #if os(iOS)
-        /// The traits last set on GPUI's text view (`photon_mobile_focused_field`'s number).
-        private var keyboardField: Int32 = 0
-
-        /// Set the software keyboard's traits for `field` (1 URL, 2 e-mail, 3 secure, else the
-        /// default) on gpui-ios's text view (a `UITextView`).
-        ///
-        /// No `textContentType`, so no AutoFill: gpui-ios's `GPUITextInputView` mirrors only
-        /// `insertText:`, `deleteBackward` and marked text into GPUI, while AutoFill (a saved
-        /// login, a suggested strong password) replaces the view's text wholesale, and one hidden
-        /// view serves every field, so a filled e-mail and password pair could not reach their
-        /// two fields. The keyboard and secure entry still follow the field.
-        private func applyKeyboardTraits(_ field: Int32, to text: UITextView) {
-            text.isSecureTextEntry = field == 3
-            text.textContentType = nil
-            switch field {
-            case 1:
-                text.keyboardType = .URL
-            case 2:
-                text.keyboardType = .emailAddress
-            default:
-                text.keyboardType = .default
-            }
-            let literal = field != 4
-            text.autocapitalizationType = literal ? .none : .sentences
-            text.autocorrectionType = literal ? .no : .default
-            text.spellCheckingType = literal ? .no : .default
-        }
-    #endif
 
     /// gpui-toolkit issue 120: gpui-ios builds its wgpu surface with `transparent: false`
     /// (`window/renderer.rs`), so wgpu-hal sets the layer `opaque = YES` on every (re)configure;
@@ -709,7 +674,7 @@ final class HostViewController: HostViewControllerBase {
     private func runScript() {
         for step in arguments.script {
             DispatchQueue.main.asyncAfter(deadline: .now() + step.at) {
-                NSLog("photon-host: script key \(step.key)")
+                NSLog("photon-host: script key")
                 if step.key == "select" {
                     photon_mobile_select()
                 } else {

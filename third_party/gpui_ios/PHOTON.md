@@ -41,6 +41,130 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
    `gpui_ios_discard_touch_scroll` does it alone for a host that reports the life cycle its own
    way. Photon's host calls neither hook: `photon_mobile_set_active(false)` (`sceneWillResignActive`,
    which every way into the background passes through) calls `gpui_ios_discard_touch_scroll`.
+5. **Each text field has its own native text input, and a secure field keeps no native text.**
+   One hidden `UITextView` receives the keyboard's text for every field. New: the app names the
+   focused field with `set_focused_text_field(window, …)` (`src/text_field.rs`) on every render: its
+   id, its incarnation (a form replaced by another has other fields, same ids or not), its
+   accessible name, and its `TextFieldTraits` (keyboard, prose). It is kept per window. Whether
+   it is a secure one is the kit's to say and nobody else's: the app passes
+   `gpui_ui_kit::secure_text_input` to the new `set_secure_text_input_source` before it opens a
+   window, and the session asks it before every edit and after every frame. The rule is written down
+   in the kit's `src/input/secure.rs`; this item is this backend's part of it. An app that installs
+   an input handler with no source set is at fault: an error on the log once, and a debug assertion.
+
+   `TextSession` (one per window, no UIKit in it) holds the rules:
+   - **Generations.** A window's focus has a generation, which moves with the named field, with the
+     focus of GPUI's input handler, with whether the field takes text and is secure, and for a secure
+     field with its form (below). An edit is bound to one and reaches that field or none.
+   - **Before an edit**, and after every frame, the view is set up for the field focused then:
+     emptied, given its traits and name, and set to store or not store. For an edit GPUI draws first
+     if it is dirty (`IosWindow::make_current`: an event that changes nothing, on the path that draws
+     first). What the view does while it is set up is no edit. An edit made while GPUI is drawing or
+     handling an event is dropped.
+   - **What is typed** (an insertion, a deletion, a new composition) goes to the field focused now.
+     What continues text the view was holding (a composition, a replaced range, a whole value) is
+     dropped if focus has moved, and so is what follows from it until the next display-link frame: a
+     composition to its end (the text that commits it, or `unmarkText`), other edits until something
+     is typed. That frame has the view set up for the new field, which ends the keyboard's
+     composition, so what comes after it is new. A key event that had to wait is dropped if focus has
+     moved.
+   - **Forms.** The app says on every render how many forms with a secure field have ended
+     (`set_text_form`). Until a display-link frame has shown the form there is now, nothing that is
+     typed reaches a secure field, by the keyboard or by a key: the draw that an edit makes itself is
+     no such frame. So text is taken from the form it was typed for, as the app's own rule has it
+     (Photon's `AppModel::form_ends`), whichever of the two hears of it first. A key that waited
+     behind the one that sent the form is dropped. An ordinary field goes on through a form's end.
+   - **A field that takes no text** (none focused, or a disabled or read-only one) gets none and the
+     view keeps none; a disabled field keeps its keyboard until it takes text again.
+   - A field starts with an empty native text and undo history, and the view holds only its text.
+   - Between a draw and the frame that follows, the view may hold another field's text: its queries
+     and actions then answer as for a secure field.
+   - The view is emptied, and stores nothing and takes no edit until the next frame, when its window
+     goes and when the app enters the background (`gpui_ios_did_enter_background`, or the new
+     `gpui_ios_suspend_text_input` for a host that reports the life cycle its own way, as Photon's
+     does).
+   - **A composition in a secure field.** The session holds the text last marked, and GPUI's field and
+     the view are given none of it. The text that commits it is taken in its place, and `unmarkText`
+     inserts what is held. `deleteBackward` takes the composition back and nothing else. A paste, a
+     replacement or any hardware key ends it and goes through. What is held is wiped as it ends.
+   - **Focus that comes from a field in the middle of a composition** to a secure field, or from a secure
+     field in the middle of one to any: what is left of that composition is dropped, with the text that
+     commits it, and so are `unmarkText`, replacements and a value the system fills in. This lasts for 6
+     frames and 250 ms after the view was set up, whichever is longer (`LEFT_COMPOSITION_FRAMES`,
+     `LEFT_COMPOSITION_TIME`): an assumption, not a measured time. Text inserted with nothing marked
+     before it is dropped for the 6 frames alone, and then ends the wait. Marked text of the secure field
+     that was left counts as marked before it. This has a cost, which in a password only a missing dot
+     shows: a letter typed on the on-screen keyboard within the 6 frames is lost, and after marked text
+     the first letter within the whole time. A Backspace, a paste into a secure field or a hardware key
+     that types ends the wait at once and goes through (an ordinary field's paste is the view's own, and
+     may come as text it inserts).
+   - Whether an ordinary field is still in the middle of a composition after a Backspace, a replacement or
+     a new value is asked of the view (`markedTextRange`), for this wait only: what gives a composition up
+     still reaches GPUI's field while that has marked text.
+   - A panic inside GPUI ends the app (`or_abort` in `ios_window.rs`), one in the app's own view or model
+     code during a frame or an event too. The app's orderly end (a session's stop, storage) does not run
+     then. The log line says only that it happened.
+
+   `src/ios/window/text_input_view.rs` overrides what can write to the view. For a secure field, and
+   with no field focused, `super` is never called:
+
+   | Method | For a secure field |
+   | --- | --- |
+   | `insertText:`, `insertText:alternatives:style:` | inserted in the GPUI field |
+   | `deleteBackward` | Backspace in the GPUI field |
+   | `setMarkedText:selectedRange:`, `setAttributedMarkedText:selectedRange:` | held by the session alone, see below; an empty or null one gives it up |
+   | `unmarkText` | the held text is inserted in the GPUI field |
+   | `replaceRange:withText:`, `replaceRange:withAttributedText:`, `insertAttributedText:` | inserted in the GPUI field |
+   | `setText:`, `setAttributedText:` | replaces the GPUI field's whole value, empty included |
+   | `insertDictationResult:` | the phrases, inserted in the GPUI field |
+   | `insertDictationResultPlaceholder`, `frameForDictationResultPlaceholder:`, `removeDictationResultPlaceholder:willInsertResult:`, `insertTextPlaceholderWithSize:`, `removeTextPlaceholder:` | a stand-in object with an empty frame; nothing is written |
+   | `insertAdaptiveImageGlyph:replacementRange:`, `insertInputSuggestion:` | nothing |
+   | `paste:` | the clipboard's text, without line breaks, inserted in the GPUI field it was asked for in, by the rules for typed text; offered to a secure field while the clipboard has text, never to a shortcut (`UIKeyCommand`) |
+   | `pasteAndMatchStyle:`, `cut:`, `delete:`, `pasteItemProviders:` | nothing, and not offered (`canPerformAction:withSender:`, `canPasteItemProviders:`); the shortcuts, Paste's too, reach GPUI as keys |
+   | anything else that changes the text | taken out on `UITextViewTextDidChangeNotification`, inserted in the GPUI field |
+
+   Its queries (`text`, `attributedText`, `textInRange:`, `attributedTextInRange:`,
+   `accessibilityValue`) answer empty, and the rest (positions, the tokenizer) see an empty
+   document. `hasText` is always true, since GPUI holds the field's text.
+
+   For an ordinary field `super` runs, so the keyboard has its context; `setText:` and
+   `replaceRange:withText:` are the view's own affair there, and GPUI is not told.
+
+   What the calls mean in the GPUI field is the kit's rule (its `PHOTON.md`, item 10). An insertion
+   and a composition name no range: they take the place of the marked text, or of the selection. The
+   selection inside marked text is counted from that text's start, as UIKit counts it. The one range
+   given is the whole value's. An edit that is no platform call ends the field's composition, a
+   Backspace key too, so `deleteBackward` inside marked text marks what is left of it again
+   (`backspace_in_marked`); a secure field answers `text_for_range` with `None`, so there it is a key.
+
+   Traits: secure entry; no correction, spell checking or smart punctuation unless the field is
+   prose; in any field no inline predictions, which the keyboard gives as marked text, no completion
+   of sums and no Writing Tools (each where the system has the setting). The content type is left
+   unspecified. The view's accessible name is the field's, followed by "secure text field" for a
+   secure one: UIKit has no public trait for it. In GPUI's own tree
+   (`src/accessibility.rs`; an embedded window's is not given to UIKit) a password field has its own
+   role, spoken the same way, and a mask for a value; an element with no value has an empty one.
+
+   Logging: no line of this crate is written because a key was typed or a field was edited,
+   `GPUI_IOS_INPUT_DIAG`'s included.
+
+   So that the crate's unit tests compile here, `widget.rs`'s two no longer need `tempfile` (a
+   dependency's dev-dependencies are not resolved) and `fallback_atlas.rs`'s passes its key by value,
+   as the pinned `gpui` takes it.
+
+   The fields of an app that never calls `set_focused_text_field` are told apart by GPUI's focus, and
+   its host sets the keyboard, all but secure entry.
+
+   Tests, from `shells/photon`: the rules on any Mac (`text_field::tests`, and over real GPUI fields in
+   `apple-mobile/tests/text_fields.rs`), and the view on a booted simulator
+   (`ios::window::text_input_view::tests`):
+
+   ```sh
+   cargo test --locked -p gpui-ios --lib
+   cargo test --locked -p photon-apple-mobile --test text_fields
+   CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn <udid>" cargo +stable test --locked \
+     -p gpui-ios --target aarch64-apple-ios-sim --lib
+   ```
 
 Not changed: the trackpad/indirect pan (`handle_indirect_scroll`) still dispatches each gesture
 update at once (it now renders on the tick like everything else). The 120 Hz opt-in and the display
@@ -48,7 +172,7 @@ link's `preferredFrameRateRange` belong to the Swift host, not this crate.
 
 ## Upstream
 
-Items 2 to 4 are meant to be contributed to `pierreaubert/gpui-toolkit` later; nothing has been
+Items 2 to 5 are meant to be contributed to `pierreaubert/gpui-toolkit` later; nothing has been
 filed or pushed there yet. The patch is the diff of this directory against `crates/gpui-ios` at
 eb292cf, minus the manifest (item 1).
 

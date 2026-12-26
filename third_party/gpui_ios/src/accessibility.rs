@@ -36,6 +36,8 @@ pub enum IosAccessibilityRole {
     Switch,
     Tab,
     TextField,
+    /// A text field whose characters are not shown or told.
+    SecureTextField,
     Adjustable,
     Container,
 }
@@ -81,6 +83,13 @@ pub struct IosAccessibilityNode {
     pub expanded: Option<bool>,
     pub actions: Vec<IosAccessibilityAction>,
     pub children: Vec<IosAccessibilityNode>,
+}
+
+const SECURE_TEXT_FIELD: &str = "secure text field";
+
+/// The label of a secure text field as an assistive app is given it.
+pub(crate) fn secure_label(label: &str) -> String {
+    format!("{label}, {SECURE_TEXT_FIELD}")
 }
 
 impl IosAccessibilityNode {
@@ -130,6 +139,18 @@ impl IosAccessibilityNode {
     pub fn child(mut self, child: IosAccessibilityNode) -> Self {
         self.children.push(child);
         self
+    }
+
+    /// The label an assistive app is given. UIKit has no public trait for a secure text field, so a
+    /// secure one says it in words.
+    pub fn spoken_label(&self) -> Option<String> {
+        match (self.role, self.label.as_deref()) {
+            (IosAccessibilityRole::SecureTextField, Some(label)) if !label.is_empty() => {
+                Some(secure_label(label))
+            }
+            (IosAccessibilityRole::SecureTextField, _) => Some(SECURE_TEXT_FIELD.to_owned()),
+            (_, label) => label.map(str::to_owned),
+        }
     }
 
     pub fn is_accessible_element(&self) -> bool {

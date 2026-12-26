@@ -18,6 +18,10 @@
 #   4. each shell tells its backend how to learn that a secure text field has focus
 #      (`set_secure_text_input_source`): a backend that is never told treats every field as an
 #      ordinary one
+#   5. the iOS backend's rules for its native text input (`third_party/gpui_ios`, `text_field::`,
+#      with the rest of its unit tests) and the iOS app's text fields over real ones
+#      (`shells/photon/apple-mobile/tests/text_fields.rs`), on the build machine, with no
+#      simulator. macOS only
 #
 # Steps 1 and 2 build the test binaries together with the shell's (its `snapshots` feature turns
 # on `gpui`'s `test-support`, which the kit's other tests need) and run only the two above: the
@@ -171,5 +175,14 @@ wired() {
 }
 wired shells/photon/src/main.rs gpui_macos
 wired shells/photon-web/src/lib.rs gpui_web
+wired shells/photon/apple-mobile/src/lib.rs gpui_ios
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "==> [secure fields 5] the iOS backend's rules and the iOS app's text fields"
+    (cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" test --locked -p gpui-ios -p photon-apple-mobile \
+        --lib --test text_fields)
+else
+    echo "==> [secure fields 5] skipped: the iOS backend's tests run on macOS only"
+fi
 
 echo "photon secure fields: ok"

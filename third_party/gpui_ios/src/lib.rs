@@ -18,7 +18,18 @@ pub mod native;
 pub mod notifications;
 pub mod pencil;
 pub mod platform_view;
+mod text_field;
 pub mod widget;
+
+/// The native text input's rules, for an app's own tests over real GPUI fields.
+#[doc(hidden)]
+pub use text_field::{
+    Current, NativeText, TextSession, TextStorage, TextTarget, draw_if_dirty_event,
+};
+pub use text_field::{
+    FocusedTextField, TextFieldTraits, set_focused_text_field, set_secure_text_input_source,
+    set_text_form,
+};
 
 // ── System chrome styling ────────────────────────────────────────────────────
 

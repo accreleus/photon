@@ -619,7 +619,15 @@ impl Driver {
                 ))
             }
             Command::Key { keystroke } => {
-                self.record_act(&keystroke, "key", received);
+                // Which key is not said while a secure field has focus.
+                let screen = model.screen();
+                let secure = host.focused(&screen).is_some_and(|id| {
+                    elements::text_fields(&screen)
+                        .iter()
+                        .any(|field| field.id == id && field.kind == ElementKind::SecureField)
+                });
+                let target = if secure { "key" } else { keystroke.as_str() };
+                self.record_act(target, "key", received);
                 match host.key(&keystroke) {
                     Ok(()) => Ok(self.acted(received)),
                     Err(error) => Err((error, Map::new())),
