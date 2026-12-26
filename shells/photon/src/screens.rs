@@ -240,7 +240,8 @@ impl Keys {
                 tab,
             })
         };
-        const LOADER: &[&str] = &[SESSION_CONTEXT, LOADER_CONTEXT];
+        // Not the session's chords, which have nothing to do there.
+        const LOADER: &[&str] = &[LOADER_CONTEXT];
         match screen {
             Screen::Frame(frame) => on(
                 elements::nav_item(frame.route.destination()),
@@ -4633,9 +4634,10 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         // Off the desktop the picture itself takes focus when nothing over it does (a TV's
         // remote has no pointer, and the HUD may be hidden at rest): the session's keys (the
         // remote's Menu and Play/Pause, `keys::session_menu_keys`) then reach its context.
-        .when(!crate::platform::desktop_window(), |region| {
-            region.track_focus(&Button::focus_handle_for(elements::SESSION_VIDEO, cx))
-        })
+        .when(
+            !crate::platform::desktop_window() || ui.chrome.tap_blurs,
+            |region| region.track_focus(&Button::focus_handle_for(elements::SESSION_VIDEO, cx)),
+        )
         .child(picture);
     // Before core has a session there is no picture to place (core's launch resets the surface,
     // and the shell attaches one after that).

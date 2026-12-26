@@ -61,6 +61,9 @@ pub(super) struct HudState {
     fallback_note_shown: bool,
     /// The device-health banner: raised and cleared with hysteresis, and put away by a tap.
     health: hud::HealthBanner,
+    /// This session has been on screen, and the focus was asked for its picture
+    /// ([`AppModel::follow_hud`]).
+    focus_asked: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -807,6 +810,19 @@ impl AppModel {
         if self.hud.session != session.id {
             self.reset_hud(session.id);
             changed = true;
+        }
+        // A session comes on screen with its menu closed, also where another one's was open: a swap from
+        // the server, or an end. The focus is still at what was pressed last, End session perhaps, and
+        // the next Return would end this one. On the desktop a person's focus stays where it is.
+        if !self.hud.focus_asked && self.hud_on_screen() {
+            self.hud.focus_asked = true;
+            let form = self.form();
+            if self.hud.open.is_none() && !form.is_desktop() {
+                self.want_focus.get_or_insert_with(|| {
+                    super::FocusTarget::Element(hud::rest_focus(form).to_owned())
+                });
+                changed = true;
+            }
         }
         let runtime = self.runtime();
         if !self.hud.prefs_asked && session.phase == PlaybackPhase::Playing {

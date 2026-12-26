@@ -365,9 +365,12 @@ pub const HUD_STATS_DETAILS: &str = "hud.stats.details";
 pub const HUD_INPUT_CAPTURE: &str = "hud.input.capture";
 pub const HUD_INPUT_SWAP_AB: &str = "hud.input.swap-ab";
 
+/// What the ids of the sections' buttons begin with ([`hud_tab`]).
+pub const HUD_TAB_PREFIX: &str = "hud.tab.";
+
 /// A section's button: `hud.tab.<games|input|stats|display>`.
 pub fn hud_tab(tab: crate::model::hud::HudTab) -> String {
-    format!("hud.tab.{}", tab.name())
+    format!("{HUD_TAB_PREFIX}{}", tab.name())
 }
 
 /// A game of the Switch game section: `hud.games.<app-id>`.
@@ -385,7 +388,7 @@ fn hud_row(id: &str) -> bool {
                 _ => false,
             })
     };
-    if let Some(name) = id.strip_prefix("hud.tab.") {
+    if let Some(name) = id.strip_prefix(HUD_TAB_PREFIX) {
         return HudTab::parse(name).is_some();
     }
     if let Some(uuid) = id.strip_prefix("hud.games.") {
