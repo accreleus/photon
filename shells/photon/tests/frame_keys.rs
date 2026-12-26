@@ -3416,6 +3416,17 @@ mod end_ring {
             })
         }
 
+        /// The control of this screen that has the focus, if the screen draws it.
+        pub fn focus_drawn_on(&mut self) -> Option<String> {
+            let ids: Vec<String> = self.view(|view| {
+                elements::elements(&view.model.screen())
+                    .into_iter()
+                    .map(|element| element.id)
+                    .collect()
+            });
+            ids.into_iter().find(|id| self.has_the_focus(id.clone()))
+        }
+
         /// The menu's level: "pill" at rest, "bar", "shelf" with a section open, "hidden".
         pub fn level(&mut self) -> &'static str {
             self.view(|view| match view.model.screen() {
@@ -4208,6 +4219,70 @@ fn a_key_one_frame_after_the_menu_opens_counts() {
     );
 }
 
+/// A section closes back to the bar while a control inside it has the focus: the focus goes to the
+/// section's own button, and the keys that follow have a place. Escape closes the bar, an arrow and
+/// Tab go on from that button. By Escape, by a press on the section's button, and by a
+/// controller's B.
+fn a_section_that_closes_leaves_the_keys_a_place() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    use quasar_client_core::input::GamepadButton;
+    let cases = [
+        (Kind::Desktop, "Escape", "escape"),
+        (Kind::Desktop, "Escape", "right"),
+        (Kind::Desktop, "Escape", "tab"),
+        (Kind::Touch, "Escape", "escape"),
+        (Kind::Tv, "Escape", "right"),
+        (Kind::Desktop, "its button pressed", "escape"),
+        (Kind::Desktop, "a controller's B", "escape"),
+    ];
+    each(
+        "a_section_that_closes_leaves_the_keys_a_place",
+        &cases,
+        |&(kind, way, key)| {
+            let mut session = Session::open(kind);
+            let stats = elements::hud_tab(HudTab::Stats);
+            session.model(&|model| model.activate(&stats).unwrap());
+            session.rest();
+            assert_eq!(session.level(), "shelf", "the section is open");
+            assert!(session.has_the_focus(stats.clone()), "on its button");
+            session.key("down");
+            let inside = session.focus_drawn_on();
+            assert!(
+                inside.as_ref().is_some_and(|id| *id != stats),
+                "{kind:?}: Down goes to a control inside the section: {inside:?}"
+            );
+            match way {
+                "Escape" => session.key("escape"),
+                "its button pressed" => session.model(&|model| model.activate(&stats).unwrap()),
+                _ => session.pad(GamepadButton::East),
+            }
+            session.rest();
+            assert_eq!(
+                session.level(),
+                "bar",
+                "{kind:?}, {way}: the section is closed"
+            );
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(stats.as_str()),
+                "{kind:?}, {way}: the focus is on the section's button"
+            );
+            session.key(key);
+            session.rest();
+            if key != "escape" {
+                assert!(
+                    session.has_the_focus(elements::hud_tab(HudTab::Display)),
+                    "{kind:?}, {way}: {key} goes on to the next section's button"
+                );
+            }
+            if key == "escape" {
+                assert!(!session.menu_open(), "{kind:?}, {way}: the menu is closed");
+            }
+        },
+    );
+}
+
 /// The press that shows the ring is not its own second press: its repeats, marked by the platform
 /// or not, end nothing until that key is let go; another key let go does not count for it, and
 /// letting Space go ends nothing either. A window that was left with the key down does not wait.
@@ -4466,6 +4541,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_key_one_frame_after_the_menu_opens_counts",
         a_key_one_frame_after_the_menu_opens_counts,
+    ),
+    (
+        "a_section_that_closes_leaves_the_keys_a_place",
+        a_section_that_closes_leaves_the_keys_a_place,
     ),
     (
         "the_press_that_shows_the_ring_is_not_the_second_one",
