@@ -1,5 +1,6 @@
 package dev.gpui.mobile;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -45,6 +46,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
 import android.view.inputmethod.TextAttribute;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.FrameLayout;
@@ -415,6 +417,15 @@ public class GpuiActivity extends NativeActivity {
                 inputView.sendAccessibilityEvent(
                         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
             });
+        });
+    }
+
+    /** Called by Rust when a key was taken, for the button with the focus to be heard first. */
+    public void gpuiCallReaderToFocus() {
+        runOnUiThread(() -> {
+            if (inputView != null) {
+                inputView.accessibilityProvider.callReaderToFocus();
+            }
         });
     }
 
@@ -1078,8 +1089,24 @@ public class GpuiActivity extends NativeActivity {
         private static final int ACTION_FOCUS = 2;
         private static final int ACTION_INCREMENT = 3;
         private static final int ACTION_DECREMENT = 4;
+        /** Of the cursor of a service that reads the screen (reader_cursor.rs). */
+        private static final int READER_CAME = 5;
+        private static final int READER_LEFT = 6;
+        private static final int READER_OFF = 7;
+        private static final int READER_ON = 8;
+        // One of each for all activities, so that none is kept alive by them.
+        // The first goes off with TalkBack while another service stays on.
+        private static final AccessibilityManager.TouchExplorationStateChangeListener
+                EXPLORING = GpuiAccessibilityProvider::exploringSwitched;
+        private static final AccessibilityManager.AccessibilityStateChangeListener
+                ENABLED = on -> {
+                    if (!on) {
+                        nativeAccessibilityAction(0, READER_OFF);
+                    }
+                };
 
         private final View host;
+        private final AccessibilityManager manager;
         private final Map<Long, Integer> virtualIds = new HashMap<>();
         private final Map<Integer, Long> nodeIds = new HashMap<>();
         private final Map<Long, JSONObject> nodesById = new HashMap<>();
@@ -1087,9 +1114,33 @@ public class GpuiActivity extends NativeActivity {
         private JSONObject cachedSnapshot;
         private int nextVirtualId = 1;
         private int accessibilityFocusedId = HOST_ID;
+        private boolean cursorComes;
 
         GpuiAccessibilityProvider(View host) {
             this.host = host;
+            manager = (AccessibilityManager)
+                    host.getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+            manager.addTouchExplorationStateChangeListener(EXPLORING);
+            manager.addAccessibilityStateChangeListener(ENABLED);
+            if (manager.isTouchExplorationEnabled()) {
+                exploringSwitched(true);
+            }
+        }
+
+        /**
+         * Whether a service that speaks or writes braille is on. TalkBack can be
+         * without touch exploration, and a service that speaks need not have a cursor.
+         */
+        private boolean readerIsOn() {
+            return manager.isTouchExplorationEnabled()
+                    || !manager.getEnabledAccessibilityServiceList(
+                                    AccessibilityServiceInfo.FEEDBACK_SPOKEN
+                                            | AccessibilityServiceInfo.FEEDBACK_BRAILLE)
+                            .isEmpty();
+        }
+
+        private static void exploringSwitched(boolean on) {
+            nativeAccessibilityAction(0, on ? READER_ON : READER_OFF);
         }
 
         private JSONObject snapshot() throws JSONException {
@@ -1289,23 +1340,35 @@ public class GpuiActivity extends NativeActivity {
 
         @Override
         public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+            if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS) {
+                // It comes for an element that is gone as well, and from
+                // within the event below for the one before it.
+                if (accessibilityFocusedId == virtualViewId && !cursorComes) {
+                    accessibilityFocusedId = HOST_ID;
+                    nativeAccessibilityAction(0, readerIsOn() ? READER_LEFT : READER_OFF);
+                }
+                if (manager.isEnabled()) {
+                    sendVirtualEvent(
+                            virtualViewId,
+                            AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
+                }
+                return true;
+            }
             Long nodeId = nodeIds.get(virtualViewId);
             if (nodeId == null) {
                 return false;
             }
             if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) {
                 accessibilityFocusedId = virtualViewId;
-                sendVirtualEvent(
-                        virtualViewId,
-                        AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
-                return nativeAccessibilityAction(nodeId, ACTION_FOCUS);
-            }
-            if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS) {
-                accessibilityFocusedId = HOST_ID;
-                sendVirtualEvent(
-                        virtualViewId,
-                        AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
-                return true;
+                cursorComes = true;
+                try {
+                    sendVirtualEvent(
+                            virtualViewId,
+                            AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
+                } finally {
+                    cursorComes = false;
+                }
+                return nativeAccessibilityAction(nodeId, READER_CAME);
             }
             if (action == AccessibilityNodeInfo.ACTION_CLICK) {
                 return nativeAccessibilityAction(nodeId, ACTION_CLICK);
@@ -1320,6 +1383,32 @@ public class GpuiActivity extends NativeActivity {
                 return nativeAccessibilityAction(nodeId, ACTION_DECREMENT);
             }
             return false;
+        }
+
+        /** The cursor comes to what has the focus, for the service to read it out. */
+        void callReaderToFocus() {
+            if (!manager.isEnabled() || !readerIsOn()) {
+                // It was turned off without a word: no other press is taken.
+                nativeAccessibilityAction(0, READER_OFF);
+                return;
+            }
+            invalidateSnapshot();
+            try {
+                JSONObject snapshot = snapshot();
+                if (snapshot.isNull("focus")
+                        || snapshot.get("focus").equals(snapshot.opt("root"))) {
+                    return;
+                }
+                long focus = GpuiAccessibilityNodeId.fromJsonValue(snapshot.get("focus"));
+                if (findNode(focus) != null) {
+                    performAction(
+                            virtualId(focus),
+                            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+                            null);
+                }
+            } catch (JSONException error) {
+                // Nothing to come to; the next press counts all the same.
+            }
         }
 
         private void sendVirtualEvent(int virtualViewId, int eventType) {
