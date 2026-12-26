@@ -166,6 +166,72 @@ only the faces the first screen draws.
 | Safari 27.2 | Passes: fixture and live library, WebGPU, cross-origin isolated; rechecked 2026-12-09 on a lab server through the relay (signed in, library usable at 347 ms). Checked through `serve-play.py`'s `/__dev/report` (Safari cannot be automated here without the owner enabling remote automation). A streamed session not yet exercised. |
 | Firefox | Not installed on this Mac (no machine-wide installs here): not checked. Expected to pass or fall back: no WebGPU → the bootstrap's probe takes WebGL2 (gpui_web's fallback); no WebGL2, a failed start, a panic or a lost device → classic view, for good. |
 
+## What `/play` draws: the drawing check (#434)
+
+Every other check of `/play` reads code, marks on the document or the accessibility tree. None sees a
+letter that is missing on the canvas, a text one pixel off or a wrong colour. This one looks at the picture:
+`scripts/web/check-play-drawing.mjs` draws four screens of a built bundle in a headless Chrome at 1000x700,
+against `fake-quasar`, and compares them with the pictures in `scripts/web/play-drawing/`: Home, the account
+page, a session with its hint "Input captured" over a stand-in video, and the sign-in form.
+
+**When to run it.** By hand, on a Mac, before a merge that touches the UI kit (`third_party/gpui*`, the
+gpui-toolkit revision), the web shell (`shells/photon-web`) or the gpui revision. It takes about 15 seconds.
+CI does not run it: on GitHub's Linux runners the same Chrome leaves the canvas blank (two attempts, with
+three sets of switches). CI runs the self-test of its rules (`check-photon-web.sh`, step 6), which needs no browser.
+
+**Setup, once.** Chrome for Testing 159.0.8154.112, exactly, because another version may draw differently. It
+unpacks to about 200 MB, so keep it outside the repository:
+
+```sh
+mkdir -p ~/Library/Caches/photon-dev/chrome-159.0.8154.112 && cd ~/Library/Caches/photon-dev/chrome-159.0.8154.112
+curl -fLO https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip
+echo "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743  chrome-mac-arm64.zip" | shasum -a 256 -c
+unzip -q chrome-mac-arm64.zip
+export PHOTON_CHROME="$PWD/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+```
+
+It also needs Node 22 or later, `fake-quasar` (`cd shells/photon && cargo build --locked -p fake-quasar`), a
+bundle in `target/play-web` (`scripts/web/build-play.sh`, or `--bundle DIR` with an unpacked `photon-play-web`
+artifact), and port 48434, which the sign-in form shows.
+
+**Compare:** `scripts/web/check-play-drawing.mjs`. It prints the module it draws. A picture fails when a single
+pixel differs from the committed one: new browsers on one Mac give the same picture every time. The message names
+the box that holds the differences; the drawn pictures are in `target/play-drawing/`. **Another Mac may give other
+pictures** (these were made on an Apple M5 Pro, macOS 27.2): if they differ there on an unchanged tree, renew them
+there and look at them, or raise it on #434.
+
+**Renew the pictures** only when a change is meant to look different:
+
+1. Run `scripts/web/check-play-drawing.mjs --renew`. It draws everything twice and writes nothing unless both runs
+   pass every rule below and are equal.
+2. **Look at all four pictures.** The script knows that something was drawn, not that it is right.
+3. Commit them with the change that made them different. They may show only `fake-quasar`'s made-up names.
+
+**What always fails**, in a comparison and in a renewal, each with its own message: no browser or another
+version, another graphics adapter than the wanted one, a page that does not load or hangs, a blank or one-coloured
+canvas, a session without its hint (the video alone shows even when the canvas does not), two equal screens, a
+screen that does not come to rest, a browser that listens to the network. A comparison also fails when a
+committed picture is missing.
+
+**Two bundles on the GPU:** `--metal OTHER` draws `--bundle` and the bundle `OTHER` with this Mac's GPU and compares
+the two. Use it with a bundle of the base branch when a change may touch text smoothing or blending: the committed
+pictures are drawn by SwiftShader, Chrome's software renderer, which has no coloured text smoothing, so that shader
+never runs there. No picture of a GPU is committed. Here a picture fails when more than 8 pixels differ by more
+than 16 levels, or more than 1,000 by more than 2 (the largest difference of the three colour channels): between
+ten runs up to 292 pixels of Home's gradient moved by more than 2 levels, while one missing small letter is 37 pixels
+over 16. So `--metal` can miss a slight change of something slight, as small grey text whose blue is 6 levels off.
+
+**If macOS asks** whether "Google Chrome for Testing Helper" may accept incoming connections, **"Deny" is right**:
+everything the check needs is on 127.0.0.1, which the firewall does not filter. The question should not come. `/play`
+asks WebRTC for its codecs when it starts, which makes Chrome listen on UDP port 5353 of every network interface (for
+the `.local` names that hide local addresses), and the firewall asks when a packet from the network arrives there. The
+check starts Chrome with that turned off, looks at the browser's listening sockets at the start and after every
+screen, and stops when one is not on 127.0.0.1 or ::1. The installed Chrome has the same socket, but by default the
+firewall lets signed software through without asking, and Chrome for Testing has no developer's signature.
+
+**What it does not catch.** Anything in the bottom 40 rows (the link "Use classic view" has a font of the system), and
+every other screen, size, state and browser.
+
 ## A phone's keyboard
 
 The browser leaves the page its size when the phone's keyboard opens and shrinks only what is

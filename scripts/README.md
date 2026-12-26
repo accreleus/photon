@@ -61,6 +61,14 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |
 | `check-third-party-docs.py` | Against the base branch: every `third_party/` crate has its record and licence, and `PHOTON.md` names each changed file (`test_check_third_party_docs.py` tests it). |
 
+**`web/`: the browser player, `/play`**
+
+| Script | What it does |
+| --- | --- |
+| `build-play.sh` | Builds the bundle into `target/play-web`. |
+| `serve-play.py` | Serves a bundle locally with the control plane's headers (`test_serve_play.py` tests it). |
+| `check-play-drawing.mjs` | Draws four screens of a bundle in a headless Chrome and compares them with the pictures in `play-drawing/`. By hand, on a Mac, before a merge that touches the UI kit, the web shell or the gpui revision; [`docs/web/README.md`](../docs/web/README.md) has the setup and how to renew the pictures. `play-drawing/rules.test.mjs` tests its rules without a browser, run by `check-photon-web.sh`. |
+
 **`codegen/`: generated Rust models**
 
 `gen-api.sh` regenerates `core/src/api/generated.rs` from `protocol/openapi.yaml`, using

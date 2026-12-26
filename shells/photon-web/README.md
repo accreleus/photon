@@ -72,4 +72,6 @@ the page's thread (gpui_web's `multithreaded` is off). The page's thread must ne
 contended lock there would trap, so nothing on it waits on the player.
 
 Gates: `scripts/check/check-photon-web.sh` (fmt, clippy for wasm, the bootstrap's tests) and
-`scripts/check/check-core-wasm.sh`.
+`scripts/check/check-core-wasm.sh`. Before a merge that touches this shell, the UI kit or the gpui revision, also
+run `scripts/web/check-play-drawing.mjs` by hand on a Mac: it compares what `/play` draws with committed
+pictures ([`docs/web/README.md`](../../docs/web/README.md)).
