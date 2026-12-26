@@ -3,7 +3,10 @@
 #
 #   scripts/build/build-openssl.sh <target> <folder>
 #
-# Targets: android-arm64 (needs ANDROID_HOME with the NDK of scripts/build/photon-build.sh).
+# Targets:
+#   android-arm64                              needs ANDROID_HOME with the NDK of scripts/build/photon-build.sh
+#   ios-arm64, ios-arm64-simulator,
+#   tvos-arm64, tvos-arm64-simulator           need Xcode with the platform's SDK
 #
 # Downloads the release that docs/licenses/openssl-lock.json names, refuses another SHA-256, and builds it
 # unmodified with the lock's options: without the parts that no media library here uses. <folder> gets
@@ -34,10 +37,21 @@ unset AR ARFLAGS AS ASFLAGS CC CFLAGS CPP CPPDEFINES CPPFLAGS CPPINCLUDES CROSS_
 # lowest     the lowest version of the system that the library runs on
 # flags      what tells the compiler that version, and anything else of the target's
 # tools      the folder with the compiler, first in PATH; empty for the one that is there
-# compiler   the name of the compiler, for build.json
+# compiler   the command of the compiler, for build.json
 # toolkit    what the compiler comes with and its version, for build.json
+# For Apple's systems CC is set too: it goes before the compiler that OpenSSL's own target names.
 flags=()
 tools=""
+apple() { # <SDK> <platform in project.yml> <clang's option for the lowest version>
+    lowest="$(sed -n "s/^    $2: \"\(.*\)\"$/\1/p" "$ROOT/shells/photon/apple-mobile/xcode/project.yml")"
+    [[ -n "$lowest" ]] || { echo "build-openssl.sh: project.yml has no lowest version for $2" >&2; exit 1; }
+    xcrun --sdk "$1" --show-sdk-path >/dev/null || exit 1
+    flags=("$3=$lowest")
+    compiler=(xcrun -sdk "$1" cc)
+    toolkit="$(xcodebuild -version | paste -sd' ' -), $1 SDK $(xcrun --sdk "$1" --show-sdk-version)"
+    export CC="${compiler[*]}" ZERO_AR_DATE=1 # no time of the build in the archives
+    unset IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET MACOSX_DEPLOYMENT_TARGET SDKROOT
+}
 case "$target" in
     android-arm64)
         setting() { sed -n "s/^$1=//p" "$ROOT/scripts/build/photon-build.sh"; }
@@ -51,8 +65,26 @@ case "$target" in
         [[ "$found" == "$ndk" ]] || { echo "build-openssl.sh: $ANDROID_NDK_ROOT is NDK $found, wanted is $ndk" >&2; exit 1; }
         host=("$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/*/bin)
         tools="${host[0]}"
-        compiler=clang
+        compiler=(clang)
         toolkit="NDK $found"
+        ;;
+    ios-arm64)
+        configure=ios64-xcrun
+        apple iphoneos iOS -miphoneos-version-min
+        ;;
+    ios-arm64-simulator)
+        configure=iossimulator-arm64-xcrun
+        apple iphonesimulator iOS -mios-simulator-version-min
+        ;;
+    # OpenSSL names no target for tvOS. The two for iOS say how code for this processor is built with Apple's
+    # tools, and nothing else that differs on tvOS: the SDK and the lowest version are given here.
+    tvos-arm64)
+        configure=ios64-xcrun
+        apple appletvos tvOS -mtvos-version-min
+        ;;
+    tvos-arm64-simulator)
+        configure=iossimulator-arm64-xcrun
+        apple appletvsimulator tvOS -mtvos-simulator-version-min
         ;;
     *)
         echo "build-openssl.sh: no target $target" >&2
@@ -89,7 +121,7 @@ mkdir -p "$dest/lib"
 cp libssl.a libcrypto.a "$dest/lib/"
 sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
 jq -n --arg version "$version" --arg source "$(jq -r .sha256 "$LOCK")" --argjson options "$(jq .options "$LOCK")" \
-    --arg target "$target" --arg lowest "$lowest" --arg compiler "$("$compiler" --version | head -1)" \
+    --arg target "$target" --arg lowest "$lowest" --arg compiler "$("${compiler[@]}" --version | head -1)" \
     --arg toolkit "$toolkit" \
     --arg ssl "$(sum libssl.a)" --arg crypto "$(sum libcrypto.a)" \
     '{version: $version, source_sha256: $source, options: $options, target: $target, lowest_system: $lowest,
