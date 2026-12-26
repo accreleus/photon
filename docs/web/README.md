@@ -166,6 +166,16 @@ only the faces the first screen draws.
 | Safari 27.2 | Passes: fixture and live library, WebGPU, cross-origin isolated; rechecked 2026-12-09 on a lab server through the relay (signed in, library usable at 347 ms). Checked through `serve-play.py`'s `/__dev/report` (Safari cannot be automated here without the owner enabling remote automation). A streamed session not yet exercised. |
 | Firefox | Not installed on this Mac (no machine-wide installs here): not checked. Expected to pass or fall back: no WebGPU → the bootstrap's probe takes WebGL2 (gpui_web's fallback); no WebGL2, a failed start, a panic or a lost device → classic view, for good. |
 
+## A phone's keyboard
+
+The browser leaves the page its size when the phone's keyboard opens and shrinks only what is
+visible of it (`interactive-widget=resizes-visual`, the default, which gpui_web counts on). The
+canvas therefore still reaches behind the keyboard. On the setup forms (sign-in, the server's
+address) the page's foot grows to what is covered, and the screen begins lower where the browser
+has moved the page up (`src/foot.rs`): the form lies in what is visible and scrolls there (#393).
+A page zoomed in with two fingers is left as it is: what is visible of it is narrower too, and
+moves with the fingers. The other pages do not follow the keyboard yet. Not tried on a phone.
+
 ## Fallback and sign-in
 
 - Probe: a real WebGPU adapter, else a WebGL2 context, else classic view.
