@@ -1189,7 +1189,8 @@ model's clock and holds the toast and the card; `loader_view.rs` draws them.
   card over the dimmed stage, no track: `app_exited_early` ("The app exited before producing any
   video") and `app_never_presented` ("The game never started") with the server's message; a
   failed record with no known code ("The launch failed"); the host gone ("Host went offline"); a
-  takeover, a revoked access, and the device's own "Could not reach the stream". Never a raw code
+  takeover, a revoked access, and the device's own: "This device cannot play the stream" when the
+  codec or the video decoder is why, else "Could not reach the stream". Never a raw code
   as the title. The title (Sora 600) and the reason, then the primary action in the Play pair
   (its label the secondary's, `metrics::BUTTON_LABEL`: the fill alone carries the emphasis):
   **Try again** (the same launch) when the failure is safe to retry, with a quiet **Back to game**

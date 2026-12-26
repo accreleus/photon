@@ -1066,6 +1066,24 @@ fn a_typed_game_start_stalls_at_two_thirds_of_the_start_watchdog() {
     assert_eq!(stalled.title, "Still starting the game");
 }
 
+/// The words offer a new try only where the card has the button for it.
+#[test]
+fn a_failed_decoders_card_offers_what_it_can_do() {
+    use crate::failure_cause::{ProblemCause, StreamCause};
+    for retryable in [true, false] {
+        let failed = PlayerProblem {
+            retryable,
+            cause: ProblemCause::Stream(StreamCause::DecoderFailed),
+            ..problem(ProblemKind::Media, "the decoder gave an error")
+        };
+        let card = failure_card(&failed).expect("a card");
+        assert_eq!(card.title, "This device cannot play the stream");
+        assert_eq!(card.retryable, retryable);
+        assert_eq!(card.message.contains("Try again"), retryable);
+        assert!(card.message.ends_with("restart Photon."));
+    }
+}
+
 #[test]
 fn an_answer_rejected_failure_is_the_cannot_play_card() {
     let mut failed = problem(ProblemKind::Control, "the host refused the answer");

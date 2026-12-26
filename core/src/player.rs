@@ -2046,7 +2046,11 @@ fn over_the_connection(stage: LaunchStage, kind: Option<&FailureKind>) -> bool {
     stage != LaunchStage::Engine
         && !matches!(
             kind,
-            Some(FailureKind::DecodeUnsupported { .. } | FailureKind::OfferRefused)
+            Some(
+                FailureKind::DecodeUnsupported { .. }
+                    | FailureKind::DecoderFailed
+                    | FailureKind::OfferRefused
+            )
         )
 }
 
@@ -6675,6 +6679,26 @@ impl Player {
                     message,
                     ProblemCause::Stream(StreamCause::Transport),
                 ),
+                // The device has a decoder for the stream, and it failed. During a launch that is
+                // the decode stage's failure; once the stream has played it ends the session. Either
+                // way it can be tried again, and it is not for want of a path to the host.
+                FailureKind::DecoderFailed => {
+                    let cause = ProblemCause::Stream(StreamCause::DecoderFailed);
+                    if self.launch_stage().is_some() && !self.watchdog.ever_played {
+                        self.fail_launch_with_kind(
+                            LaunchStage::Decode,
+                            message,
+                            true,
+                            Some(kind.clone()),
+                            cause,
+                        )
+                    } else {
+                        self.end_active_stream(
+                            PlayerProblem::new(ProblemKind::Media, message, true).because(cause),
+                        );
+                        self.state.connection.failed = false;
+                    }
+                }
                 // The engine refused an offer that named no codec this device offered to decode.
                 // During a launch that is the signaling stage's failure, as the check on the
                 // offer's signature reports it (`check_offered_codecs`); once the stream has

@@ -11042,6 +11042,10 @@ fn what_an_engine_says_of_a_failure_reaches_the_bundle_as_its_kind_alone() {
             "engine ended: offer_refused",
         ),
         (
+            failed(FailureKind::DecoderFailed),
+            "engine ended: decoder_failed",
+        ),
+        (
             CandidateEvent::SignalingError {
                 peer: PeerConnection::Audio,
                 code: Some(SignalingErrorCode::Other("nas.lan".into())),
@@ -11739,6 +11743,16 @@ fn the_connection_details_follow_the_engine() {
             "a pipeline fault while connecting",
         ),
         (
+            vec![
+                answered(),
+                CandidateEvent::Failed {
+                    message: "no hardware".into(),
+                    kind: FailureKind::DecoderFailed,
+                },
+            ],
+            "a decoder that did not open while connecting",
+        ),
+        (
             vec![CandidateEvent::Failed {
                 message: "refused".into(),
                 kind: FailureKind::OfferRefused,
@@ -11776,6 +11790,7 @@ fn a_dropped_session_is_unconnected_only_after_an_answer() {
         (false, FailureKind::Transport, false),
         (true, FailureKind::Transport, true),
         (true, FailureKind::Pipeline, false),
+        (true, FailureKind::DecoderFailed, false),
     ] {
         let mut rig = Rig::signed_in(running_control());
         rig.play();
@@ -12139,6 +12154,103 @@ fn an_undecodable_codec_keeps_its_launch_failure() {
         card.message,
         "The host sent video as AV1, which this device cannot decode."
     );
+}
+
+/// What the engine sends when its video decoder fails: that, and the pipeline's own end behind it.
+fn decoder_failed_events() -> [CandidateEvent; 2] {
+    [FailureKind::DecoderFailed, FailureKind::Pipeline].map(|kind| CandidateEvent::Failed {
+        message: "the decoder gave an error".into(),
+        kind,
+    })
+}
+
+const DECODER_SENTENCE: &str = "The video decoder on this device failed.";
+
+/// A decoder that fails is this device's failure and not the network's, before the first picture
+/// and after it: the card says so, offers Retry, and says nothing of a path to the host.
+#[test]
+fn a_decoder_that_fails_is_not_shown_as_a_network_problem() {
+    for playing in [false, true] {
+        let mut rig = Rig::signed_in(running_control());
+        if playing {
+            rig.play();
+        } else {
+            rig.launch();
+        }
+        rig.media.emit(decoder_failed_events());
+        rig.tick(2_000);
+        let problem = rig.player.state().problem.clone().expect("a problem");
+        assert_eq!(problem.kind, ProblemKind::Media, "playing: {playing}");
+        assert!(problem.retryable, "playing: {playing}");
+        let launch = problem
+            .launch_failure
+            .map(|failure| (failure.stage, failure.failure_kind));
+        let expected = (LaunchStage::Decode, Some(FailureKind::DecoderFailed));
+        assert_eq!(launch, (!playing).then_some(expected));
+        assert!(!rig.player.state().connection.failed, "playing: {playing}");
+        assert_eq!(rig.control.lock().unwrap().stops, [session_id()]);
+        let card = failure_card_of(&rig, false);
+        assert_eq!(card.title, "This device cannot play the stream");
+        assert_eq!(
+            card.message,
+            format!("{DECODER_SENTENCE} Try again. If it keeps failing, restart Photon.")
+        );
+        assert!(card
+            .detail
+            .is_some_and(|detail| detail.contains("the decoder gave an error")));
+        assert!(card.retryable);
+    }
+}
+
+/// The same on a rejoin: it stays a failed rejoin, the session is left running, and the card says
+/// why.
+#[test]
+fn a_decoder_that_fails_keeps_its_rejoin_failure() {
+    let mut control = running_control();
+    control.listed = vec![record(ServerSessionState::Running)];
+    let mut rig = Rig::signed_in(control);
+    rig.player.dispatch(PlayerAction::DiscoverSessions);
+    rig.player.dispatch(PlayerAction::RejoinTo(session_id()));
+    rig.tick(100);
+    // Our answer is out and the video not connected: what a relay note would hang on.
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::ClientAnswer,
+        signature: video_signature("H264"),
+    }]);
+    rig.media.emit(decoder_failed_events());
+    rig.tick(1_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    let failure = problem.launch_failure.expect("a stage");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+    assert_eq!(failure.failure_kind, Some(FailureKind::DecoderFailed));
+    assert!(problem.retryable);
+    assert!(!rig.player.state().connection.failed);
+    assert!(rig.control.lock().unwrap().stops.is_empty(), "left running");
+    let card = failure_card_of(&rig, true);
+    assert_eq!(card.title, "Couldn't rejoin your session");
+    assert!(
+        card.message.starts_with(DECODER_SENTENCE),
+        "{}",
+        card.message
+    );
+}
+
+/// The failures whose cause may well be the network keep the card that says so.
+#[test]
+fn a_pipeline_or_transport_failure_keeps_the_network_card() {
+    for kind in [FailureKind::Pipeline, FailureKind::Transport] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        rig.media.emit([CandidateEvent::Failed {
+            message: "the stream ended".into(),
+            kind: kind.clone(),
+        }]);
+        rig.tick(2_000);
+        let card = failure_card_of(&rig, false);
+        assert_eq!(card.title, "Could not reach the stream", "{kind:?}");
+        assert!(card.message.contains("Check your network"), "{kind:?}");
+    }
 }
 
 /// What the engine says of an attach that has ended changes nothing, while either half of that

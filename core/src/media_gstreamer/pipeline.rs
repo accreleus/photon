@@ -1706,6 +1706,38 @@ fn bus_report(
     ])
 }
 
+/// Whether an error that `source` posted is a video decoder's own failure. At the end of a stream it
+/// got no whole picture of, a decoder posts one too, and that says nothing about the decoder.
+fn is_decoder_failure(source: &gst::Object) -> bool {
+    source
+        .downcast_ref::<gst::Element>()
+        .filter(|element| is_video_decoder(element))
+        .is_some_and(|decoder| {
+            let upstream = decoder.static_pad("sink").and_then(|pad| pad.peer());
+            let ended =
+                upstream.is_some_and(|pad| pad.sticky_event::<gst::event::Eos>(0).is_some());
+            !ended
+        })
+}
+
+/// Its factory's class says so (`Codec/Decoder/Video/Hardware`). An element that only hands
+/// compressed video on, as a parser or a depayloader does, is none.
+fn is_video_decoder(element: &gst::Element) -> bool {
+    element
+        .factory()
+        .and_then(|factory| {
+            factory
+                .metadata(gst::ELEMENT_METADATA_KLASS)
+                .map(str::to_owned)
+        })
+        .is_some_and(|class| names_a_video_decoder(&class))
+}
+
+fn names_a_video_decoder(class: &str) -> bool {
+    let has = |word| class.split('/').any(|part| part == word);
+    has("Decoder") && has("Video")
+}
+
 /// Forward pipeline errors and EOS the moment GStreamer posts them (MED-07).
 ///
 /// A sync handler runs on the posting streaming thread, so it must not block or re-enter the
@@ -1762,13 +1794,18 @@ pub(super) fn attach_bus_watch(
                     LogLevel::Error,
                     bus_report(peer, " pipeline error: ", &error.error(), error.src()),
                 );
-                let _ = fatal_tx.send(FatalReason::Pipeline(format!(
+                let message = format!(
                     "{} pipeline error from {}: {} ({:?})",
                     peer.as_str(),
                     error.src().map(|src| src.path_string()).unwrap_or_default(),
                     error.error(),
                     error.debug(),
-                )));
+                );
+                let _ = fatal_tx.send(if error.src().is_some_and(is_decoder_failure) {
+                    FatalReason::DecoderFailed(message)
+                } else {
+                    FatalReason::Pipeline(message)
+                });
             }
             MessageView::Eos(_) => {
                 engine_log(
@@ -2104,6 +2141,122 @@ mod tests {
 
     use super::*;
     use crate::media_gstreamer::tests::skip_without_element;
+
+    #[test]
+    fn only_a_video_decoder_is_named_as_one() {
+        for class in [
+            "Codec/Decoder/Video",
+            "Codec/Decoder/Video/Hardware",
+            "Decoder/Video",
+        ] {
+            assert!(names_a_video_decoder(class), "{class}");
+        }
+        for class in [
+            "Codec/Decoder/Audio",
+            "Codec/Encoder/Video",
+            "Codec/Parser/Converter/Video",
+            "Codec/Depayloader/Network/RTP",
+            "Sink/Video",
+            "Filter/Network/WebRTC",
+            "",
+        ] {
+            assert!(!names_a_video_decoder(class), "{class}");
+        }
+    }
+
+    /// Any video decoder there is, for H.264. macOS always has one; elsewhere a machine may not.
+    fn any_h264_decoder() -> Option<gst::Element> {
+        let decoders = gst::ElementFactory::factories_with_type(
+            gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+            gst::Rank::NONE,
+        );
+        let h264 = gst::Caps::builder("video/x-h264").build();
+        let decoder = decoders
+            .iter()
+            .filter(|factory| factory.can_sink_any_caps(&h264))
+            .find_map(|factory| factory.create().name("some-name").build().ok());
+        assert!(
+            decoder.is_some() || !cfg!(target_os = "macos"),
+            "no H.264 decoder"
+        );
+        if decoder.is_none() {
+            crate::log_line!("SKIP: no H.264 decoder is installed");
+        }
+        decoder
+    }
+
+    /// The kinds a session's end gets for the errors that `sources` post in a watched pipeline.
+    fn kinds_of_errors_from(
+        pipeline: &gst::Pipeline,
+        sources: &[&gst::Element],
+    ) -> Vec<crate::media_candidate::FailureKind> {
+        let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
+        attach_bus_watch(
+            pipeline,
+            PeerConnectionId::Video,
+            fatal_tx,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
+        .unwrap();
+        // As in a pipeline that runs.
+        pipeline.bus().unwrap().set_flushing(false);
+        for source in sources {
+            gst::element_error!(source, gst::StreamError::Decode, ("an error"));
+        }
+        std::iter::from_fn(|| fatal_rx.try_recv().ok())
+            .map(|reason| reason.kind())
+            .collect()
+    }
+
+    /// From the bus to the kind: a decoder is found by its factory whatever it is called here, and
+    /// what stands beside it keeps the kind for the pipeline.
+    #[test]
+    fn an_error_on_the_bus_is_the_decoders_only_if_the_decoder_posted_it() {
+        use crate::media_candidate::FailureKind;
+        initialize_gstreamer().unwrap();
+        let Some(decoder) = any_h264_decoder() else {
+            return;
+        };
+        let sink = gst::ElementFactory::make("fakesink").build().unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&decoder, &sink]).unwrap();
+        let kinds = kinds_of_errors_from(&pipeline, &[&sink, &decoder, pipeline.upcast_ref()]);
+        assert_eq!(
+            kinds,
+            [
+                FailureKind::Pipeline,
+                FailureKind::DecoderFailed,
+                FailureKind::Pipeline
+            ]
+        );
+    }
+
+    /// A decoder whose stream ended before a whole picture is not to blame for having none.
+    #[test]
+    fn a_decoder_is_not_blamed_for_the_end_of_its_stream() {
+        use crate::media_candidate::FailureKind;
+        initialize_gstreamer().unwrap();
+        for (ended, expected) in [
+            (false, FailureKind::DecoderFailed),
+            (true, FailureKind::Pipeline),
+        ] {
+            let Some(decoder) = any_h264_decoder() else {
+                return;
+            };
+            let pipeline = gst::Pipeline::new();
+            pipeline.add(&decoder).unwrap();
+            let upstream = gst::Pad::builder(gst::PadDirection::Src).build();
+            upstream.link(&decoder.static_pad("sink").unwrap()).unwrap();
+            upstream.set_active(true).unwrap();
+            let start = gst::event::StreamStart::new("video");
+            for event in std::iter::once(start).chain(ended.then(gst::event::Eos::new)) {
+                upstream.store_sticky_event(&event).unwrap();
+            }
+            assert_eq!(kinds_of_errors_from(&pipeline, &[&decoder]), [expected]);
+        }
+    }
 
     /// The names a bus message can carry, in its sentence and as its element's own name, stay out.
     #[test]

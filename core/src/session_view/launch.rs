@@ -224,9 +224,9 @@ pub fn ending(
         None if rejoin => rejoin_expired(detail()),
         None => return None,
     };
-    // The could-not-rejoin card says why too, when it was the codec and not the network.
+    // The could-not-rejoin card says why too, when it was this device and not the network.
     if failure.kind == CardKind::RejoinExpired {
-        if let Some(cause) = loader::codec_cause(problem) {
+        if let Some(cause) = loader::device_cause(problem) {
             failure.message = format!("{cause} {}", failure.message);
         }
     }
