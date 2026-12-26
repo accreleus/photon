@@ -131,6 +131,8 @@ mod pipeline;
 // Test-only gate and record on the offer/answer exchange (P06-012).
 #[cfg(test)]
 mod engine_probe;
+#[cfg(all(test, target_os = "macos"))]
+mod lost_packet_tests;
 // OF2-P: a session's media over WebTransport (PyroWave on Metal, H.264/HEVC and Opus through
 // appsrc), with fallback to the WebRTC engine above.
 #[cfg(all(target_os = "macos", feature = "webtransport"))]

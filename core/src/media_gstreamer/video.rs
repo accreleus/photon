@@ -229,6 +229,7 @@ pub(super) fn attach_video_branch(
         parser = parser.property("config-interval", -1i32);
     }
     let parser = parser.build()?;
+    keep_back_until_the_format_is_known(&parser);
     let realign = codec
         .parser_output_caps()
         .map(|caps| {
@@ -491,6 +492,65 @@ impl VideoFlow {
         self.keyframe_pad.push_event(event)
     }
 }
+
+/// Keep from `parser` what it cannot read, until the stream itself has told it the format (#474).
+///
+/// The depayloader names the format in its caps, and mostly sends nothing before them.
+/// `rtph265depay` does not ask for the VPS: with that one lost, and the host's offer not carrying all
+/// three parameter sets, it hands on pictures without caps. Two things came of that, and both end
+/// here:
+///
+/// - **A gap,** which is how a lost packet is passed on. A parser with no caps for its source pad
+///   makes some up for it, out of what the decoder accepts and with no parameter set. Apple's
+///   decoders refuse to open on those with an error, and an error ends the session.
+/// - **The pictures.** The parser kept them, and spoiled the next keyframe with them.
+///
+/// For a picture that is dropped here a keyframe is asked for, with its parameter sets, as the
+/// depayloader does for the sets it does miss: the engine's own watch ([`VideoWatch`]) begins with the
+/// first frame. If none comes, the player's deadline for the first picture ends the launch.
+fn keep_back_until_the_format_is_known(parser: &gst::Element) {
+    let (Some(sink), Some(src)) = (parser.static_pad("sink"), parser.static_pad("src")) else {
+        return;
+    };
+    let arrivals = gst::PadProbeType::EVENT_DOWNSTREAM
+        | gst::PadProbeType::BUFFER
+        | gst::PadProbeType::BUFFER_LIST;
+    let asked = Mutex::new(None::<Instant>);
+    sink.add_probe(arrivals, move |sink, info| match &info.data {
+        Some(gst::PadProbeData::Event(event))
+            if event.type_() == gst::EventType::Gap && !src.has_current_caps() =>
+        {
+            gst::PadProbeReturn::Drop
+        }
+        Some(gst::PadProbeData::Buffer(_) | gst::PadProbeData::BufferList(_))
+            if !sink.has_current_caps() =>
+        {
+            let mut asked = asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if asked.is_none() {
+                crate::log_line!(
+                    "photon-gstreamer: pictures without a format are dropped; asking for a keyframe"
+                );
+            }
+            let now = Instant::now();
+            if asked.is_none_or(|at| now.duration_since(at) >= FORMAT_ASKED_EVERY) {
+                *asked = Some(now);
+                drop(asked);
+                sink.push_event(
+                    gst_video::UpstreamForceKeyUnitEvent::builder()
+                        .all_headers(true)
+                        .build(),
+                );
+            }
+            gst::PadProbeReturn::Drop
+        }
+        _ => gst::PadProbeReturn::Ok,
+    });
+}
+
+/// How often a keyframe is asked for while pictures come without a format.
+pub(super) const FORMAT_ASKED_EVERY: Duration = Duration::from_millis(500);
 
 /// Count every buffer that crosses `pad`.
 fn count_pad_buffers(pad: &gst::Pad) -> Arc<AtomicU64> {
@@ -1078,6 +1138,65 @@ mod tests {
                 "the bounded queue must drop only complete decoded frames"
             );
         }
+    }
+
+    /// The guard alone, which needs no decoder: what passes it, before the format and after.
+    #[test]
+    fn nothing_reaches_the_parser_before_its_format() {
+        initialize_gstreamer().unwrap();
+        let parser = gst::ElementFactory::make("h265parse").build().unwrap();
+        keep_back_until_the_format_is_known(&parser);
+        let sink = gst::ElementFactory::make("fakesink")
+            .property("async", false)
+            .build()
+            .unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&parser, &sink]).unwrap();
+        parser.link(&sink).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        // A probe behind the guard's: it sees what the guard lets through.
+        let passed = Arc::new(Mutex::new((0, 0)));
+        let probe_passed = passed.clone();
+        let into = parser.static_pad("sink").unwrap();
+        into.add_probe(
+            gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER,
+            move |_pad, info| {
+                let mut passed = probe_passed.lock().unwrap();
+                match &info.data {
+                    Some(gst::PadProbeData::Buffer(_)) => passed.0 += 1,
+                    Some(gst::PadProbeData::Event(event)) => {
+                        passed.1 += u32::from(event.type_() == gst::EventType::Gap);
+                    }
+                    _ => {}
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+        let stream = include_bytes!("../../fixtures/decode/hevc-main-1080.h265");
+        let send = || {
+            into.chain(gst::Buffer::from_slice(stream)).unwrap();
+            into.send_event(gst::event::Gap::new(gst::ClockTime::ZERO, None));
+            *passed.lock().unwrap()
+        };
+        let segment = gst::FormattedSegment::<gst::ClockTime>::new();
+        into.send_event(gst::event::StreamStart::new("video"));
+        into.send_event(gst::event::Segment::new(&segment));
+        assert_eq!(send(), (0, 0), "no caps");
+        let src = parser.static_pad("src").unwrap();
+        assert_eq!(src.current_caps(), None, "a format was made up");
+
+        let caps = gst::Caps::builder("video/x-h265")
+            .field("stream-format", "byte-stream")
+            .field("alignment", "au")
+            .build();
+        into.send_event(gst::event::Caps::new(&caps));
+        into.send_event(gst::event::Gap::new(gst::ClockTime::ZERO, None));
+        assert_eq!(*passed.lock().unwrap(), (0, 0), "caps, and no picture yet");
+        assert_eq!(src.current_caps(), None, "a format was made up");
+        assert_eq!(send(), (1, 1), "the picture, and a gap after it");
+        let named = src.current_caps().unwrap();
+        assert_eq!(named.structure(0).unwrap().get::<i32>("width"), Ok(1920));
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 
     #[test]
