@@ -8,10 +8,12 @@
 # script runs from there; and the source where the script looks for it before it downloads anything. URLs and
 # SHA-256 come from the release lock.
 #
-# --check compares the source and the patches in each folder with the lock, copies the folder, runs its script in the copy, and compares code and data of the library with the
-# one in third_party/build of this repository, which the app was built with. The patched applemedia plugin is
-# optional: without one there, its script only has to run. It needs what the build scripts need. The release
-# workflows do both.
+# --check compares the source and the patches in each folder with the lock, copies the folder, runs its script
+# in the copy, and compares code and data of the library with the one in third_party/build of this repository,
+# which the app was built with. The patched applemedia plugin is optional: without one there, its script only
+# has to run. It needs what the build scripts need. The release workflows do both.
+#
+# Both fail when the lock has no complete recipe for a library: source, SHA-256 and at least one patch.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,14 +28,24 @@ own_builds() {
         "scripts/lib/log.sh scripts/lib/applemedia-patches.sh"
 }
 
+# What the lock pins for a recipe: file and SHA-256, the source first. Not read through `< <(jq ...)`, which would
+# hide that jq failed and leave nothing to compare.
+pinned() {
+    jq -er "$1"' | (.source | ["third_party/build/cache/" + (.url | split("/") | last), .sha256]),
+        (.patches | if length > 0 then .[] else error("no patches") end | [.path, .sha256])
+        | if all(type == "string" and length > 0) then @tsv else error("a field is missing") end' "$LOCK" \
+        || { echo "ERROR: the lock has no complete recipe $1" >&2; return 1; }
+}
+
 lay_out() {
-    local folder="$1" recipe="$2" script="$3" others="$4" url file source
+    local folder="$1" recipe="$2" script="$3" others="$4" url file source pins
+    pins="$(pinned "$recipe")" || exit 1
     mkdir -p "$folder/third_party/build/cache"
     # shellcheck disable=SC2086 # `others` is a list
     while IFS= read -r file; do
         mkdir -p "$folder/$(dirname "$file")"
         cp "$REPO_ROOT/$file" "$folder/$file"
-    done < <(printf '%s\n' "$script" $others; jq -r "$recipe.patches[].path" "$LOCK")
+    done < <(printf '%s\n' "$script" $others; sed '1d; s/'$'\t''.*//' <<<"$pins")
     url="$(jq -r "$recipe.source.url" "$LOCK")"
     source="$folder/third_party/build/cache/$(basename "$url")"
     # The build has downloaded it.
@@ -48,13 +60,13 @@ lay_out() {
 # The source and the patches in a folder are the lock's. The build script would download a source that is missing
 # or damaged there, and so hide that.
 locked() {
-    local folder="$1" recipe="$2" file sha
+    local folder="$1" recipe="$2" file sha pins
+    pins="$(pinned "$recipe")" || exit 1
     while IFS=$'\t' read -r file sha; do
         [[ -f "$folder/$file" ]] || { echo "ERROR: $(basename "$folder") has no $file" >&2; exit 1; }
         [[ "$(shasum -a 256 "$folder/$file" | cut -d' ' -f1)" == "$sha" ]] \
             || { echo "ERROR: $(basename "$folder"): $file has not the SHA-256 of the lock" >&2; exit 1; }
-    done < <(jq -r "$recipe"' | (.source | ["third_party/build/cache/" + (.url | split("/") | last), .sha256]),
-        (.patches[] | [.path, .sha256]) | @tsv' "$LOCK")
+    done <<<"$pins"
 }
 
 rebuild() {

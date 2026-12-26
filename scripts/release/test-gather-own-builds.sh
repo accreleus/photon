@@ -80,6 +80,17 @@ while IFS=$'\t' read -r kind name; do
     cp "$library" "$tmp/kept"; echo other >"$library"
     refuses "another library than photon-$name makes" "photon-$name does not make the $(basename "$library")"
     mv "$tmp/kept" "$library"
+    # A lock without the recipe, or with a part of it: nothing to compare with is not a match.
+    cp "$root/$lock" "$tmp/kept"
+    # shellcheck disable=SC2016 # jq's variables
+    for change in 'del(.[$k][$n])' '.[$k][$n].patches = []' 'del(.[$k][$n].patches[0].sha256)' 'del(.[$k][$n].source)'; do
+        jq --arg k "$kind" --arg n "$name" "$change" "$tmp/kept" >"$root/$lock"
+        refuses "photon-$name with the lock changed by $change" "the lock has no complete recipe .$kind.$name"
+        if gather "$tmp/none"; then fail "photon-$name was laid out with the lock changed by $change"; fi
+    done
+    echo "{" >"$root/$lock"
+    refuses "photon-$name with a lock that is not JSON" "the lock has no complete recipe"
+    mv "$tmp/kept" "$root/$lock"
 done <<<"$recipes"
 gather --check "$src" || fail "the folders were refused after they were put right"
 echo "==> own build folder checks PASSED"
