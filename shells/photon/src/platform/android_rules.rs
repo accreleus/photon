@@ -129,8 +129,8 @@ pub fn reads_test_hooks(intent: &LaunchIntent) -> bool {
         && intent.flags & LAUNCHED_FROM_HISTORY == 0
 }
 
-/// What this build may say it decodes: nothing, since no media engine is linked on Android yet,
-/// except in a seeded run of a `fake_engine` build. There the report only reaches the canned
+/// What a build may say it decodes without core's media engine, whose report is of what it proved:
+/// nothing, except in a seeded run of a `fake_engine` build. There the report only reaches the canned
 /// control plane, and the claim (VideoToolbox's, as on iOS) is what makes core offer a Launch for
 /// the fake engine to play. A fake-engine build without a seed may be signed in to a real server,
 /// which must not plan a stream from it.

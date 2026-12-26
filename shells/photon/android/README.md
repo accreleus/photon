@@ -9,6 +9,7 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 | `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
 | The launcher icon and the launch screen's colour, made from Photon's icon and tokens | `icon/generate.py` |
 | The Java video views as the backend asks for them, and a debug-only probe of them | `src/video.rs`, `src/video_probe.rs` |
+| The device's video decoders, read from `MediaCodecList` for core to choose from | `src/decoders.rs`, `DecoderList.java` in `gradle/` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
 | The APK, and the Keystore's Java (`KeystoreVault`) | `gradle/` |
@@ -23,6 +24,17 @@ scripts/build/photon-build.sh doctor android      # what is missing, with the co
 scripts/build/photon-build.sh android             # build, install and launch on the running emulator
 scripts/build/photon-build.sh android --no-install   # stop at the APK
 ```
+
+Every session of that build is played by core's fake engine. For the real one, over a
+`libgstreamer_android.so` that was built before:
+
+```sh
+scripts/build/photon-build.sh android --gstreamer path/to/libgstreamer_android.so
+```
+
+It plays video and sound, without the microphone yet, and has run on nothing so far. The library goes into the
+APK as it is. Such an APK must not leave the machine before the licence check has passed on that very file
+(#374).
 
 The NDK is r29 (`29.0.14206865`), the one GStreamer's Android binaries are built with, for the Rust
 build, Gradle and CI alike.
@@ -145,6 +157,7 @@ GPUI's view, and Linux's `wl_subsurface`. GPUI never redraws for video.
 | The view, its place and its surface's callbacks | `GpuiVideoLayer.java`, `GpuiActivity.gpuiVideo*` (vendored) |
 | JNI both ways | `gpui_android::android::video_surface` (vendored) |
 | `Video`: where the view goes, the display link (`AChoreographer`) | `../src/platform/android/video.rs`, `../src/platform/android_video.rs` |
+| Core's engine: the pipeline's branch, `AMediaCodec`, the choice of a decoder | `../../../core/src/media_gstreamer/android.rs` and `android/`; the decoder's thread and rules, which any host tests, in `../../../core/src/media_android/` |
 | What an engine is given: a handle that names a target, which lends out one surface at a time | `../../../core/src/media_candidate/android_target.rs` |
 
 What was compared (read in AOSP's sources for Android 9 and 15, not tried):
@@ -178,7 +191,7 @@ What makes (a) work in a `NativeActivity`, each a line that looks removable:
 - The system stretches a codec's buffers over the view, so the view has the picture's shape, not the
   region's. Around it is the black behind the window.
 
-For whoever writes the engine (`AndroidSurfaceTarget`'s documentation has the contract): take a `Lease`,
+What an engine has to do (`AndroidSurfaceTarget`'s documentation has the contract): take a `Lease`,
 connect the codec to its window, look at `is_current` between frames, stop the codec, then drop the lease.
 The UI thread waits up to 500 ms for that when a surface goes. Never `ANativeWindow_lock` a product
 surface: it stays connected to the CPU, and no codec can be put on it. Call no function newer than
