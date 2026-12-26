@@ -256,13 +256,13 @@ impl Rig {
         self.session.sync(&self.view, &self.gpui);
     }
 
-    /// `count` frames, `apart` milliseconds from one to the next.
     /// The frames after which the rest of a composition is no longer waited for.
     fn wait_is_over(&self) {
         self.frames(u64::from(LEFT_COMPOSITION_FRAMES), 8);
         self.frames(1, LEFT_COMPOSITION_TIME.as_millis() as u64);
     }
 
+    /// `count` frames, `apart` milliseconds from one to the next.
     fn frames(&self, count: u64, apart: u64) {
         for _ in 0..count {
             NOW.set(NOW.get() + Duration::from_millis(apart));
@@ -1053,6 +1053,120 @@ fn a_composition_left_twice_is_awaited_for_the_same_time() {
     rig.insert("ni hao");
     assert_eq!(rig.gpui.value(PASSWORD), "");
     assert_eq!(rig.gpui.value(SEARCH), "");
+}
+
+/// By way of other fields, or of none, with a frame in each: a secure field at the end of the way takes
+/// nothing of a composition begun in an ordinary one, whatever was on the way.
+#[test]
+fn a_composition_left_for_other_fields_reaches_no_secure_one() {
+    let ways: [&[Option<&'static str>]; 4] = [
+        &[None],
+        &[Some(ADDRESS)],
+        &[Some(PASSWORD), Some(ADDRESS)],
+        &[None, Some(ADDRESS), None],
+    ];
+    for (window, (way, set_up)) in (380..).zip(
+        [false, true]
+            .into_iter()
+            .flat_map(|set_up| ways.map(|way| (way, set_up))),
+    ) {
+        let rig = Rig::on(window, SEARCH);
+        rig.mark("ni");
+        for field in way {
+            rig.gpui.focus(*field);
+            rig.tick();
+        }
+        rig.gpui.focus(Some(CONFIRM));
+        if set_up {
+            rig.tick();
+        }
+        rig.insert("ni hao");
+        assert_eq!(rig.gpui.value(CONFIRM), "", "{way:?}, set up: {set_up}");
+        rig.tick();
+        rig.wait_is_over();
+        rig.insert("p");
+        assert_eq!(rig.gpui.value(CONFIRM), "p", "{way:?}, set up: {set_up}");
+    }
+}
+
+/// An ordinary field waits until a frame has shown it, if the composition was begun in an ordinary one:
+/// after that it takes what is typed, and a secure field that follows still waits.
+#[test]
+fn an_ordinary_field_takes_text_while_the_wait_goes_on() {
+    let rig = Rig::on(370, SEARCH);
+    rig.mark("ni");
+    rig.gpui.focus(Some(ADDRESS));
+    rig.insert("a");
+    assert_eq!(rig.gpui.value(ADDRESS), "");
+    rig.tick();
+    rig.insert("b");
+    rig.mark("c");
+    rig.insert("d");
+    rig.keyboard("\n");
+    assert_eq!(rig.gpui.value(ADDRESS), "bd");
+    assert_eq!(rig.pressed().len(), 1);
+    rig.gpui.focus(Some(PASSWORD));
+    rig.tick();
+    rig.insert("ni hao");
+    assert_eq!(rig.gpui.value(PASSWORD), "");
+}
+
+/// Focus moves on just before the wait is over: it starts again.
+#[test]
+fn the_wait_starts_again_with_every_move_of_the_focus() {
+    let rig = composing_in_a_secure_field(371);
+    rig.gpui.focus(Some(CONFIRM));
+    rig.tick();
+    rig.frames(u64::from(LEFT_COMPOSITION_FRAMES) - 1, 100);
+    rig.gpui.focus(Some(SEARCH));
+    rig.tick();
+    rig.frames(2, 8);
+    rig.insert(LETTER);
+    assert_eq!(rig.gpui.value(SEARCH), "");
+    rig.wait_is_over();
+    rig.insert("p");
+    assert_eq!(rig.gpui.value(SEARCH), "p");
+}
+
+/// Marked in a secure field whose form has ended, it was begun in a secure field.
+#[test]
+fn a_composition_of_an_ended_form_reaches_no_ordinary_field() {
+    let rig = Rig::on(372, PASSWORD);
+    rig.gpui.end_form();
+    rig.mark(ACCENT);
+    rig.gpui.focus(Some(SEARCH));
+    rig.tick();
+    rig.insert(LETTER);
+    assert_eq!(rig.gpui.value(SEARCH), "");
+}
+
+/// The app goes to the background in the middle of a composition, or while the rest of one is waited
+/// for, and comes back with another field focused: the wait starts with the first frame.
+#[test]
+fn a_composition_is_awaited_after_the_background_too() {
+    let ways: [(&'static str, Option<&'static str>, &'static str); 4] = [
+        (SEARCH, None, PASSWORD),
+        (PASSWORD, None, SEARCH),
+        (PASSWORD, None, PASSWORD),
+        (PASSWORD, Some(CONFIRM), SEARCH),
+    ];
+    for (window, (from, by, to)) in (373..).zip(ways) {
+        let rig = Rig::on(window, from);
+        rig.mark("ni");
+        if by.is_some() {
+            rig.gpui.focus(by);
+            rig.tick();
+        }
+        rig.session.suspend(&rig.view);
+        rig.gpui.focus(Some(to));
+        NOW.set(NOW.get() + Duration::from_secs(5));
+        rig.tick();
+        rig.insert("ni hao");
+        assert_eq!(rig.gpui.value(to), "", "{from} to {to}");
+        rig.wait_is_over();
+        rig.insert("p");
+        assert_eq!(rig.gpui.value(to), "p", "{from} to {to}");
+    }
 }
 
 /// A key has ended an accent in the password field, and none of the keyboard's own edits that follow
