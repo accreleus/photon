@@ -13,7 +13,9 @@
 //!   reaches ([`secure_vault`], `platform::android_vault`);
 //! - the wake assertion: `FLAG_KEEP_SCREEN_ON` through the host's switch, held while a stream
 //!   plays ([`WakeAssertion`]);
-//! - frame pacing: a timer on GPUI's executors at the requested rate ([`Video`]);
+//! - a video surface: a `SurfaceView` behind GPUI's window, and a display link on the display's
+//!   refreshes ([`Video`]). Unproven until its emulator walk has passed
+//!   (`android/tests/walk-video-surface.md`);
 //! - game input ([`Input`]): core's router, fed by touch and the on-screen pad (`model::touch`, as
 //!   on iOS), controllers ([`Gamepads`]), and a hardware keyboard and mouse while a session has them
 //!   captured. The activity reads them and the host offers each event before GPUI sees it ([`Raw`]).
@@ -23,9 +25,9 @@
 //! What Android does not have yet. Each is an explicit "not yet" here, never the stub's, so the
 //! slice that brings it (ADR-0008's A2 to A6) replaces it in this file:
 //!
-//! - video: no surface ([`Video`]), and no media engine, so nothing decodes
-//!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine`
-//!   run that is seeded or was launched to use the fake engine;
+//! - video: no media engine, so nothing decodes ([`DeviceInfo::decoders`]) and the library offers
+//!   no Launch outside a `fake-engine` run that is seeded or was launched to use the fake engine,
+//!   whose session has a black picture;
 //! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
@@ -37,17 +39,14 @@
 //! - the PyroWave decoder: none, so WebRTC only ([`pyrowave_decoder`]).
 
 use quasar_client_core::storage::VaultNaming;
-use quasar_client_core::timing::Duration;
-use std::any::Any;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{Bounds, Pixels, Window};
-use quasar_client_core::media_candidate::NativeSurface;
 
 use crate::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
-use crate::model::{Device, Rect, VideoSurface};
+use crate::model::Device;
 
 /// Game input, and the types the host feeds it with.
 pub use super::android_input::{Input, Raw};
@@ -95,51 +94,19 @@ pub(super) fn cache_dir() -> Option<&'static Path> {
 
 // --- video and frame pacing ---------------------------------------------------------------------
 
-/// No video yet: [`VideoSurface::show_at`] never answers a surface. Its display link is a timer on
-/// GPUI's executors.
-///
-/// TODO(Android, A5): a `SurfaceView` under a transparent GPUI surface, paced by `AChoreographer`.
-pub struct Video {
-    foreground: gpui::ForegroundExecutor,
-    background: gpui::BackgroundExecutor,
-}
+mod video;
+pub use video::{
+    surface_changed, surface_created, surface_destroyed, AndroidSurfaceTarget, HeldWindow, Lease,
+    PxBox, Video, VideoView,
+};
 
-impl Video {
-    pub fn new(cx: &gpui::App) -> Self {
-        Video {
-            foreground: cx.foreground_executor().clone(),
-            background: cx.background_executor().clone(),
-        }
-    }
-}
-
-impl VideoSurface for Video {
-    fn set_visible(&self, _: bool) {}
-
-    fn show_at(&self, _: Rect, _: f64) -> Option<NativeSurface> {
-        None
-    }
-
-    fn replace_layer(&self) -> Box<dyn Any> {
-        Box::new(())
-    }
-
-    /// `tick` every `1 / fps` seconds on the UI thread until the handle (the task) is dropped.
-    fn display_link(&self, fps: f32, tick: Box<dyn Fn()>) -> Box<dyn Any> {
-        let period = Duration::from_secs_f32(1.0 / fps.max(1.0));
-        let background = self.background.clone();
-        Box::new(self.foreground.spawn(async move {
-            loop {
-                background.timer(period).await;
-                tick();
-            }
-        }))
-    }
-}
+/// What the host's debug-only video probe feeds and paints (`android/src/video_probe.rs`).
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+pub use super::android_probe as probe;
 
 // --- device facts --------------------------------------------------------------------------------
 
-pub use super::android_rules::form_for;
+pub use super::android_rules::{form_for, shows_video};
 
 /// What the host read of the device, and what the screens call it.
 pub struct DeviceInfo {

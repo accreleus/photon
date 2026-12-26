@@ -156,6 +156,21 @@ are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
 | A hardware keyboard and a mouse (walk 4) | keys by their place, the pointer capture and its return after a click, the volume keys left to Android |
 | Text and then a click or a controller's A at once (walk 4.15) | the whole text is sent |
 
+### The video surface
+
+Whether a `SurfaceView` behind GPUI's window shows at all is not proven. The steps, with a probe that
+needs no server, are in [`walk-video-surface.md`](../../shells/photon/android/tests/walk-video-surface.md),
+on Android 15 and then on Android 9.
+
+| Step | Expect |
+|---|---|
+| `photon-build.sh android --video-probe` (walk 1 and 2) | moving bars behind GPUI's panel, text and chip |
+| Hold the screen on and let it go, with the call a playing stream makes (walk 3) | nothing changes: the window keeps its alpha |
+| Resize, rotate, leave and return, lock, the keyboard, end and start (walk 4 to 9) | the picture follows, and a lost surface comes back |
+| The same with `AMediaCodec` (walk 10 to 12) | the decoded fixture |
+| The app itself, `launch` and `library` seeds (walk 13 and 14) | no loader or HUD left on the picture; the ordinary screens as before, though every window now has alpha |
+| Start on Android 9 (API 28), where the walk is run a second time | the library loads |
+
 ## The vendored toolkit's unit tests
 
 The three files that need nothing of Android's run on any host

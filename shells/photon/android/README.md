@@ -7,6 +7,7 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 |---|---|
 | The window host: `android_main`, the view, the software keyboard, the safe area, Back | `src/lib.rs` |
 | `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
+| The Java video views as the backend asks for them, and a debug-only probe of them | `src/video.rs`, `src/video_probe.rs` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
 | The APK, and the Keystore's Java (`KeystoreVault`) | `gradle/` |
@@ -94,6 +95,71 @@ Android's and are tested on any host. **No Android has run any of it yet**: the 
   identity when it is unplugged and comes back.
 - `--es photon.input_trace 1` on the launch intent (debug builds) logs every raw event and every
   event sent to the game, under `photon-input:`.
+
+## The video surface
+
+**Not proven yet:** nothing below has run on a device or an emulator. The proof is
+[`tests/walk-video-surface.md`](tests/walk-video-surface.md).
+
+Video is a `SurfaceView` **behind** the activity's window, at its default order. GPUI draws the window's
+own surface (`NativeActivity` takes it from the view hierarchy) and paints nothing in the session's video
+region, so the system composes the video there and the HUD over it. It is iOS's `CAMetalLayer` under
+GPUI's view, and Linux's `wl_subsurface`. GPUI never redraws for video.
+
+| Piece | Where |
+|---|---|
+| The view, its place and its surface's callbacks | `GpuiVideoLayer.java`, `GpuiActivity.gpuiVideo*` (vendored) |
+| JNI both ways | `gpui_android::android::video_surface` (vendored) |
+| `Video`: where the view goes, the display link (`AChoreographer`) | `../src/platform/android/video.rs`, `../src/platform/android_video.rs` |
+| What an engine is given: a handle that names a target, which lends out one surface at a time | `../src/platform/android_surface.rs` |
+
+What was compared (read in AOSP's sources for Android 9 and 15, not tried):
+
+| | (a) `SurfaceView` behind the window (chosen) | (b) `ASurfaceControl` child of the window | (c) no second surface |
+|---|---|---|---|
+| Exists at API 28 | yes, all of it | no: API 29, so Android 9 needs (a) anyway | yes |
+| What the codec draws into | the view's `Surface`, straight | an `AImageReader`; each `AHardwareBuffer` is then put on the control by hand, with its fences | an `AImageReader` or `SurfaceTexture`, sampled by GPUI |
+| Needs from the backend | a window format with alpha, a transparent clear, empty scenes drawn | the same, and the control made again with every window surface | a video texture in `gpui_wgpu`, which has none (YCbCr import), and a GPUI frame for every video frame |
+| Placement | the UI thread, a frame or two after GPUI's layout | GPUI's own thread, in step with its frame if both go in one transaction | in GPUI's frame |
+| Present timing | `releaseOutputBufferAtTime` | also `setDesiredPresentTime`, and frame timelines from API 33 | GPUI's |
+
+(a) is the least code, works on every version Photon installs on, and is what the codec is built to draw
+into. (b) is the way forward if placement or timing turns out to matter, behind the same `Video`. Also
+turned down: `TextureView`, which needs the hardware-accelerated view drawing a taken window does not
+have, and a `SurfaceView` above the window, which would cover the HUD.
+
+What makes (a) work in a `NativeActivity`, each a line that looks removable:
+
+- `NativeActivity` asks for an RGB_565 window, which the system composes as opaque whatever alpha is in
+  it. `GpuiActivity` asks for `TRANSLUCENT` before the window has a surface, and again whenever the
+  window's attributes change: the system sets an opaque format back when the window is attached, and any
+  window flag (keeping the screen on, say) would push it.
+- GPUI's window is transparent only while a screen has a video region (`platform::android::shows_video`),
+  and opaque everywhere else. Only the colour a frame starts from changes; no surface is made again.
+- A `SurfaceView` asks its window to be left out wherever only the video is, by the views above it.
+  GPUI's UI is no view, so the HUD would be left out too. `GpuiVideoLayer` does not pass the request on.
+- The view hangs off the decor view, whose origin is the surface GPUI draws into; the content view starts
+  below the status bar.
+- GPUI's Android backend skipped empty scenes. A session with its HUD away is one, and the last HUD would
+  have stayed on the video.
+- The system stretches a codec's buffers over the view, so the view has the picture's shape, not the
+  region's. Around it is the black behind the window.
+
+For whoever writes the engine (`AndroidSurfaceTarget`'s documentation has the contract): take a `Lease`,
+connect the codec to its window, look at `is_current` between frames, stop the codec, then drop the lease.
+The UI thread waits up to 500 ms for that when a surface goes. Never `ANativeWindow_lock` a product
+surface: it stays connected to the CPU, and no codec can be put on it. Call no function newer than
+API 28 directly: a library that names a symbol Android 9 does not have does not load there.
+
+### The probe
+
+```sh
+scripts/build/photon-build.sh android --video-probe         # moving bars painted by the CPU, no codec
+scripts/build/photon-build.sh android --video-probe=codec   # an H.264 fixture through AMediaCodec
+```
+
+A debug build then shows the probe's one screen instead of the app, and logs a warning. It is compiled
+only with `fake-engine` and debug assertions. The launch extra is `photon.video_probe` (`1` or `codec`).
 
 ## Life cycle
 

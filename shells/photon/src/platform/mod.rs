@@ -25,8 +25,8 @@
 //!
 //! | Role | Names | macOS | iOS / tvOS | Android | Linux | stub |
 //! |---|---|---|---|---|---|---|
-//! | video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's | the host's `CAMetalLayer` view | not yet: none | a `wl_subsurface` below GPUI's surface, core presenting dmabufs into it (Wayland; X11 not yet) | none |
-//! | frame pacing / display link | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | a timer on GPUI's executors | a timer on GPUI's executors (core presents on arrival; the compositor paces the picture) | a timer on GPUI's executors |
+//! | video presentation surface | `Video: model::VideoSurface` | `CAMetalLayer` in an `NSView` below GPUI's | the host's `CAMetalLayer` view | the host's `SurfaceView` behind the window; no engine produces into it yet | a `wl_subsurface` below GPUI's surface, core presenting dmabufs into it (Wayland; X11 not yet) | none |
+//! | frame pacing / display link | `VideoSurface::display_link` | `CADisplayLink` on the video view | the host's `CADisplayLink` | `AChoreographer`, thinned to the stream's rate | a timer on GPUI's executors (core presents on arrival; the compositor paces the picture) | a timer on GPUI's executors |
 //! | drop shadows | `draws_shadows` | yes (Metal) | no: the pinned `gpui_wgpu` draws them wrong | no: the same `gpui_wgpu` | no: the same `gpui_wgpu` | yes |
 //! | backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | no blur: the `glass-fallback` tint |
 //! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | core's router for touch, pads, and a hardware keyboard and mouse, with Android's pointer capture (`android_input`) | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
@@ -48,7 +48,8 @@
 //! part of the contract, since a port's host is its own. The Linux host (`linux_app.rs`) makes the
 //! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`,
 //! and the Android host (`android/`) calls `platform::android::{set_directories, set_keystore,
-//! set_keep_screen_on, form_for}` and feeds its `Input` the activity's events (`Raw`).
+//! set_keep_screen_on, form_for}`, feeds its `Input` the activity's events (`Raw`) and hands the
+//! contract's `Video` a `platform::android::VideoView` over its Java views.
 //!
 //! [`keys`] is pure and compiles for every backend: the model may read chord labels from it and
 //! stay platform-free.
@@ -124,6 +125,17 @@ mod android_input;
 mod android_keys;
 #[cfg(any(photon_android, test))]
 mod android_pads;
+
+/// Android's video surface without Android, tested on every target: where the view goes, and the
+/// target an engine gets the surface from.
+#[cfg(any(photon_android, test))]
+mod android_surface;
+#[cfg(any(photon_android, test))]
+mod android_video;
+
+/// What Android's debug-only video probe feeds and paints, tested on every target.
+#[cfg(any(all(photon_android, feature = "fake-engine", debug_assertions), test))]
+pub mod android_probe;
 
 #[cfg(photon_android)]
 pub mod android;

@@ -4,6 +4,7 @@
 //! Linux too.
 
 use crate::device::{Decoders, Form};
+use crate::screens::Screen;
 
 /// The smallest width, in density-independent pixels, Android itself calls a tablet (the `sw600dp`
 /// resource qualifier).
@@ -18,6 +19,14 @@ pub fn form_for(width: f32, height: f32) -> Form {
     } else {
         Form::Phone
     }
+}
+
+/// Whether GPUI's window lets what is behind it show: only while a screen has a video region, which
+/// it leaves unpainted (`screens::session`; a failed session is a card over the whole screen).
+/// Everywhere else the window is opaque, so a frame with nothing in it is skipped rather than
+/// flashed, and text may be antialiased by subpixels.
+pub fn shows_video(screen: &Screen) -> bool {
+    matches!(screen, Screen::Session(session) if session.failure.is_none())
 }
 
 /// What this build may say it decodes: nothing, since no media engine is linked on Android yet,
@@ -55,5 +64,24 @@ mod tests {
         assert_eq!(decoders(true, false), Decoders::Nothing);
         assert_eq!(decoders(false, true), Decoders::Nothing);
         assert_eq!(decoders(false, false), Decoders::Nothing);
+    }
+
+    /// Over every screen the app draws: see-through while there is a video region, and only then.
+    #[test]
+    fn the_window_is_see_through_only_over_a_video_region() {
+        let (mut video, mut card, mut browse) = (0, 0, 0);
+        for fixture in crate::fixtures::all() {
+            let (counted, expected) = match &fixture.screen {
+                Screen::Session(session) if session.failure.is_some() => (&mut card, false),
+                Screen::Session(_) => (&mut video, true),
+                _ => (&mut browse, false),
+            };
+            *counted += 1;
+            assert_eq!(shows_video(&fixture.screen), expected, "{}", fixture.name);
+        }
+        assert!(
+            video > 0 && card > 0 && browse > 0,
+            "{video} {card} {browse}"
+        );
     }
 }

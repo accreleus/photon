@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.net.Uri;
@@ -20,6 +21,8 @@ import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
@@ -120,6 +123,12 @@ public class GpuiActivity extends NativeActivity {
     protected void onCreate(Bundle state) {
         ensureNativeLibraryVisibleToJvm();
         super.onCreate(state);
+        // NativeActivity asks for RGB_565, an opaque window: the system would
+        // ignore the alpha GPUI draws, and a video surface behind the window
+        // (GpuiVideoLayer) would never show. Before the window is attached, so
+        // its surface is made once, in this format; onWindowAttributesChanged
+        // keeps it.
+        getWindow().setFormat(PixelFormat.TRANSLUCENT);
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -357,6 +366,80 @@ public class GpuiActivity extends NativeActivity {
                 // No compatible handler is a normal user/device condition.
                 // Do not include the local path in logs.
                 android.util.Log.w("GpuiActivity", "Unable to open file with a system handler", e);
+            }
+        });
+    }
+
+    // --- Video surfaces (GpuiVideoLayer, video_surface.rs) -------------------
+
+    /**
+     * Keeps the window's format one with alpha, whoever changes the window.
+     *
+     * <p>Asking once in {@code onCreate} is not enough. When a window whose
+     * surface the app takes is attached, ViewRootImpl sets the format back to the
+     * window's default, which is opaque under an opaque window background. Its
+     * own copy of the attributes is older, so nothing shows until the next time
+     * anything pushes the window's: any flag, or a resume on Android 9 and 10.
+     * Every change the framework makes to a window's attributes comes through
+     * here with the attributes themselves, before they are pushed.</p>
+     */
+    @Override
+    public void onWindowAttributesChanged(WindowManager.LayoutParams params) {
+        if (!PixelFormat.formatHasAlpha(params.format)) {
+            params.format = PixelFormat.TRANSLUCENT;
+        }
+        super.onWindowAttributesChanged(params);
+    }
+
+    /** The reset above also makes the window forget that a format was asked for: ask again. */
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getWindow().setFormat(PixelFormat.TRANSLUCENT);
+    }
+
+    /** Holds the video surface behind the window. UI thread only; made on first use. */
+    private GpuiVideoLayer videoLayer;
+
+    /**
+     * Called by Rust: show video view {@code view} at this box of the window's
+     * surface, in physical pixels, making the view if it is new (it then
+     * replaces the one before it).
+     */
+    public void gpuiVideoPlace(long view, int left, int top, int width, int height) {
+        runOnUiThread(() -> {
+            if (isDestroyed()) {
+                return;
+            }
+            if (videoLayer == null) {
+                videoLayer = new GpuiVideoLayer(this);
+                // The decor view, not the content view: its origin is the
+                // window surface's, which GPUI draws from, while the content
+                // view starts below the system's bars. First, so it is behind
+                // every other view.
+                ((ViewGroup) getWindow().getDecorView()).addView(
+                        videoLayer, 0, new ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            videoLayer.place(view, left, top, width, height);
+        });
+    }
+
+    /** Called by Rust: hide {@code view}; its surface is destroyed until it is placed again. */
+    public void gpuiVideoHide(long view) {
+        runOnUiThread(() -> {
+            if (videoLayer != null) {
+                videoLayer.hide(view);
+            }
+        });
+    }
+
+    /** Called by Rust: remove {@code view} and its surface for good. */
+    public void gpuiVideoRemove(long view) {
+        runOnUiThread(() -> {
+            if (videoLayer != null) {
+                videoLayer.remove(view);
             }
         });
     }

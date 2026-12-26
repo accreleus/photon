@@ -19,6 +19,8 @@
 //!   content rectangle;
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
+//! - the video views behind the window (`video.rs`), and a debug-only probe of them
+//!   (`video_probe.rs`);
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - the system's Back: Escape to the screens; one step back in the app from a text field
 //!   (`photon::view::install_system_back`) and where no control used it ([`step_on_back`]); and
@@ -57,6 +59,11 @@ mod back;
 mod keystore;
 mod links;
 mod taps;
+mod video;
+
+/// The video surface with nothing else around it, on request only.
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+mod video_probe;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -68,7 +75,7 @@ use std::sync::Arc;
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
     prelude::*, px, App, Application, Context, Edges, InputPreference, Pixels, Subscription, Task,
-    Window, WindowOptions,
+    Window, WindowBackgroundAppearance, WindowOptions,
 };
 use gpui_android::android::jni as host;
 use gpui_android::raw_input::{self as raw, MouseStep, RawInput};
@@ -154,6 +161,17 @@ fn android_main(app: AndroidApp) {
         load_faces(cx);
         photon::theme::install(cx);
         screens::bind_keys(cx);
+        #[cfg(all(feature = "fake-engine", debug_assertions))]
+        if let Some(mode) = video_probe::asked() {
+            let opened = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| video_probe::ProbeView::new(mode, cx))
+            });
+            if let Err(error) = opened {
+                photon::log_line!("photon-android: no window: {error:#}");
+            }
+            cx.activate(true);
+            return;
+        }
         let opened = cx.open_window(WindowOptions::default(), |window, cx| {
             cx.new(|cx| AndroidView::new(window, cx))
         });
@@ -193,11 +211,15 @@ fn load_faces(cx: &App) {
 
 /// Android's version ("15"), from the system property the SDK's `Build.VERSION.RELEASE` is.
 fn os_version() -> String {
-    const NAME: &CStr = c"ro.build.version.release";
+    system_property(c"ro.build.version.release")
+}
+
+/// A system property; empty when it is not set.
+fn system_property(name: &CStr) -> String {
     let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
     // SAFETY: a NUL-terminated name, and a buffer of the size the call is documented to need; it
     // always leaves a NUL-terminated string there.
-    let length = unsafe { libc::__system_property_get(NAME.as_ptr(), value.as_mut_ptr().cast()) };
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
     usize::try_from(length)
         .ok()
         .and_then(|length| value.get(..length))
@@ -258,6 +280,17 @@ fn keyboard_type(keyboard: Keyboard) -> KeyboardType {
         Keyboard::Secure => KeyboardType::Password,
         Keyboard::Text => KeyboardType::Default,
     }
+}
+
+/// Let the video surface behind the window show where this frame paints nothing
+/// (`platform::android::Video`), or not. Only what a frame starts from changes, with this frame:
+/// the window's format has alpha either way, so no surface is made again.
+fn show_behind(window: &Window, show: bool) {
+    window.set_background_appearance(if show {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    });
 }
 
 // --- game input ----------------------------------------------------------------------------------
@@ -481,7 +514,7 @@ impl AndroidView {
             clock: Arc::new(SystemClock),
             runtimes: Rc::new(PlayerRuntimes),
             reviewer: Arc::new(CoreReviewer),
-            video: Rc::new(platform::Video::new(cx)),
+            video: Rc::new(platform::Video::new(cx, video::views())),
             input: Rc::clone(&input) as Rc<dyn photon::model::GameInput>,
             device: Rc::new(device),
             lifecycle: Lifecycle::MOBILE,
@@ -710,6 +743,7 @@ impl Render for AndroidView {
             left: points(safe.left),
         });
         let screen = Rc::new(self.model.screen());
+        show_behind(window, platform::shows_video(&screen));
         if let Screen::Session(session) = screen.as_ref() {
             if session.room.frame.moving {
                 window.request_animation_frame();

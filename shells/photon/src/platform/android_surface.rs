@@ -1,0 +1,433 @@
+//! Android's video surface as a media engine receives it: the target a
+//! [`NativeSurfaceKind::AndroidSurface`] handle names, the twin of core's `WaylandSurfaceTarget`.
+//! Nothing here calls Android, so it is tested on every target, and it can move into core as it
+//! is when the engine needs it (ADR-0008 §2).
+//!
+//! **The handle.** A number of the target's own, never an address: [`AndroidSurfaceTarget::resolve`]
+//! looks it up among the targets the shell holds in this process, so a stale one resolves to
+//! nothing. The same number names the target's video view to the Java host.
+//!
+//! **The surface comes and goes.** The system takes a view's surface away whenever the app leaves
+//! the screen or the view is hidden, and brings another one later, while the session goes on. So a
+//! target is not a window but a place to get one: an engine asks for a [`Lease`]
+//! ([`AndroidSurfaceTarget::acquire`]), connects its decoder to the lease's window, looks at
+//! [`Lease::is_current`] between frames, and once that is false disconnects the decoder, drops the
+//! lease and asks again.
+//!
+//! **Letting go in time.** Nothing may produce into a surface once the view's `surfaceDestroyed`
+//! has returned. [`AndroidSurfaceTarget::surface_destroyed`], which that callback runs, therefore
+//! waits until the lease is dropped, but not for long: it holds the activity's UI thread. An
+//! engine that is late still has valid memory (the lease holds a reference on the window); only its
+//! frames fail.
+//!
+//! **One producer.** A surface takes one producer at a time, and one that was painted by the CPU
+//! (`ANativeWindow_lock`) never takes a decoder again. There is one lease at a time, and a new
+//! player gets a new target (`VideoSurface::replace_layer`).
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, MutexGuard, PoisonError, Weak};
+
+use quasar_client_core::media_candidate::{
+    NativeSurface, NativeSurfaceKind, NATIVE_SURFACE_ABI_VERSION,
+};
+use quasar_client_core::sync::Mutex;
+use quasar_client_core::timing::{Duration, Instant};
+
+/// One reference on an `ANativeWindow`, given back when dropped.
+pub struct HeldWindow {
+    window: NonNull<c_void>,
+    release: unsafe fn(NonNull<c_void>),
+}
+
+// SAFETY: an `ANativeWindow` is reference-counted and thread-safe; `new`'s caller promises that
+// `release` may run on any thread.
+unsafe impl Send for HeldWindow {}
+// SAFETY: as above; nothing here is changed through a shared reference.
+unsafe impl Sync for HeldWindow {}
+
+impl HeldWindow {
+    /// # Safety
+    /// `window` is an `ANativeWindow*` with a reference the caller hands over, and `release` gives
+    /// back exactly that one, from any thread.
+    pub unsafe fn new(window: NonNull<c_void>, release: unsafe fn(NonNull<c_void>)) -> Self {
+        HeldWindow { window, release }
+    }
+}
+
+impl Drop for HeldWindow {
+    fn drop(&mut self) {
+        // SAFETY: `new`'s contract, and this is the only release.
+        unsafe { (self.release)(self.window) };
+    }
+}
+
+struct State {
+    /// The shell still wants frames here; false for good once retired.
+    live: bool,
+    window: Option<Arc<HeldWindow>>,
+    /// Counts the surfaces that have come.
+    generation: u64,
+    leased: bool,
+    /// The decoded picture's size, from the engine.
+    picture: Option<(u32, u32)>,
+}
+
+/// A place in the shell's window for one player's video. See the module docs.
+pub struct AndroidSurfaceTarget {
+    handle: u64,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+/// Every target made in this process. Weak: one nobody holds any more resolves to nothing.
+static TARGETS: Mutex<Vec<(u64, Weak<AndroidSurfaceTarget>)>> = Mutex::new(Vec::new());
+
+impl AndroidSurfaceTarget {
+    /// A live target with no surface yet.
+    pub fn new() -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let target = Arc::new(AndroidSurfaceTarget {
+            handle: NEXT.fetch_add(1, Ordering::Relaxed),
+            state: Mutex::new(State {
+                live: true,
+                window: None,
+                generation: 0,
+                leased: false,
+                picture: None,
+            }),
+            changed: Condvar::new(),
+        });
+        let mut targets = TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
+        targets.retain(|(_, weak)| weak.strong_count() > 0);
+        targets.push((target.handle, Arc::downgrade(&target)));
+        target
+    }
+
+    /// The target `handle` names, while anybody holds it.
+    pub fn resolve(handle: u64) -> Option<Arc<Self>> {
+        TARGETS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(named, _)| *named == handle)
+            .and_then(|(_, weak)| weak.upgrade())
+    }
+
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+
+    /// What the model hands the engine for this target.
+    pub fn native_surface(&self, width_px: u32, height_px: u32) -> NativeSurface {
+        NativeSurface {
+            abi_version: NATIVE_SURFACE_ABI_VERSION,
+            kind: NativeSurfaceKind::AndroidSurface,
+            handle: self.handle,
+            generation: 0,
+            width_px,
+            height_px,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // --- the shell's side -----------------------------------------------------------------------
+
+    /// The view has a surface. A retired target gives it straight back.
+    pub fn surface_created(&self, window: HeldWindow) {
+        let window = Arc::new(window);
+        let mut state = self.state();
+        if !state.live {
+            return;
+        }
+        state.generation += 1;
+        let before = state.window.replace(window);
+        drop(state);
+        drop(before);
+        self.changed.notify_all();
+    }
+
+    /// The view's surface goes when this returns. Waits at most `patience` for the engine to let
+    /// go of it, and answers whether it has.
+    pub fn surface_destroyed(&self, patience: Duration) -> bool {
+        let mut state = self.state();
+        let window = state.window.take();
+        self.changed.notify_all();
+        let deadline = Instant::now() + patience;
+        while state.leased {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        let let_go = !state.leased;
+        drop(state);
+        drop(window);
+        let_go
+    }
+
+    /// No engine gets a surface here from now on, and the one that has it is told to let go.
+    /// Never waits.
+    pub fn retire(&self) {
+        let mut state = self.state();
+        state.live = false;
+        let window = state.window.take();
+        drop(state);
+        drop(window);
+        self.changed.notify_all();
+    }
+
+    /// The decoded picture's size, once the engine has said it.
+    pub fn picture(&self) -> Option<(u32, u32)> {
+        self.state().picture
+    }
+
+    // --- the engine's side ----------------------------------------------------------------------
+
+    /// The surface to produce into, waiting at most `patience` for one to come (and for the last
+    /// lease to be dropped). `None`: not yet, ask again; or never ([`AndroidSurfaceTarget::is_live`]).
+    pub fn acquire(self: &Arc<Self>, patience: Duration) -> Option<Lease> {
+        let deadline = Instant::now() + patience;
+        let mut state = self.state();
+        loop {
+            if !state.live {
+                return None;
+            }
+            if let (Some(window), false) = (state.window.clone(), state.leased) {
+                state.leased = true;
+                return Some(Lease {
+                    generation: state.generation,
+                    window,
+                    target: Arc::clone(self),
+                });
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// The shell still wants frames here: worth asking for a surface again.
+    pub fn is_live(&self) -> bool {
+        self.state().live
+    }
+
+    /// The decoded picture is `width` by `height`: the shell gives the view its shape at its next
+    /// layout.
+    pub fn set_picture(&self, width: u32, height: u32) {
+        self.state().picture = Some((width, height)).filter(|(w, h)| *w > 0 && *h > 0);
+    }
+}
+
+/// One engine's hold on one surface. Disconnect everything from the window before dropping it.
+pub struct Lease {
+    generation: u64,
+    window: Arc<HeldWindow>,
+    target: Arc<AndroidSurfaceTarget>,
+}
+
+impl Lease {
+    /// The `ANativeWindow*`: valid memory for as long as the lease, a surface that shows for as
+    /// long as [`Lease::is_current`].
+    pub fn window(&self) -> NonNull<c_void> {
+        self.window.window
+    }
+
+    /// Which of the target's surfaces this is, from 1.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the surface is still there. False: stop, and drop the lease now, for the UI thread
+    /// may be waiting for that.
+    pub fn is_current(&self) -> bool {
+        let state = self.target.state();
+        state.window.is_some() && state.generation == self.generation
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.target.state().leased = false;
+        self.target.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    const NOW: Duration = Duration::ZERO;
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// A window that counts its releases.
+    fn window(released: &'static AtomicUsize) -> HeldWindow {
+        unsafe fn release(count: NonNull<c_void>) {
+            // SAFETY: the pointer is the `&'static AtomicUsize` below.
+            unsafe { count.cast::<AtomicUsize>().as_ref() }.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: a static outlives every window, and an atomic is shared freely.
+        unsafe { HeldWindow::new(NonNull::from(released).cast(), release) }
+    }
+
+    fn counter() -> &'static AtomicUsize {
+        Box::leak(Box::default())
+    }
+
+    #[test]
+    fn a_handle_resolves_to_its_target_until_nobody_holds_it() {
+        let target = AndroidSurfaceTarget::new();
+        let other = AndroidSurfaceTarget::new();
+        let surface = target.native_surface(1080, 608);
+        assert_eq!(surface.kind, NativeSurfaceKind::AndroidSurface);
+        assert_eq!(surface.handle, target.handle());
+        assert!(surface.validate().is_ok());
+        let resolved = AndroidSurfaceTarget::resolve(surface.handle).expect("held");
+        assert!(Arc::ptr_eq(&resolved, &target));
+        assert!(!Arc::ptr_eq(&resolved, &other));
+        assert!(AndroidSurfaceTarget::resolve(0).is_none());
+        drop(target);
+        assert!(AndroidSurfaceTarget::resolve(surface.handle).is_some());
+        drop(resolved);
+        assert!(AndroidSurfaceTarget::resolve(surface.handle).is_none());
+    }
+
+    /// A session may start before its surface comes, and gets it when it does.
+    #[test]
+    fn an_engine_waits_for_the_surface() {
+        let target = AndroidSurfaceTarget::new();
+        assert!(target.acquire(NOW).is_none());
+        assert!(target.is_live(), "worth asking again");
+        let engine = {
+            let target = Arc::clone(&target);
+            std::thread::spawn(move || target.acquire(LONG).map(|lease| lease.generation()))
+        };
+        target.surface_created(window(counter()));
+        assert_eq!(engine.join().unwrap(), Some(1));
+    }
+
+    /// Background and return: the lease goes stale at once, and the next one is another surface.
+    #[test]
+    fn each_surface_is_a_generation_of_its_own() {
+        let released = counter();
+        let target = AndroidSurfaceTarget::new();
+        target.surface_created(window(released));
+        let first = target.acquire(NOW).expect("a surface");
+        assert_eq!(first.window(), NonNull::from(released).cast());
+        assert!(first.is_current());
+        assert!(!target.surface_destroyed(NOW), "still leased");
+        assert!(!first.is_current());
+        assert_eq!(released.load(Ordering::SeqCst), 0, "the lease holds it");
+
+        target.surface_created(window(released));
+        assert!(!first.is_current(), "a new surface is not the old one");
+        assert!(target.acquire(NOW).is_none(), "one producer at a time");
+        drop(first);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        let second = target.acquire(NOW).expect("the new surface");
+        assert_eq!(second.generation(), 2);
+        assert!(second.is_current());
+    }
+
+    /// `surfaceDestroyed` returns only after the decoder is off the surface.
+    #[test]
+    fn destroying_waits_for_the_engine_to_let_go() {
+        let target = AndroidSurfaceTarget::new();
+        target.surface_created(window(counter()));
+        let lease = target.acquire(NOW).expect("a surface");
+        let (done, waited) = mpsc::channel();
+        let ui = {
+            let target = Arc::clone(&target);
+            std::thread::spawn(move || done.send(target.surface_destroyed(LONG)).unwrap())
+        };
+        while lease.is_current() {
+            std::thread::yield_now();
+        }
+        assert!(
+            waited.recv_timeout(Duration::from_millis(30)).is_err(),
+            "returned while the engine still had the surface"
+        );
+        drop(lease);
+        assert_eq!(waited.recv_timeout(LONG), Ok(true));
+        ui.join().unwrap();
+    }
+
+    /// An engine that hangs must not hang the UI thread.
+    #[test]
+    fn destroying_gives_up_on_an_engine_that_does_not_let_go() {
+        let target = AndroidSurfaceTarget::new();
+        target.surface_created(window(counter()));
+        let _lease = target.acquire(NOW).expect("a surface");
+        let started = Instant::now();
+        assert!(!target.surface_destroyed(Duration::from_millis(20)));
+        assert!(started.elapsed() < LONG);
+    }
+
+    /// A replaced player's target: its engine is told, gets nothing more, and a surface that comes
+    /// late is not kept.
+    #[test]
+    fn a_retired_target_hands_out_nothing() {
+        let released = counter();
+        let target = AndroidSurfaceTarget::new();
+        target.surface_created(window(released));
+        let lease = target.acquire(NOW).expect("a surface");
+        target.retire();
+        assert!(!lease.is_current());
+        assert!(!target.is_live());
+        drop(lease);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert!(target.acquire(LONG).is_none(), "at once, not after a wait");
+        target.surface_created(window(released));
+        assert!(target.acquire(NOW).is_none());
+        assert_eq!(released.load(Ordering::SeqCst), 2);
+        assert!(target.surface_destroyed(NOW));
+    }
+
+    #[test]
+    fn retiring_wakes_an_engine_that_waits_for_a_surface() {
+        const PATIENCE: Duration = Duration::from_secs(3);
+        let target = AndroidSurfaceTarget::new();
+        let (waits, started) = mpsc::channel();
+        let engine = {
+            let target = Arc::clone(&target);
+            std::thread::spawn(move || {
+                let from = Instant::now();
+                waits.send(()).unwrap();
+                assert!(target.acquire(PATIENCE).is_none());
+                from.elapsed()
+            })
+        };
+        started.recv().unwrap();
+        // Until it is (almost surely) inside the wait; earlier would pass without a wake-up.
+        std::thread::sleep(Duration::from_millis(50));
+        target.retire();
+        assert!(engine.join().unwrap() < PATIENCE);
+    }
+
+    #[test]
+    fn an_empty_picture_is_no_picture() {
+        let target = AndroidSurfaceTarget::new();
+        assert_eq!(target.picture(), None);
+        target.set_picture(1920, 1080);
+        assert_eq!(target.picture(), Some((1920, 1080)));
+        target.set_picture(0, 1080);
+        assert_eq!(target.picture(), None);
+    }
+}
