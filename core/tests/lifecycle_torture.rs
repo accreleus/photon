@@ -128,6 +128,7 @@ enum Step {
     CloseObserved(u16),
     EngineFailed,
     DecodeUnsupported,
+    DecoderFailed,
     Stopped,
     SwapContinuous,
     /// The shell engages capture and the user presses a key: the only way a key reaches the held
@@ -205,7 +206,13 @@ fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
             23 => Step::RecoveryExhausted,
             24 => Step::CloseObserved(*rng.one_of(&CLOSE_CODES)),
             25 => Step::EngineFailed,
-            26 => Step::DecodeUnsupported,
+            26 => {
+                if rng.below(2) == 0 {
+                    Step::DecodeUnsupported
+                } else {
+                    Step::DecoderFailed
+                }
+            }
             28 => {
                 if rng.below(2) == 0 {
                     Step::Stopped
@@ -839,6 +846,10 @@ impl Harness {
                     codec: "av1".into(),
                 },
             }),
+            Step::DecoderFailed => self.engine.emit(CandidateEvent::Failed {
+                message: "the decoder gave an error".into(),
+                kind: FailureKind::DecoderFailed,
+            }),
             Step::Stopped => self.engine.emit(CandidateEvent::Stopped),
             Step::SwapContinuous => self.engine.emit(CandidateEvent::SwapContinuous),
             Step::CaptureAndPress(code) => {
@@ -1434,12 +1445,13 @@ fn the_generator_reaches_every_kind_of_step() {
         }
     }
     // Exact, not a floor: `>=` would keep passing if a new arm were added and never generated,
-    // which is the drift this test exists to catch. Thirty-nine kinds from thirty-eight
-    // generator arms — one arm produces either `Stopped` or `SwapContinuous`.
+    // which is the drift this test exists to catch. Forty kinds from thirty-eight generator arms:
+    // two arms produce either of two (`Stopped` or `SwapContinuous`, `DecodeUnsupported` or
+    // `DecoderFailed`).
     assert_eq!(
         seen.len(),
-        39,
-        "the generator reached {} step kinds, not the 39 it declares",
+        40,
+        "the generator reached {} step kinds, not the 40 it declares",
         seen.len()
     );
 }

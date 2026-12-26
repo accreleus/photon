@@ -944,6 +944,19 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
                 problem.retryable,
             ))
         }
+        _ if decoder_failed(problem) => {
+            let next = if problem.retryable {
+                "Try again. If it keeps failing, restart Photon."
+            } else {
+                "If it keeps failing, restart Photon."
+            };
+            Some(card(
+                CANNOT_PLAY_TITLE,
+                &format!("{DECODER_FAILED} {next}"),
+                Some(problem.message.clone()).filter(|m| !m.trim().is_empty()),
+                problem.retryable,
+            ))
+        }
         // The device's own guess: the transport never came up, or the engine gave out.
         _ => Some(card(
             "Could not reach the stream",
@@ -956,6 +969,19 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
 }
 
 const CANNOT_PLAY_TITLE: &str = "This device cannot play the stream";
+const DECODER_FAILED: &str = "The video decoder on this device failed.";
+
+/// Whether this device's video decoder, and not the network, is why `problem` ended the session.
+fn decoder_failed(problem: &PlayerProblem) -> bool {
+    use crate::failure_cause::{ProblemCause, StreamCause};
+    problem.cause == ProblemCause::Stream(StreamCause::DecoderFailed)
+}
+
+/// Why this device cannot play the stream, in a sentence, when that and not the network ended the
+/// session: the codec ([`codec_cause`]) or the decoder.
+pub fn device_cause(problem: &PlayerProblem) -> Option<String> {
+    codec_cause(problem).or_else(|| decoder_failed(problem).then(|| DECODER_FAILED.to_owned()))
+}
 
 /// The sentence that says so when the stream's form, and not the network, is why `problem` ended
 /// the session: the host's offer named no codec this device offered, or could not be read, or this

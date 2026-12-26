@@ -2760,6 +2760,8 @@ pub(crate) enum FatalReason {
     Pipeline(String),
     /// The negotiated codec cannot be decoded here, so no attempt will.
     DecodeUnsupported { codec: String, reason: String },
+    /// The video decoder failed.
+    DecoderFailed(String),
     /// An answer webrtcbin produced has no usable `a=fingerprint` (amendments 29, 30, 43). It was
     /// not sent: the host would have kept video and audio but dropped the input DataChannel,
     /// microphone and RTCP feedback with nothing to say so.
@@ -2775,7 +2777,7 @@ pub(crate) enum FatalReason {
 impl FatalReason {
     fn message(&self) -> &str {
         match self {
-            FatalReason::Pipeline(message) => message,
+            FatalReason::Pipeline(message) | FatalReason::DecoderFailed(message) => message,
             FatalReason::DecodeUnsupported { reason, .. } => reason,
             FatalReason::AnswerFingerprint { message, .. } => message,
             FatalReason::OfferRefused(message) => message,
@@ -2792,6 +2794,7 @@ impl FatalReason {
                     codec: codec.clone(),
                 }
             }
+            FatalReason::DecoderFailed(_) => crate::media_candidate::FailureKind::DecoderFailed,
             FatalReason::OfferRefused(_) => crate::media_candidate::FailureKind::OfferRefused,
         }
     }

@@ -136,6 +136,7 @@ pub enum StreamCause {
     Pipeline,
     Transport,
     DecodeUnsupported,
+    DecoderFailed,
     OfferRefused,
 }
 
@@ -145,6 +146,7 @@ impl StreamCause {
             StreamCause::Pipeline => "pipeline",
             StreamCause::Transport => "transport",
             StreamCause::DecodeUnsupported => "decode_unsupported",
+            StreamCause::DecoderFailed => "decoder_failed",
             StreamCause::OfferRefused => "offer_refused",
         }
     }
@@ -156,6 +158,7 @@ impl From<&FailureKind> for StreamCause {
             FailureKind::Pipeline => StreamCause::Pipeline,
             FailureKind::Transport => StreamCause::Transport,
             FailureKind::DecodeUnsupported { .. } => StreamCause::DecodeUnsupported,
+            FailureKind::DecoderFailed => StreamCause::DecoderFailed,
             FailureKind::OfferRefused => StreamCause::OfferRefused,
         }
     }

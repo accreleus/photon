@@ -855,6 +855,11 @@ pub enum FailureKind {
         /// The codec as negotiated, e.g. `av1` — named so a shell can say which one.
         codec: String,
     },
+    /// The video decoder this device has for the stream failed, as the engine saw for itself: it did
+    /// not start, or gave an error. Not the connection's doing. Trying again may work, since another
+    /// program may have had the decoder. One that takes the video and says nothing is not found by
+    /// every engine; the launch then ends at its decode stage's deadline, with no kind.
+    DecoderFailed,
     /// The host's offer named no codec this client offered to decode, or could not be read back
     /// as written, so it was not answered.
     OfferRefused,
