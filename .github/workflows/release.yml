@@ -296,8 +296,18 @@ jobs:
                                Photon.app with your own builds
 
           Not in this archive: the Rust crates that cargo downloads, and Rust's standard library, which
-          libgstrsrtp.dylib is built with. Cargo.lock in the gst-plugins-rs source names the crates, and
-          THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app lists them.
+          libgstrsrtp.dylib is built with. THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app names each
+          crate with its version, and Cargo.lock in the gst-plugins-rs source pins it. Their source is public:
+
+          https://crates.io    every crate that is not named below
+          https://github.com/gtk-rs/gtk-rs-core
+                               glib, glib-macros, glib-sys, gobject-sys, gio and gio-sys, at commit
+                               33d328cfce9cc79ce3475d242ba3ebf68cfe619a
+          https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+                               gstreamer and the crates whose names begin with gstreamer-, at commit
+                               725dd161763ec4840377d3750adf78983703a563
+          https://static.rust-lang.org/dist/rust-src-1.100.1.tar.xz
+                               the standard library, of Rust 1.100.1
           EOF
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
           ls -l "$SRC.tar"

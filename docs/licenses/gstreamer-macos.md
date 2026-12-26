@@ -67,7 +67,16 @@ texts made for another version, and any file that is not the text `texts.tsv` ha
 The corresponding source of the bundled runtime is offered in the same place as the app: the
 alpha release attaches it beside the `.dmg`, as `Photon-<version>-macos-gstreamer-source.tar`. The
 Rust crates that cargo downloads, and Rust's standard library, which `libgstrsrtp.dylib` is built with,
-are not in it.
+are not in it. Their source is public:
+
+- `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt` names each crate with its version, and `Cargo.lock` in the
+  gst-plugins-rs source pins it. The crates are on <https://crates.io>, except these two groups.
+- `glib`, `glib-macros`, `glib-sys`, `gobject-sys`, `gio` and `gio-sys` come from
+  <https://github.com/gtk-rs/gtk-rs-core>, commit `33d328cfce9cc79ce3475d242ba3ebf68cfe619a`.
+- `gstreamer` and the crates whose names begin with `gstreamer-` come from
+  <https://gitlab.freedesktop.org/gstreamer/gstreamer-rs>, commit
+  `725dd161763ec4840377d3750adf78983703a563`.
+- The standard library is that of Rust 1.100.1: <https://static.rust-lang.org/dist/rust-src-1.100.1.tar.xz>.
 
 The notices of the Rust crates inside `libgstrsrtp.dylib` are in
 `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`, which also names the plugin's exact source; the MPL-2.0 text

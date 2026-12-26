@@ -227,8 +227,18 @@ jobs:
                                Photon.app with your own builds
 
           Not in this archive: the Rust crates that cargo downloads, and Rust's standard library, which
-          libgstrsrtp.dylib is built with. Cargo.lock in the gst-plugins-rs source names the crates, and
-          THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app lists them.
+          libgstrsrtp.dylib is built with. THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app names each
+          crate with its version, and Cargo.lock in the gst-plugins-rs source pins it. Their source is public:
+
+          https://crates.io    every crate that is not named below
+          https://github.com/gtk-rs/gtk-rs-core
+                               glib, glib-macros, glib-sys, gobject-sys, gio and gio-sys, at commit
+                               33d328cfce9cc79ce3475d242ba3ebf68cfe619a
+          https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+                               gstreamer and the crates whose names begin with gstreamer-, at commit
+                               725dd161763ec4840377d3750adf78983703a563
+          https://static.rust-lang.org/dist/rust-src-1.100.1.tar.xz
+                               the standard library, of Rust 1.100.1
           EOF
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
           ls -l "$SRC.tar"
@@ -414,8 +424,14 @@ jobs:
             echo "resources and patches of the packages below, their Homebrew formulae, and the source,"
             echo "patches and build scripts of the two libraries that Photon builds itself, \`libgstapplemedia.dylib\`"
             echo "and \`libidn2.0.dylib\`. Not in it are the Rust crates that cargo downloads, and"
-            echo "Rust's standard library, which \`libgstrsrtp.dylib\` is built with; the app's"
-            echo "\`THIRD-PARTY-NOTICES-gst-plugin-rtp.txt\` lists the crates."
+            echo "Rust's standard library, which \`libgstrsrtp.dylib\` is built with. The app's"
+            echo "\`THIRD-PARTY-NOTICES-gst-plugin-rtp.txt\` names each crate with its version, and their source"
+            echo "is public: on [crates.io](https://crates.io), but for the \`glib\`, \`gobject\` and \`gio\` crates in"
+            echo "[gtk-rs-core](https://github.com/gtk-rs/gtk-rs-core/tree/33d328cfce9cc79ce3475d242ba3ebf68cfe619a)"
+            echo "and the \`gstreamer\` crates in"
+            echo "[gstreamer-rs](https://gitlab.freedesktop.org/gstreamer/gstreamer-rs/-/tree/725dd161763ec4840377d3750adf78983703a563)."
+            echo "The standard library is that of Rust 1.100.1"
+            echo "([source](https://static.rust-lang.org/dist/rust-src-1.100.1.tar.xz))."
             echo "The packages:"
             echo
             echo "| Package | Version | Licence | Source |"
