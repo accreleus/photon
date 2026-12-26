@@ -212,17 +212,23 @@ jobs:
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
           homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               that built each bundled library: their build scripts, and the
-                               patches that homebrew/core itself carries for them
-          homebrew-cache/      every source archive, resource and patch those formulae use
+                               of the bundled packages: their build scripts, and the patches that
+                               homebrew/core itself carries for them
+          homebrew-cache/      what those formulae download: source archives, resources and patches
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
-                               the modified libgstapplemedia.dylib from them:
+                               the modified libgstapplemedia.dylib from them. It is Photon's
+                               build, not Homebrew's:
                                photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
           photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
-                               libidn2.0.dylib, modified on 2026-12-26, from them:
+                               libidn2.0.dylib, modified on 2026-12-26, from them. It is
+                               Photon's build, not Homebrew's:
                                photon-libidn2/scripts/build/build-libidn2-macos.sh
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
+
+          Not in this archive: the Rust crates that cargo downloads to build libgstrsrtp.dylib. Cargo.lock in
+          the gst-plugins-rs source names them, and THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app lists
+          those that the library is built with.
           EOF
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
           ls -l "$SRC.tar"
@@ -244,9 +250,9 @@ jobs:
             3. System Settings > Privacy & Security, scroll down, click "Open Anyway".
           Or, in Terminal:  xattr -dr com.apple.quarantine /Applications/Photon.app
 
-          Licences: Photon is MIT. Photon.app/Contents/Resources/ThirdPartyLicenses holds the
-          notices for everything it bundles, including the GStreamer runtime (LGPL), its SBOM,
-          and how to replace those libraries with your own builds.
+          Licences: Photon is MIT. Photon.app/Contents/Resources/ThirdPartyLicenses holds licence texts
+          and notices for its Rust crates, its fonts and the GStreamer runtime (mostly LGPL), an SBOM with
+          the licence of each library, and how to replace those libraries with your own builds.
           EOF
           DMG="$RUNNER_TEMP/Photon-$VERSION-macos-arm64.dmg"
           # hdiutil on hosted runners fails now and then with "Resource busy".
@@ -403,10 +409,13 @@ jobs:
             echo "The macOS app bundles a GStreamer runtime as replaceable dynamic libraries"
             echo "(\`Photon.app/Contents/Frameworks\`, \`PlugIns/gstreamer\`), mostly LGPL, with an SPDX"
             echo "SBOM, the licence texts, and instructions for substituting your own builds under"
-            echo "\`Photon.app/Contents/Resources/ThirdPartyLicenses\`. Its complete corresponding source"
-            echo "is attached here as **\`Photon-$VERSION-macos-gstreamer-source.tar\`**: every source"
-            echo "archive, resource and patch, the Homebrew formulae that built them, and the modified"
-            echo "plugin's source, patches and build script. The packages:"
+            echo "\`Photon.app/Contents/Resources/ThirdPartyLicenses\`. Its corresponding source is"
+            echo "attached here as **\`Photon-$VERSION-macos-gstreamer-source.tar\`**: the source archives,"
+            echo "resources and patches of the packages below, their Homebrew formulae, and the source,"
+            echo "patches and build scripts of the two libraries that Photon builds itself, \`libgstapplemedia.dylib\`"
+            echo "and \`libidn2.0.dylib\`. Not in it are the Rust crates that cargo downloads to build"
+            echo "\`libgstrsrtp.dylib\`; the app's \`THIRD-PARTY-NOTICES-gst-plugin-rtp.txt\` lists them."
+            echo "The packages:"
             echo
             echo "| Package | Version | Licence | Source |"
             echo "|---|---|---|---|"
