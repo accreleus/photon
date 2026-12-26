@@ -74,7 +74,9 @@ pub struct Seed {
     pub name: &'static str,
     /// The vault cannot provide a device key, so no sign-in is kept.
     no_device_key: bool,
-    /// Over the app's real capabilities, not the fixtures (`offline`).
+    /// Over the app's real capabilities, not the fixtures (`offline`). Android's host, which has this
+    /// file too, builds its model over the fixtures alone.
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     real: bool,
     step_timeout: Duration,
     steps: Vec<Step>,
@@ -216,6 +218,7 @@ impl Seed {
             return Some(Seed {
                 name: "account-section",
                 no_device_key: false,
+                #[cfg(any(target_os = "ios", target_os = "tvos"))]
                 real: false,
                 step_timeout: STEP_TIMEOUT,
                 steps: [to_account, vec![Activate(id)]].concat(),
@@ -302,6 +305,7 @@ impl Seed {
         Some(Seed {
             name,
             no_device_key,
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
             real: false,
             step_timeout: STEP_TIMEOUT,
             steps,
@@ -329,6 +333,7 @@ impl Seed {
         Some(Seed {
             name: "offline",
             no_device_key: false,
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
             real: true,
             step_timeout: OFFLINE_STEP_TIMEOUT,
             steps: vec![
@@ -348,6 +353,7 @@ impl Seed {
     }
 
     /// Whether the model is built over the app's real capabilities (`offline`).
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     pub fn is_real(&self) -> bool {
         self.real
     }
