@@ -2888,9 +2888,14 @@ fn send_open_restart_hint(
     test,
     any(
         any(target_os = "macos", target_os = "ios", target_os = "tvos"),
-        target_os = "linux"
+        target_os = "linux",
+        target_os = "android"
     ),
-    any(feature = "gstreamer-macos", feature = "gstreamer-linux")
+    any(
+        feature = "gstreamer-macos",
+        feature = "gstreamer-linux",
+        feature = "gstreamer-android"
+    )
 ))]
 pub(crate) mod tests {
 
@@ -3057,12 +3062,17 @@ pub(crate) mod tests {
         crate::media_shared::present::NullMetalSink::default()
     }
 
-    /// The Linux side of [`signaling_test_sink`]: `PresentSink` there requires nothing beyond
-    /// `Send`, so an empty type satisfies it outright.
+    /// [`signaling_test_sink`] for Linux and Android: an empty type. `PresentSink` requires nothing
+    /// beyond `Send` on Linux, and on Android the surface that this sink does not have.
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
     fn signaling_test_sink() -> impl PresentSink {
         struct SilentSink;
-        impl PresentSink for SilentSink {}
+        impl PresentSink for SilentSink {
+            #[cfg(target_os = "android")]
+            fn android_target(&self) -> Option<Arc<crate::media_candidate::AndroidSurfaceTarget>> {
+                None
+            }
+        }
         SilentSink
     }
 
@@ -3192,6 +3202,16 @@ pub(crate) mod tests {
     // about the machine the test runs on, not about which module the test lives in.
     pub(crate) use skip_without_element;
 
+    #[cfg(not(target_os = "android"))]
+    use platform::hardware_decode_available;
+
+    /// Never on Android, whose decoder is no element of the pipeline: a test that decodes in one has
+    /// nothing to run there.
+    #[cfg(target_os = "android")]
+    fn hardware_decode_available() -> bool {
+        false
+    }
+
     /// Skip the calling test when this machine has no hardware video decoder, printing why.
     ///
     /// Returns `true` when the test should stop. Deliberately a runtime skip rather than
@@ -3199,7 +3219,7 @@ pub(crate) mod tests {
     /// and self-hosted runners where these paths are the whole point. This way the test runs and
     /// asserts wherever the hardware exists, and states its absence where it does not.
     pub(crate) fn skip_without_hardware_decode(test: &str) -> bool {
-        if platform::hardware_decode_available() {
+        if hardware_decode_available() {
             return false;
         }
         crate::log_line!(
@@ -3215,7 +3235,7 @@ pub(crate) mod tests {
     /// fell on. `platform::hardware_decode_available` prints its verdict on first call.
     #[test]
     fn hardware_gate_status_is_reported() {
-        let available = platform::hardware_decode_available();
+        let available = hardware_decode_available();
         crate::log_line!(
             "photon-gstreamer: hardware-gated tests will {} \
              (video_toolbox_output_reaches_the_seam_as_a_zero_copy_surface, \
@@ -3224,7 +3244,7 @@ pub(crate) mod tests {
         );
         // The probe must be stable within a process: a gate that flickers would make the suite
         // non-deterministic in a way no assertion would catch.
-        assert_eq!(available, platform::hardware_decode_available());
+        assert_eq!(available, hardware_decode_available());
     }
 
     /// MED-26: 100 configure → Attach → Stop cycles against the headless surface, with a bounded
