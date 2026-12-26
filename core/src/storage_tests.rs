@@ -675,6 +675,7 @@ fn state_with(kind: Option<ProblemKind>, signed_in: bool) -> PlayerState {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     });
     state
 }

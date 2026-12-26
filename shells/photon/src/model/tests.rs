@@ -3955,6 +3955,7 @@ fn the_steam_warm_heartbeat_follows_the_library_and_the_window() {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     });
     runtime.publish(state);
     rig.model.tick();
@@ -5245,6 +5246,7 @@ fn a_double_press_on_play_launches_once() {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     });
     runtime.publish(refused);
     rig.model.tick();

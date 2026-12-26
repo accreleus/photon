@@ -821,7 +821,7 @@ pub enum CandidateEvent {
     /// [`crate::diagnostics::LOG_RING_CAPACITY`] lines rather than an hour of them.
     Log {
         level: crate::diagnostics::LogLevel,
-        line: String,
+        line: crate::log_text::LogText,
     },
 }
 

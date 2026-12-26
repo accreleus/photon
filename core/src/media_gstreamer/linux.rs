@@ -2299,6 +2299,7 @@ pub(crate) fn start_session(
         }
         (NativeSurfaceKind::Wayland | NativeSurfaceKind::Headless, _) => {
             if gst::ElementFactory::find(PAINTABLE_SINK).is_none() {
+                engine_log(LogLevel::Error, unusable_engine(Some(PAINTABLE_SINK)));
                 return Err(CandidateFailure::Unavailable(format!(
                     "required GStreamer element '{PAINTABLE_SINK}' is unavailable: the GTK \
                      shell's video tail needs gst-plugins-rs's gtk4 plugin"

@@ -7,7 +7,8 @@
 //! wrong (POL-01).
 
 use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
-use quasar_client_core::control::{ApiError, ErrorDetails, TransportError};
+use quasar_client_core::control::{ApiError, ErrorDetails, LaunchError, TransportError};
+use quasar_client_core::failure_cause::{RequestCause, TransportCause};
 use quasar_client_core::health::HealthInputs;
 use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::input::{
@@ -15,7 +16,7 @@ use quasar_client_core::input::{
 };
 use quasar_client_core::input_capture::{CaptureEvent, CaptureState};
 use quasar_client_core::launch_outcome::LaunchRefusal;
-use quasar_client_core::launch_wait::SilenceCause;
+use quasar_client_core::log_text::LogText;
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
     CandidateKind, CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock,
@@ -2163,7 +2164,7 @@ fn the_log(rig: &mut Rig) -> Vec<String> {
 #[test]
 fn a_release_left_at_a_sign_out_is_for_the_log_and_not_for_the_form() {
     let over = SignOutFailure::Refused {
-        answer: "answered 401".into(),
+        answer: RequestCause::Status(401),
         failure: ControlFailure::Authentication,
     };
     for revoke in [None, Some(over)] {
@@ -2218,7 +2219,7 @@ fn a_release_given_up_at_the_sign_out_is_not_on_the_form() {
 /// cannot sign in again either, and the notice of an unconfirmed sign-out does not hide it.
 #[test]
 fn only_a_required_update_outlives_a_sign_out() {
-    let unconfirmed = SignOutFailure::NotSent(SilenceCause::Unreachable);
+    let unconfirmed = SignOutFailure::NotSent(TransportCause::Unreachable);
     let after = |failure: ControlFailure, revoke: Option<SignOutFailure>| {
         let mut control = FakeControl::new();
         control.sign_out_reply = revoke;
@@ -4643,6 +4644,8 @@ impl MediaCandidate for NotYetConfigurableCandidate {
 
 struct UnconfigurableCandidate {
     configures: Arc<Mutex<usize>>,
+    /// What it logs of a refused `configure`, as an engine with a missing part does.
+    logs: Option<&'static str>,
 }
 
 impl MediaCandidate for UnconfigurableCandidate {
@@ -4666,7 +4669,16 @@ impl MediaCandidate for UnconfigurableCandidate {
     }
 
     fn drain(&mut self) -> CandidateOutput {
-        CandidateOutput::default()
+        let mut output = CandidateOutput::default();
+        if *self.configures.lock().unwrap() > 0 {
+            output
+                .events
+                .extend(self.logs.take().map(|line| CandidateEvent::Log {
+                    level: quasar_client_core::diagnostics::LogLevel::Error,
+                    line: LogText::from(line),
+                }));
+        }
+        output
     }
 }
 
@@ -4681,6 +4693,7 @@ fn a_terminal_configure_failure_is_not_retried_once_per_heartbeat() {
         running_control(),
         Box::new(UnconfigurableCandidate {
             configures: configures.clone(),
+            logs: None,
         }),
         CandidateHandle::default(),
     );
@@ -5791,7 +5804,7 @@ fn a_failed_exit_burst_then_sign_out_drops_the_record_and_focus_loss_sends_nothi
 #[test]
 fn a_sign_out_whose_revoke_fails_leaves_no_token_no_held_record_and_sends_no_burst() {
     let mut rig = Rig::signed_in(
-        running_control().with_sign_out_reply(SignOutFailure::NotSent(SilenceCause::Unreachable)),
+        running_control().with_sign_out_reply(SignOutFailure::NotSent(TransportCause::Unreachable)),
     );
     play_and_fail_the_exit_burst(&mut rig);
     assert!(rig.player.session_token().is_some());
@@ -10745,7 +10758,8 @@ fn the_transition_ring_is_bounded_and_reports_what_it_dropped() {
     );
 }
 
-/// An engine log line reaches the bundle, and its credentials do not.
+/// An engine log line reaches the bundle. What reads as a credential does not, even in a sentence
+/// of this program's own: a line cannot hold another text, and is scrubbed all the same.
 #[test]
 fn engine_log_lines_reach_the_bundle_with_their_credentials_removed() {
     let mut rig = Rig::signed_in(running_control());
@@ -10804,7 +10818,7 @@ fn the_engine_log_ring_holds_at_most_its_capacity() {
     for index in 0..capacity * 2 {
         rig.media.emit([CandidateEvent::Log {
             level: quasar_client_core::diagnostics::LogLevel::Info,
-            line: format!("line {index}"),
+            line: LogText::of(&[&"line ", &index]),
         }]);
     }
     rig.tick(2_000);
@@ -10847,14 +10861,14 @@ fn the_bundle_names_the_server_by_host_and_carries_no_token() {
 ///
 /// A control failure has no launch stage and no engine verdict — those are asserted by the two
 /// typed-failure tests below. What this pins is that an ordinary problem is captured at all, with
-/// its kind and its message intact.
+/// its kind and its cause, and without its message, which is the screen's.
 #[test]
 fn problems_reach_the_bundle_as_they_were_raised() {
     let control = FakeControl::new().with_launch(Err(ControlFailure::Other {
         message: "no capacity right now".into(),
         retryable: true,
         retry_after_secs: None,
-        cause: Default::default(),
+        cause: RequestCause::Status(502),
     }));
     let mut rig = Rig::signed_in(control);
     rig.launch();
@@ -10865,11 +10879,366 @@ fn problems_reach_the_bundle_as_they_were_raised() {
     assert_eq!(problems[0]["kind"], "Control");
     assert!(problems[0]["launch_stage"].is_null());
     assert!(problems[0]["failure_kind"].is_null());
-    assert_eq!(problems[0]["message"], "no capacity right now");
+    assert_eq!(problems[0]["cause"], "request: answered 502");
+    assert!(!built_json(&json).contains("no capacity right now"));
     assert_eq!(
         section_named(&sections, "problems").1,
         problems.len() as u64
     );
+}
+
+/// What a library, a browser or a server can put into an error's text: here the address of a
+/// server that is not the signalling host, and a name from its certificate.
+const FROM_OUTSIDE: &str = "https://nas.example:8443/v1/x: certificate not valid for name \
+                            \"nas.example\"; certificate is only valid for DnsName(\"nas.lan\")";
+
+/// The bundle has nothing of [`FROM_OUTSIDE`], and is returned to look for what it does have.
+fn bundle_without_the_outside(rig: &mut Rig, case: &str) -> String {
+    let document = built_json(&bundle(rig).0);
+    for outside in ["nas.example", "nas.lan", ":8443", "DnsName"] {
+        assert!(!document.contains(outside), "{case}, {outside}: {document}");
+    }
+    document
+}
+
+/// The same failed request from each transport, as the player hears of it: the native one, which
+/// knows why a certificate was refused, and the browser's, which is told nothing.
+fn failed_requests() -> Vec<(&'static str, ApiError)> {
+    use quasar_client_core::control::exchange::{Sent, XhrOutcome};
+    use quasar_client_core::failure_cause::CertificateReason;
+
+    let native =
+        |sent, cause| ApiError::Transport(TransportError::no_answer(sent, cause, FROM_OUTSIDE));
+    let browser = |outcome: XhrOutcome| ApiError::Transport(outcome.response().unwrap_err());
+    let threw = |name: &str| XhrOutcome::Threw {
+        name: Some(name.into()),
+        message: FROM_OUTSIDE.into(),
+    };
+    vec![
+        (
+            "not sent (certificate: issued for another name)",
+            native(
+                Sent::No,
+                TransportCause::Certificate(CertificateReason::WrongName),
+            ),
+        ),
+        (
+            "not sent (unreachable)",
+            native(Sent::No, TransportCause::Unreachable),
+        ),
+        (
+            "no answer (timeout)",
+            native(Sent::Maybe, TransportCause::Timeout),
+        ),
+        (
+            "answered 200, the body was lost",
+            ApiError::Transport(TransportError::body_lost(200, FROM_OUTSIDE)),
+        ),
+        (
+            "an answer that could not be read",
+            ApiError::Decode(FROM_OUTSIDE.into()),
+        ),
+        (
+            "answered 502",
+            ApiError::from_status(
+                502,
+                ErrorDetails {
+                    code: Some(FROM_OUTSIDE.into()),
+                    message: Some(FROM_OUTSIDE.into()),
+                    ..ErrorDetails::default()
+                },
+            ),
+        ),
+        (
+            "not sent (unreachable)",
+            browser(XhrOutcome::Refused(FROM_OUTSIDE.into())),
+        ),
+        ("no answer (unreachable)", browser(threw("NetworkError"))),
+        ("no answer (timeout)", browser(threw("TimeoutError"))),
+        (
+            "answered 502, the body was lost",
+            browser(XhrOutcome::Returned {
+                status: 502,
+                headers: Vec::new(),
+                body: Err(FROM_OUTSIDE.into()),
+            }),
+        ),
+    ]
+}
+
+/// Every request a session makes can fail, on every transport. The bundle says which kind of
+/// failure it was, and has no address or name from the error's text.
+#[test]
+fn a_failed_request_reaches_the_bundle_as_its_kind_alone() {
+    for (kind, error) in failed_requests() {
+        // The launch.
+        let launch = FakeControl::new().with_launch(Err(ControlFailure::from(error.clone())));
+        let mut rig = Rig::signed_in(launch);
+        rig.launch();
+        let shown = rig.player.state().problem.clone().expect("a problem");
+        assert!(shown.message.contains("nas.example"), "the screen's words");
+        let document = bundle_without_the_outside(&mut rig, kind);
+        assert!(document.contains(&format!("request: {kind}")), "{document}");
+
+        // The session poll, the statistics and the release, one after the other.
+        let mut control = running_control()
+            .with_health_failures(1, ControlFailure::from(error.clone()))
+            .with_stop_reply(ControlFailure::from(error.clone()));
+        control.sessions.clear();
+        control
+            .sessions
+            .extend((0..3).map(|_| Ok(record(ServerSessionState::Running))));
+        control
+            .sessions
+            .push_back(Err(ControlFailure::from(error.clone())));
+        control
+            .sessions
+            .extend((0..40).map(|_| Ok(record(ServerSessionState::Running))));
+        let armed = control.armed.clone();
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        // The mint of a re-attach.
+        rig.media.emit([CandidateEvent::Disconnected]);
+        armed.lock().unwrap().mint = Some(ControlFailure::from_signaling_mint(error.clone()));
+        let mut now = 2_000;
+        for _ in 0..12 {
+            rig.tick(now);
+            now += 1_000;
+        }
+        rig.player.dispatch(PlayerAction::Stop);
+        for _ in 0..12 {
+            rig.tick(now);
+            now += 10_000;
+        }
+        assert!(armed.lock().unwrap().mint.is_none(), "{kind}: no mint");
+        let document = bundle_without_the_outside(&mut rig, kind);
+        assert!(document.contains(kind), "{document}");
+        assert!(
+            document.contains("the server did not confirm the end of the session, attempts: "),
+            "{document}"
+        );
+    }
+}
+
+/// Everything an engine reports with a text of its own, on the native transports, over
+/// WebTransport and in the browser: these are the same events. While the launch waits, while the
+/// stream plays, and again after it has ended.
+#[test]
+fn what_an_engine_says_of_a_failure_reaches_the_bundle_as_its_kind_alone() {
+    let text = || FROM_OUTSIDE.to_owned();
+    let failed = |kind| CandidateEvent::Failed {
+        message: text(),
+        kind,
+    };
+    let decode = FailureKind::DecodeUnsupported {
+        codec: "av1".into(),
+    };
+    for (event, kind) in [
+        (failed(FailureKind::Pipeline), "engine ended: pipeline"),
+        (failed(FailureKind::Transport), "engine ended: transport"),
+        (failed(decode), "engine ended: decode_unsupported"),
+        (
+            failed(FailureKind::OfferRefused),
+            "engine ended: offer_refused",
+        ),
+        (
+            CandidateEvent::SignalingError {
+                peer: PeerConnection::Audio,
+                code: Some(SignalingErrorCode::Other("nas.lan".into())),
+                message: text(),
+            },
+            "signaling error on audio (code other, 7 characters)",
+        ),
+        (
+            CandidateEvent::AudioOutputChanged {
+                device: None,
+                error: Some(text()),
+            },
+            r#""cause":"sound output""#,
+        ),
+        (
+            CandidateEvent::MicrophoneChanged {
+                enabled: false,
+                error: Some(text()),
+            },
+            r#""cause":"microphone""#,
+        ),
+        (
+            CandidateEvent::TransportFallback {
+                reason: text(),
+                cause: text(),
+                needs_signaling: false,
+            },
+            "",
+        ),
+        (CandidateEvent::Diagnostic { message: text() }, ""),
+    ] {
+        for playing in [false, true] {
+            let mut rig = Rig::signed_in(running_control());
+            if playing {
+                rig.play();
+            } else {
+                rig.launch();
+            }
+            let case = format!("{event:?}, playing: {playing}");
+            // Twice in one drain: what an engine still reports behind its first failure is only
+            // logged. In a later drain it would not be read any more.
+            rig.media.emit([event.clone(), event.clone()]);
+            rig.tick(2_000);
+            let document = bundle_without_the_outside(&mut rig, &case);
+            assert!(document.contains(kind), "{case}: {document}");
+            if let Some(words) = kind.strip_prefix("engine ended: ") {
+                let shown = rig.player.state().problem.clone().expect("a problem");
+                assert!(shown.message.contains("nas.example"), "{case}: {shown:?}");
+                let late = format!("after the attach had already failed or ended: {words}\"");
+                assert!(document.contains(&late), "{case}: {document}");
+            }
+        }
+    }
+}
+
+/// An engine that is not there, and one with a part missing, refuse the launch the same way. What
+/// the engine logged of it is in the bundle, though the engine never started.
+#[test]
+fn an_engine_with_a_part_missing_reaches_the_bundle_with_what_it_logged() {
+    let mut rig = Rig::with_candidate(
+        running_control(),
+        Box::new(UnconfigurableCandidate {
+            configures: Arc::default(),
+            logs: Some("the engine's own line"),
+        }),
+        CandidateHandle::default(),
+    );
+    rig.player.dispatch(PlayerAction::SignIn {
+        email: "player@example.com".into(),
+        password: "hunter2".into(),
+    });
+    rig.launch();
+
+    let (json, _) = bundle(&mut rig);
+    assert_eq!(
+        json["problems"]["items"][0]["cause"],
+        "engine refused: no media engine, or a part of it is missing"
+    );
+    let lines = json["engine_log"]["items"].as_array().expect("a list");
+    assert!(
+        lines
+            .iter()
+            .any(|entry| entry["line"] == "the engine's own line"),
+        "{lines:?}"
+    );
+}
+
+/// Several refusals of a launch answer with the same status. The bundle says which one it was,
+/// and what holds the home.
+#[test]
+fn a_refused_launch_reaches_the_bundle_as_the_refusal_it_was() {
+    let answered = |status, code: &str, reason: Option<&str>| {
+        ApiError::from_status(
+            status,
+            ErrorDetails {
+                code: Some(code.into()),
+                message: Some(FROM_OUTSIDE.into()),
+                reason: reason.map(str::to_owned),
+                ..ErrorDetails::default()
+            },
+        )
+    };
+    let refused = |error, reason: Option<&str>| ApiError::Launch {
+        error,
+        retry_after_secs: None,
+        reason: reason.map(str::to_owned),
+        message: Some(FROM_OUTSIDE.into()),
+    };
+    for (error, refusal, holder) in [
+        (
+            refused(LaunchError::NoHostAvailable, None),
+            "NoHostAvailable",
+            None,
+        ),
+        (
+            refused(LaunchError::NoHostAvailable, Some("compat_tool_missing")),
+            "CompatToolMissing",
+            None,
+        ),
+        (
+            refused(LaunchError::NoHostAvailable, Some("home_host_unavailable")),
+            "HomeHostUnavailable",
+            None,
+        ),
+        (
+            answered(409, "home_in_use", Some("steam_game_running")),
+            "HomeInUse",
+            Some("SteamGameRunning"),
+        ),
+        (
+            answered(409, "home_in_use", Some("steam_library_open_in_desktop")),
+            "HomeInUse",
+            Some("SteamLibraryOpenInDesktop"),
+        ),
+        // A reason this build does not know is not one.
+        (
+            answered(409, "home_in_use", Some("nas.example")),
+            "HomeInUse",
+            None,
+        ),
+    ] {
+        let launch = FakeControl::new().with_launch(Err(ControlFailure::from(error)));
+        let mut rig = Rig::signed_in(launch);
+        rig.launch();
+        bundle_without_the_outside(&mut rig, refusal);
+        let (json, _) = bundle(&mut rig);
+        let problem = &json["problems"]["items"][0];
+        assert_eq!(problem["launch_refusal"], refusal, "{problem}");
+        assert_eq!(problem["home_in_use_reason"].as_str(), holder, "{problem}");
+    }
+
+    // Any other failure of a launch is no refusal.
+    let failed = FakeControl::new().with_launch(Err(ControlFailure::other("m", false)));
+    let mut rig = Rig::signed_in(failed);
+    rig.launch();
+    let (json, _) = bundle(&mut rig);
+    assert!(json["problems"]["items"][0]["launch_refusal"].is_null());
+}
+
+/// The server's `error_message` and a failure code this build does not know.
+#[test]
+fn what_the_server_says_of_a_failed_session_reaches_the_bundle_as_its_kind_alone() {
+    for (code, kind) in [
+        (Some("app_never_presented"), "server: app_never_presented"),
+        (Some("nas.lan"), "server: other failure code (7 characters)"),
+        (None, "server: no failure code"),
+    ] {
+        let mut control = running_control();
+        let mut ended = record(ServerSessionState::Failed);
+        ended.error_message = Some(FROM_OUTSIDE.into());
+        ended.launch.failure_code = code.map(str::to_owned);
+        control.sessions = [Ok(ended)].into();
+        let mut rig = Rig::signed_in(control);
+        rig.launch();
+        rig.tick(1_000);
+        rig.tick(2_000);
+        let shown = rig.player.state().problem.clone().expect("a problem");
+        assert!(shown.message.contains("nas.example"), "{shown:?}");
+        let document = bundle_without_the_outside(&mut rig, kind);
+        assert!(document.contains(kind), "{document}");
+    }
+}
+
+/// Many servers do their own signalling. Then the server's address is in the bundle, once, as the
+/// signalling host, and not a second time from an error's text.
+#[test]
+fn a_server_that_does_its_own_signalling_is_named_once() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Failed {
+        message: "wss://quasar.example/v1/signal: connection refused".into(),
+        kind: FailureKind::Transport,
+    }]);
+    rig.tick(2_000);
+    let (json, _) = bundle(&mut rig);
+    assert_eq!(json["server"]["signaling_host"], "quasar.example");
+    assert_eq!(built_json(&json).matches("quasar.example").count(), 1);
 }
 
 /// Recovery attempts are recorded per peer, including the one that gives up.
@@ -15994,12 +16363,24 @@ mod typed_lifecycle {
             .any(|line| line.contains(needle))
     }
 
+    /// The diagnostics log says that the server failed the record, with the end reason as a value
+    /// and the length of the server's message, which is not in the bundle.
+    fn the_end_is_logged_without_the_servers_words(rig: &mut Rig, reason: &str) {
+        let line = format!(
+            "server ended played session as failed (end_reason={reason}): no failure code, \
+             a message of 20 characters"
+        );
+        assert!(diagnostics_logs_contain(rig, &line), "{line}");
+        let bundle = rig.player.diagnostics().expect("diagnostics bundle");
+        assert!(!bundle.json.contains("transport lost"), "{}", bundle.json);
+    }
+
     #[test]
     fn a_played_session_ended_by_idle_timeout_failed_record_stops_without_a_problem() {
         // #144: when the host's idle deadline ends a played session whose transport dropped, the
         // server's terminal record is `failed` with `end_reason: idle_timeout` and an
-        // `error_message` ("idle: transport lost"). That is a clean end with no problem card; the
-        // server's words go to the log only.
+        // `error_message` ("idle: transport lost"). That is a clean end with no problem card. The
+        // app's own log has the server's words, and the diagnostics that a record failed and why.
         let mut control = running_control();
         control.sessions.clear();
         control.sessions.push_back(Ok(ready(1)));
@@ -16024,10 +16405,7 @@ mod typed_lifecycle {
             rig.player.state().session_end_reason,
             Some(SessionEndReason::IdleTimeout)
         );
-        assert!(
-            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
-            "server error_message should be recorded in diagnostics logs"
-        );
+        the_end_is_logged_without_the_servers_words(&mut rig, "IdleTimeout");
     }
 
     #[test]
@@ -16058,10 +16436,7 @@ mod typed_lifecycle {
             rig.player.state().session_end_reason,
             Some(SessionEndReason::ClientDisconnected)
         );
-        assert!(
-            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
-            "server error_message should be recorded in diagnostics logs"
-        );
+        the_end_is_logged_without_the_servers_words(&mut rig, "ClientDisconnected");
     }
 
     #[test]

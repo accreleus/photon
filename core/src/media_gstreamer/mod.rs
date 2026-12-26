@@ -158,7 +158,8 @@ use gst::prelude::*;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnostics::{redact, LogLevel, LOG_RING_CAPACITY};
+use crate::diagnostics::{LogLevel, LOG_RING_CAPACITY};
+use crate::log_text::LogText;
 use crate::media::MediaError;
 use crate::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
@@ -221,6 +222,9 @@ const ABS_CAPTURE_TIME_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext
 const ABS_CAPTURE_TIME_EXT_ABSENT: u32 = 0;
 
 static GST_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+/// The required element that [`GST_INIT`] failed on, when it was one: a name from the platform's own
+/// list, which the diagnostics may hold where the failure's text may not.
+static UNUSABLE_ELEMENT: OnceLock<&'static str> = OnceLock::new();
 
 #[derive(Debug)]
 enum Command {
@@ -276,16 +280,15 @@ enum Command {
 /// lifetime that is already process-wide.
 ///
 /// Bounded, and emptied into `CandidateEvent::Log` on every drain, so an hour-long session costs
-/// the last few hundred lines rather than the hour. Lines are scrubbed on the way *in*: a
-/// credential that is never stored cannot be leaked by a later reader of this ring.
-static ENGINE_LOG: Mutex<VecDeque<(LogLevel, String)>> = Mutex::new(VecDeque::new());
+/// the last few hundred lines rather than the hour. A line cannot hold a library's own text
+/// ([`LogText`]): that goes to the app's log on stderr.
+static ENGINE_LOG: Mutex<VecDeque<(LogLevel, LogText)>> = Mutex::new(VecDeque::new());
 /// Lines the ring evicted. Reported alongside them so a truncated log says that it is truncated.
 static ENGINE_LOG_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Record one engine log line. Never blocks the caller for long and never fails: a poisoned ring
 /// costs the line, not the pipeline.
-pub(crate) fn engine_log(level: LogLevel, line: impl Into<String>) {
-    let line = redact(&line.into()).text;
+pub(crate) fn engine_log(level: LogLevel, line: LogText) {
     let Ok(mut ring) = ENGINE_LOG.lock() else {
         return;
     };
@@ -297,7 +300,7 @@ pub(crate) fn engine_log(level: LogLevel, line: impl Into<String>) {
 }
 
 /// Empty the ring, with the number of lines it had to throw away since the last call.
-fn take_engine_log() -> (Vec<(LogLevel, String)>, u64) {
+fn take_engine_log() -> (Vec<(LogLevel, LogText)>, u64) {
     let lines = ENGINE_LOG
         .lock()
         .map(|mut ring| ring.drain(..).collect())
@@ -723,7 +726,10 @@ fn initialize_gstreamer() -> anyhow::Result<()> {
         #[cfg(any(target_os = "ios", target_os = "tvos"))]
         apple::register_static_plugins();
         for required in platform::REQUIRED_ELEMENTS.iter().copied() {
-            check_required_element(required)?;
+            if let Err(error) = check_required_element(required) {
+                let _ = UNUSABLE_ELEMENT.set(required);
+                return Err(error);
+            }
         }
         // Build and log the delay budget here, once, so its answer (and the `PHOTON_AUDIO_*`
         // overrides behind it) lands in every session's log regardless of which peer connection
@@ -760,6 +766,18 @@ fn initialize_gstreamer() -> anyhow::Result<()> {
         Ok(())
     });
     result.clone().map_err(anyhow::Error::msg)
+}
+
+/// What the diagnostics log gets of an engine that cannot be used here, with the name of the
+/// element that is missing or broken when it is that.
+fn unusable_engine(element: Option<&'static str>) -> LogText {
+    match element {
+        Some(element) => LogText::of(&[
+            &"the media engine cannot start, a part is missing or broken: ",
+            &element,
+        ]),
+        None => LogText::from("the media engine cannot start: GStreamer did not initialize"),
+    }
 }
 
 /// Configure the GStreamer environment before any other thread exists. Idempotent; safe to call
@@ -2353,7 +2371,13 @@ impl MediaCandidate for GstreamerCandidate {
         // every later call. `is_recoverable()` on `Media` is `true`, which used to leave
         // `ensure_media_configured` retrying this exact same failure every heartbeat forever
         // (accreleus/photon#205) instead of ending the launch with a reason a shell can show.
-        initialize_gstreamer().map_err(|error| CandidateFailure::Unavailable(error.to_string()))?;
+        initialize_gstreamer().map_err(|error| {
+            engine_log(
+                LogLevel::Error,
+                unusable_engine(UNUSABLE_ELEMENT.get().copied()),
+            );
+            CandidateFailure::Unavailable(error.to_string())
+        })?;
         self.identity = Some(CandidateIdentity::Live {
             kind: CandidateKind::Gstreamer,
             dependency_revision: observed_dependency_revision(),
@@ -2698,10 +2722,13 @@ impl MediaCandidate for GstreamerCandidate {
         if dropped > 0 {
             output.events.push(CandidateEvent::Log {
                 level: LogLevel::Warning,
-                line: format!(
-                    "engine log ring dropped {dropped} lines (capacity \
-                     {LOG_RING_CAPACITY}); the lines below are the most recent, not all of them"
-                ),
+                line: LogText::of(&[
+                    &"engine log ring dropped ",
+                    &dropped,
+                    &" lines (capacity ",
+                    &LOG_RING_CAPACITY,
+                    &"); the lines below are the most recent, not all of them",
+                ]),
             });
         }
         output.events.extend(
@@ -3065,6 +3092,21 @@ pub(crate) mod tests {
             error.contains("photon-element-that-does-not-exist-205"),
             "the missing element's name must reach the message so a shell/log can act on it \
              (\"is unavailable\" alone is not actionable): {error}"
+        );
+    }
+
+    /// The diagnostics log names the element too, and GStreamer's failure has its own line.
+    #[test]
+    fn an_engine_that_cannot_be_used_says_which_element_is_the_reason() {
+        for element in platform::REQUIRED_ELEMENTS.iter().copied() {
+            assert_eq!(
+                unusable_engine(Some(element)).as_str(),
+                format!("the media engine cannot start, a part is missing or broken: {element}")
+            );
+        }
+        assert_eq!(
+            unusable_engine(None).as_str(),
+            "the media engine cannot start: GStreamer did not initialize"
         );
     }
 
