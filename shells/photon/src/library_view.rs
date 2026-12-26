@@ -834,7 +834,9 @@ fn index(library: &Library, frame: &GridFrame, ui: &Ui, cx: &mut App) -> gpui::D
     div().flex().child(column)
 }
 
-/// An empty state for a filter or a search, with the button that undoes it.
+/// An empty state for a filter or a search, with the button that undoes it: for a column, which
+/// gives it its own width, so that the sentence, which may quote a long search, wraps inside it. In
+/// a row it would be as wide as the sentence on one line.
 fn empty(state: &Empty, ui: &Ui, cx: &mut App) -> gpui::Div {
     let mut body = div()
         .flex()
@@ -848,6 +850,8 @@ fn empty(state: &Empty, ui: &Ui, cx: &mut App) -> gpui::Div {
         ))
         .child(
             div()
+                .debug_selector(|| "library.empty.body".to_owned())
+                .text_center()
                 .text_size(text_len(tokens::T_BASE))
                 .text_color(color(tokens::TEXT_3))
                 .child(state.body.clone()),
@@ -861,7 +865,7 @@ fn empty(state: &Empty, ui: &Ui, cx: &mut App) -> gpui::Div {
             cx,
         ));
     }
-    div().flex().justify_center().child(body)
+    body
 }
 
 /// The library page (and the search page): notices, the head, then the grid and its index, or

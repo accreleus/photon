@@ -321,6 +321,9 @@ gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaub
 # as `Option::map_or_default`, which is unstable before Rust 1.97 and breaks `gpui-d3rs` and
 # `gpui-ui-kit` themselves. CI now pins 1.100.0, so this rev can move forward in its own change.
 gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+# Where a letter ends, to cut a long search where it is quoted (`model::present`). Already in the
+# graph (the kit's); no new crate is compiled.
+unicode-segmentation = "1"
 # `O_NOFOLLOW`/`O_NONBLOCK` for reading the list and an exclusive rename for setting a bad one
 # aside (`platform::posix`). Already in the graph (the same 0.2 every crate here uses); no new
 # crate is compiled.

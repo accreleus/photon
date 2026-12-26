@@ -3506,6 +3506,7 @@ dependencies = [
  "serde_json",
  "sotf-gpui-toolkit-gpui",
  "sotf-gpui-toolkit-gpui-linux",
+ "unicode-segmentation",
  "uuid",
  "zeroize",
 ]

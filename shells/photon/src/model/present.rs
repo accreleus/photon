@@ -7,6 +7,7 @@ use quasar_client_core::player::{
     ActiveSession, AuthenticationState, LibraryItem, LibraryState, PlayerScreen, PlayerState,
 };
 use quasar_client_core::server_url;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::nav::Route;
 use super::{AppModel, Current, Setup};
@@ -892,6 +893,16 @@ pub struct LibraryInput<'a> {
     pub search_page: bool,
 }
 
+/// `query` as a sentence quotes it: of a long one the first letters, so that the sentence leaves
+/// room for the button under it. The field has all of it.
+fn quoted(query: &str) -> String {
+    const LETTERS: usize = 40;
+    match query.grapheme_indices(true).nth(LETTERS) {
+        Some((end, _)) => format!("{}…", query[..end].trim_end()),
+        None => query.to_owned(),
+    }
+}
+
 /// The library page: `model::library`'s rules applied to the loaded library for the choices.
 pub fn library_page(input: &LibraryInput<'_>) -> Library {
     use super::library::{meta_line, organise};
@@ -996,7 +1007,7 @@ pub fn library_page(input: &LibraryInput<'_>) -> Library {
         library.empty = Some(if !query.is_empty() {
             Empty {
                 title: "Nothing matches".to_owned(),
-                body: format!("No app matches “{query}” in this filter."),
+                body: format!("No app matches “{}” in this filter.", quoted(query)),
                 action: Some("Clear the search".to_owned()),
             }
         } else if organised.genre.is_some() {

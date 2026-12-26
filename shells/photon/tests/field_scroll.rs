@@ -3,6 +3,9 @@
 //! sizes: the name in the "Rename device" dialog, the Search page's field, and the sign-in
 //! form's e-mail address, where each letter in sight also takes its click (#326).
 //!
+//! The Search page also quotes a search that finds nothing: that sentence wraps inside the page's
+//! margins (#453).
+//!
 //! What moves the line is the kit's (`third_party/gpui_ui_kit/src/input/scroll_tests.rs`); this
 //! shows that the app's fields have it, with letters that are not all equally wide.
 //!
@@ -366,6 +369,63 @@ fn the_letters_in_sight_take_their_clicks(text: f32) {
     }
 }
 
+/// Where the Search page draws the sentence under "Nothing matches" for `search`, quoted in full, in
+/// a window as large as `window` on a phone, with text at `text` times its size; and how wide the
+/// page is between its margins. The sentence is inside them and in the middle.
+fn the_sentence_for(search: &str, window: (f32, f32), text: f32) -> (Bounds<Pixels>, Pixels) {
+    let mut screen = fixture("frame-search-long-phone-w390-h844");
+    field_text(&mut screen, LIBRARY_SEARCH, Some(search));
+    let Screen::Frame(frame) = &mut screen else {
+        panic!("not a page");
+    };
+    let Page::Search(library) = &mut frame.page else {
+        panic!("not the search");
+    };
+    let empty = Arc::make_mut(library).empty.as_mut();
+    empty.expect("nothing matches").body = format!("No app matches “{search}” in this filter.");
+    let mut rig = rig(screen, LIBRARY_SEARCH, Form::Phone, window, text);
+    // The field begins at the left margin, and the right one is as wide.
+    let (margin, sentence) = (rig.frame().left(), rig.bounds("library.empty.body"));
+    assert!(margin > px(8.0), "the page has a margin: {margin:?}");
+    let right = px(window.0) - margin;
+    assert!(
+        margin <= sentence.left() + px(0.5) && sentence.right() <= right + px(0.5),
+        "{search:?} at {text}: the sentence is at {sentence:?}, the margins are {margin:?}"
+    );
+    assert!(
+        (sentence.center().x - px(window.0 / 2.0)).abs() <= px(1.0),
+        "{search:?} at {text}: the sentence is at {sentence:?}, not in the middle"
+    );
+    (sentence, right - margin)
+}
+
+/// How many lines the sentence for `search` takes on a phone held upright. They are enough for all
+/// of it: how long it is on one line is seen in a very wide window.
+fn lines_of(search: &str, text: f32) -> f32 {
+    let (sentence, room) = the_sentence_for(search, PHONE, text);
+    let (one_line, _) = the_sentence_for(search, (6000.0, PHONE.1), text);
+    let lines = (sentence.size.height / one_line.size.height).round();
+    // Less the spaces where a line ends, which nothing is drawn for.
+    let needed = ((one_line.size.width - px(16.0)) / room).ceil();
+    assert!(
+        lines >= needed,
+        "{search:?} at {text}: {lines} lines, and {needed} are needed: {sentence:?}, {one_line:?}"
+    );
+    lines
+}
+
+/// The sentence wraps for a search of several words and for one long word without spaces, and all of
+/// it is there, at both text sizes. A short one stays on its line.
+fn the_sentence_for_a_search_without_matches_wraps() {
+    assert!((lines_of("zzyzx", 1.0) - 1.0).abs() < 0.1, "one line");
+    for text in [1.0, 1.35] {
+        let words = "the quiet harbour beyond the northern lighthouse at low tide";
+        assert!(lines_of(words, text) >= 2.0, "at {text}");
+        let (word, long) = (lines_of(NAME, text), lines_of(&NAME.repeat(3), text));
+        assert!(word >= 2.0 && long > word, "at {text}: {word}, then {long}");
+    }
+}
+
 fn a_long_device_name_keeps_its_caret_in_sight() {
     a_long_name_stays_in_sight(rename(), RENAME_FIELD, 1.0);
 }
@@ -421,6 +481,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_click_in_a_moved_address_goes_to_its_letter_at_135_percent",
         a_click_in_a_moved_address_goes_to_its_letter_at_135_percent,
+    ),
+    (
+        "the_sentence_for_a_search_without_matches_wraps",
+        the_sentence_for_a_search_without_matches_wraps,
     ),
 ];
 
