@@ -1,7 +1,8 @@
 //! A form's text fields through the real screens and the real model, on gpui's headless context
 //! (no window on a display): a field that closes ends its edit, so the field that is shown next
 //! under the same name starts from its own value, and a sign-in form starts empty for each
-//! server. A click in the password field puts the next letter at the end.
+//! server. A click in the password field puts the next letter at the end. Return in Account's
+//! rename field does what its Save does.
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main` instead of libtest, each
 //! case in its own process, as `tests/keyboard.rs` (the kit keeps its fields' state per thread).
@@ -35,7 +36,7 @@ use photon::screens::{self, Focus, Screen, Ui};
 use photon::view::{self, ModelView};
 use quasar_client_core::control::exchange::Exchange;
 use quasar_client_core::control::{
-    ApiError, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
+    ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
 };
 use quasar_client_core::control_http::TransportFailure;
 use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
@@ -93,12 +94,78 @@ struct Servers {
     sent: Mutex<Vec<(String, String)>>,
     /// Answer sign-ins with a refusal.
     refuse: AtomicBool,
-    /// Hold every sign-in until released: the time a sign-in is out.
+    /// Hold every sign-in and every rename until released: the time it is out.
     held: Mutex<bool>,
     released: Condvar,
+    /// Every rename asked for, in order: the device and the name.
+    renames: Mutex<Vec<(String, String)>>,
+    /// Those that were not refused.
+    renamed: Mutex<Vec<(String, String)>>,
+    /// Answer a rename to this name with an error.
+    refused_name: Mutex<Option<&'static str>>,
 }
 
+/// The devices of the account, by id, with the names they start with.
+const DEVICES: [(&str, &str); 2] = [
+    ("00000000-0000-4000-8000-000000000001", "Desk"),
+    ("00000000-0000-4000-8000-000000000002", "Sofa"),
+];
+
 impl Servers {
+    /// Wait while requests are held.
+    fn wait(&self) {
+        let mut held = self.held.lock().unwrap();
+        while *held {
+            held = self.released.wait(held).unwrap();
+        }
+    }
+
+    fn renames(&self) -> Vec<(String, String)> {
+        self.renames.lock().unwrap().clone()
+    }
+
+    /// The device `id` as the server lists it now.
+    fn device(&self, id: &str, first_name: &str) -> serde_json::Value {
+        let renamed = self.renamed.lock().unwrap();
+        let named = renamed.iter().rev().find(|(device, _)| device == id);
+        serde_json::json!({
+            "id": id,
+            "device_key": format!("key-{id}"),
+            "name": named.map_or(first_name, |(_, name)| name.as_str()),
+            "trusted": false,
+            "current": id == DEVICES[0].0,
+            "capabilities": {},
+            "first_seen_at": "2026-05-01T09:00:00Z",
+            "last_seen_at": "2026-06-01T09:00:00Z",
+        })
+    }
+
+    /// The answer to a request for the devices or for a new name of one; `None` for any other.
+    fn devices_answer(&self, request: &HttpRequest) -> Option<HttpResponse> {
+        let ok = |body: serde_json::Value| HttpResponse::new(200, body.to_string().into_bytes());
+        let rest = request.path.strip_prefix("/v1/me/devices")?;
+        if request.method == HttpMethod::Get && rest.is_empty() {
+            let devices = DEVICES.map(|(id, name)| self.device(id, name));
+            return Some(ok(serde_json::json!({ "devices": devices })));
+        }
+        if request.method != HttpMethod::Patch {
+            return None;
+        }
+        let (id, first_name) = DEVICES
+            .into_iter()
+            .find(|(id, _)| rest.strip_prefix('/') == Some(*id))?;
+        let name = request.body.as_ref()?["name"].as_str()?.to_owned();
+        let rename = (id.to_owned(), name);
+        self.renames.lock().unwrap().push(rename.clone());
+        self.wait();
+        if *self.refused_name.lock().unwrap() == Some(rename.1.as_str()) {
+            let refusal = br#"{"error":"internal","message":"no"}"#;
+            return Some(HttpResponse::new(500, refusal.to_vec()));
+        }
+        self.renamed.lock().unwrap().push(rename);
+        Some(ok(self.device(id, first_name)))
+    }
+
     fn hold(&self) {
         *self.held.lock().unwrap() = true;
     }
@@ -133,16 +200,16 @@ impl HttpTransport for Control {
                 .lock()
                 .unwrap()
                 .push((ControlPlane::base_url(&self.inner), password));
-            let mut held = self.servers.held.lock().unwrap();
-            while *held {
-                held = self.servers.released.wait(held).unwrap();
-            }
+            self.servers.wait();
             if self.servers.refuse.load(Ordering::SeqCst) {
                 return Ok(HttpResponse::new(
                     401,
                     br#"{"error":"unauthorized","message":"no"}"#.to_vec(),
                 ));
             }
+        }
+        if let Some(answer) = self.servers.devices_answer(&request) {
+            return Ok(answer);
         }
         self.inner.execute(request)
     }
@@ -1039,6 +1106,388 @@ fn a_password_typed_around_a_click_is_sent_in_order() {
     assert_eq!(rig.sent(), ["abcdw"]);
 }
 
+/// The page once a rename was answered.
+#[derive(Debug, PartialEq)]
+struct Renamed {
+    dialog_open: bool,
+    /// The control of the page that has the focus.
+    focus: Option<String>,
+    /// The names of the devices, as the page shows them.
+    shown: Vec<String>,
+    /// The section's line.
+    said: Option<String>,
+    /// What the server was sent.
+    sent: Vec<(String, String)>,
+}
+
+/// The "Rename" button of the device at `index`.
+fn rename_button(index: usize) -> String {
+    account::device_id(DEVICES[index].0.parse().unwrap(), "rename")
+}
+
+/// The renames the server is expected to have been sent.
+fn renames(expected: &[(usize, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|&(index, name)| (DEVICES[index].0.to_owned(), name.to_owned()))
+        .collect()
+}
+
+impl Rig {
+    /// Signed in on A, with Account's devices listed.
+    fn at_the_devices() -> Rig {
+        let mut rig = Rig::new();
+        rig.sign_in_on_a(false);
+        rig.model(|model| {
+            assert!(model.navigate(Route::Account));
+            model.activate(&account::Section::Devices.id()).unwrap();
+        });
+        rig.wait_for_account("the devices", |page| {
+            page.card_ids().contains(&rename_button(1))
+        });
+        rig
+    }
+
+    fn account_page(&mut self) -> account::Account {
+        match self.screen() {
+            Screen::Frame(screens::Frame {
+                page: screens::Page::Account(page),
+                ..
+            }) => page,
+            other => panic!("not the Account page: {other:?}"),
+        }
+    }
+
+    fn wait_for_account(&mut self, what: &str, reached: impl Fn(&account::Account) -> bool) {
+        for _ in 0..400 {
+            self.settle();
+            if reached(&self.account_page()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{what}: still {:?}", self.account_page());
+    }
+
+    fn has_focus(&mut self, id: &str) -> bool {
+        let id = gpui::SharedString::from(id.to_owned());
+        let handle = self.cx.update(|app| Button::focus_handle_for(id, app));
+        self.focused(&handle)
+    }
+
+    /// Return as a key held down repeats it, `times` times.
+    fn held_return(&mut self, times: usize) {
+        for _ in 0..times {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap().with_simulated_ime(),
+                            is_held: true,
+                            prefer_character_input: false,
+                        }),
+                        app,
+                    );
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            self.settle();
+        }
+    }
+
+    /// The name in the open rename dialog; `None` with no dialog open.
+    fn name_field(&mut self) -> Option<String> {
+        let dialog = self.account_page().dialog?;
+        Some(dialog.field.expect("the dialog has a field").text)
+    }
+
+    /// Press "Rename" on the device at `index`: the dialog is open on `name`, with the focus in
+    /// its field.
+    fn open_rename(&mut self, index: usize, name: &str) {
+        self.click(&rename_button(index));
+        assert_eq!(self.name_field().as_deref(), Some(name));
+        assert!(self.has_focus(account::RENAME_FIELD), "the field has focus");
+    }
+
+    /// Wait for the server's answer to rename number `count`, and say how the page is then.
+    fn renamed(&mut self, count: usize) -> Renamed {
+        let servers = Arc::clone(&self.runtimes.servers);
+        self.wait_for_account("the rename's answer", |page| {
+            servers.renames().len() >= count && said(page).is_some()
+        });
+        self.renames_page()
+    }
+
+    /// How the page is now.
+    fn renames_page(&mut self) -> Renamed {
+        let page = self.account_page();
+        let focus = page.card_ids().into_iter().find(|id| self.has_focus(id));
+        Renamed {
+            dialog_open: page.dialog.is_some(),
+            focus,
+            shown: page
+                .card
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    account::Block::Item { item } => Some(item.title.clone()),
+                    _ => None,
+                })
+                .collect(),
+            said: said(&page),
+            sent: self.runtimes.servers.renames(),
+        }
+    }
+
+    /// With the server holding its answers: rename "Sofa" to "Sofas" with Return, open the dialog
+    /// again with Return, and press Return there. The dialog opened with the name on its way.
+    fn three_returns_while_the_answer_is_out(&mut self) {
+        self.runtimes.servers.hold();
+        self.open_rename(1, "Sofa");
+        self.type_text("s");
+        self.press("enter");
+        let servers = Arc::clone(&self.runtimes.servers);
+        self.wait_for_account("the request", |_| servers.renames().len() == 1);
+        let page = self.renames_page();
+        assert_eq!(page.shown, ["Desk", "Sofas"], "shown while it is out");
+        assert_eq!(page.focus, Some(rename_button(1)));
+        self.press("enter");
+        assert_eq!(
+            self.name_field().as_deref(),
+            Some("Sofas"),
+            "the dialog opens with the name that is shown"
+        );
+        self.press("enter");
+        assert_eq!(self.name_field(), None, "the third Return closed it");
+        self.runtimes.servers.release();
+    }
+
+    /// Rename "Desk" to "Desks" as rename number `count`. Requests go out in order, so one that
+    /// should not have been sent stands before this.
+    fn then_rename_the_desk(&mut self, count: usize) -> Renamed {
+        self.open_rename(0, "Desk");
+        self.type_text("s");
+        self.press("enter");
+        self.renamed(count)
+    }
+}
+
+/// What the section says of its last save.
+fn said(page: &account::Account) -> Option<String> {
+    page.card.blocks.iter().find_map(|block| match block {
+        account::Block::Note { text, .. } if text.contains("rename") => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// Return in the rename field does what a click on Save does: the same request, the dialog
+/// closed, the focus back on the button that opened it, the same line. The next device's field
+/// is its own.
+fn return_in_the_rename_field_does_what_save_does() {
+    let rename_with = |save: fn(&mut Rig)| {
+        let mut rig = Rig::at_the_devices();
+        rig.open_rename(1, "Sofa");
+        rig.type_text("s");
+        assert_eq!(rig.name_field().as_deref(), Some("Sofas"));
+        assert!(
+            rig.runtimes.servers.renames().is_empty(),
+            "typing saves nothing"
+        );
+        save(&mut rig);
+        let renamed = rig.renamed(1);
+        rig.open_rename(0, "Desk");
+        rig.type_text("s");
+        save(&mut rig);
+        rig.renamed(2);
+        assert_eq!(
+            rig.runtimes.servers.renames(),
+            renames(&[(1, "Sofas"), (0, "Desks")])
+        );
+        renamed
+    };
+    let by_click = rename_with(|rig| rig.click(account::RENAME_SAVE));
+    let by_return = rename_with(|rig| rig.press("enter"));
+    assert_eq!(
+        by_click,
+        Renamed {
+            dialog_open: false,
+            focus: Some(rename_button(1)),
+            shown: vec!["Desk".into(), "Sofas".into()],
+            said: Some("Device renamed.".into()),
+            sent: renames(&[(1, "Sofas")]),
+        }
+    );
+    assert_eq!(by_return, by_click);
+}
+
+/// While Save is off, for an empty name or one of spaces, Return does nothing at all: the dialog
+/// stays, the field keeps the focus and takes the next letter, and nothing is sent.
+fn return_does_nothing_while_the_rename_dialogs_save_is_off() {
+    let mut rig = Rig::at_the_devices();
+    rig.open_rename(1, "Sofa");
+    rig.press("escape");
+    for name in ["", "  "] {
+        rig.type_text(name);
+        assert_eq!(rig.name_field().as_deref(), Some(name));
+        rig.press("enter");
+        assert_eq!(rig.name_field().as_deref(), Some(name), "still open");
+        assert!(rig.has_focus(account::RENAME_FIELD), "{name:?}: the focus");
+    }
+    rig.type_text("Attic");
+    rig.press("enter");
+    // The first request the server gets is this one, so none came before it.
+    assert_eq!(rig.renamed(1).sent, renames(&[(1, "Attic")]));
+}
+
+/// Return twice before the page is drawn again sends one request: the first closed the dialog.
+fn a_second_return_with_the_rename_on_its_way_sends_nothing() {
+    let mut rig = Rig::at_the_devices();
+    rig.open_rename(1, "Sofa");
+    rig.type_text("s");
+    rig.keys_within_one_frame("", "enter enter");
+    assert_eq!(rig.name_field(), None, "the dialog is closed");
+    rig.renamed(1);
+    assert_eq!(
+        rig.then_rename_the_desk(2).sent,
+        renames(&[(1, "Sofas"), (0, "Desks")])
+    );
+}
+
+/// Save on the name that is shown already closes the dialog and sends nothing, by click and by
+/// Return. So a held Return whose repeats are not marked as such (#413) sends nothing either.
+fn the_name_that_is_shown_already_is_not_sent() {
+    let ways: [fn(&mut Rig); 2] = [
+        |rig| rig.click(account::RENAME_SAVE),
+        |rig| rig.press("enter"),
+    ];
+    for save in ways {
+        let mut rig = Rig::at_the_devices();
+        rig.open_rename(1, "Sofa");
+        rig.type_text(" ");
+        save(&mut rig);
+        assert_eq!(rig.name_field(), None, "the dialog is closed");
+        assert!(rig.has_focus(&rename_button(1)), "the focus is back");
+        rig.press("enter enter enter enter");
+        assert_eq!(rig.name_field(), None, "opened and closed twice");
+        assert_eq!(rig.then_rename_the_desk(1).sent, renames(&[(0, "Desks")]));
+    }
+}
+
+/// Return three times while the server holds its answer to the rename: the second opens the dialog
+/// with the new name, the third sends nothing, and the new name stays.
+fn three_returns_while_a_rename_is_out_do_not_undo_it() {
+    let mut rig = Rig::at_the_devices();
+    rig.three_returns_while_the_answer_is_out();
+    let page = rig.renamed(1);
+    assert_eq!(page.shown, ["Desk", "Sofas"]);
+    assert_eq!(page.said.as_deref(), Some("Device renamed."));
+    let page = rig.then_rename_the_desk(2);
+    assert_eq!(page.sent, renames(&[(1, "Sofas"), (0, "Desks")]));
+    assert_eq!(page.shown, ["Desks", "Sofas"]);
+}
+
+/// The same with a rename that the server then refuses: the page keeps the name that was typed
+/// and offers Retry, the dialog opens with that name, and Return there sends it again.
+fn a_refused_rename_is_sent_again_by_return() {
+    let mut rig = Rig::at_the_devices();
+    *rig.runtimes.servers.refused_name.lock().unwrap() = Some("Sofas");
+    rig.three_returns_while_the_answer_is_out();
+    let page = rig.renamed(1);
+    let said = page.said.expect("the section says so");
+    assert!(said.starts_with("Could not rename device."), "{said}");
+    assert_eq!(page.shown, ["Desk", "Sofas"], "the choice is kept");
+    let retry = account::save_retry_id(account::Section::Devices);
+    assert!(rig.account_page().card_ids().contains(&retry), "Retry");
+
+    *rig.runtimes.servers.refused_name.lock().unwrap() = None;
+    assert!(rig.has_focus(&rename_button(1)));
+    rig.press("enter");
+    assert_eq!(rig.name_field().as_deref(), Some("Sofas"));
+    rig.press("enter");
+    let line = rig.renames_page().said.unwrap_or_default();
+    assert!(
+        !line.starts_with("Could not"),
+        "Return sends the refused name again: {line}"
+    );
+    let page = rig.renamed(2);
+    assert_eq!(page.said.as_deref(), Some("Device renamed."));
+    assert_eq!(page.shown, ["Desk", "Sofas"]);
+    assert_eq!(page.sent, renames(&[(1, "Sofas"), (1, "Sofas")]));
+}
+
+/// Two renames of one device are out, the server refuses the first and takes the second: the page
+/// shows the second, and so does the dialog. The refused one does not come back.
+fn a_refused_rename_gives_way_to_a_later_one_that_was_accepted() {
+    let mut rig = Rig::at_the_devices();
+    *rig.runtimes.servers.refused_name.lock().unwrap() = Some("Attic");
+    rig.runtimes.servers.hold();
+    for (shown, name) in [("Sofa", "Attic"), ("Attic", "Barn")] {
+        rig.open_rename(1, shown);
+        rig.press("escape");
+        rig.type_text(name);
+        rig.press("enter");
+    }
+    rig.runtimes.servers.release();
+    // The refusal comes first; while it stands, its line is there and not this one.
+    rig.wait_for_account("the refusal gives way to the accepted rename", |page| {
+        said(page).as_deref() == Some("Device renamed.")
+    });
+    let page = rig.renames_page();
+    assert_eq!(page.shown, ["Desk", "Barn"], "the accepted name is shown");
+    assert_eq!(page.sent, renames(&[(1, "Attic"), (1, "Barn")]));
+    rig.open_rename(1, "Barn");
+    rig.press("enter");
+    assert_eq!(
+        rig.then_rename_the_desk(3).sent,
+        renames(&[(1, "Attic"), (1, "Barn"), (0, "Desks")])
+    );
+}
+
+/// Return on "Rename" opens the dialog with the name in it and the focus there. The same key
+/// still held down does not save that name, and after a save it does not open the dialog again.
+fn a_return_still_held_down_neither_saves_nor_opens_the_dialog_again() {
+    let mut rig = Rig::at_the_devices();
+    let button = gpui::SharedString::from(rename_button(1));
+    let handle = rig.cx.update(|app| Button::focus_handle_for(button, app));
+    rig.cx
+        .update_window(rig.window, |_, window, app| window.focus(&handle, app))
+        .unwrap();
+    rig.settle();
+    rig.press("enter");
+    assert!(rig.has_focus(account::RENAME_FIELD), "the dialog is open");
+    rig.held_return(3);
+    assert_eq!(rig.name_field().as_deref(), Some("Sofa"), "still open");
+    assert!(rig.has_focus(account::RENAME_FIELD), "still in the field");
+    rig.type_text("s");
+    rig.press("enter");
+    rig.held_return(3);
+    assert_eq!(rig.name_field(), None, "the dialog stays closed");
+    assert_eq!(rig.renamed(1).sent, renames(&[(1, "Sofas")]));
+}
+
+/// An input method that ends its composition on Return keeps that key (the platform's window
+/// gives it no key) and hands over the text alone, through the field's input handler. That text
+/// is typed, and nothing is saved until a Return of its own.
+fn what_an_input_method_commits_is_typed_and_not_saved() {
+    let mut rig = Rig::at_the_devices();
+    rig.open_rename(1, "Sofa");
+    rig.type_text("s");
+    // gpui's test window gives its input handler the text of a key that nothing took, and the
+    // field takes no key with Alt.
+    rig.dispatch(Keystroke {
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+        key: "input-method".into(),
+        key_char: Some("名前".into()),
+    });
+    assert_eq!(rig.name_field().as_deref(), Some("Sofas名前"));
+    assert!(rig.has_focus(account::RENAME_FIELD), "still in the field");
+    rig.press("enter");
+    assert_eq!(rig.renamed(1).sent, renames(&[(1, "Sofas名前")]));
+}
+
 type Case = (&'static str, fn());
 
 const CASES: &[Case] = &[
@@ -1098,6 +1547,42 @@ const CASES: &[Case] = &[
     (
         "a_password_typed_around_a_click_is_sent_in_order",
         a_password_typed_around_a_click_is_sent_in_order,
+    ),
+    (
+        "return_in_the_rename_field_does_what_save_does",
+        return_in_the_rename_field_does_what_save_does,
+    ),
+    (
+        "return_does_nothing_while_the_rename_dialogs_save_is_off",
+        return_does_nothing_while_the_rename_dialogs_save_is_off,
+    ),
+    (
+        "a_second_return_with_the_rename_on_its_way_sends_nothing",
+        a_second_return_with_the_rename_on_its_way_sends_nothing,
+    ),
+    (
+        "the_name_that_is_shown_already_is_not_sent",
+        the_name_that_is_shown_already_is_not_sent,
+    ),
+    (
+        "three_returns_while_a_rename_is_out_do_not_undo_it",
+        three_returns_while_a_rename_is_out_do_not_undo_it,
+    ),
+    (
+        "a_refused_rename_is_sent_again_by_return",
+        a_refused_rename_is_sent_again_by_return,
+    ),
+    (
+        "a_refused_rename_gives_way_to_a_later_one_that_was_accepted",
+        a_refused_rename_gives_way_to_a_later_one_that_was_accepted,
+    ),
+    (
+        "a_return_still_held_down_neither_saves_nor_opens_the_dialog_again",
+        a_return_still_held_down_neither_saves_nor_opens_the_dialog_again,
+    ),
+    (
+        "what_an_input_method_commits_is_typed_and_not_saved",
+        what_an_input_method_commits_is_typed_and_not_saved,
     ),
 ];
 

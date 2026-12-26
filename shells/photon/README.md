@@ -2246,6 +2246,10 @@ Keyboard (`tests/keyboard.rs` drives it with simulated keystrokes):
 - Return submits the focused form. It is a key binding in the `PhotonForm` context
   (`screens::bind_keys`) because the kit's `Input` does not report Return separately from losing
   focus.
+- Return in Account's rename field and in a described text setting is that field's Save
+  (`kit::Field::on_submit`): the key going down, not the repeats that the platform marks. X11 marks
+  none (#413), so there a held Return opens and closes the rename dialog in turn. Save on a name that
+  is shown and was not refused makes no request; one that the server refused is sent again.
 - Space (or Return) on **Remember password** toggles it; it does not submit.
 - Tab cycles **Remove** / **Cancel** in the remove dialog; Escape cancels it, from anywhere in it
   (same `PhotonDialog` binding as the certificate dialog).

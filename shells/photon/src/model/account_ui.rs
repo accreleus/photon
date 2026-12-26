@@ -820,16 +820,7 @@ impl AppModel {
     fn device_press(&mut self, id: &str, device: Uuid, what: &str) -> Result<(), String> {
         match what {
             "rename" => {
-                let runtime = self.runtime().ok_or("no runtime")?;
-                let state = runtime.snapshot().state;
-                let draft = state
-                    .account
-                    .devices
-                    .value
-                    .as_ref()
-                    .and_then(|list| list.iter().find(|d| d.id == device))
-                    .map(account::device_label)
-                    .unwrap_or_default();
+                let draft = self.shown_device_name(device).unwrap_or_default();
                 self.open_dialog(id, DialogState::Rename { device, draft });
                 Ok(())
             }
@@ -954,7 +945,19 @@ impl AppModel {
         }
     }
 
-    /// The rename dialog's Save.
+    /// The name the page shows for `device`; `None` for a device that is not listed.
+    fn shown_device_name(&self, device: Uuid) -> Option<String> {
+        let account = self.runtime()?.snapshot().state.account.clone();
+        let listed = account
+            .devices
+            .value?
+            .into_iter()
+            .find(|d| d.id == device)?;
+        Some(self.account.device_name(&listed))
+    }
+
+    /// The rename dialog's Save. The name that is shown already is not sent: it is the device's, or
+    /// on its way. One that the server refused is shown too, and is sent again.
     fn rename(&mut self) -> Result<(), String> {
         let Some(DialogState::Rename { device, draft }) = self.account.dialog.clone() else {
             return Err("no rename is open".into());
@@ -963,8 +966,14 @@ impl AppModel {
         if name.is_empty() {
             return Err("a device name cannot be empty".into());
         }
+        let shown = self.shown_device_name(device);
+        let unchanged =
+            shown.is_some_and(|shown| shown.trim() == name) && !self.account.rename_refused(device);
         self.account.dialog = None;
         self.focus_opener();
+        if unchanged {
+            return Ok(());
+        }
         let sent = name.clone();
         self.save(
             Section::Devices,
@@ -1185,6 +1194,20 @@ impl AppModel {
         }
     }
 
+    /// The rename `accepted` of `device` was taken: earlier ones that were refused give way to it, or
+    /// the page would show the last of them again once this one is core's.
+    fn drop_refused_renames(&mut self, device: Uuid, accepted: u64) {
+        let account = &mut self.account;
+        account.pending.retain(|p| {
+            let renames = matches!(p.shown, Shown::Name(id, _) if id == device);
+            !(renames && p.failed.is_some() && p.seq < accepted)
+        });
+        let pending = &account.pending;
+        account
+            .jobs
+            .retain(|(seq, _)| pending.iter().any(|p| p.seq == *seq));
+    }
+
     /// Retry: send the refused saves of `section` again, oldest first, each as it was.
     fn retry_saves(&mut self, section: Section) -> Result<(), String> {
         // One at a time: a second press while the first is out sends nothing.
@@ -1365,6 +1388,9 @@ impl AppModel {
             }
             if !text.is_empty() {
                 self.account.say(section, Tone::Ok, text);
+            }
+            if let Shown::Name(device, _) = self.account.pending[index].shown {
+                self.drop_refused_renames(device, seq);
             }
         } else {
             // The attempted choice stays shown, with Retry and the server's words under

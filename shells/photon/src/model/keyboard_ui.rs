@@ -165,7 +165,8 @@ impl AppModel {
     /// Close the keyboard (focus back on its field, or on to the next one). For a described
     /// `text` setting, Cancel/Back (`!done`) restores the value the field had when the keyboard
     /// opened, while Done keeps and saves it (surfacing any refusal on the section status line).
-    /// Other fields keep their typed text on close and submit on Done where Return would.
+    /// Other fields keep their typed text on close and submit on Done where Return would, but for
+    /// the rename dialog's: its Save is pressed after Done.
     fn close_keyboard(&mut self, id: &str, done: bool) {
         let keyboard = self.keyboard.take();
         let back = match id {

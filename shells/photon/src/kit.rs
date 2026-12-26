@@ -2250,8 +2250,8 @@ pub enum FieldTab {
 /// surface/text/border/placeholder colours, platform Ctrl+A policy (`CTRL_SELECTS_ALL`), focus
 /// handle wiring, accessibility name/role/kind, optional visible label above the field, optional
 /// `PhotonText` / `ClearSearch` Escape-clear context, optional Tab advancement ([`FieldTab`]), and
-/// optional Enter-only `PhotonForm` `Submit` (never `Input::on_change`, which also fires on
-/// focus-out and outside mouse-down).
+/// optional Enter-only submit (never `Input::on_change`, which also fires on focus-out and outside
+/// mouse-down).
 pub struct Field {
     id: SharedString,
     value: SharedString,
@@ -2355,8 +2355,9 @@ impl Field {
         self
     }
 
-    /// Submit on Enter only via `PhotonForm`'s `Submit` key-context action (suppressed when
-    /// disabled; never wired to `Input::on_change`, so blur, Tab and outside clicks never submit).
+    /// Submit on a plain Enter going down, not on what the platform marks as its repeats (#413)
+    /// (suppressed when disabled; never wired to `Input::on_change`, so blur, Tab and outside
+    /// clicks never submit).
     pub fn on_submit(mut self, submit: Cb) -> Self {
         self.on_submit = Some(submit);
         self
@@ -2447,14 +2448,22 @@ impl Field {
                 wrap = wrap.relative().child(theme::place_marker(self.id.as_ref()));
             }
             wrap = wrap.child(input);
-            // Enter-only submit (`PhotonForm`'s `Submit` key-context pattern): never wire the kit
-            // Input's `on_change`, which also fires on focus-out and outside mouse-down
-            // (`third_party/gpui_ui_kit/src/input.rs` `commit_edit`).
+            // Enter-only submit: never wire the kit Input's `on_change`, which also fires on
+            // focus-out and outside mouse-down (`third_party/gpui_ui_kit/src/input.rs`
+            // `commit_edit`). A listener ahead of the Input's own and not `PhotonForm`'s `Submit`,
+            // since an action does not know a held key's repeats: the Enter that opened a dialog
+            // would save what its field starts with.
             if let Some(submit) = self.on_submit.filter(|_| self.enabled) {
-                wrap = gpui::div()
-                    .key_context(super::FORM_CONTEXT)
-                    .on_action(move |_: &super::Submit, window, cx| submit(window, cx))
-                    .child(wrap);
+                wrap = wrap.capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    let keystroke = &event.keystroke;
+                    if keystroke.key != "enter" || keystroke.modifiers.modified() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        submit(window, cx);
+                    }
+                });
             }
             wrap
         };
