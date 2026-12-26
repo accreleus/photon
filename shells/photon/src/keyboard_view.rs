@@ -94,7 +94,7 @@ pub(super) fn keyboard(view: &KeyboardView, ui: &Ui, _cx: &mut App) -> AnyElemen
                 &stroke.key,
                 stroke.key_char.as_deref(),
                 stroke.modifiers.alt || stroke.modifiers.function,
-                cfg!(target_os = "macos"),
+                crate::platform::dead_key_named_by_its_mark(),
             );
             if let Some(input @ Input::Char(_)) = key_input(&stroke.key, typed_char) {
                 typed(input, window, cx);
