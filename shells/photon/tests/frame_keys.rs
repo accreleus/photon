@@ -2680,6 +2680,113 @@ fn a_key_before_the_closed_menus_frame_ends_nothing() {
     }
 }
 
+/// A tap on an empty place of the open menu takes the ring away, and the focus with it: Return and Space
+/// then press nothing. With the menu closed, a shortcut of every screen works with a button focused.
+fn a_tap_beside_the_menus_buttons_leaves_none_to_press() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, nothing, open};
+
+    let couch = keystroke(Chord::Couch, Os::MacOs).unwrap();
+    let host = Rc::new(playing::Host::default());
+    let mut cx = app();
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+        draw(cx, window);
+    };
+    let choose_end = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window, |_, window, app| {
+            let end = Button::focus_handle_for(elements::HUD_EXIT, app);
+            window.focus(&end, app);
+        })
+        .unwrap();
+        draw(cx, window);
+    };
+    let open_menu = |model: &AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+        _ => false,
+    };
+    host.session.set(Some((Playing, 0)));
+    model(&mut cx, &|model| {
+        model.tick();
+        model.hud_summon().unwrap();
+    });
+    choose_end(&mut cx);
+    // Once the bar has come in, on its empty part beside the first button.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let moving = Cell::new(true);
+    while moving.get() {
+        assert!(std::time::Instant::now() < deadline, "the bar stands");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        model(&mut cx, &|model| {
+            model.tick();
+            if let Screen::Session(session) = model.screen() {
+                moving.set(session.room.frame.moving);
+            }
+        });
+    }
+    choose_end(&mut cx);
+    let first = photon::theme::placed(&elements::hud_tab(HudTab::Games))
+        .expect("the first button is drawn");
+    let position = gpui::point(first.left() - px(40.0), first.center().y);
+    let modifiers = gpui::Modifiers::default();
+    for event in [
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(event, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(&mut cx, window);
+    }
+    assert!(
+        nothing(&mut cx, window),
+        "the tap at {position:?} was on the bar alone"
+    );
+    for key in ["enter", "space"] {
+        press(&mut cx, window, key);
+        assert_eq!(host.ends.get(), 0, "{key} ends the session");
+    }
+    model(&mut cx, &|model| {
+        assert!(open_menu(model), "the menu is still open")
+    });
+
+    model(&mut cx, &|model| model.hud_summon().unwrap());
+    choose_end(&mut cx);
+    press(&mut cx, window, &couch);
+    assert!(
+        focused(&mut cx, window, elements::HUD_EXIT),
+        "a shortcut of every screen is not taken away"
+    );
+    press(&mut cx, window, "ctrl-tab");
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO), "Tab");
+}
+
 /// A loader that comes over the picture while that has the focus, as after a session: Tab goes to its
 /// Cancel, and Return then presses it.
 fn a_loader_over_the_picture_has_the_keys() {
@@ -2715,6 +2822,20 @@ fn a_loader_over_the_picture_has_the_keys() {
         model.activate(elements::HOME_HERO_LAUNCH).unwrap();
         assert!(loader(model), "the press's loader");
     });
+    // Until the launch is out the loader is alone on the screen; then it lies over the picture.
+    let over = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window, |_, window, _| !window.context_stack().is_empty())
+            .unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !over(&mut cx) {
+        assert!(std::time::Instant::now() < deadline, "the picture is drawn");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        model(&mut cx, &|model| {
+            model.tick();
+            assert!(loader(model), "the loader stays");
+        });
+    }
     assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
     assert!(press(&mut cx, window, "tab"));
     assert!(focused(&mut cx, window, elements::LOADER_CANCEL), "Tab");
@@ -2826,6 +2947,10 @@ mod playing {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_tap_beside_the_menus_buttons_leaves_none_to_press",
+        a_tap_beside_the_menus_buttons_leaves_none_to_press,
+    ),
     (
         "a_key_before_the_closed_menus_frame_ends_nothing",
         a_key_before_the_closed_menus_frame_ends_nothing,

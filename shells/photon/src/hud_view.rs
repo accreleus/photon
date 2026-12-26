@@ -78,6 +78,10 @@ fn alerts(
     // A press on an alert is the alert's: not the window's drag strip or the picture under it.
     let mut stack = div()
         .block_mouse_except_scroll()
+        // As on the bar (`surface`).
+        .when(ui.chrome.tap_blurs, |stack| {
+            stack.capture_any_mouse_down(|_, window, cx| window.blur(cx))
+        })
         .w(len(m::BANNER_W))
         .max_w_full()
         .flex()
@@ -326,6 +330,12 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         })
         .when(ui.ring.visible, |surface| {
             surface.capture_any_mouse_down(move |_, window, cx| pointer_used(window, cx))
+        })
+        // A tap hides the ring, also one beside the buttons. None of them keeps the focus then, or the
+        // next Return would press what no longer looks chosen. Here and not at the window's root, which
+        // hears nothing of a tap on the HUD.
+        .when(ui.chrome.tap_blurs, |surface| {
+            surface.capture_any_mouse_down(|_, window, cx| window.blur(cx))
         })
         // A click on the HUD is the HUD's, never the picture's (which would capture input).
         .block_mouse_except_scroll()

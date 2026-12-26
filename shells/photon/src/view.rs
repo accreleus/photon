@@ -335,7 +335,8 @@ pub fn install_keys_without_focus<V: ModelView>(
                 .is_focused(window);
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let tab = key == "tab" && !(held.platform || held.control || held.alt);
-        let pressed = button && matches!(key, "enter" | "space");
+        // What a button listens for (`kit::pressable`).
+        let pressed = button && matches!(key, "enter" | "space" | "tab");
         // Nothing binds it anywhere, as most of what is typed: no screen is asked for.
         if !(tab || pressed)
             && cx
@@ -379,7 +380,7 @@ pub fn install_keys_without_focus<V: ModelView>(
         };
         let tab = tab && keys.tab;
         let bound = keys.bind(&event.keystroke, cx);
-        if button && !bound && key != "escape" {
+        if pressed && !bound {
             // Not the closed menu's button: nobody's.
             cx.stop_propagation();
             window.focus(&gpui_ui_kit::Button::focus_handle_for(keys.control, cx), cx);
