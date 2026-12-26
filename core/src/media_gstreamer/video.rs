@@ -963,8 +963,9 @@ mod tests {
     use super::*;
     use crate::media_gstreamer::tests::skip_without_hardware_decode;
 
-    // The one platform item the neutral tests still use: the decode branch's negotiated caps,
-    // which both adapters define.
+    // The one platform item the neutral tests still use: the decode branch's negotiated caps. Not on
+    // Android, whose decoder is no element of the pipeline: there are no caps behind it.
+    #[cfg(not(target_os = "android"))]
     use super::platform::decoded_video_caps;
 
     #[test]
@@ -1047,6 +1048,7 @@ mod tests {
 
     /// The capsfilter must let a 10-bit stream negotiate. Hard-coding NV12, as it previously did,
     /// meant a P010 decoder output failed negotiation and killed the session outright (MED-09).
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn decoded_caps_accept_8_bit_and_10_bit() {
         initialize_gstreamer().unwrap();
