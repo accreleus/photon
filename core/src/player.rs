@@ -1845,7 +1845,7 @@ pub enum PlayerAction {
     FocusLost,
     /// Clear the current problem.
     DismissProblem,
-    /// Assemble the redacted diagnostic bundle from what has been recorded so far (NCR-15).
+    /// Assemble the diagnostic bundle ([`crate::diagnostics`]) from what has been recorded so far (NCR-15).
     ///
     /// An action rather than a bare getter because building one is a *decision*: it walks every
     /// ring, scrubs and serializes. The bundle itself is not returned through [`PlayerState`] —
@@ -10070,9 +10070,7 @@ impl Player {
                 // batch grows without bound while the server is unhappy), and future flushes back
                 // off exponentially so a struggling or rate-limited endpoint is not hammered every
                 // `HEALTH_FLUSH_INTERVAL_MS`.
-                // Recorded in the diagnostics bundle rather than printed: this is the
-                // policy's only stderr write today, and no shell would ever see it -- a shell
-                // reads the bundle, not this process's stderr.
+                // Recorded for the diagnostics bundle, by its kind, and not printed.
                 self.diagnostics.record_log(
                     LogLevel::Warning,
                     LogText::of(&[

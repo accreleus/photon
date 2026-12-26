@@ -815,7 +815,8 @@ pub enum CandidateEvent {
     /// Distinct from [`CandidateEvent::Diagnostic`], which is a *policy-relevant* observation the
     /// engine wants the player to reason about. A `Log` is the engine's running commentary —
     /// pipeline warnings, element errors, state changes — carried across the seam so it can reach
-    /// a diagnostic bundle instead of only stderr, where a user reporting a fault cannot get at it.
+    /// the diagnostic bundle as well as stderr. The line has the engine's kinds and codes; a
+    /// library's own sentence stays on stderr ([`crate::log_text::LogText`]).
     ///
     /// The engine bounds its own ring, so a session that logs for an hour hands over the last
     /// [`crate::diagnostics::LOG_RING_CAPACITY`] lines rather than an hour of them.

@@ -8,7 +8,7 @@
 //! ## Public modules
 //! - [`api`] — OpenAPI models generated from the pinned `protocol/openapi.yaml` (Track A3);
 //!   the wire request/response types the [`control`] client is built on.
-//! - [`diagnostics`] — the redacted diagnostic bundle a shell can inspect and then export.
+//! - [`diagnostics`] — the diagnostic bundle a shell can show and then export (none does today).
 //! - [`control`] — the control-plane HTTP client over an injectable [`control::HttpTransport`]
 //!   (auth, library, launch, session lifecycle, device-capability report).
 //! - [`signaling`] — the transport-agnostic `signaling.md` answerer state driver.
@@ -56,7 +56,7 @@ pub mod control;
 pub mod control_answer;
 /// #217 — the shared-policy owner of the audio path's delay decision, sibling to [`playout`].
 pub mod delay_budget;
-/// NCR-15 — the redacted, inspectable diagnostic bundle.
+/// NCR-15 — the inspectable diagnostic bundle: what is in it, and what is not.
 pub mod diagnostics;
 pub mod failure_cause;
 pub mod health;
