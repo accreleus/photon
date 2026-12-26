@@ -1194,13 +1194,13 @@ impl AppModel {
         }
     }
 
-    /// The rename `accepted` of `device` was taken: earlier ones that were refused give way to it, or
-    /// the page would show the last of them again once this one is core's.
-    fn drop_refused_renames(&mut self, device: Uuid, accepted: u64) {
+    /// The save at `index` was accepted: earlier ones that it replaces and that were refused give way
+    /// to it, or the page would show the last of them again once this one is core's.
+    fn drop_refused_before(&mut self, index: usize) {
         let account = &mut self.account;
+        let accepted = account.pending[index].clone();
         account.pending.retain(|p| {
-            let renames = matches!(p.shown, Shown::Name(id, _) if id == device);
-            !(renames && p.failed.is_some() && p.seq < accepted)
+            !(p.failed.is_some() && p.seq < accepted.seq && accepted.shown.replaces(&p.shown))
         });
         let pending = &account.pending;
         account
@@ -1389,9 +1389,7 @@ impl AppModel {
             if !text.is_empty() {
                 self.account.say(section, Tone::Ok, text);
             }
-            if let Shown::Name(device, _) = self.account.pending[index].shown {
-                self.drop_refused_renames(device, seq);
-            }
+            self.drop_refused_before(index);
         } else {
             // The attempted choice stays shown, with Retry and the server's words under
             // Details (§6: no raw code as the line itself).
