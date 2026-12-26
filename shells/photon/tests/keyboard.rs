@@ -200,6 +200,22 @@ impl Rig {
         }
     }
 
+    /// The key `key` once more, as the repeat of a key held down.
+    fn held(&mut self, key: &str) {
+        let event = PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap().with_simulated_ime(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_event(event, app);
+            })
+            .unwrap();
+        self.draw();
+        self.cx.run_until_parked();
+    }
+
     /// Draw `screen` from now on in the same window, as a change of the model does.
     fn show(&mut self, screen: Screen) {
         self.cx
@@ -581,6 +597,18 @@ fn described_text_enter_dispatches_exactly_one_save() {
         1,
         "Enter in a described text field dispatches exactly one save"
     );
+    rig.held("enter");
+    assert_eq!(
+        rig.counts.described_save.get(),
+        1,
+        "a held Enter's repeats save nothing"
+    );
+    assert!(rig.focused(&field), "and leave the focus in the field");
+    for key in ["shift-enter", "cmd-enter"] {
+        rig.focus(&field);
+        rig.press(key);
+        assert_eq!(rig.counts.described_save.get(), 1, "{key} saves nothing");
+    }
 }
 
 fn described_text_save_button_saves() {
@@ -642,7 +670,7 @@ fn account_rename_screen_with_draft(draft: &str) -> Screen {
             text: draft.into(),
             secret: None,
             enabled: true,
-            submit: None,
+            submit: Some(RENAME_SAVE.into()),
         }),
         list: Vec::new(),
         buttons: vec![
@@ -813,9 +841,9 @@ fn left_and_right_move_the_caret_in_account_fields() {
 }
 
 /// Site pin (`account_view::field_view`, password & rename fields): Tab advances focus (window
-/// order on the password card, modal cycle in the rename dialog), Enter does not submit, typing
-/// flows to `account_field`, and Escape clears via `ClearSearch`.
-fn account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape() {
+/// order on the password card, modal cycle in the rename dialog), Enter submits the rename and
+/// not the password, typing flows to `account_field`, and Escape clears via `ClearSearch`.
+fn account_non_described_fields_advance_tab_submit_the_rename_only_and_clear_on_escape() {
     let mut rig = rig(account_password_screen());
     let current = rig.button(photon::model::account::PASSWORD_CURRENT);
     let new = rig.button(photon::model::account::PASSWORD_NEW);
@@ -867,11 +895,12 @@ fn account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape() 
         "Tab must advance from Account rename field to Cancel"
     );
     rig.focus(&rename);
+    assert_eq!(rig.counts.rename_save.get(), 0, "Tab must not save");
     rig.press("enter");
     assert_eq!(
         rig.counts.rename_save.get(),
-        0,
-        "Enter must not submit rename"
+        1,
+        "Enter in the rename field is its Save"
     );
     rig.focus(&rename);
     rig.press("escape");
@@ -1327,8 +1356,8 @@ const CASES: &[(&str, fn())] = &[
         left_and_right_move_the_caret_in_account_fields,
     ),
     (
-        "account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape",
-        account_non_described_fields_advance_tab_do_not_submit_and_clear_on_escape,
+        "account_non_described_fields_advance_tab_submit_the_rename_only_and_clear_on_escape",
+        account_non_described_fields_advance_tab_submit_the_rename_only_and_clear_on_escape,
     ),
     (
         "disabled_described_text_field_does_not_submit_on_enter",

@@ -509,7 +509,8 @@ pub struct Field {
     /// A password field's text, never shown.
     pub secret: Option<Masked>,
     pub enabled: bool,
-    /// Element id activated when Return commits the field (described `text` settings).
+    /// Element id activated when Return commits the field (described `text` settings, the rename
+    /// dialog's name).
     #[cfg_attr(feature = "automation", serde(skip_serializing_if = "Option::is_none"))]
     pub submit: Option<String>,
 }
@@ -1179,11 +1180,24 @@ impl AccountUi {
         })
     }
 
-    fn shown_name(&self, device: Uuid) -> Option<&str> {
+    /// The last rename of `device` that the page still shows, and its name.
+    fn shown_rename(&self, device: Uuid) -> Option<(&Pending, &str)> {
         self.pending.iter().rev().find_map(|p| match &p.shown {
-            Shown::Name(id, name) if *id == device => Some(name.as_str()),
+            Shown::Name(id, name) if *id == device => Some((p, name.as_str())),
             _ => None,
         })
+    }
+
+    /// The name the page shows for `device`: the one on its way or refused, else core's.
+    pub fn device_name(&self, device: &DeviceRecord) -> String {
+        self.shown_rename(device.id)
+            .map_or_else(|| device_label(device), |(_, name)| name.to_owned())
+    }
+
+    /// Whether the name shown for `device` is one the server refused.
+    pub fn rename_refused(&self, device: Uuid) -> bool {
+        self.shown_rename(device)
+            .is_some_and(|(pending, _)| pending.failed.is_some())
     }
 }
 
@@ -2468,10 +2482,7 @@ fn devices(input: &AccountInput) -> Vec<Block> {
         if device.active_session_id.is_some() {
             tags.push("streaming now".to_owned());
         }
-        let name = input
-            .ui
-            .shown_name(device.id)
-            .map_or_else(|| device_label(device), str::to_owned);
+        let name = input.ui.device_name(device);
         let trusted = input.ui.shown_trusted(device.id).unwrap_or(device.trusted);
         let busy = input.ui.revoking == Some(device.id);
         // Core never revokes the device in use: its card offers what it can do, the sign-out.
@@ -2862,7 +2873,8 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 text: draft.clone(),
                 secret: None,
                 enabled: true,
-                submit: None,
+                // Also while Save is off: the press is then refused, and the field keeps focus.
+                submit: Some(RENAME_SAVE.into()),
             }),
             list: Vec::new(),
             buttons: vec![
