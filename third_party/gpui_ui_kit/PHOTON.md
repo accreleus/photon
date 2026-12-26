@@ -41,7 +41,8 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
      edit text (a sign-in clearing its password after submit must not leave it in history).
    - `InputKind::native_role(password)` is public: Photon's `screens.rs` test
      `form_fields_have_password_manager_roles` checks the mapping (this crate's own tests need
-     `gpui/test-support` and do not run from Photon's workspace).
+     `gpui/test-support`, which `photon-apple-mobile`'s dev-dependencies turn on:
+     `cargo test --locked -p photon-apple-mobile -p gpui-ui-kit --lib` from `shells/photon`).
 
 5. **`Input`: the primary selection on Linux (password managers, 2026-11-30).** On X11 and
    Wayland (`cfg(any(target_os = "linux", target_os = "freebsd"))`) a middle click pastes the
