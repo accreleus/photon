@@ -55,6 +55,24 @@ final class TextFieldTests: XCTestCase {
         XCTAssertFalse(try isExposed([ordinary]), "a field starts with an empty native text")
     }
 
+    /// The software keyboard's Return is a key: it sends the form, and no field keeps a line break.
+    func testReturnSendsTheForm() throws {
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "the app is running")
+        let middle = app.frame.height / 2
+        let email = try XCTUnwrap(find("Email", from: middle - 40, to: middle + 60), "e-mail field")
+        let password = try XCTUnwrap(
+            find(secureField, from: email + 50, to: email + 110), "password field")
+        XCTAssertTrue(focus("Email", at: email), "the e-mail field has focus")
+        type(ordinary)
+        XCTAssertTrue(focus(secureField, at: password), "the password field has focus")
+        type(secure[0])
+        let keyboard = app.keyboards.firstMatch
+        keyboard.buttons.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch.tap()
+        XCTAssertTrue(wait { !keyboard.exists }, "the keyboard goes with the form")
+        tap(at: email)
+        XCTAssertFalse(hasFocus("Email", timeout: 3), "the form has been sent")
+    }
+
     // MARK: Focus
 
     /// GPUI's fields are not elements yet, so they are found by place: tap down the middle of the

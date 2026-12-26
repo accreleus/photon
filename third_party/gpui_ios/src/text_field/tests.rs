@@ -69,6 +69,9 @@ impl NativeText for View {
     fn has_marked_text(&self) -> bool {
         self.marked.get()
     }
+    fn unmark(&self) {
+        self.marked.set(false);
+    }
 }
 
 struct Gpui {
@@ -88,6 +91,8 @@ struct Gpui {
     marked: Cell<usize>,
     /// How much of the end of it is selected.
     selected: Cell<usize>,
+    /// The keys that came as keys, each with the field and the form it went to.
+    pressed: RefCell<Vec<String>>,
     state: Cell<Current>,
 }
 
@@ -189,6 +194,12 @@ impl TextTarget for Gpui {
             self.marked.set(self.marked.get().saturating_sub(deleted));
         });
     }
+    fn press(&self, key: TextKey) {
+        let field = self.handler.get().unwrap_or("no field");
+        self.pressed
+            .borrow_mut()
+            .push(format!("{key:?} in {field}, form {}", self.form.get()));
+    }
 }
 
 struct Rig {
@@ -221,6 +232,7 @@ impl Rig {
                 form: Cell::new(0),
                 marked: Cell::new(0),
                 selected: Cell::new(0),
+                pressed: RefCell::default(),
                 values: RefCell::default(),
                 state: Cell::new(Current::Yes),
             },
@@ -249,6 +261,16 @@ impl Rig {
     fn insert(&self, text: &str) {
         self.session
             .insert(&self.view, &self.gpui, text, || self.view.store(text));
+    }
+
+    /// `insertText:` from the on-screen keyboard.
+    fn keyboard(&self, text: &str) {
+        self.session
+            .insert_typed(&self.view, &self.gpui, text, || self.view.store(text));
+    }
+
+    fn pressed(&self) -> Vec<String> {
+        self.gpui.pressed.take()
     }
 
     fn mark(&self, text: &str) {
@@ -867,6 +889,146 @@ fn a_composition_left_twice_reaches_neither_field() {
     }
 }
 
+/// The two kinds of field.
+const FIELDS: [&str; 2] = [SEARCH, PASSWORD];
+
+#[test]
+fn return_and_tab_alone_are_keys_in_every_field() {
+    for (window, field) in (260..).zip(FIELDS) {
+        let rig = Rig::on(window, field);
+        rig.keyboard("ab");
+        let stored = rig.stored();
+        for (text, key) in [
+            ("\n", "Enter"),
+            ("\r", "Enter"),
+            ("\r\n", "Enter"),
+            ("\t", "Tab"),
+        ] {
+            rig.keyboard(text);
+            assert_eq!(rig.pressed(), [format!("{key} in {field}, form 0")]);
+        }
+        assert_eq!(rig.gpui.value(field), "ab");
+        assert_eq!(rig.stored(), stored, "{field}: the view stores neither");
+    }
+}
+
+/// Among other characters they are text, and so are they where no keyboard typed them.
+#[test]
+fn a_line_break_in_a_text_is_no_key() {
+    for (window, field) in (262..).zip(FIELDS) {
+        let rig = Rig::on(window, field);
+        for text in ["a\nb", "\n\n", "c\t"] {
+            rig.keyboard(text);
+        }
+        rig.insert("\n");
+        assert_eq!(rig.gpui.value(field), "a\nb\n\nc\t\n");
+        assert_eq!(rig.pressed(), [""; 0]);
+    }
+}
+
+/// The key that confirms a composition does no more. The next one is a key.
+#[test]
+fn return_in_a_composition_ends_it_and_sends_nothing() {
+    for (window, (field, key)) in (264..).zip([
+        (SEARCH, "\n"),
+        (SEARCH, "\t"),
+        (PASSWORD, "\n"),
+        (PASSWORD, "\t"),
+    ]) {
+        let rig = Rig::on(window, field);
+        rig.mark("n");
+        rig.mark("ni");
+        rig.tick();
+        rig.keyboard(key);
+        assert_eq!(rig.pressed(), [""; 0], "{field}");
+        assert_eq!(rig.gpui.value(field), "ni", "{field}: the text stays");
+        assert_eq!(rig.gpui.marked.get(), 0, "{field}");
+        assert!(!rig.view.marked.get(), "{field}: nor in the view");
+        assert!(!holds_marked_text(&rig));
+        // Nothing of it is left to wait for, or to insert.
+        rig.session.unmark(&rig.view, &rig.gpui, || {});
+        rig.keyboard("a");
+        assert_eq!(rig.gpui.value(field), "nia", "{field}");
+        rig.keyboard(key);
+        assert_eq!(rig.pressed().len(), 1, "{field}");
+    }
+}
+
+/// From the end of a form until a frame has shown the next one, in an ordinary field too.
+#[test]
+fn return_for_a_form_that_has_ended_does_not_send_the_next() {
+    for (window, field) in (270..).zip(FIELDS) {
+        let rig = Rig::on(window, field);
+        rig.gpui.end_form();
+        rig.keyboard("\n");
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [""; 0], "{field}");
+        rig.tick();
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [format!("Enter in {field}, form 1")]);
+    }
+}
+
+/// Until a frame has shown the field that has the focus now, whether a composition was left or not.
+#[test]
+fn return_for_a_field_that_was_left_is_no_key_of_the_next() {
+    let limit = u64::from(LEFT_COMPOSITION_FRAMES);
+    for (window, (from, to)) in (272..).zip([
+        (ADDRESS, SEARCH),
+        (ADDRESS, PASSWORD),
+        (PASSWORD, ADDRESS),
+        (PASSWORD, CONFIRM),
+    ]) {
+        let rig = Rig::on(window, from);
+        rig.gpui.focus(Some(to));
+        rig.keyboard("\n");
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [""; 0], "{from}, {to}");
+        rig.tick();
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [format!("Enter in {to}, form 0")]);
+    }
+    // A composition was left for a secure field, or in one: dropped as typed text is.
+    for (window, own) in [(276, false), (277, true)] {
+        let rig = if own {
+            let rig = composing_in_a_secure_field(window);
+            rig.gpui.focus(Some(CONFIRM));
+            rig.tick();
+            rig
+        } else {
+            focused_from_a_composition(window, true)
+        };
+        rig.keyboard("\n");
+        rig.frames(limit - 1, 8);
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed(), [""; 0], "own: {own}");
+        rig.frames(1, 8);
+        rig.keyboard("\n");
+        assert_eq!(rig.pressed().len(), 1, "own: {own}");
+    }
+    // Later than the first frames it can still be what commits a secure field's composition.
+    let rig = composing_in_a_secure_field(279);
+    rig.gpui.focus(Some(CONFIRM));
+    rig.tick();
+    rig.frames(limit, 8);
+    rig.keyboard("\n");
+    assert_eq!(rig.pressed(), [""; 0]);
+    rig.keyboard("\n");
+    assert_eq!(rig.pressed().len(), 1);
+}
+
+#[test]
+fn return_reaches_nobody_with_no_field_or_no_frame() {
+    let rig = Rig::on(278, PASSWORD);
+    rig.session.suspend(&rig.view);
+    rig.keyboard("\n");
+    rig.tick();
+    rig.gpui.focus(None);
+    rig.tick();
+    rig.keyboard("\n");
+    assert_eq!(rig.pressed(), [""; 0]);
+}
+
 #[test]
 fn wiped_text_is_empty() {
     let mut text = LETTER.to_owned();
@@ -1056,6 +1218,9 @@ fn what_the_view_does_while_it_is_set_up_is_no_edit() {
         fn has_marked_text(&self) -> bool {
             self.0.view.has_marked_text()
         }
+        fn unmark(&self) {
+            self.0.view.unmark();
+        }
     }
     impl Echo<'_> {
         fn write(&self) {
@@ -1114,6 +1279,7 @@ fn the_input_handlers_focus_is_read_before_an_edit_and_after_a_frame() {
         fn mark(&self, _: &str, _: Range<usize>) {}
         fn unmark(&self) {}
         fn delete_backward(&self) {}
+        fn press(&self, _: TextKey) {}
     }
     let (session, view, gpui) = (
         TextSession::new(WindowId::from(55)),

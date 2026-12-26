@@ -24,7 +24,7 @@ pub mod widget;
 /// The native text input's rules, for an app's own tests over real GPUI fields.
 #[doc(hidden)]
 pub use text_field::{
-    Current, NativeText, TextSession, TextStorage, TextTarget, draw_if_dirty_event,
+    Current, NativeText, TextKey, TextSession, TextStorage, TextTarget, draw_if_dirty_event,
 };
 pub use text_field::{
     FocusedTextField, TextFieldTraits, set_focused_text_field, set_secure_text_input_source,
