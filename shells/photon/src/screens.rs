@@ -219,16 +219,68 @@ pub const EDIT_ITEMS: &[(&str, Chord, gpui::OsAction)] = &[
 /// Key context of the launch loader and its failure card.
 const LOADER_CONTEXT: &str = "PhotonLoader";
 
-/// Whether the frame binds `keystroke` itself. A binding with no context (Quit, Couch mode) works
-/// whatever has the focus, and is not counted.
-pub(crate) fn frame_binds(keystroke: &gpui::Keystroke, cx: &App) -> bool {
-    let mut frame = gpui::KeyContext::default();
-    frame.add(FRAME_CONTEXT);
-    let keymap = cx.key_bindings();
-    let (bindings, _) = keymap
-        .borrow()
-        .bindings_for_input(std::slice::from_ref(keystroke), &[frame]);
-    bindings.iter().any(|binding| binding.predicate().is_some())
+/// Where a key goes on `screen` when nothing has the focus.
+pub(crate) struct Keys {
+    /// The control that takes the focus for it.
+    pub control: SharedString,
+    /// The key contexts that control is in, outermost first.
+    contexts: &'static [&'static str],
+    /// Tab goes to that control.
+    pub tab: bool,
+}
+
+impl Keys {
+    /// None on a form, whose controls have the window's tab order.
+    pub(crate) fn of(screen: &Screen) -> Option<Self> {
+        use crate::model::hud::{HudTab, Level};
+        let on = |control: &str, contexts: &'static [&'static str], tab: bool| {
+            Some(Keys {
+                control: SharedString::from(control.to_owned()),
+                contexts,
+                tab,
+            })
+        };
+        const LOADER: &[&str] = &[SESSION_CONTEXT, LOADER_CONTEXT];
+        match screen {
+            Screen::Frame(frame) => on(
+                elements::nav_item(frame.route.destination()),
+                &[FRAME_CONTEXT],
+                true,
+            ),
+            Screen::Session(session) => match (&session.failure, &session.loader, &session.hud) {
+                (Some(card), ..) => on(card.actions()[0].0, LOADER, true),
+                (None, Some(_), _) => on(elements::LOADER_CANCEL, LOADER, true),
+                // The menu: its first control, or the open section's.
+                (None, None, Some(hud)) if matches!(hud.level, Level::Bar | Level::Shelf) => on(
+                    &elements::hud_tab(hud.tab.unwrap_or(HudTab::Games)),
+                    &[SESSION_CONTEXT, HUD_CONTEXT],
+                    true,
+                ),
+                // The picture, which holds the session's chords.
+                (None, None, _) => on(elements::SESSION_VIDEO, &[SESSION_CONTEXT], false),
+            },
+            Screen::Servers(_) | Screen::AddServer(_) | Screen::SignIn(_) => None,
+        }
+    }
+
+    /// Whether `keystroke` is bound there. A binding with no context (Quit, Couch mode) works whatever
+    /// has the focus, and is not counted.
+    pub(crate) fn bind(&self, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+        let contexts: Vec<_> = self
+            .contexts
+            .iter()
+            .map(|name| {
+                let mut context = gpui::KeyContext::default();
+                context.add(*name);
+                context
+            })
+            .collect();
+        let keymap = cx.key_bindings();
+        let (bindings, _) = keymap
+            .borrow()
+            .bindings_for_input(std::slice::from_ref(keystroke), &contexts);
+        bindings.iter().any(|binding| binding.predicate().is_some())
+    }
 }
 
 /// Register the app's key bindings for this platform ([`key_bindings`]). Call once at start-up.
@@ -4754,6 +4806,40 @@ mod tests {
 
     /// The add-server and sign-in fields carry the native roles password managers look for: a
     /// URL field, an email field and a secure field (`AXSecureTextField` on macOS).
+    /// Where a key goes with nothing focused is a control that the session's screen has: the loader's,
+    /// its card's, the open menu's, or the picture.
+    #[test]
+    fn a_sessions_keys_start_at_a_control_it_has() {
+        let mut seen = std::collections::BTreeSet::new();
+        for fixture in crate::fixtures::all() {
+            let screen = &fixture.screen;
+            let Screen::Session(session) = screen else {
+                continue;
+            };
+            let keys = Keys::of(screen).expect("a session has one");
+            assert!(
+                crate::elements::elements(screen)
+                    .iter()
+                    .any(|element| element.id == keys.control.as_ref()),
+                "{}: {} is not there",
+                fixture.name,
+                keys.control
+            );
+            let rest = keys.control == elements::SESSION_VIDEO;
+            assert_eq!(
+                keys.tab, !rest,
+                "{}: Tab is the game's at rest",
+                fixture.name
+            );
+            seen.insert((session.loader.is_some(), session.failure.is_some(), rest));
+        }
+        assert_eq!(
+            seen.len(),
+            4,
+            "a loader, a card, a menu and a rest: {seen:?}"
+        );
+    }
+
     #[test]
     fn form_fields_have_password_manager_roles() {
         let role = |id: &str| {

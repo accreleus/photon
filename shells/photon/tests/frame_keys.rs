@@ -986,8 +986,13 @@ mod palette_rig {
 
     /// A model signed in to the fake server, on the frame.
     pub fn signed_in_model() -> AppModel {
+        signed_in_over(Rc::new(FixtureRuntimes))
+    }
+
+    /// The same, over `runtimes`.
+    pub fn signed_in_over(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
         let mut model = AppModel::new(
-            platform(Rc::new(FixtureRuntimes)),
+            platform(runtimes),
             Err(StoreError("no storage in this test".into())),
         );
         model.address_changed(SERVER);
@@ -2107,20 +2112,16 @@ fn account_picker_button_pin() {
     assert!(rig.seen.activated.borrow().is_empty());
 }
 
-/// A hardware keyboard on a phone or a tablet, where nothing has the focus until something is touched
-/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and every key the frame
-/// does not bind does nothing. What lies over the page keeps its keys, the palette a key opened has them
-/// at once, and a form's Tab finds its first control.
-fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
-    use palette_rig::{app, blur, draw, platform, press, signed_in_model, SERVER};
-    use photon::model::fixture::FixtureRuntimes;
-    use photon::model::library::PaletteCommand;
+/// A view as the hosts have it whose focus follows touch, and what the cases ask of its window.
+mod touched {
+    use super::palette_rig::{blur, draw};
+    use super::*;
     use photon::model::AppModel;
     use photon::view::{self, ModelView};
 
-    struct Touched {
-        model: AppModel,
-        focus: Focus,
+    pub struct Touched {
+        pub model: AppModel,
+        pub focus: Focus,
         _keys: gpui::Subscription,
     }
     impl ModelView for Touched {
@@ -2156,7 +2157,10 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
             screens::render(&screen, &ui, cx)
         }
     }
-    let open = |cx: &mut HeadlessAppContext, model: AppModel| {
+    pub fn open(
+        cx: &mut HeadlessAppContext,
+        model: AppModel,
+    ) -> (AnyWindowHandle, gpui::WeakEntity<Touched>) {
         let slot: Rc<RefCell<Option<gpui::WeakEntity<Touched>>>> = Default::default();
         let kept = Rc::clone(&slot);
         let window: AnyWindowHandle = cx
@@ -2176,17 +2180,32 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
         blur(cx, window);
         let view = slot.borrow().clone().unwrap();
         (window, view)
-    };
-    let focused = |cx: &mut HeadlessAppContext, window, id: &'static str| {
+    }
+
+    pub fn focused(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        let id = SharedString::from(id.to_owned());
         cx.update_window(window, |_, window, app| {
             Button::focus_handle_for(id, app).is_focused(window)
         })
         .unwrap()
-    };
-    let nothing = |cx: &mut HeadlessAppContext, window: AnyWindowHandle| {
+    }
+
+    pub fn nothing(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> bool {
         cx.update_window(window, |_, window, app| window.focused(app).is_none())
             .unwrap()
-    };
+    }
+}
+
+/// A hardware keyboard on a phone or a tablet, where nothing has the focus until something is touched
+/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and every key the frame
+/// does not bind does nothing. What lies over the page keeps its keys, the palette a key opened has them
+/// at once, and a form's Tab finds its first control.
+fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
+    use palette_rig::{app, blur, draw, platform, press, signed_in_model, SERVER};
+    use photon::model::fixture::FixtureRuntimes;
+    use photon::model::library::PaletteCommand;
+    use photon::model::AppModel;
+    use touched::{focused, nothing, open};
 
     let mut cx = app();
     // The first input there is.
@@ -2399,7 +2418,175 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
     assert!(!nothing(&mut cx, window), "and its last");
 }
 
+/// The same in a session, once its menu is open: the keys are not the game's then, and a chord, an arrow
+/// and Tab start at the first control there is. At rest no control takes a key.
+fn keys_with_nothing_focused_in_a_session_start_at_its_first_control() {
+    use palette_rig::{app, blur, draw, press, signed_in_over};
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use photon::platform::keys::{keystroke, Chord, Os};
+    use quasar_client_core::player::PlaybackPhase;
+    use touched::{focused, nothing, open};
+
+    let playing = Rc::new(Cell::new(None));
+    let mut cx = app();
+    let model = signed_in_over(Rc::new(playing::Runtimes(Rc::clone(&playing))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+    };
+    playing.set(Some(PlaybackPhase::Playing));
+    model(&mut cx, &|model| {
+        model.tick();
+        assert!(matches!(model.screen(), Screen::Session(_)));
+    });
+    // At rest no control takes a key: what the host does not hand to the game does nothing.
+    let nobodys = |cx: &mut HeadlessAppContext| {
+        blur(cx, window);
+        for key in [
+            "tab", "right", "up", "enter", "space", "w", "escape", "cmd-1", "cmd-k",
+        ] {
+            assert!(!press(cx, window, key), "{key} is not used");
+            assert!(nothing(cx, window), "{key} does nothing");
+        }
+    };
+    nobodys(&mut cx);
+
+    model(&mut cx, &|model| model.hud_summon().unwrap());
+    let games = elements::hud_tab(HudTab::Games);
+    let open_menu = |model: &mut AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.is_some_and(|hud| hud.level.name() == "bar"),
+        _ => panic!("the session"),
+    };
+    model(&mut cx, &|model| assert!(open_menu(model)));
+
+    blur(&mut cx, window);
+    for key in ["escape", "enter", "f", "cmd-j"] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    assert!(press(&mut cx, window, "tab"));
+    assert!(focused(&mut cx, window, &games), "Tab: the first control");
+    blur(&mut cx, window);
+    press(&mut cx, window, "right");
+    assert!(!nothing(&mut cx, window), "an arrow goes on from it");
+    assert!(
+        !focused(&mut cx, window, &games),
+        "an arrow goes on from it"
+    );
+    blur(&mut cx, window);
+    let summon = keystroke(Chord::HudSummon, Os::MacOs).unwrap();
+    assert!(press(&mut cx, window, &summon));
+    model(&mut cx, &|model| assert!(!open_menu(model), "the chord"));
+    // And at rest again.
+    nobodys(&mut cx);
+}
+
+/// The fixture's runtimes, with a session in the phase that the cell names.
+mod playing {
+    use photon::device::{Decoders, DeviceFacts};
+    use photon::model::fixture::{active_session, FixtureRuntimes};
+    use photon::model::platform::RuntimeFactory;
+    use photon::runtime::{Published, Runtime, WorkerJob};
+    use quasar_client_core::control_http::TransportFailure;
+    use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+    use quasar_client_core::player::{InputSink, LibraryState, PlaybackPhase, PlayerAction};
+    use quasar_client_core::timing::Duration;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    type Phase = Rc<Cell<Option<PlaybackPhase>>>;
+
+    pub struct Runtimes(pub Phase);
+    impl RuntimeFactory for Runtimes {
+        fn open(
+            &self,
+            server: &str,
+            trust: TrustPolicy,
+            key: Option<String>,
+        ) -> Result<Rc<dyn Runtime>, String> {
+            let inner = FixtureRuntimes.open(server, trust, key)?;
+            Ok(Rc::new(Playing(inner, Rc::clone(&self.0))))
+        }
+        fn media_engine(&self) -> bool {
+            FixtureRuntimes.media_engine()
+        }
+    }
+
+    struct Playing(Rc<dyn Runtime>, Phase);
+    impl Runtime for Playing {
+        fn base_url(&self) -> &str {
+            self.0.base_url()
+        }
+        fn snapshot(&self) -> Published {
+            let mut published = self.0.snapshot();
+            if let Some(phase) = self.1.get() {
+                let state = Arc::make_mut(&mut published.state);
+                let LibraryState::Ready { items, .. } = &state.library else {
+                    panic!("the library is there")
+                };
+                let mut session = active_session(items[0].id);
+                session.phase = phase;
+                state.session = Some(session);
+                published.publishes += 1_000;
+                published.changes += 1_000;
+            }
+            published
+        }
+        fn dispatch(&self, action: PlayerAction) {
+            self.0.dispatch(action);
+        }
+        fn starts_sent(&self) -> u64 {
+            self.0.starts_sent()
+        }
+        fn with_player(&self, job: WorkerJob) {
+            self.0.with_player(job);
+        }
+        fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+            self.0.report_capabilities(facts, decoders);
+        }
+        fn last_transport_failure(&self) -> Option<TransportFailure> {
+            self.0.last_transport_failure()
+        }
+        fn take_input_sink(&self) -> Option<InputSink> {
+            None
+        }
+        fn attach_surface(&self, _: NativeSurface) {}
+        fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+        fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn present_tick(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel_launch(&self) {
+            self.0.cancel_launch();
+        }
+        fn begin_shutdown(&self) {
+            self.0.begin_shutdown();
+        }
+        fn is_finished(&self) -> bool {
+            self.0.is_finished()
+        }
+        fn wait_finished(&self, limit: Duration) -> bool {
+            self.0.wait_finished(limit)
+        }
+    }
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "keys_with_nothing_focused_in_a_session_start_at_its_first_control",
+        keys_with_nothing_focused_in_a_session_start_at_its_first_control,
+    ),
     (
         "keys_with_nothing_focused_start_at_the_lit_navigation_item",
         keys_with_nothing_focused_start_at_the_lit_navigation_item,

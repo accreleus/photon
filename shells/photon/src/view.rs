@@ -297,9 +297,10 @@ fn covered(frame: &crate::screens::Frame) -> bool {
 /// the view.
 ///
 /// On the frame, with nothing over its page, Tab gives the lit navigation item the focus, and a key the
-/// frame binds (an arrow, a shortcut) does the same and then goes on from there. On a form, Tab goes to
-/// its first control. Every other key stays unused, also with a modifier: it may be the system's. Escape
-/// has its own rule ([`install_palette_escape`]). In a session the keys are the game's.
+/// frame binds (an arrow, a shortcut) does the same and then goes on from there. In a session's menu
+/// and on its loader or card the first control stands for it, and for the session's chords the picture
+/// ([`crate::screens::Keys`]). On a form, Tab goes to its first control. Every other key stays unused,
+/// also with a modifier: it may be the system's. Escape has its own rule ([`install_palette_escape`]).
 #[must_use = "it lives as long as this subscription: keep it on the view"]
 pub fn install_keys_without_focus<V: ModelView>(
     window: &Window,
@@ -315,8 +316,7 @@ pub fn install_keys_without_focus<V: ModelView>(
         }
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let tab = key == "tab" && !(held.platform || held.control || held.alt);
-        let bound = key != "escape" && crate::screens::frame_binds(&event.keystroke, cx);
-        if !(tab || bound) {
+        if key == "escape" {
             return;
         }
         let Ok((screen, keyboard)) = view.update(cx, |view, _| {
@@ -329,25 +329,12 @@ pub fn install_keys_without_focus<V: ModelView>(
         if keyboard {
             return;
         }
-        match &screen {
-            Screen::Frame(frame) if !covered(frame) => {
-                let lit = crate::elements::nav_item(frame.route.destination());
-                let handle = gpui_ui_kit::Button::focus_handle_for(SharedString::from(lit), cx);
-                window.focus(&handle, cx);
-                // Not drawn: sent on, the key would come back here.
-                if window.context_stack().is_empty() {
-                    return;
-                }
-                cx.stop_propagation();
-                if !tab {
-                    // GPUI has chosen this dispatch's path already.
-                    let keystroke = event.keystroke.clone();
-                    window.defer(cx, move |window, cx| {
-                        window.dispatch_keystroke(keystroke, cx);
-                    });
-                }
-            }
-            Screen::Servers(_) | Screen::AddServer(_) | Screen::SignIn(_) if tab => {
+        if matches!(&screen, Screen::Frame(frame) if covered(frame)) {
+            return;
+        }
+        let Some(keys) = crate::screens::Keys::of(&screen) else {
+            // A form.
+            if tab {
                 cx.stop_propagation();
                 if held.shift {
                     window.focus_prev(cx);
@@ -355,7 +342,25 @@ pub fn install_keys_without_focus<V: ModelView>(
                     window.focus_next(cx);
                 }
             }
-            _ => {}
+            return;
+        };
+        let tab = tab && keys.tab;
+        if !(tab || keys.bind(&event.keystroke, cx)) {
+            return;
+        }
+        let handle = gpui_ui_kit::Button::focus_handle_for(keys.control, cx);
+        window.focus(&handle, cx);
+        // Not drawn: sent on, the key would come back here.
+        if window.context_stack().is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        if !tab {
+            // GPUI has chosen this dispatch's path already.
+            let keystroke = event.keystroke.clone();
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            });
         }
     })
 }
