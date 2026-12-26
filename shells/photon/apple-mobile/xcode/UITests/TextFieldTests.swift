@@ -33,12 +33,14 @@ final class TextFieldTests: XCTestCase {
         type(ordinary)
         XCTAssertTrue(
             wait { try self.isExposed([self.ordinary]) }, "an ordinary field's text is found")
+        XCTAssertEqual(value(of: "Email"), ordinary, "it is the native text input's value")
 
         var typed = ""
         for part in secure {
             XCTAssertTrue(focus(secureField, at: password), "the password field has focus")
             type(part)
             typed += part
+            XCTAssertEqual(value(of: secureField), "", "a secure field's input has no value")
             try assertNotExposed(typed)
             XCTAssertTrue(leaveField(), "no field has focus")
             // One mark for each character: the field has all of them, and no other.
@@ -134,6 +136,11 @@ final class TextFieldTests: XCTestCase {
         XCTAssertFalse(
             try isExposed([typed] + secure.filter(typed.contains)), "a secure field's guarantee",
             line: line)
+    }
+
+    /// The native text input's value, named `label`: nothing and an empty one are the same here.
+    private func value(of label: String) -> String {
+        app.textViews[label].firstMatch.value as? String ?? ""
     }
 
     /// Whether the app or its keyboard gives the system one of `texts`. Single keys are not looked at.
