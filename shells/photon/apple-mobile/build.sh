@@ -25,6 +25,8 @@
 # --no-media, the app is built with no engine and says so: the library offers no Launch. On tvOS,
 # Photon's patched applemedia is used when `build/tvos-deps/photon-applemedia/<slice>/` holds it
 # (`scripts/build/build-gstreamer-patched-tvos.sh`) and PHOTON_STOCK_APPLEMEDIA is not 1.
+# The app has one OpenSSL, the version in docs/licenses/openssl-lock.json: `scripts/build/build-apple-media.sh` builds
+# it and leaves the framework's out (about a minute the first time for a platform, then kept in `build/tvos-deps/media/`; needs jq).
 #
 # --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
 # then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
@@ -67,24 +69,39 @@ root="$(cd "$here/../../.." && pwd)"
 case "$platform" in
   ios)
     target=aarch64-apple-ios-sim; scheme=PhotonIOS; sdk=iphonesimulator
-    gst_slice=ios-arm64_x86_64-simulator; applemedia_slice=""
+    gst_slice=ios-arm64_x86_64-simulator; media_target=ios-arm64-simulator; applemedia_slice=""
     # The archive's iOS applemedia carries `iosassetsrc`, over AssetsLibrary (iOS only).
     platform_libs="-framework AssetsLibrary"
     if [ "$device" = 1 ]; then
-      target=aarch64-apple-ios; sdk=iphoneos; gst_slice=ios-arm64
+      target=aarch64-apple-ios; sdk=iphoneos; gst_slice=ios-arm64; media_target=ios-arm64
     fi ;;
   tvos)
     target=aarch64-apple-tvos-sim; scheme=PhotonTV; sdk=appletvsimulator
-    gst_slice=tvos-arm64_x86_64-simulator; applemedia_slice=tvos-arm64-simulator
+    gst_slice=tvos-arm64_x86_64-simulator; media_target=tvos-arm64-simulator; applemedia_slice=tvos-arm64-simulator
     platform_libs=""
     if [ "$device" = 1 ]; then
-      target=aarch64-apple-tvos; sdk=appletvos; gst_slice=tvos-arm64; applemedia_slice=tvos-arm64
+      target=aarch64-apple-tvos; sdk=appletvos; gst_slice=tvos-arm64; media_target=tvos-arm64; applemedia_slice=tvos-arm64
     fi ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 toolchain=${PHOTON_MOBILE_TOOLCHAIN:-stable}
 # C code in the graph (ring) otherwise targets the SDK version, not the app's deployment target.
 export IPHONEOS_DEPLOYMENT_TARGET=17.0 TVOS_DEPLOYMENT_TARGET=17.0
+
+# Where the finished app goes, and people install it from. Only an app that this run has made and checked stays there: a
+# run that fails or is interrupted leaves none, not even an older one. Only a run that is killed outright after Xcode has
+# written the new app can leave that one unchecked.
+app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
+[ "$device" = 0 ] || app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
+app_checked=0; device_json=""
+leave() {
+  [ "$app_checked" = 1 ] || rm -rf "$app"
+  [ -z "$device_json" ] || rm -f "$device_json"
+}
+trap leave EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+rm -rf "$app" # here already: a run that is killed outright does not come to its trap
 
 # The app's extra link flags for the engine (Xcode setting PHOTON_MEDIA_LDFLAGS, empty otherwise).
 media_ldflags=""
@@ -109,6 +126,9 @@ else
     echo "  Run scripts/build/fetch-tvos-gstreamer.sh, then for tvOS scripts/build/build-gstreamer-patched-tvos.sh." >&2
     exit 1
   fi
+  # What is linked: the slice's archive without its OpenSSL, and the lock's OpenSSL. The headers stay the framework's.
+  "$root/scripts/build/build-apple-media.sh" "$media_target"
+  linked="$root/build/tvos-deps/media/$media_target"
   # The official distribution is one monolithic archive, not separate Unix libraries. These
   # pkg-config descriptors describe that archive to the GStreamer and GLib sys crates, without
   # Homebrew (as the retired Swift tvOS build did). The staticlib does not bundle it: the app
@@ -124,7 +144,7 @@ else
 Name: $entry
 Description: Official GStreamer $platform monolithic archive
 Version: $version
-Libs: -L$gst -lGStreamer
+Libs: -L$linked -lGStreamer
 Cflags: -I$gst/Headers
 PCFILE
   done
@@ -142,7 +162,9 @@ PCFILE
   # What libGStreamer.a's objects need from the SDK (the list the retired Swift tvOS shell linked, plus
   # OpenGLES for the archive's GL plugin, which the stock plugin registry pulls in).
   sdk_libs="-framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework OpenGLES -framework UIKit -lc++ -lz -liconv -lresolv $platform_libs"
-  media_ldflags="-L$gst -lGStreamer $sdk_libs"
+  # OpenSSL_version is asked for by name, so that the app always holds the text that says which version it has.
+  openssl_libs="$linked/libssl.a $linked/libcrypto.a -Wl,-u,_OpenSSL_version"
+  media_ldflags="-L$linked -lGStreamer $openssl_libs $sdk_libs"
   # Core used to be built as a `cdylib` too (its UniFFI crate type), whose link needed these SDK
   # libraries; that crate type is gone. The flags are kept for any other link step Cargo runs here
   # (not re-verified on a device or simulator after the UniFFI removal). Nothing here ships: the
@@ -151,7 +173,7 @@ PCFILE
   # (`gst_plugin_photonapplemedia_register`), so such a link needs the archive as well.
   link_args=""
   [ -n "$patched" ] && link_args="-C link-arg=$patched"
-  for flag in $sdk_libs; do link_args="$link_args -C link-arg=$flag"; done
+  for flag in $openssl_libs $sdk_libs; do link_args="$link_args -C link-arg=$flag"; done
   # Appended to whatever the caller already set for this target, never in its place.
   target_env=$(echo "$target" | tr '[:lower:]-' '[:upper:]_')
   rustflags_var="CARGO_TARGET_${target_env}_RUSTFLAGS"
@@ -201,8 +223,8 @@ if [ "$device" = 0 ]; then
   xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$configuration" \
     -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
     PHOTON_MEDIA_LDFLAGS="$media_ldflags" "${version_args[@]}" build -quiet
-  app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
   python3 "$licences" check "$platform" "$app"
+  app_checked=1
   echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
   exit 0
 fi
@@ -251,7 +273,6 @@ case "$platform" in
   tvos) device_platform=tvOS; device_kind="Apple TV"; bundle_id="${PHOTON_TVOS_BUNDLE_ID:-dev.photon.tvos}" ;;
 esac
 device_json="$(mktemp -t photon-devices)"
-trap 'rm -f "$device_json"' EXIT
 phone=""; phone_udid=""; dev_mode=""
 if xcrun devicectl list devices --json-output "$device_json" >/dev/null 2>&1; then
   picked=$(python3 -I -c "$pick_device" "$device_json" "${PHOTON_DEVICE:-}" "$device_platform" || true)
@@ -280,8 +301,8 @@ xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$co
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
   PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" \
   "${version_args[@]}" build -quiet
-app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
 python3 "$licences" check "$platform" "$app"
+app_checked=1
 echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
 [ "$install" = 1 ] || exit 0
 if [ -z "$phone" ]; then

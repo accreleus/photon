@@ -138,6 +138,8 @@ jobs:
       # Android has its own lock, and CI builds no APK with it: the check of the APK, with APKs made wrong on purpose.
       - name: Android APK licence check self-test
         run: python3 scripts/release/test_check_android_apk.py
+      - name: iOS and tvOS media libraries check self-test
+        run: python3 scripts/build/test_check_apple_media.py
 
   # ACC-51: generated design tokens vs design/quasar-web.pin, the generator's tests, and the
   # no-literals gate for the GPUI views. Stdlib python only. The pinned Quasar source is not

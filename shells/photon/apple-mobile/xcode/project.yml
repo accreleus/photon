@@ -26,7 +26,8 @@ settings:
       -framework CoreFoundation -framework Foundation -framework UIKit -framework Security
       -framework SystemConfiguration
     # The media engine's link flags (`../build.sh` passes them when it links core's GStreamer engine:
-    # the official XCFramework's `libGStreamer.a` and the SDK frameworks and libraries it needs).
+    # the official XCFramework's `libGStreamer.a` without its OpenSSL, the locked OpenSSL, and the SDK
+    # frameworks and libraries they need).
     # Empty otherwise.
     PHOTON_MEDIA_LDFLAGS: ""
     # The bundle's versions; `../build.sh` passes them from core/Cargo.toml. App Store Connect takes
