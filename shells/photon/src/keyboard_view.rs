@@ -13,7 +13,7 @@ use super::{
     KeyboardPress, KeyboardRight, KeyboardUp, Ui, KEYBOARD_CONTEXT,
 };
 use crate::elements;
-use crate::model::keyboard::{key_input, Input, KeyCap, KeyboardView};
+use crate::model::keyboard::{key_input, typed_by, Input, KeyCap, KeyboardView};
 use crate::model::spatial::Direction;
 use crate::theme::{self, color, len, text_len, tokens};
 
@@ -83,14 +83,20 @@ pub(super) fn keyboard(view: &KeyboardView, ui: &Ui, _cx: &mut App) -> AnyElemen
         .on_action(move |_: &KeyboardClose, window, cx| close(window, cx))
         .on_action(move |_: &KeyboardDelete, window, cx| delete(window, cx))
         .on_action(move |_: &KeyboardDone, window, cx| done(window, cx))
-        // A character from a hardware keyboard goes in as it is.
+        // A character from a hardware keyboard goes in as it is, and on a Mac a dead key as
+        // its mark (`typed_by`).
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let stroke = &event.keystroke;
             if stroke.modifiers.platform || stroke.modifiers.control {
                 return;
             }
-            if let Some(input @ Input::Char(_)) = key_input(&stroke.key, stroke.key_char.as_deref())
-            {
+            let typed_char = typed_by(
+                &stroke.key,
+                stroke.key_char.as_deref(),
+                stroke.modifiers.alt || stroke.modifiers.function,
+                cfg!(target_os = "macos"),
+            );
+            if let Some(input @ Input::Char(_)) = key_input(&stroke.key, typed_char) {
                 typed(input, window, cx);
                 cx.stop_propagation();
             }
