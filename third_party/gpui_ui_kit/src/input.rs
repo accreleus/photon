@@ -1822,21 +1822,28 @@ impl Render for InputEntity {
         let editing = is_focused && !disabled && !readonly;
 
         // Get display state from edit_state
+        // Photon delta 14 (#427): with the focus and no edit yet, the field is drawn as the edit
+        // will begin (`ensure_editing_state`): the owner's value, the caret at its end. The edit
+        // begins when the platform first asks for the selection, or at the first key, and
+        // nothing on screen may depend on that: a question asks for no frame.
         let state = self.edit_state.borrow();
-        let selection_anchor = if editing {
-            state.selection_anchor
+        let (cursor_pos, selection_anchor) = if state.editing {
+            (state.cursor, state.selection_anchor.filter(|_| editing))
         } else {
-            None
+            (props.value.chars().count(), None)
         };
-        let cursor_pos = state.cursor;
         // A secure text field's edit text is not copied to be drawn: only its mask is.
-        let edit_text: Option<SharedString> = (editing && state.editing).then(|| {
-            if props.password {
-                Self::cached_password_mask(&self.display_password_mask, &state.text)
-            } else {
-                state.text.clone().into()
-            }
-        });
+        let edit_text: Option<SharedString> =
+            editing.then(|| match (state.editing, props.password) {
+                (true, true) => {
+                    Self::cached_password_mask(&self.display_password_mask, &state.text)
+                }
+                (true, false) => state.text.clone().into(),
+                (false, true) => {
+                    Self::cached_password_mask(&self.display_password_mask, &props.value)
+                }
+                (false, false) => props.value.clone(),
+            });
         drop(state);
 
         let border_color = if has_error {
@@ -2088,6 +2095,11 @@ impl Render for InputEntity {
                 if !after.is_empty() {
                     text_el = text_el.child(Self::drawn_piece(cursor_pos, after, &mut drawn));
                 }
+                // Photon delta 14: the caret alone is lower than a line of text. An empty line
+                // beside it keeps the field as high as it is with a text or its placeholder.
+                if text.is_empty() {
+                    text_el = text_el.child(SharedString::default());
+                }
             } else {
                 let text = display_text.as_ref();
                 let (sel_start_byte, sel_end_byte) =
@@ -2109,7 +2121,12 @@ impl Render for InputEntity {
                 }
             }
         } else if props.value.is_empty() {
-            text_el = text_el.text_color(placeholder_color).child(display_text);
+            // The mark holds the text that is drawn here, for `focus_tests.rs`.
+            let (id, drawn_here) = (props.id.clone(), display_text.clone());
+            text_el = text_el
+                .debug_selector(move || format!("{id}-placeholder:{drawn_here}"))
+                .text_color(placeholder_color)
+                .child(display_text);
         } else {
             text_el = text_el.text_color(text_color).child(Self::drawn_piece(
                 0,
@@ -2323,6 +2340,10 @@ mod place_tests;
 #[cfg(test)]
 #[path = "input/hover_tests.rs"]
 mod hover_tests;
+
+#[cfg(test)]
+#[path = "input/focus_tests.rs"]
+mod focus_tests;
 
 #[cfg(test)]
 mod window_tests;
