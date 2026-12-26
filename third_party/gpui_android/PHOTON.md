@@ -155,8 +155,8 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
 
 ### Video surface (A5)
 
-For video composed behind GPUI's window (`shells/photon/android/README.md`, "The video surface"). Not
-proven on a device yet.
+For video composed behind GPUI's window (`shells/photon/android/README.md`, "The video surface"). Run on the
+Android 15 emulator, not on a device.
 
 26. **The window format has alpha, and keeps it** (`GpuiActivity.{onCreate, onAttachedToWindow,
    onWindowAttributesChanged}`). `NativeActivity` asks for RGB_565, and the system then composes the
@@ -228,7 +228,8 @@ run on Android 9.
 
 ### First look
 
-Type-checked, and their rules tested on a host; no Android has run them yet.
+Their rules are tested on a host, and all of them have run on the Android 15 emulator, in Photon as a whole.
+No real device has run them.
 
 37. **The heavier weights of a variable Roboto** (`src/font_weight.rs`, new, tested on any host;
    `src/android/platform.rs`, `src/lib.rs`). From Android 12 Roboto is one variable file, with no

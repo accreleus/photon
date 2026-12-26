@@ -2,8 +2,7 @@
 
 Emulator only. The question (ADR-0008 §2): does a `SurfaceView` behind the activity's window show
 under GPUI's translucent UI, where GPUI's layout puts it, and does it survive losing its surface?
-Nothing here needs a server, a sign-in or GStreamer. **Not walked yet**: record the result at the end
-of this file.
+Nothing here needs a server, a sign-in or GStreamer. The result is at the end of this file.
 
 Run it on API 35 (the AVD in `../README.md`). If it passes, run steps 1 to 11 once more on API 28, the
 oldest Photon installs on: `SurfaceView` was rewritten between the two, a resume there resets more, and
@@ -80,4 +79,7 @@ content or a vendor's decoder.
 
 ## Result
 
-Not run.
+On 2026-12-26, on the Android 15 emulator (API 35): the arrangement holds, with the bars and with the codec.
+About 32 pictures a second were counted for the bars. The emulator's own Vulkan driver crashed three times in a
+call that gives an object a name; since the debug app names none, it has not come back. Pull request #290 has
+the steps. On the API 28 emulator the app gets no window, for lack of Vulkan (#416), so the question is open there.

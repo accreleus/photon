@@ -1,8 +1,8 @@
 # Walk: input on the Android emulator
 
-For whoever next has the emulator (ADR-0008, slice A2). **Written without a device: nothing below has
-been run**, and the APK has not been built with this code, `GpuiActivity.java` included. Expect the
-first step to find something.
+For whoever next has the emulator (ADR-0008, slice A2). Written without a device. Most of it has run since,
+on 2026-12-25 and 26 on the Android 15 emulator; pull requests #282 and #322 list what was seen and what was
+not tried.
 
 Use the T3 device tools for everything a person does with the screen: `device_list`, `device_open`,
 then the bound `agent-device` command (`open`, `snapshot`, `press`, `screenshot`). `adb` is only for

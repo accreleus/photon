@@ -1,7 +1,8 @@
 # Walk: secret storage on the Android emulator
 
-For whoever next has the emulator (ADR-0008, slice A3). **Written without a device: this version of the
-code has not run on one**, and its latest Java has not been compiled. The design it checks is
+For whoever next has the emulator (ADR-0008, slice A3). Part A has passed on the Android 15 emulator, on
+2026-12-26. Part B could not be done on the screen: the Android 11 emulator offers Photon no usable graphics
+(#416), and only `KeystoreChecks` have passed there. The design it checks is
 [`docs/security/android-secret-storage.md`](../../../../docs/security/android-secret-storage.md).
 
 Do all of it on Android 15 (part A), then on Android 11 (part B), which is the only place the probe key

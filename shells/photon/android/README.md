@@ -78,7 +78,7 @@ checked this way and what still needs a real server or a device.
 
 ## The first look
 
-Built, with their rules tested on a host; **no Android has run them yet**
+Their rules are tested on a host, and they have run on the Android 15 emulator, on no real device
 ([`tests/walk-first-look.md`](tests/walk-first-look.md)).
 
 - **Icon and launch screen.** The adaptive icon's planes are the iOS icon's, from the same source;
@@ -112,7 +112,7 @@ Built, with their rules tested on a host; **no Android has run them yet**
 
 The activity's events reach the backend (`../src/platform/android_input.rs`, `android_pads.rs`,
 `android_keys.rs`) before GPUI, through `gpui_android::raw_input`; the three files need nothing of
-Android's and are tested on any host. **No Android has run any of it yet**: the steps are in
+Android's and are tested on any host. It has run on the Android 15 emulator, on no real device: the steps are in
 [`tests/walk-input.md`](tests/walk-input.md).
 
 - In a session the window is none of the input method's (`FLAG_ALT_FOCUSABLE_IM`): Android offers it every
@@ -132,7 +132,7 @@ Android's and are tested on any host. **No Android has run any of it yet**: the 
 
 ## The video surface
 
-**Not proven yet:** nothing below has run on a device or an emulator. The proof is
+It has run on the Android 15 emulator, on no real device. The proof is
 [`tests/walk-video-surface.md`](tests/walk-video-surface.md).
 
 Video is a `SurfaceView` **behind** the activity's window, at its default order. GPUI draws the window's
