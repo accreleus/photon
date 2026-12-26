@@ -5000,6 +5000,38 @@ mod tests {
     }
 
     #[test]
+    fn a_key_held_while_a_field_is_gone_does_not_type_when_it_is_back() {
+        let again = Key {
+            repeat: true,
+            ..SPACE
+        };
+        let mut session = Session::new();
+        session.compose("rally");
+        session.nowhere = true;
+        assert!(session.draw().restart);
+        deliver_key(&mut session, SPACE);
+        session.nowhere = false;
+        let _ = session.draw();
+        session.reopen();
+        deliver_key(&mut session, again);
+        assert_eq!(session.field.text(), "rally");
+        // Pressed anew it types, and so does the new connection.
+        for key in [
+            Key {
+                down: false,
+                ..SPACE
+            },
+            SPACE,
+            again,
+        ] {
+            deliver_key(&mut session, key);
+        }
+        let _ = session.send(typed("x"));
+        assert!(!session.draw().restart);
+        assert_eq!(session.field.text(), "rally  x");
+    }
+
+    #[test]
     fn only_the_key_that_types_goes_on_typing() {
         let a = press(29, 0, 'a');
         let held = |key| Key {
