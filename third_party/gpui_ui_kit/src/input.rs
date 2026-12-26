@@ -2321,4 +2321,8 @@ mod click_tests;
 mod place_tests;
 
 #[cfg(test)]
+#[path = "input/hover_tests.rs"]
+mod hover_tests;
+
+#[cfg(test)]
 mod window_tests;

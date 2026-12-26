@@ -32,16 +32,9 @@ use gpui::prelude::{
 use gpui::{AnyElement, App, Div, ElementId, Rgba, Window, div, px};
 use gpui_design::DesignSystem;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Factory function type for creating elements with theme access
 pub type SlotFactory = Box<dyn FnOnce(&Theme) -> AnyElement>;
-
-static CARD_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-fn next_card_id() -> ElementId {
-    ElementId::Name(format!("card-{}", CARD_COUNTER.fetch_add(1, Ordering::Relaxed)).into())
-}
 
 /// A card container with optional sections
 #[derive(gpui::IntoElement)]
@@ -68,9 +61,15 @@ pub struct Card {
 
 impl Card {
     /// Create a new empty card
+    ///
+    /// Photon delta 12: the element id is the place in the code that calls this, the same in
+    /// every frame, so what the toolkit keeps for the elements inside (a scroll position, a
+    /// hover, a press) is kept from one frame to the next. Several made by one line of code
+    /// (in a loop) share that id: give each its own with [`Self::id`].
+    #[track_caller]
     pub fn new() -> Self {
         Self {
-            id: next_card_id(),
+            id: ElementId::CodeLocation(*std::panic::Location::caller()),
             header: None,
             header_factory: None,
             content: None,
@@ -303,6 +302,7 @@ impl Card {
 }
 
 impl Default for Card {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -321,6 +321,167 @@ impl RenderOnce for Card {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_has_the_same_id_each_time_its_line_makes_one() {
+        let made = |_| Card::new();
+        let (first, second) = (made(()), made(()));
+        assert_eq!(first.id, second.id, "one line of code, one id");
+        let elsewhere = Card::new();
+        assert_ne!(first.id, elsewhere.id, "another line, another id");
+        assert_eq!(Card::new().id("own").id, ElementId::from("own"));
+        let default = |_| Card::default();
+        assert_eq!(default(()).id, default(()).id);
+    }
+
+    /// A card 200 px high whose content is 900 px high, in a window narrow enough to be
+    /// "mobile": the card's content scrolls.
+    struct Tall;
+
+    impl gpui::Render for Tall {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            Card::new().style(|card| card.h(px(200.0))).content(
+                div().h(px(900.0)).w_full().child(
+                    div()
+                        .debug_selector(|| "card-test-top".into())
+                        .h(px(10.0))
+                        .w(px(10.0)),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_cards_scroll_keeps_its_place_from_one_frame_to_the_next(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Tall);
+        cx.simulate_resize(gpui::size(px(390.0), px(600.0)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        let top = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("card-test-top")
+                .expect("the content is drawn")
+                .top()
+        };
+        let at_rest = top(cx);
+
+        // The wheel turns over the card's content, and the content moves up.
+        let over = gpui::point(px(100.0), px(100.0));
+        cx.simulate_mouse_move(over, None::<gpui::MouseButton>, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-60.0))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        draw(cx);
+        let scrolled = top(cx);
+        assert!(
+            (scrolled - (at_rest - px(60.0))).abs() < px(0.5),
+            "the content moved up by what the wheel turned: from {at_rest:?} to {scrolled:?}"
+        );
+        // Frames drawn after that leave it where it is.
+        for frame in 1..=3 {
+            draw(cx);
+            let now = top(cx);
+            assert!(
+                (now - scrolled).abs() < px(0.5),
+                "frame {frame} after the scroll: the content is at {now:?}, not at {scrolled:?}"
+            );
+        }
+    }
+
+    /// Two cards made by one line, each 200 px high with content 900 px high, in a "mobile"
+    /// window. `own_ids`: each is given an id of its own.
+    struct Pair {
+        own_ids: bool,
+    }
+
+    impl gpui::Render for Pair {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().children((0..2usize).map(|nth| {
+                let card = Card::new().style(|card| card.h(px(200.0))).content(
+                    div().h(px(900.0)).w_full().child(
+                        div()
+                            .debug_selector(move || format!("card-pair-top-{nth}"))
+                            .h(px(10.0))
+                            .w(px(10.0)),
+                    ),
+                );
+                if self.own_ids {
+                    card.id(("card-pair", nth))
+                } else {
+                    card
+                }
+            }))
+        }
+    }
+
+    /// The tops of the two cards' contents after the wheel turned 60 px over the first card.
+    fn pair_scrolled(cx: &mut gpui::TestAppContext, own_ids: bool) -> [gpui::Pixels; 4] {
+        let (_, cx) = cx.add_window_view(|_, _| Pair { own_ids });
+        cx.simulate_resize(gpui::size(px(390.0), px(600.0)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        let tops = |cx: &mut gpui::VisualTestContext| {
+            ["card-pair-top-0", "card-pair-top-1"]
+                .map(|top| cx.debug_bounds(top).expect("the content is drawn").top())
+        };
+        draw(cx);
+        let [first, second] = tops(cx);
+        let over = gpui::point(px(100.0), px(100.0));
+        cx.simulate_mouse_move(over, None::<gpui::MouseButton>, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-60.0))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        draw(cx);
+        draw(cx);
+        let [first_now, second_now] = tops(cx);
+        [first, first_now, second, second_now]
+    }
+
+    #[gpui::test]
+    fn cards_made_by_one_line_scroll_apart_when_each_has_its_own_id(cx: &mut gpui::TestAppContext) {
+        let [first, first_now, second, second_now] = pair_scrolled(cx, true);
+        assert!(
+            (first_now - (first - px(60.0))).abs() < px(0.5),
+            "the first card's content moved up: from {first:?} to {first_now:?}"
+        );
+        assert!(
+            (second_now - second).abs() < px(0.5),
+            "the second card's content stayed: from {second:?} to {second_now:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn cards_made_by_one_line_share_their_scroll_without_ids_of_their_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // What `Card::new` says of such cards, shown: both take the id of the one line, and
+        // the toolkit keeps one scroll position for the two.
+        let [first, first_now, second, second_now] = pair_scrolled(cx, false);
+        assert!(
+            (first_now - (first - px(60.0))).abs() < px(0.5),
+            "the first card's content moved up: from {first:?} to {first_now:?}"
+        );
+        assert!(
+            (second_now - (second - px(60.0))).abs() < px(0.5),
+            "the second card's content moved with it: from {second:?} to {second_now:?}"
+        );
+    }
 
     #[test]
     fn scrollable_on_mobile_defaults_to_none() {

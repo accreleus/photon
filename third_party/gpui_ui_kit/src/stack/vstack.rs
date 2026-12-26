@@ -10,13 +10,6 @@ use gpui::prelude::{
 use gpui::{AnyElement, App, Div, ElementId, Pixels, Window, div, px, relative};
 use gpui_design::DesignSystem;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static VSTACK_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-fn next_vstack_id() -> ElementId {
-    ElementId::Name(format!("vstack-{}", VSTACK_COUNTER.fetch_add(1, Ordering::Relaxed)).into())
-}
 
 /// A vertical stack (column) layout
 ///
@@ -45,6 +38,12 @@ pub struct VStack {
 
 impl VStack {
     /// Create a new vertical stack
+    ///
+    /// Photon delta 12: the element id is the place in the code that calls this, the same in
+    /// every frame, so what the toolkit keeps for the elements inside (a scroll position, a
+    /// hover, a press) is kept from one frame to the next. Several made by one line of code
+    /// (in a loop) share that id: give each its own with [`Self::id`].
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
@@ -63,7 +62,7 @@ impl VStack {
             max_width: None,
             max_height: None,
             design: None,
-            id: next_vstack_id(),
+            id: ElementId::CodeLocation(*std::panic::Location::caller()),
             scrollable_on_mobile: None,
         }
     }
@@ -312,6 +311,7 @@ impl VStack {
 }
 
 impl Default for VStack {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -347,6 +347,15 @@ impl RenderOnce for VStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_has_the_same_id_each_time_its_line_makes_one() {
+        let made = |_| VStack::new();
+        let (first, second) = (made(()), made(()));
+        assert_eq!(first.id, second.id, "one line of code, one id");
+        assert_ne!(first.id, VStack::new().id, "another line, another id");
+        assert_eq!(VStack::new().id("own").id, ElementId::from("own"));
+    }
 
     #[test]
     fn scrollable_on_mobile_defaults_to_none() {
