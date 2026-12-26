@@ -7,7 +7,7 @@
 //! wrong (POL-01).
 
 use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
-use quasar_client_core::control::{ApiError, ErrorDetails};
+use quasar_client_core::control::{ApiError, ErrorDetails, TransportError};
 use quasar_client_core::health::HealthInputs;
 use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::input::{
@@ -2567,6 +2567,7 @@ fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_pla
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
+        cause: Default::default(),
     });
     rig.tick(2_600);
     assert!(armed.lock().unwrap().mint.is_none(), "the mint consumed it");
@@ -3866,6 +3867,7 @@ fn agent_not_connected() -> ControlFailure {
         message: "agent_not_connected".into(),
         retryable: true,
         retry_after_secs: None,
+        cause: Default::default(),
     }
 }
 
@@ -4026,7 +4028,7 @@ fn p06_013_other_mint_refusals_are_retried_within_the_budget() {
         ("429", ApiError::from_status(429, ErrorDetails::default())),
         (
             "a network error",
-            ApiError::Transport("connection reset".into()),
+            ApiError::Transport(TransportError::words_only("connection reset")),
         ),
         (
             "an unreadable body",
@@ -6543,6 +6545,7 @@ fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
+        cause: Default::default(),
     }));
     control
         .sessions
@@ -6574,6 +6577,7 @@ fn a_status_poll_refused_for_good_keeps_its_problem() {
         message: "refused".into(),
         retryable: false,
         retry_after_secs: None,
+        cause: Default::default(),
     }));
     control
         .sessions
@@ -10342,6 +10346,7 @@ fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
         message: "capacity_exhausted".into(),
         retryable: true,
         retry_after_secs: Some(30),
+        cause: Default::default(),
     })));
     rig.launch();
 
@@ -10360,6 +10365,7 @@ fn a_failure_without_a_backoff_hint_is_not_a_refusal() {
             message: "the control plane is unreachable".into(),
             retryable: true,
             retry_after_secs: None,
+            cause: Default::default(),
         },
         ControlFailure::other("bad gateway", false),
     ] {
@@ -10848,6 +10854,7 @@ fn problems_reach_the_bundle_as_they_were_raised() {
         message: "no capacity right now".into(),
         retryable: true,
         retry_after_secs: None,
+        cause: Default::default(),
     }));
     let mut rig = Rig::signed_in(control);
     rig.launch();
@@ -21054,7 +21061,7 @@ mod stall_clocks {
             ),
             (
                 "a network error",
-                || ApiError::Transport("connection reset".into()),
+                || ApiError::Transport(TransportError::words_only("connection reset")),
                 true,
             ),
             (
@@ -21306,7 +21313,7 @@ mod stall_clocks {
         assert!(asked >= 1);
         let wake = 23_000 + 600_000;
         armed.lock().unwrap().mint = Some(ControlFailure::from_signaling_mint(
-            ApiError::Transport("the network is not up yet".into()),
+            ApiError::Transport(TransportError::words_only("the network is not up yet")),
         ));
         raw_tick(&mut rig, wake, Feed::Silent);
         armed.lock().unwrap().mint = None;
@@ -21736,7 +21743,9 @@ mod stall_clocks {
     };
 
     fn network_error() -> ControlFailure {
-        ControlFailure::from_signaling_mint(ApiError::Transport("the network is not up".into()))
+        ControlFailure::from_signaling_mint(ApiError::Transport(TransportError::words_only(
+            "the network is not up",
+        )))
     }
 
     /// The ways into a timed budget. Each has one clock of its own.

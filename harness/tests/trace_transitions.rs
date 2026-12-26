@@ -16,7 +16,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use quasar_client_core::control::{ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport};
+use quasar_client_core::control::{
+    ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportError,
+};
 use quasar_client_core::media_candidate::{
     CandidateKind, MeasurementClock, ServerPin, SystemMeasurementClock, TrustPolicy,
 };
@@ -333,7 +335,9 @@ fn a_control_plane_failure_names_which_transition_it_was_waiting_for() {
     struct AlwaysFails;
     impl HttpTransport for AlwaysFails {
         fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ApiError> {
-            Err(ApiError::Transport("connection refused (fixture)".into()))
+            Err(ApiError::Transport(TransportError::words_only(
+                "connection refused (fixture)",
+            )))
         }
         fn exchange(
             &self,

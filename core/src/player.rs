@@ -45,6 +45,7 @@ use crate::control::{
 use crate::diagnostics::{
     DiagnosticBundle, DiagnosticsRecorder, LogLevel, PhaseTransition, RecoveryRecord,
 };
+use crate::failure_cause::RequestCause;
 use crate::health::{classify, ClientHealth, HealthInputs};
 use crate::input::InputEvent;
 use crate::input_capture::{
@@ -2432,19 +2433,48 @@ pub enum ControlFailure {
     /// advisory report quietly and re-posts once a key exists (ACC-140).
     NoDeviceKey,
     Other {
+        /// For the person at the screen. It can be a transport's or the server's own text.
         message: String,
         retryable: bool,
         retry_after_secs: Option<u64>,
+        /// Why, with nothing of `message` in it ([`ControlFailure::cause`]).
+        cause: RequestCause,
     },
 }
 
 impl ControlFailure {
-    /// A generic retryable/non-retryable failure with no server backoff hint.
+    /// A generic retryable/non-retryable failure with no server backoff hint, and no cause that a
+    /// request had.
     pub fn other(message: impl Into<String>, retryable: bool) -> ControlFailure {
         ControlFailure::Other {
             message: message.into(),
             retryable,
             retry_after_secs: None,
+            cause: RequestCause::Unspecified,
+        }
+    }
+
+    /// Why the request failed, as a value: what a record that leaves the device may say of it.
+    pub fn cause(&self) -> RequestCause {
+        match self {
+            // The one refusal of this kind that is this client's own, before any request.
+            ControlFailure::HttpsRequired { message }
+                if message == crate::control::PLAINTEXT_CREDENTIALS_REFUSED =>
+            {
+                RequestCause::PlainHttp
+            }
+            ControlFailure::HttpsRequired { .. } => RequestCause::Status(403),
+            ControlFailure::Incompatible { .. } => RequestCause::Status(426),
+            ControlFailure::SessionInUse { .. }
+            | ControlFailure::SessionNotReconnectable
+            | ControlFailure::QuotaExceeded => RequestCause::Status(409),
+            ControlFailure::NoHost { .. } => RequestCause::Status(503),
+            ControlFailure::SessionGone => RequestCause::Status(404),
+            // Refused by the server, or nobody was signed in to ask: the kind says both.
+            ControlFailure::Authentication | ControlFailure::NoDeviceKey => {
+                RequestCause::Unspecified
+            }
+            ControlFailure::Other { cause, .. } => *cause,
         }
     }
 
@@ -10597,11 +10627,13 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
                     ControlFailure::Other {
                         message,
                         retry_after_secs,
+                        cause,
                         ..
                     } if stateless => ControlFailure::Other {
                         message,
                         retryable: true,
                         retry_after_secs,
+                        cause,
                     },
                     failure => failure,
                 }
@@ -11420,6 +11452,7 @@ impl ControlFailure {
     /// its own, and stays what [`From<ApiError>`] makes of it.
     pub fn from_signaling_mint(error: ApiError) -> Self {
         let message = error.to_string();
+        let cause = error.cause();
         match error {
             ApiError::Conflict { .. } => ControlFailure::SessionNotReconnectable,
             // An empty answer, or one that cannot be read, is a control plane mid-restart or a
@@ -11428,6 +11461,7 @@ impl ControlFailure {
                 message,
                 retryable: true,
                 retry_after_secs: None,
+                cause,
             },
             // A status the client has no name for: a `5xx` is waited out, anything else (a
             // `4xx` such as `405` or `422`) is a refusal no wait changes.
@@ -11436,6 +11470,7 @@ impl ControlFailure {
                     message,
                     retryable: false,
                     retry_after_secs: None,
+                    cause,
                 }
             }
             other => map_api_error(other),
@@ -11505,6 +11540,7 @@ fn answer_kind(error: &ApiError) -> String {
 fn map_api_error(error: ApiError) -> ControlFailure {
     let retry_after_secs = error.retry_after_secs();
     let message = error.to_string();
+    let cause = error.cause();
     match error {
         ApiError::Unauthorized | ApiError::NotAuthenticated => ControlFailure::Authentication,
         ApiError::HttpsRequired { message } => ControlFailure::HttpsRequired { message },
@@ -11567,12 +11603,14 @@ fn map_api_error(error: ApiError) -> ControlFailure {
                 message,
                 retryable: true,
                 retry_after_secs,
+                cause,
             }
         }
         _ => ControlFailure::Other {
             message,
             retryable: false,
             retry_after_secs,
+            cause,
         },
     }
 }

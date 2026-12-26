@@ -2397,7 +2397,7 @@ impl HttpTransport for ServerControl {
             (HttpMethod::Post, "/v1/auth/logout") => {
                 let revoke = self.server.revoke.lock().unwrap().clone();
                 if let Some(Exchange::Unanswered(silent)) = revoke {
-                    return Err(ApiError::Transport(silent.message));
+                    return Err(ApiError::Transport(silent.into()));
                 }
             }
             (HttpMethod::Delete, path) if path.starts_with("/v1/sessions/") => {

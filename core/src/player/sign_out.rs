@@ -51,8 +51,8 @@ impl From<RevokeError> for SignOutFailure {
     fn from(error: RevokeError) -> Self {
         match error {
             RevokeError::Unanswered(silent) => match silent.sent {
-                Sent::No => SignOutFailure::NotSent(silent.cause),
-                Sent::Maybe => SignOutFailure::Unanswered(silent.cause),
+                Sent::No => SignOutFailure::NotSent(silent.cause.silence()),
+                Sent::Maybe => SignOutFailure::Unanswered(silent.cause.silence()),
             },
             RevokeError::Refused(error) => SignOutFailure::Refused {
                 answer: super::answer_kind(&error),
@@ -174,7 +174,7 @@ mod tests {
         fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
             match self.exchange(request) {
                 Exchange::Answered(answered) => Ok(answered.response),
-                Exchange::Unanswered(silent) => Err(ApiError::Transport(silent.message)),
+                Exchange::Unanswered(silent) => Err(ApiError::Transport(silent.into())),
             }
         }
         fn exchange(&self, request: HttpRequest) -> Exchange {

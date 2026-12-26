@@ -27,9 +27,9 @@ use quasar_client_core::api::generated::LaunchRequest;
 use quasar_client_core::control::exchange::{Exchange, Sent};
 use quasar_client_core::control::{
     ApiError, Client, ClientConfig, CredentialTransport, HttpMethod, HttpRequest, HttpResponse,
-    HttpTransport,
+    HttpTransport, TransportError,
 };
-use quasar_client_core::launch_wait::SilenceCause;
+use quasar_client_core::failure_cause::TransportCause;
 use quasar_client_core::player::{
     IceServerConfig, MediaSession, PlayerCodec, SignalingCoordinates, StreamDescription,
 };
@@ -391,16 +391,33 @@ fn headers_of(response: &reqwest::blocking::Response) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What a request that got no status line says about itself, as core's own transport reads it
+/// (`control_http`), and the whole line of its causes.
+fn no_answer(error: &reqwest::Error, redirected: bool) -> (Sent, TransportCause, String) {
+    let (message, certificate) = quasar_client_core::tls_pin::read_failure(error);
+    let cause = match certificate {
+        Some(reason) => TransportCause::Certificate(reason),
+        None if error.is_timeout() => TransportCause::Timeout,
+        None => TransportCause::Unreachable,
+    };
+    let never_left = (error.is_connect() || error.is_builder()) && !redirected;
+    let sent = if never_left { Sent::No } else { Sent::Maybe };
+    (sent, cause, message)
+}
+
 impl HttpTransport for PinnedTransport {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        let response = self
-            .send(request)
-            .map_err(|(error, _)| ApiError::Transport(error.to_string()))?;
+        let response = self.send(request).map_err(|(error, redirected)| {
+            let (sent, cause, _) = no_answer(&error, redirected);
+            ApiError::Transport(TransportError::no_answer(sent, cause, error.to_string()))
+        })?;
         let status = response.status().as_u16();
         let headers = headers_of(&response);
         let body = response
             .bytes()
-            .map_err(|error| ApiError::Transport(error.to_string()))?
+            .map_err(|error| {
+                ApiError::Transport(TransportError::body_lost(status, error.to_string()))
+            })?
             .to_vec();
         let mut http = HttpResponse::new(status, body);
         http.headers = headers;
@@ -412,16 +429,7 @@ impl HttpTransport for PinnedTransport {
         let response = match self.send(request) {
             Ok(response) => response,
             Err((error, redirected)) => {
-                let (message, certificate) = quasar_client_core::tls_pin::read_failure(&error);
-                let cause = if certificate {
-                    SilenceCause::Certificate
-                } else if error.is_timeout() {
-                    SilenceCause::Timeout
-                } else {
-                    SilenceCause::Unreachable
-                };
-                let never_left = (error.is_connect() || error.is_builder()) && !redirected;
-                let sent = if never_left { Sent::No } else { Sent::Maybe };
+                let (sent, cause, message) = no_answer(&error, redirected);
                 return Exchange::silent(sent, cause, message);
             }
         };
@@ -1218,7 +1226,7 @@ mod tests {
                 Exchange::Unanswered(silent) => {
                     assert_eq!(
                         (silent.sent, silent.cause),
-                        (expected, SilenceCause::Unreachable)
+                        (expected, TransportCause::Unreachable)
                     );
                 }
                 other => panic!("{other:?}"),

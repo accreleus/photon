@@ -45,9 +45,9 @@ use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use crate::control::exchange::{Exchange, Sent};
 use crate::control::{
     fetch_tls_certificate, ApiError, CertificateOffer, CredentialTransport, HttpMethod,
-    HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
+    HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl, TransportError,
 };
-use crate::launch_wait::SilenceCause;
+use crate::failure_cause::TransportCause;
 use crate::media_candidate::TrustPolicy;
 use crate::server_url::{self, ServerUrlError};
 use crate::tls_pin;
@@ -217,13 +217,11 @@ impl ControlTransport {
         best.map(|rtt| (rtt.as_secs_f64() * 1000.0).round().max(1.0) as i64)
     }
 
-    fn record(&self, failure: TransportFailure) -> ApiError {
-        let message = failure.message().to_owned();
+    fn record(&self, failure: TransportFailure) {
         *self
             .last_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(failure);
-        ApiError::Transport(message)
     }
 }
 
@@ -237,34 +235,29 @@ impl TransportBaseUrl for ControlTransport {
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl HttpTransport for ControlTransport {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        let response = match self.send(request) {
-            Ok(response) => response,
+        let outcome = self.send(request);
+        match &outcome {
             Err(
                 SendError::NoAnswer { failure, .. }
                 | SendError::BodyLost {
                     why: BodyLoss::Transport(failure),
                     ..
                 },
-            ) => return Err(self.record(failure)),
-            Err(SendError::BodyLost {
-                why: BodyLoss::TooLarge(message),
+            ) => self.record(failure.clone()),
+            // Too large: the server answered, so the connection is not what failed.
+            Ok(_)
+            | Err(SendError::BodyLost {
+                why: BodyLoss::TooLarge(_),
                 ..
-            }) => {
-                // The server answered, so the connection is not what failed.
-                self.clear_failure();
-                return Err(ApiError::Decode(message));
-            }
-        };
-        self.clear_failure();
-        Ok(response)
+            }) => self.clear_failure(),
+        }
+        outcome.map_err(SendError::into_api_error)
     }
 
     fn exchange(&self, request: HttpRequest) -> Exchange {
         let outcome = self.send(request);
         match &outcome {
-            Err(SendError::NoAnswer { failure, .. }) => {
-                self.record(failure.clone());
-            }
+            Err(SendError::NoAnswer { failure, .. }) => self.record(failure.clone()),
             // A status line is contact, whatever became of the body.
             Ok(_) | Err(SendError::BodyLost { .. }) => self.clear_failure(),
         }
@@ -312,7 +305,7 @@ enum SendError {
     NoAnswer {
         failure: TransportFailure,
         sent: Sent,
-        cause: SilenceCause,
+        cause: TransportCause,
     },
     /// The status line and the headers arrived, and the body did not.
     BodyLost {
@@ -320,6 +313,30 @@ enum SendError {
         headers: Vec<(String, String)>,
         why: BodyLoss,
     },
+}
+
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
+impl SendError {
+    /// The one error [`HttpTransport::execute`] has for it.
+    fn into_api_error(self) -> ApiError {
+        match self {
+            SendError::NoAnswer {
+                failure,
+                sent,
+                cause,
+            } => ApiError::Transport(TransportError::no_answer(sent, cause, failure.message())),
+            SendError::BodyLost {
+                status,
+                why: BodyLoss::Transport(failure),
+                ..
+            } => ApiError::Transport(TransportError::body_lost(status, failure.message())),
+            // Reported as a refusal, not as an unreachable server: it answered.
+            SendError::BodyLost {
+                why: BodyLoss::TooLarge(message),
+                ..
+            } => ApiError::Decode(message),
+        }
+    }
 }
 
 /// Why a body could not be had.
@@ -362,13 +379,20 @@ fn exchanged(outcome: Result<HttpResponse, SendError>) -> Exchange {
 /// What a request that got no status line says about itself.
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn no_answer(error: &reqwest::Error, redirected: bool) -> SendError {
-    let failure = classify(error);
-    let cause = if failure.is_certificate() {
-        SilenceCause::Certificate
-    } else if error.is_timeout() {
-        SilenceCause::Timeout
-    } else {
-        SilenceCause::Unreachable
+    let (rendered, certificate) = tls_pin::read_failure(error);
+    let (failure, cause) = match certificate {
+        Some(reason) => (
+            TransportFailure::Certificate(rendered),
+            TransportCause::Certificate(reason),
+        ),
+        None => (
+            TransportFailure::Unreachable(rendered),
+            if error.is_timeout() {
+                TransportCause::Timeout
+            } else {
+                TransportCause::Unreachable
+            },
+        ),
     };
     // Certainly not sent: it could not be built, or its connection never came up (TCP, TLS, the
     // pin). Not so after a redirect: the first server had the request, and only the second
@@ -501,8 +525,8 @@ fn redirect_policy(followed: Arc<AtomicU64>) -> reqwest::redirect::Policy {
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn classify(error: &reqwest::Error) -> TransportFailure {
     match tls_pin::read_failure(error) {
-        (rendered, true) => TransportFailure::Certificate(rendered),
-        (rendered, false) => TransportFailure::Unreachable(rendered),
+        (rendered, Some(_)) => TransportFailure::Certificate(rendered),
+        (rendered, None) => TransportFailure::Unreachable(rendered),
     }
 }
 
@@ -649,7 +673,7 @@ fn review_with_system_roots(
         client: review_client(reader)?,
     };
     let offer = fetch_tls_certificate(&transport).map_err(|error| match error {
-        ApiError::Transport(message) => ReviewError::Unreachable(message),
+        ApiError::Transport(error) => ReviewError::Unreachable(error.message),
         other => ReviewError::Rejected(other.to_string()),
     })?;
     let presented = *presented.lock().unwrap_or_else(PoisonError::into_inner);
@@ -756,20 +780,7 @@ impl HttpTransport for OfferTransport {
     }
 
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        self.send(request).map_err(|error| {
-            match error {
-                SendError::NoAnswer { failure, .. }
-                | SendError::BodyLost {
-                    why: BodyLoss::Transport(failure),
-                    ..
-                } => ApiError::Transport(failure.message().to_owned()),
-                // Reported as a refusal, not as an unreachable server: it answered.
-                SendError::BodyLost {
-                    why: BodyLoss::TooLarge(message),
-                    ..
-                } => ApiError::Decode(message),
-            }
-        })
+        self.send(request).map_err(SendError::into_api_error)
     }
 }
 
