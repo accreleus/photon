@@ -26,8 +26,9 @@
 #      `--features automation,fake-engine` (the offline stack end to end, headless), then
 #      `photon-e2e` (plans, timings, the scrubber, the bundle validator, always-stop), then
 #      core with every feature the shell links on a Mac (clippy and tests: the HTTP client, the
-#      artwork cache, WebTransport and the GStreamer engine; the root workspace's gate, `cargo test
-#      --workspace`, builds core without them)
+#      artwork cache, WebTransport and the GStreamer engine; the harness does not ask for
+#      them), then the root workspace as `ci.yml` tests it (the harness's own tests, and core with
+#      the fake engine)
 #   4. snapshots: every screen rendered offscreen into a temporary directory, dark (`<name>.png`)
 #      and light (`<name>-light.png`, `--all-light`; session surfaces dark in both, which the
 #      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
@@ -154,6 +155,7 @@ run "tests (photon-e2e: plans, timings, scrub, bundle, always-stop)" cargo_photo
 CORE_FEATURES=artwork,webtransport-agent,gstreamer-macos,test-hold-rebuild
 run "clippy (core: HTTP client, artwork, WebTransport, engine)" cargo_root clippy --locked -p quasar-client-core --features "$CORE_FEATURES" --all-targets -- -D warnings
 run "tests (core: HTTP client, artwork, WebTransport, engine)" cargo_root test --locked -p quasar-client-core --features "$CORE_FEATURES"
+run "tests (root workspace: the harness, core with the fake engine)" cargo_root test --locked --workspace
 
 check_snapshots() {
     local out count listed bad=0 png dims

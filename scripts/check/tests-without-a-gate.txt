@@ -12,7 +12,6 @@
 shells/photon/src/platform/linux/ | 36 | needs the real Linux shell in ci's Fedora job (#439)
 
 core/src/capability.rs::an_android_build_names_itself_and_claims_no_decoder | 1 | runs on Android only; constant assertions beside it hold for every Android build (#440)
-core/src/capability.rs::the_macos_report_matches_its_golden_fixture | 1 | a Mac build without the media engine, which nothing ships (#440)
 shells/photon-web/src/wt.rs | 1 | the module is wasm only, and no gate has a test runner for wasm (#440)
 
 # The mobile backends, a line for each file so that two branches seldom change the same one.
