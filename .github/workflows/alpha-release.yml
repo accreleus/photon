@@ -162,7 +162,7 @@ jobs:
           # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
           # the binaries. This is it, attached to the release beside the .dmg.
           SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
-          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae" "$SRC/photon-applemedia"
+          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae"
           packages=()
           while IFS=$'\t' read -r package _; do
             [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
@@ -201,16 +201,10 @@ jobs:
             exit 1
           fi
           echo "==> $(wc -l <<<"$want" | tr -d ' ') checksums of the table and the formulae are all there"
-          # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
-          sha="$(jq -r '.patched_plugins.applemedia.source.sha256' "$LOCK")"
-          curl -fsSL --retry 3 "$url" -o "$SRC/photon-applemedia/$(basename "$url")"
-          echo "$sha  $SRC/photon-applemedia/$(basename "$url")" | shasum -a 256 -c -
-          cp third_party/patches/gst-plugins-bad/*.patch scripts/build/build-gstreamer-patched-macos.sh \
-            scripts/lib/applemedia-patches.sh "$SRC/photon-applemedia/"
-          # libidn2, which is not Homebrew's build: the source, the patch and the build script with all it
-          # reads, in the folders that it expects. The script runs from there before the archive is made.
+          # Photon's own builds, the patched applemedia plugin and libidn2: the source, the patches and the
+          # build script with all it reads, in the folders that it expects. The scripts run from there before
+          # the archive is made.
           scripts/release/gather-own-builds.sh "$SRC"
           scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
@@ -222,7 +216,8 @@ jobs:
                                patches that homebrew/core itself carries for them
           homebrew-cache/      every source archive, resource and patch those formulae use
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
-                               the modified libgstapplemedia.dylib
+                               the modified libgstapplemedia.dylib from them:
+                               photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
           photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
                                libidn2.0.dylib, modified on 2026-12-26, from them:
                                photon-libidn2/scripts/build/build-libidn2-macos.sh

@@ -8,9 +8,10 @@
 # script runs from there; and the source where the script looks for it before it downloads anything. URLs and
 # SHA-256 come from the release lock.
 #
-# --check copies each folder, runs its script in the copy, and compares code and data of the library with the
-# one in third_party/build of this repository, which the app was built with. It needs what the build scripts
-# need. The release workflows do both.
+# --check compares the source and the patches in each folder with the lock, copies the folder, runs its script in the copy, and compares code and data of the library with the
+# one in third_party/build of this repository, which the app was built with. The patched applemedia plugin is
+# optional: without one there, its script only has to run. It needs what the build scripts need. The release
+# workflows do both.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,11 +21,13 @@ LOCK="$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json"
 own_builds() {
     printf '%s\t%s\t%s\t%s\t%s\n' \
         libidn2 .rebuilt_libraries.libidn2 scripts/build/build-libidn2-macos.sh libidn2.0.dylib \
-        "scripts/lib/log.sh"
+        "scripts/lib/log.sh" \
+        applemedia .patched_plugins.applemedia scripts/build/build-gstreamer-patched-macos.sh libgstapplemedia.dylib \
+        "scripts/lib/log.sh scripts/lib/applemedia-patches.sh"
 }
 
 lay_out() {
-    local folder="$1" recipe="$2" script="$3" others="$4" url sha file source
+    local folder="$1" recipe="$2" script="$3" others="$4" url file source
     mkdir -p "$folder/third_party/build/cache"
     # shellcheck disable=SC2086 # `others` is a list
     while IFS= read -r file; do
@@ -32,7 +35,6 @@ lay_out() {
         cp "$REPO_ROOT/$file" "$folder/$file"
     done < <(printf '%s\n' "$script" $others; jq -r "$recipe.patches[].path" "$LOCK")
     url="$(jq -r "$recipe.source.url" "$LOCK")"
-    sha="$(jq -r "$recipe.source.sha256" "$LOCK")"
     source="$folder/third_party/build/cache/$(basename "$url")"
     # The build has downloaded it.
     if [[ -f "$REPO_ROOT/third_party/build/cache/$(basename "$url")" ]]; then
@@ -40,13 +42,29 @@ lay_out() {
     else
         curl -fsSL --retry 3 "$url" -o "$source"
     fi
-    echo "$sha  $source" | shasum -a 256 -c - >/dev/null || { echo "ERROR: $source is not the locked source" >&2; exit 1; }
+    locked "$folder" "$recipe"
+}
+
+# The source and the patches in a folder are the lock's. The build script would download a source that is missing
+# or damaged there, and so hide that.
+locked() {
+    local folder="$1" recipe="$2" file sha
+    while IFS=$'\t' read -r file sha; do
+        [[ -f "$folder/$file" ]] || { echo "ERROR: $(basename "$folder") has no $file" >&2; exit 1; }
+        [[ "$(shasum -a 256 "$folder/$file" | cut -d' ' -f1)" == "$sha" ]] \
+            || { echo "ERROR: $(basename "$folder"): $file has not the SHA-256 of the lock" >&2; exit 1; }
+    done < <(jq -r "$recipe"' | (.source | ["third_party/build/cache/" + (.url | split("/") | last), .sha256]),
+        (.patches[] | [.path, .sha256]) | @tsv' "$LOCK")
 }
 
 rebuild() {
-    local folder="$1" name="$2" script="$3" library="$4" copy built
+    local folder="$1" name="$2" recipe="$3" script="$4" library="$5" copy built
     built="third_party/build/$name/$library"
-    [[ -f "$REPO_ROOT/$built" ]] || { echo "ERROR: no $built to compare with" >&2; exit 1; }
+    if [[ ! -f "$REPO_ROOT/$built" && "$recipe" != .patched_plugins.* ]]; then
+        echo "ERROR: no $built to compare with" >&2
+        exit 1
+    fi
+    locked "$folder" "$recipe"
     copy="$(mktemp -d "${TMPDIR:-/tmp}/photon-own-build.XXXXXX")"
     cp -R "$folder/." "$copy/"
     if ! bash "$copy/$script" >"$copy/output" 2>&1; then
@@ -54,10 +72,15 @@ rebuild() {
         echo "ERROR: $script does not run from $(basename "$folder")" >&2
         exit 1
     fi
-    python3 -B "$REPO_ROOT/scripts/release/runtime_notices.py" same-code "$copy/$built" "$REPO_ROOT/$built" \
-        || { echo "ERROR: $(basename "$folder") does not make the $library that the app was built with" >&2; exit 1; }
+    if [[ ! -f "$REPO_ROOT/$built" ]]; then
+        echo "==> $(basename "$folder"): its script runs from there and makes $library (this build has none to compare)"
+    elif python3 -B "$REPO_ROOT/scripts/release/runtime_notices.py" same-code "$copy/$built" "$REPO_ROOT/$built"; then
+        echo "==> $(basename "$folder"): its script runs from there and makes the same $library"
+    else
+        echo "ERROR: $(basename "$folder") does not make the $library that the app was built with" >&2
+        exit 1
+    fi
     rm -rf "$copy"
-    echo "==> $(basename "$folder"): its script runs from there and makes the same $library"
 }
 
 check=0
@@ -65,7 +88,7 @@ if [[ "${1:-}" == --check ]]; then check=1; shift; fi
 [[ $# -eq 1 ]] || { echo "usage: $0 [--check] <folder>" >&2; exit 2; }
 while IFS=$'\t' read -r name recipe script library others <&3; do
     if [[ "$check" == 1 ]]; then
-        rebuild "$1/photon-$name" "$name" "$script" "$library"
+        rebuild "$1/photon-$name" "$name" "$recipe" "$script" "$library"
     else
         lay_out "$1/photon-$name" "$recipe" "$script" "$others"
         echo "==> photon-$name: $(cd "$1/photon-$name" && find . -type f | wc -l | tr -d ' ') files"
