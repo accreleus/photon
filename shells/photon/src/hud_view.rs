@@ -382,7 +382,9 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
     // A side bar is glyphs only: a refused change's notice, else the focused control's name,
     // stands in the hint slot on the bar's inward side, outside the band (a top or bottom bar
     // shows it in its own hint slot).
-    let chip = if dock.horizontal() {
+    // Where focus follows touch every bar shows it there. In the bar it makes room for itself, and goes with
+    // the focus ring as a finger comes down: the buttons moved under the finger, and it pressed another.
+    let chip = if dock.horizontal() && !ui.chrome.tap_blurs {
         None
     } else {
         match (&hud.notice, focused_tip) {
@@ -392,17 +394,15 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         }
     };
     let chip = chip.map(|chip| {
-        let host = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .flex()
-            .items_center()
-            .child(chip);
-        match dock {
-            Dock::Left => host.left(len(shown)),
-            _ => host.right(len(shown)),
-        }
+        let host = div().absolute().flex().items_center();
+        let host = match dock {
+            Dock::Left => host.top_0().bottom_0().left(len(shown)),
+            Dock::Right => host.top_0().bottom_0().right(len(shown)),
+            Dock::Top => across(host).top(len(shown)).pt(len(tokens::S2)),
+            Dock::Bottom => across(host).bottom(len(shown)).pb(len(tokens::S2)),
+        };
+        host.when(dock.horizontal(), |host| host.justify_center())
+            .child(chip)
     });
     div()
         .absolute()
@@ -414,8 +414,8 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         .into_any_element()
 }
 
-/// The hint slot of a side dock: a refused change's notice (an alert, in the warning text) or the
-/// focused glyph's name, as a small glass label.
+/// The hint slot of a side dock, and of every dock where focus follows touch: a refused change's notice
+/// (an alert, in the warning text) or the focused glyph's name, as a small glass label.
 fn hint_chip(text: SharedString, notice: bool) -> gpui::Stateful<gpui::Div> {
     super::kit::glass_chip(text, notice.then_some(super::kit::NoticeTone::Warning))
         .id("hud-hint-chip")
@@ -621,8 +621,14 @@ fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>
         // focus), a refused change's notice, else the chords. One line, cut short before it wraps.
         // The focused control's name and its chord keep their room: the readout gives way to them
         // (council round 1), only the chord reminder is cut short.
-        let reserve = hud.notice.is_some() || focused_tip.is_some();
-        let (text, tone, alert) = match (&hud.notice, focused_tip) {
+        // Neither where focus follows touch: beside the bar, where they move nothing (`docked`).
+        let (notice, tip) = if ui.chrome.tap_blurs {
+            (None, None)
+        } else {
+            (hud.notice.as_ref(), focused_tip)
+        };
+        let reserve = notice.is_some() || tip.is_some();
+        let (text, tone, alert) = match (notice, tip) {
             // A refused change's notice holds the slot for as long as it lasts, as an alert.
             (Some(notice), _) => (
                 Some(SharedString::from(notice.clone())),

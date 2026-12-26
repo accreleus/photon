@@ -462,6 +462,42 @@ fn a_finger_moves_no_focus_in_a_session_before_its_click() {
     }
 }
 
+/// The ring goes as soon as a finger moves a little, before it lifts. Nothing of a session's menu may move
+/// with it: the click would press what came under the finger. On every dock, with the menu closed, open and
+/// with a section, the buttons are where they are with the ring on one of them and with none.
+fn a_sessions_buttons_stay_where_they_are_when_the_ring_goes() {
+    let mut tried = 0;
+    for fixture in fixtures::all() {
+        let name = fixture.name;
+        if !matches!(&fixture.screen, Screen::Session(session) if session.hud.is_some()) {
+            continue;
+        }
+        let ids: Vec<String> = elements::elements(&fixture.screen)
+            .into_iter()
+            .map(|element| element.id)
+            .collect();
+        let places = |ring: Ring| {
+            let _rig = rig_of(screen_of(name), None, touch(), ring);
+            ids.iter()
+                .map(|id| (id.clone(), photon::theme::placed(id)))
+                .collect::<Vec<_>>()
+        };
+        let still = places(Ring::none());
+        if !still
+            .iter()
+            .any(|(id, at)| id == elements::HUD_EXIT && at.is_some())
+        {
+            continue;
+        }
+        for chosen in [elements::HUD_EXIT, elements::HUD_MIC] {
+            let ringed = places(Ring::on(chosen));
+            assert_eq!(ringed, still, "{name}: with the ring on {chosen}");
+        }
+        tried += 1;
+    }
+    assert!(tried > 8, "sessions with the menu's buttons: {tried}");
+}
+
 /// And with no ring: the launch options scroll to the row that has the focus either way.
 fn a_finger_moves_no_focus_in_the_launch_options_before_its_click() {
     let row = "game.options.res.720";
@@ -639,6 +675,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_finger_moves_no_focus_in_a_session_before_its_click",
         a_finger_moves_no_focus_in_a_session_before_its_click,
+    ),
+    (
+        "a_sessions_buttons_stay_where_they_are_when_the_ring_goes",
+        a_sessions_buttons_stay_where_they_are_when_the_ring_goes,
     ),
     (
         "a_finger_moves_no_focus_in_the_launch_options_before_its_click",
