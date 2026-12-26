@@ -270,6 +270,32 @@ impl Keys {
         }
     }
 
+    /// The control that takes the focus on a session's frame which draws nothing the focus is on
+    /// (`view::ring`). With the menu open, its control; at rest the picture ([`Keys::of`]).
+    ///
+    /// Never the bar's Menu button, though a menu that a person closes rests the focus there
+    /// (`hud::rest_focus`). A focus that was lost is given to nothing that Tab, Space or Return
+    /// act from: End session is one step from Menu, and a session whose menu nobody opened is not
+    /// ended by two keys that were meant for the game. From the picture those keys do nothing,
+    /// and the session's shortcuts work.
+    ///
+    /// None under a loader or a card, whose Cancel and whose first action a lost focus does not
+    /// choose; none under the on-screen keyboard; none while the game has the input, where no key
+    /// is the UI's; and none while a game switch shows its scene, which hides the bar. The focus
+    /// the closed menu or the switch asked for is on the Menu button in both, and is found there
+    /// when the bar is drawn again.
+    pub(crate) fn place(screen: &Screen, keyboard: bool) -> Option<SharedString> {
+        let Screen::Session(session) = screen else {
+            return None;
+        };
+        let covered = session.loader.is_some() || session.failure.is_some();
+        let switching = session.hud.as_ref().is_some_and(|hud| hud.swap.is_some());
+        if covered || session.captured || switching || keyboard {
+            return None;
+        }
+        Keys::of(screen).map(|keys| keys.control)
+    }
+
     /// Whether `keystroke` is bound there. A binding with no context (Quit, Couch mode) works whatever
     /// has the focus, and is not counted.
     pub(crate) fn bind(&self, keystroke: &gpui::Keystroke, cx: &App) -> bool {
@@ -2708,10 +2734,12 @@ fn title_bar<E: InteractiveElement>(bar: E) -> E {
     })
 }
 
-/// The window's root: ⌃⌘F on every screen, and on the session the HUD's chords and its menu
-/// items (`STREAM_SHORTCUTS`). Bound at the root so they work with nothing focused; a menu item
-/// whose action nothing here handles is greyed out by AppKit, so the Stream menu is disabled
-/// outside a session.
+/// The screen's root: ⌃⌘F on every screen, and on the session the HUD's chords and its menu
+/// items (`STREAM_SHORTCUTS`). They work from whatever this screen draws that has the focus; a key
+/// that comes while nothing drawn has it goes to the window's own root, above this one, and
+/// reaches none of them (`view::ring` and `view::install_keys_without_focus` give the keys a
+/// place for that). A menu item whose action nothing here handles is greyed out by AppKit, so
+/// the Stream menu is disabled outside a session.
 fn session_keys(root: gpui::Div, in_session: bool, ui: &Ui) -> gpui::Div {
     let id = |id: &'static str| {
         let activate = Rc::clone(&ui.actions.activate);
@@ -4686,10 +4714,19 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         // Off the desktop the picture itself takes focus when nothing over it does (a TV's
         // remote has no pointer, and the HUD may be hidden at rest): the session's keys (the
         // remote's Menu and Play/Pause, `keys::session_menu_keys`) then reach its context.
-        .when(
-            !crate::platform::desktop_window() || ui.chrome.tap_blurs,
-            |region| region.track_focus(&Button::focus_handle_for(elements::SESSION_VIDEO, cx)),
-        )
+        // So it is in the browser too (`desktop_window` is the Mac's, Linux's and Windows').
+        // In a desktop window a click on the picture is the game's and leaves the focus where
+        // it is, and the picture is no stop for a screen reader: its focus stands on a place of no
+        // size in it, for a frame that draws nothing else the focus is on (`view::ring`). The
+        // session's shortcuts reach its context from there.
+        .map(|region| {
+            let focus = Button::focus_handle_for(elements::SESSION_VIDEO, cx);
+            if !crate::platform::desktop_window() || ui.chrome.tap_blurs {
+                region.track_focus(&focus)
+            } else {
+                region.child(div().absolute().size_0().track_focus(&focus))
+            }
+        })
         .child(picture);
     // Before core has a session there is no picture to place (core's launch resets the surface,
     // and the shell attaches one after that).
@@ -4892,6 +4929,103 @@ mod tests {
             4,
             "a loader, a card, a menu and a rest: {seen:?}"
         );
+    }
+
+    /// A focus that is on nothing drawn is given a place on a session that plays, and the place
+    /// is a control its frame draws: the open menu's, and at rest the picture, also where the
+    /// frame draws the bar's Menu button. No place under a loader, a card or the on-screen
+    /// keyboard, while the game has the input, or while a game switch shows its scene.
+    #[test]
+    fn a_lost_focus_has_a_place_on_a_session_that_plays() {
+        use crate::model::hud::Level;
+        let mut screens: Vec<(String, Screen)> = crate::fixtures::all()
+            .into_iter()
+            .map(|fixture| (fixture.name.to_owned(), fixture.screen))
+            .collect();
+        // The bar hidden at rest, with the input released: every resting session once more
+        // with nothing of its bar drawn.
+        let hidden: Vec<(String, Screen)> = screens
+            .iter()
+            .filter_map(|(name, screen)| {
+                let Screen::Session(session) = screen else {
+                    return None;
+                };
+                let mut session = session.clone();
+                let hud = session.hud.as_mut()?;
+                if hud.level != Level::Pill || hud.swap.is_some() || session.captured {
+                    return None;
+                }
+                hud.level = Level::Hidden;
+                Some((format!("{name}, its bar hidden"), Screen::Session(session)))
+            })
+            .collect();
+        assert!(!hidden.is_empty(), "a session at rest");
+        screens.extend(hidden);
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, screen) in &screens {
+            let place = Keys::place(screen, false);
+            let Screen::Session(session) = screen else {
+                assert_eq!(place, None, "{name}: no session");
+                continue;
+            };
+            assert_eq!(
+                Keys::place(screen, true),
+                None,
+                "{name}: under the on-screen keyboard"
+            );
+            let (loader, card) = (session.loader.is_some(), session.failure.is_some());
+            let switching = session.hud.as_ref().is_some_and(|hud| hud.swap.is_some());
+            if loader || card || session.captured || switching {
+                assert_eq!(place, None, "{name}");
+                seen.insert(match (loader, card, session.captured) {
+                    (true, ..) => "a loader",
+                    (_, true, _) => "a card",
+                    (.., true) => "a captured game",
+                    _ => "a switch",
+                });
+                continue;
+            }
+            let place = place.unwrap_or_else(|| panic!("{name}: a place"));
+            let drawn = |id: &str| {
+                crate::elements::elements(screen)
+                    .iter()
+                    .any(|element| element.id == id)
+            };
+            assert!(drawn(&place), "{name}: {place} is drawn");
+            let menu = session
+                .hud
+                .as_ref()
+                .is_some_and(|hud| matches!(hud.level, Level::Bar | Level::Shelf));
+            seen.insert(match (menu, drawn(elements::HUD_MENU)) {
+                (true, _) => {
+                    assert!(place.starts_with(elements::HUD_TAB_PREFIX), "{name}");
+                    "the menu"
+                }
+                // Not the Menu button, which this frame draws.
+                (false, true) => {
+                    assert_eq!(place, elements::SESSION_VIDEO, "{name}");
+                    "the picture, beside the Menu button"
+                }
+                (false, false) => {
+                    assert_eq!(place, elements::SESSION_VIDEO, "{name}");
+                    "the picture, the bar hidden"
+                }
+            });
+        }
+        let all = [
+            "a loader",
+            "a card",
+            "a captured game",
+            "a switch",
+            "the menu",
+            "the picture, beside the Menu button",
+            "the picture, the bar hidden",
+        ];
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), {
+            let mut all = all.to_vec();
+            all.sort_unstable();
+            all
+        });
     }
 
     #[test]
