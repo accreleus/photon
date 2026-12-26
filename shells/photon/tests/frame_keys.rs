@@ -3789,6 +3789,67 @@ fn a_loader_over_the_picture_has_the_keys() {
 }
 
 /// The fixture's runtimes, with the session that [`playing::Host`] names.
+/// The Android host's Back in a session (`android/src/back.rs`), asked at once after the model has
+/// changed, with no frame between: it opens and closes the menu, does nothing while the game is switched,
+/// and is the app's step back as soon as the session is over.
+fn androids_back_goes_by_the_model_and_leaves_a_switch_alone() {
+    use palette_rig::signed_in_tablet;
+    use photon::model::hud::HudTab;
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+
+    /// Whether the press was used, and whether it asked for the menu.
+    fn back(model: &mut AppModel) -> (bool, bool) {
+        let mut summoned = false;
+        let used = android_back::step(model, || summoned = true);
+        (used, summoned)
+    }
+    let hud = |model: &AppModel| match model.screen() {
+        Screen::Session(session) => session.hud.expect("past the loader"),
+        _ => panic!("the session"),
+    };
+    let host = Rc::new(playing::Host::default());
+    let mut model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    model.tick();
+    assert!(model.navigate(Route::Library));
+
+    host.session.set(Some((Playing, 0)));
+    model.tick();
+    assert_eq!(back(&mut model), (true, true), "the menu, not a page back");
+
+    model.hud_summon().unwrap();
+    model.activate(&elements::hud_tab(HudTab::Games)).unwrap();
+    assert_eq!(back(&mut model), (true, false));
+    assert_eq!(hud(&model).level.name(), "bar", "the section closes first");
+
+    model.activate(&elements::hud_tab(HudTab::Games)).unwrap();
+    let games: Vec<_> = hud(&model).games.iter().map(|game| game.id()).collect();
+    assert!(
+        games.iter().any(|game| model.activate(game).is_ok()),
+        "one that is not playing"
+    );
+    for _ in 0..2 {
+        assert!(hud(&model).swap.is_some(), "the switch");
+        assert_eq!(back(&mut model), (true, false), "nothing, and not the menu");
+    }
+    host.session.set(Some((Playing, 1)));
+    model.tick();
+    let level = hud(&model).level.name();
+    assert!(
+        level != "bar" && level != "shelf",
+        "{level}: no menu is left"
+    );
+    assert_eq!(host.ends.get(), 0, "and the session plays on");
+
+    host.session.set(None);
+    model.tick();
+    assert_eq!(back(&mut model), (true, false));
+    assert_eq!(model.route(), Route::Home, "one page back");
+}
+
+#[path = "../android/src/back.rs"]
+mod android_back;
+
 mod playing {
     use photon::device::{Decoders, DeviceFacts};
     use photon::model::fixture::{active_session, FixtureRuntimes};
@@ -5139,6 +5200,10 @@ fn the_ring_of_one_session_is_not_the_next_ones() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "androids_back_goes_by_the_model_and_leaves_a_switch_alone",
+        androids_back_goes_by_the_model_and_leaves_a_switch_alone,
+    ),
     (
         "a_tap_beside_the_menus_buttons_leaves_none_to_press",
         a_tap_beside_the_menus_buttons_leaves_none_to_press,

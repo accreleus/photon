@@ -141,9 +141,24 @@ again on Android 11.
 | Back at Home with no page to go back to, and at the first screen, then the app from Recents (walk 3.6) | the app leaves the screen, keeps running and comes back as it was |
 | Play for longer than the screen's timeout, then end the session | the display stays on while the stream plays, and sleeps as usual afterwards |
 
+### Touch, controllers, keyboard and mouse
+
+Nothing of it has run on Android. The steps, and a controller and a mouse made with Android's `uinput`,
+are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
+
+| Step | Expect |
+|---|---|
+| Start with the new Java (walk 0) | no `UnsatisfiedLinkError` or `NoSuchMethodError` for the input methods |
+| Touch and the on-screen pad, phone and tablet, both ways up (walk 1) | the game's events; leaving the app lets everything go |
+| Back and Escape, in and out of a session (walk 2) | Back opens and closes the session's menu; Escape is the game's while it has the keyboard; at Home both leave the app |
+| A controller, two, unplugged and back, and a TV remote (walk 3) | the right buttons and axes, core's numbers, nothing left held |
+| A mouse plugged in during a session, and the first hardware key of one (walk 3a) | no cursor and no on-screen keyboard over the picture, and the key reaches the game |
+| A hardware keyboard and a mouse (walk 4) | keys by their place, the pointer capture and its return after a click, the volume keys left to Android |
+| Text and then a click or a controller's A at once (walk 4.15) | the whole text is sent |
+
 ## The vendored toolkit's unit tests
 
-The two files that need nothing of Android's run on any host
+The three files that need nothing of Android's run on any host
 ([`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it"). The rest of
 `third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
 running and `ANDROID_HOME` set:

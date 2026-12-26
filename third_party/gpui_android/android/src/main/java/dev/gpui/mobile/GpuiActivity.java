@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
@@ -16,6 +17,7 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
@@ -34,6 +36,7 @@ import android.widget.FrameLayout;
 import java.io.File;
 import java.io.IOException;
 import java.security.KeyStore;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -87,6 +90,31 @@ public class GpuiActivity extends NativeActivity {
             long connection, int before, int after, int[] ranges);
     private static native String nativeAccessibilitySnapshot();
     private static native boolean nativeAccessibilityAction(long nodeId, int action);
+    // Controllers and the mouse: raw_input.rs. Their events come through the
+    // native input queue; only what that does not say is reported from here.
+    private static native void nativeInputDevice(
+            int id, String descriptor, int sources, int keyboardType, boolean faceButtons,
+            int[] axes, float[] ranges);
+    private static native void nativeInputDeviceGone(int id);
+    private static native void nativePointerCapture(boolean held);
+
+    private final InputManager.InputDeviceListener inputDevices =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {
+                    describeInputDevice(deviceId);
+                }
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {
+                    describeInputDevice(deviceId);
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                    nativeInputDeviceGone(deviceId);
+                }
+            };
 
     @Override
     protected void onCreate(Bundle state) {
@@ -99,6 +127,7 @@ public class GpuiActivity extends NativeActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT);
         params.gravity = Gravity.BOTTOM | Gravity.END;
         addContentView(inputView, params);
+        followInputDevices();
         // A link opens once: not again when the system restores the activity, or
         // when it is reopened from Recents, which both hand over the old intent.
         boolean reopened = state != null
@@ -108,6 +137,71 @@ public class GpuiActivity extends NativeActivity {
         if (!reopened) {
             dispatchDeepLink(getIntent());
         }
+    }
+
+    /** Reports the input devices there are, then every one that comes, changes or goes. */
+    private void followInputDevices() {
+        InputManager manager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (manager == null) {
+            return;
+        }
+        // On this thread, whose looper the listener is called on too.
+        manager.registerInputDeviceListener(inputDevices, null);
+        for (int deviceId : manager.getInputDeviceIds()) {
+            describeInputDevice(deviceId);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        InputManager manager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (manager != null) {
+            manager.unregisterInputDeviceListener(inputDevices);
+        }
+        super.onDestroy();
+    }
+
+    private static void describeInputDevice(int deviceId) {
+        InputDevice device = InputDevice.getDevice(deviceId);
+        if (device == null) {
+            return;
+        }
+        int count = 0;
+        int[] axes = new int[device.getMotionRanges().size()];
+        float[] ranges = new float[axes.length * 3];
+        for (InputDevice.MotionRange range : device.getMotionRanges()) {
+            if (count < axes.length && range.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+                axes[count] = range.getAxis();
+                ranges[count * 3] = range.getMin();
+                ranges[count * 3 + 1] = range.getMax();
+                ranges[count * 3 + 2] = range.getFlat();
+                count++;
+            }
+        }
+        boolean faceButtons = device.hasKeys(android.view.KeyEvent.KEYCODE_BUTTON_A)[0];
+        nativeInputDevice(deviceId, device.getDescriptor(), device.getSources(),
+                device.getKeyboardType(), faceButtons,
+                Arrays.copyOf(axes, count), Arrays.copyOf(ranges, count * 3));
+    }
+
+    /** Called by Rust: a captured mouse moves without its cursor. */
+    public void gpuiSetPointerCapture(boolean on) {
+        runOnUiThread(() -> {
+            if (inputView == null) {
+                return;
+            }
+            if (on) {
+                inputView.requestPointerCapture();
+            } else {
+                inputView.releasePointerCapture();
+            }
+        });
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        super.onPointerCaptureChanged(hasCapture);
+        nativePointerCapture(hasCapture);
     }
 
     /**

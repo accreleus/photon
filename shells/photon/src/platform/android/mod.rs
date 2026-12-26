@@ -14,6 +14,10 @@
 //! - the wake assertion: `FLAG_KEEP_SCREEN_ON` through the host's switch, held while a stream
 //!   plays ([`WakeAssertion`]);
 //! - frame pacing: a timer on GPUI's executors at the requested rate ([`Video`]);
+//! - game input ([`Input`]): core's router, fed by touch and the on-screen pad (`model::touch`, as
+//!   on iOS), controllers ([`Gamepads`]), and a hardware keyboard and mouse while a session has them
+//!   captured. The activity reads them and the host offers each event before GPUI sees it ([`Raw`]).
+//!   Type-checked and tested off the device only; no Android has run it yet;
 //! - drop shadows: none ([`draws_shadows`]), the same `gpui_wgpu` as iOS and Linux.
 //!
 //! What Android does not have yet. Each is an explicit "not yet" here, never the stub's, so the
@@ -22,8 +26,7 @@
 //! - video: no surface ([`Video`]), and no media engine, so nothing decodes
 //!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine`
 //!   run that is seeded or was launched to use the fake engine;
-//! - game input: none ([`Input`]), so the on-screen pad and touch on the picture reach no game;
-//! - gamepads: none ([`Gamepads`], [`connected_gamepads`]);
+//! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
 //!   [`system_text_scale`]);
@@ -41,17 +44,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{Bounds, Pixels, Window};
-use quasar_client_core::input::GamepadSnapshot;
 use quasar_client_core::media_candidate::NativeSurface;
 
 use crate::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
 use crate::model::{Device, Rect, VideoSurface};
 
-/// Game input: not yet. Nothing on the picture or the on-screen pad reaches the game.
-///
-/// TODO(Android, A2): core's router fed by touch (`model::touch`, as `apple_mobile::Input`), the
-/// pads, and a hardware keyboard and mouse.
-pub use crate::model::platform::NoGameInput as Input;
+/// Game input, and the types the host feeds it with.
+pub use super::android_input::{Input, Raw};
+/// Controllers.
+pub use super::android_pads::{connected_gamepads, AxisRange, DeviceDescription, Gamepads};
 
 pub use super::unix_fs as fs;
 
@@ -198,25 +199,6 @@ impl Device for DeviceInfo {
     fn form(&self) -> Form {
         self.form
     }
-}
-
-// --- gamepads -----------------------------------------------------------------------------------
-
-/// No controllers yet.
-///
-/// TODO(Android, A2): `InputDevice` and joystick `MotionEvent`s, one `GamepadSnapshot` per device
-/// with a stable id (amendment 80's numbering stays core's).
-#[derive(Debug, Default)]
-pub struct Gamepads;
-
-impl Gamepads {
-    pub fn poll(&mut self) -> Vec<GamepadSnapshot> {
-        Vec::new()
-    }
-}
-
-pub fn connected_gamepads() -> usize {
-    0
 }
 
 // --- secure storage -----------------------------------------------------------------------------

@@ -235,6 +235,10 @@ pub type RequestFrameCallback = Box<dyn FnMut() + Send + 'static>;
 
 /// Called when a touch event arrives.
 pub type TouchCallback = Box<dyn FnMut(TouchPoint) + Send + 'static>;
+pub type MouseCallback = Box<dyn FnMut(super::AndroidMouseEvent) + Send + 'static>;
+
+/// Hands on what the input method typed.
+pub type TextCallback = Box<dyn FnMut() + Send + 'static>;
 
 const ANDROID_MAX_TOUCHES: usize = 8;
 const ANDROID_PINCH_MIN_DISTANCE: f32 = 1.0;
@@ -465,6 +469,8 @@ struct WindowState {
     // ── callbacks ─────────────────────────────────────────────────────────
     request_frame_callback: Option<RequestFrameCallback>,
     touch_callback: Option<TouchCallback>,
+    mouse_callback: Option<MouseCallback>,
+    text_callback: Option<TextCallback>,
     key_callback: Option<KeyCallback>,
     resize_callback: Option<ResizeCallback>,
     close_callback: Option<CloseCallback>,
@@ -597,6 +603,8 @@ impl AndroidWindow {
             transparent,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
+            text_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -636,6 +644,8 @@ impl AndroidWindow {
             transparent: false,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
+            text_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -1100,6 +1110,34 @@ impl AndroidWindow {
         }
     }
 
+    /// Hand on what the input method typed, before a key or a motion event goes
+    /// to a raw-input consumer or to GPUI: either may act on the field, or take
+    /// its focus. The callback is taken out of the lock while it runs, as
+    /// `handle_touch` does.
+    pub fn deliver_text(&self) {
+        let cb = self.state.lock().text_callback.take();
+        if let Some(mut cb) = cb {
+            cb();
+            let mut state = self.state.lock();
+            if state.text_callback.is_none() {
+                state.text_callback = Some(cb);
+            }
+        }
+    }
+
+    /// Deliver one step of a mouse to the registered mouse callback, taken out
+    /// of the lock while it runs, as `handle_touch` does.
+    pub fn handle_mouse(&self, event: super::AndroidMouseEvent) {
+        let cb = self.state.lock().mouse_callback.take();
+        if let Some(mut cb) = cb {
+            cb(event);
+            let mut state = self.state.lock();
+            if state.mouse_callback.is_none() {
+                state.mouse_callback = Some(cb);
+            }
+        }
+    }
+
     /// Deliver a key event to the registered key callback.
     pub fn handle_key_event(&self, event: AndroidKeyEvent) {
         let cb = {
@@ -1315,6 +1353,22 @@ impl AndroidWindow {
         F: FnMut(TouchPoint) + Send + 'static,
     {
         self.state.lock().touch_callback = Some(Box::new(cb));
+    }
+
+    /// Register the callback that hands on what the input method typed.
+    pub fn on_deliver_text<F>(&self, cb: F)
+    where
+        F: FnMut() + Send + 'static,
+    {
+        self.state.lock().text_callback = Some(Box::new(cb));
+    }
+
+    /// Register a callback invoked for each step of a mouse.
+    pub fn on_mouse<F>(&self, cb: F)
+    where
+        F: FnMut(super::AndroidMouseEvent) + Send + 'static,
+    {
+        self.state.lock().mouse_callback = Some(Box::new(cb));
     }
 
     /// Register a callback invoked for each key event.
@@ -2389,6 +2443,33 @@ impl PlatformWindow for AndroidPlatformWindow {
             });
         }
 
+        // ── What the input method typed, before every event ──────────────
+        {
+            let cb = Arc::clone(&input_cb);
+            let input_handler = Arc::clone(&self.input_handler);
+            self.window.on_deliver_text(move || {
+                let mut dispatch = |input| {
+                    let _ = (*cb.lock())(input);
+                };
+                let mut text = TextTarget {
+                    slot: &input_handler,
+                    dispatch: &mut dispatch,
+                };
+                text_input::deliver(&mut text);
+            });
+        }
+
+        // ── Mouse → PlatformInput ────────────────────────────────────────
+        {
+            let cb = Arc::clone(&input_cb);
+            let scale_factor = self.window.scale_factor();
+            self.window.on_mouse(move |event| {
+                if let Some(input) = mouse_input(event, scale_factor) {
+                    let _ = cb.lock()(input);
+                }
+            });
+        }
+
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
@@ -2692,6 +2773,66 @@ impl PlatformWindow for AndroidPlatformWindow {
             self.window.state.lock().last_ime_bounds = Some(ime_bounds);
         }
     }
+}
+
+/// Lines GPUI scrolls for one notch of a wheel, as its other platforms do.
+const LINES_PER_NOTCH: f32 = 3.0;
+
+/// One step of a mouse as GPUI's event. `None` for what GPUI has none for: relative motion, and
+/// the side buttons, which Android also sends as the Back and Forward keys.
+fn mouse_input(event: super::AndroidMouseEvent, scale_factor: f32) -> Option<gpui::PlatformInput> {
+    use crate::raw_input::MouseStep;
+    let (x, y) = event.position;
+    let position = gpui::point(gpui::px(x / scale_factor), gpui::px(y / scale_factor));
+    let modifiers = super::keyboard::android_meta_to_modifiers(event.meta_state);
+    let gpui_button = |button: u32| match button {
+        1 => Some(gpui::MouseButton::Left),
+        2 => Some(gpui::MouseButton::Right),
+        4 => Some(gpui::MouseButton::Middle),
+        _ => None,
+    };
+    Some(match event.step {
+        MouseStep::MovedTo { .. } => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: [1, 2, 4]
+                .into_iter()
+                .find(|button| event.buttons & button != 0)
+                .and_then(gpui_button),
+            modifiers,
+        }),
+        MouseStep::Button { button, pressed } => {
+            let button = gpui_button(button)?;
+            if pressed {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                })
+            }
+        }
+        // GPUI's deltas move the content: up and left are positive.
+        MouseStep::Scrolled { right, up } => {
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(
+                    -right * LINES_PER_NOTCH,
+                    up * LINES_PER_NOTCH,
+                )),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+            })
+        }
+        MouseStep::MovedBy { .. } => return None,
+    })
 }
 
 fn update_cursor_anchor_info(
@@ -3010,6 +3151,20 @@ mod tests {
         let events = received.lock();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].key_code, 29);
+    }
+
+    #[test]
+    fn text_callback_fires_each_time() {
+        let w = AndroidWindow::headless(1080, 1920, 2.0);
+        w.deliver_text(); // Nobody to do it: nothing happens.
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = count.clone();
+        w.on_deliver_text(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        w.deliver_text();
+        w.deliver_text();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 
     #[test]

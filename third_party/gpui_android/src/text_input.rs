@@ -224,6 +224,17 @@ impl Key {
     }
 }
 
+/// The character Android says a key types, as [`Key::unicode`] has it: 0 for the
+/// accent of a dead key, which is negative, and for a private-use one. Android's
+/// generic key map gives those for what is no character: U+EF01, which asks for
+/// a table of symbols, for the SYM key and for the right Alt with Space.
+pub fn typed_character(unicode: i32) -> u32 {
+    match u32::try_from(unicode) {
+        Ok(0xe000..=0xf8ff | 0xf_0000..) | Err(_) => 0,
+        Ok(character) => character,
+    }
+}
+
 /// What a key event sent through an `InputConnection` is to a text field.
 /// Nothing for the release of a key whose press was an edit.
 pub fn key_request(key: Key) -> Option<Request> {
@@ -2077,6 +2088,36 @@ mod tests {
         assert!(!press(33, 0x22, '\0').has_alt_gr());
         assert!(!press(33, 0x12, 'e').has_alt_gr());
         assert!(!press(33, 0x3022, '\u{20ac}').has_alt_gr());
+    }
+
+    #[test]
+    fn a_private_use_character_is_none() {
+        for none in [
+            -0x60, 0, 0xe000, 0xef00, 0xef01, 0xf8ff, 0xf_0000, 0x10_fffd,
+        ] {
+            assert_eq!(typed_character(none), 0, "{none:#x}");
+        }
+        for character in [
+            'a',
+            '\n',
+            ' ',
+            '\u{20ac}',
+            '\u{d7ff}',
+            '\u{f900}',
+            '\u{1f511}',
+        ] {
+            let unicode = u32::from(character);
+            assert_eq!(typed_character(unicode.cast_signed()), unicode);
+        }
+        // Right Alt with Space: not typed, and its Alt is not spent.
+        let space = Key {
+            unicode: typed_character(0xef01),
+            ..press(62, 0x22, '\0')
+        };
+        assert!(!space.has_alt_gr());
+        assert_eq!(space.character(), None);
+        assert_eq!(space.key_char("space"), None);
+        assert_eq!(key_request(space), Some(Request::Key(space)));
     }
 
     #[test]
