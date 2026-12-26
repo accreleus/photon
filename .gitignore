@@ -40,7 +40,8 @@ build/
 # NCR-04 live-candidate evidence (redacted but device/run specific; never canonical fixtures)
 /artifacts/runtime/
 
-# Patched GStreamer plugin build tree (scripts/build/build-gstreamer-patched-macos.sh)
+# Build trees of the patched GStreamer plugin and of libidn2 (scripts/build/build-gstreamer-patched-macos.sh,
+# build-libidn2-macos.sh)
 /third_party/build/
 
 # Licence notices gathered before a Flatpak build (photon-flatpak.sh notices).
