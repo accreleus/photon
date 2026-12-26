@@ -184,6 +184,11 @@ impl AppModel {
                 self.hud.verdict_due_ms = 0;
             }
         }
+        // A section that closes to the bar: its own button. What had the focus in it is drawn no
+        // longer, and a key would go nowhere from there.
+        if let (Some(Open::Shelf(tab)), Some(Open::Bar)) = (was, open) {
+            self.want_focus = Some(super::FocusTarget::Element(elements::hud_tab(tab)));
+        }
         if open.is_none() && was.is_some() {
             self.want_focus = Some(super::FocusTarget::Element(
                 hud::rest_focus(self.form()).to_owned(),
