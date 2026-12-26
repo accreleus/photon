@@ -628,7 +628,7 @@ fn sessions_that_end_soon_after_their_first_pad() {
         initialize_gstreamer().unwrap();
         let setting = |name: &str| std::env::var(name).ok().and_then(|text| text.parse().ok());
         let mut random: u64 = setting("PAD_SEED").unwrap_or_else(|| {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let now = crate::timing::SystemTime::now().duration_since(crate::timing::UNIX_EPOCH);
             now.unwrap().as_nanos() as u64 | 1
         });
         crate::log_line!("PAD_SEED={random}");
