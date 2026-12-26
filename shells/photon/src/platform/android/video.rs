@@ -10,8 +10,8 @@
 //! frame or two after GPUI's own.
 //!
 //! The engine gets a [`NativeSurface`] that names an [`AndroidSurfaceTarget`], which hands it the
-//! `ANativeWindow` whenever there is one. No engine takes it yet (ADR-0008 §2); the debug probe
-//! (`android/src/video_probe.rs`) does what one will.
+//! `ANativeWindow` whenever there is one. Core's engine (`media-gstreamer-android`) decodes onto it, and
+//! so does the debug probe (`android/src/video_probe.rs`).
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
