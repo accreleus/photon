@@ -12,12 +12,16 @@ it builds nothing and takes about two seconds. A file with tests that no module 
   in `scripts/check` that one of them starts. A script that nothing starts is no gate.
 - Its commands are the `cargo test` and `rustc --test` lines in those files, read as written: folder,
   packages, features, `--lib`, `--test`, name filters, `--skip`, and the system of the job.
-- Known exceptions are in `tests-without-a-gate.txt` beside this file, each with its reason. One that
-  no longer holds back any test fails the check too.
+- Known exceptions are in `tests-without-a-gate.txt` beside this file, each with its reason and its
+  number of tests. Any other number fails the check, so an exception cannot hide a new test. Only
+  upstream's own tests in a vendored crate can stand there without a number.
 
 What it cannot see:
-- tests that a macro makes. A `#[test]` written inside a macro's own body, or inside a function, is
-  reported as unreadable; one that comes from a macro defined elsewhere is not noticed at all;
+- whether a command is reached: one behind a variable, a step's `if:` or a `uname` branch counts as
+  run. And the answer joins the gates: the local one, and workflows that are started by hand;
+- tests that a macro makes, `#[rstest]` and `#[test_case]` among them: they are not noticed at all.
+  Only a `#[test]` written inside a macro's own body, or inside a function, is reported, as
+  unreadable;
 - `cfg_attr`: a `#[test]`, `#[ignore]`, `#[path]` or `#[cfg]` that stands inside one;
 - `cfg` names that a build script sets, except those of `shells/photon` (`shell_cfgs`). An unknown name
   counts as not set, so such a test is reported rather than missed;
@@ -29,10 +33,14 @@ Self-test: scripts/check/test_check_tests_have_a_gate.py.
 import re
 import shlex
 import sys
-import tomllib
 from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    import tomllib
+except ImportError:
+    sys.exit("ERROR: check-tests-have-a-gate.py needs Python 3.11 or later, for `tomllib`")
 
 LOCAL_GATE = "scripts/check/check-photon-macos.sh"
 EXCEPTIONS = "scripts/check/tests-without-a-gate.txt"
@@ -127,6 +135,7 @@ def all_gates(root):
 class Test(NamedTuple):
     path: str  # `module::name`, as libtest prints it
     file: str
+    line: int  # with the file, what tells two functions of the same name apart
     conditions: tuple
 
 
@@ -216,7 +225,8 @@ def read_tests(root, file, found, seen, conditions=(), module=(), is_root=True):
                 if m[5] and any(IS_TEST.match(a) for a in attributes):
                     where = file.relative_to(root).as_posix()
                     path = "::".join(module + (m[5],))
-                    found.append(Test(path, where, conditions + conds(attributes)))
+                    line = code.count("\n", 0, m.start()) + 1
+                    found.append(Test(path, where, line, conditions + conds(attributes)))
                 body = m if m[0] == "{" else re.compile(r"[;{]").search(code, at, end)
                 at = body.end()
                 if body[0] == "{":
@@ -249,16 +259,30 @@ def packages_of(root):
     return found
 
 
+def targets(folder, manifest, kind):
+    """The package's programs of one kind, as Cargo finds them: (kind, name, file, table)."""
+    home, package = {"bin": "src/bin", "test": "tests"}[kind], manifest["package"]
+    found = {}
+    if package.get(f"auto{kind}s", True):
+        found = {file: {"name": file.stem} for file in folder.glob(f"{home}/*.rs")}
+        for file in folder.glob(f"{home}/*/main.rs"):
+            found[file] = {"name": file.parent.name}
+        if kind == "bin":
+            found[folder / "src/main.rs"] = {"name": package["name"]}
+    for table in manifest.get(kind, []):
+        name = table["name"]
+        usual = [f"{home}/{name}.rs", f"{home}/{name}/main.rs"]
+        if kind == "bin" and name == package["name"]:
+            usual.append("src/main.rs")
+        places = [folder / place for place in ([table["path"]] if "path" in table else usual)]
+        found[next((p for p in places if p.exists()), places[0])] = table
+    return [(kind, table["name"], file, table) for file, table in sorted(found.items())]
+
+
 def programs_of(root, packages, seen):
     for name, (folder, manifest) in packages.items():
         sources = [("lib", name, folder / manifest.get("lib", {}).get("path", "src/lib.rs"), {})]
-        bins = manifest.get("bin", [{"name": name, "path": "src/main.rs"}])
-        sources += [("bin", b["name"], folder / b["path"], b) for b in bins]
-        named = {folder / t["path"]: t for t in manifest.get("test", []) if "path" in t}
-        for file in [*folder.glob("tests/*.rs"), *folder.glob("tests/*/main.rs")]:
-            stem = file.parent.name if file.name == "main.rs" else file.stem
-            given = named.get(file, {})
-            sources.append(("test", given.get("name", stem), file, given))
+        sources += targets(folder, manifest, "bin") + targets(folder, manifest, "test")
         for kind, program, file, given in sources:
             if not file.exists():
                 continue
@@ -269,7 +293,7 @@ def programs_of(root, packages, seen):
                 seen.add(file.resolve())
                 head = re.findall(r"^#!\[cfg\((.*)\)\]", file.read_text(), re.M)
                 where = file.relative_to(root).as_posix()
-                tests.append(Test("(the whole program)", where, tuple(head)))
+                tests.append(Test("(the whole program)", where, 1, tuple(head)))
             required = frozenset(given.get("required-features", ()))
             yield Program(name, kind, program, required, tests)
 
@@ -366,13 +390,10 @@ def holds(condition, on):
 
 def runs(gate, packages, programs):
     """The tests that `gate` compiles and does not filter out."""
-    if gate.words[0:1] == ("rustc",):
-        return {
-            (p.package, p.kind, p.name, t)
-            for p in programs
-            for t in p.tests
-            if t.file == gate.words[1]
-        }
+    if gate.words[0:1] == ("rustc",):  # one file by itself: what stands around it does not count
+        tests, here = [], surroundings(None, gate.system, set())
+        read_tests(packages["."], packages["."] / gate.words[1], tests, set())
+        return {(gate.words[1], t) for t in tests if all(holds(c, here) for c in t.conditions)}
     words, names, features, only, filters, skips = list(gate.words), [], [], [], [], []
     default, every, own = True, False, False
     while words:
@@ -404,6 +425,9 @@ def runs(gate, packages, programs):
     if not names:
         inside = [packages["."] / gate.folder / m for m in members["workspace"]["members"]]
         names = [n for n, p in packages.items() if n != "." and p[0] in inside]
+    if unknown := [n for n in names if n not in packages]:
+        command = " ".join(gate.words)
+        raise Unreadable(f"{gate.file}: no package {unknown[0]} (in `cargo test {command}`)")
     on = features_for(packages, names, features, default)
     found = set()
     for p in programs:
@@ -425,14 +449,23 @@ def runs(gate, packages, programs):
 
 
 def exceptions(root):
-    """`<file, folder/ or file::test> | <reason>` on each line."""
+    """`<file, folder/ or file::test> | <number of tests> | <reason>` on each line."""
     file = root / EXCEPTIONS
     for number, line in enumerate(file.read_text().splitlines() if file.exists() else [], 1):
         if line.strip() and not line.startswith("#"):
-            place, _, reason = (part.strip() for part in line.partition("|"))
-            if not re.search(r"#\d+", reason) and VENDORED not in reason:
-                raise Unreadable(f'{EXCEPTIONS}:{number}: no issue number and not "{VENDORED}"')
-            yield place
+            if "|" not in line:
+                raise Unreadable(f"{EXCEPTIONS}:{number}: no reason")
+            place, *count, reason = (part.strip() for part in line.split("|", 2))
+            vendored = place.startswith("third_party/") and VENDORED in reason
+            if not re.search(r"#\d+", reason) and not vendored:
+                raise Unreadable(
+                    f'{EXCEPTIONS}:{number}: no issue number, and not "{VENDORED}" of third_party/'
+                )
+            if not vendored and not count:
+                raise Unreadable(f"{EXCEPTIONS}:{number}: no number of tests")
+            if count and not count[0].isdigit():
+                raise Unreadable(f"{EXCEPTIONS}:{number}: {count[0]!r} is no number of tests")
+            yield place, int(count[0]) if count else None
 
 
 def covers(place, test):
@@ -448,7 +481,7 @@ def check(root, show_gates=False):
     programs = list(programs_of(root, packages, seen))
     # A file that no `mod` or `include!` names: Cargo never compiles it, and says nothing.
     missing = {
-        Test("(a file that no module names)", file.relative_to(root).as_posix(), ())
+        Test("(a file that no module names)", file.relative_to(root).as_posix(), 1, ())
         for folder, _ in packages.values()
         for file in folder.glob("**/*.rs")
         if not any(part in SKIPPED_FOLDERS for part in file.relative_to(root).parts)
@@ -467,17 +500,20 @@ def check(root, show_gates=False):
         if not ran:
             lines.append(f"ERROR: {gate.file} runs no test: {' '.join(gate.words)}")
     good = not any(line.startswith("ERROR") for line in lines)
-    every = [(p.package, p.kind, p.name, t) for p in programs for t in p.tests]
+    every = [t for p in programs for t in p.tests]
     # One source file can be in several programs: a test is missing when none of them is run.
-    ran_somewhere = {(t.file, t.path.split("::")[-1]) for *_, t in gated}
-    missing |= {t for *_, t in every if (t.file, t.path.split("::")[-1]) not in ran_somewhere}
+    ran_somewhere = {(t.file, t.line) for *_, t in gated}
+    missing |= {t for t in every if (t.file, t.line) not in ran_somewhere}
     unlisted = set(missing)
-    for place in exceptions(root):
+    for place, count in exceptions(root):
         held = {t for t in missing if covers(place, t)}
         unlisted -= held
         if not held:
             good = False
             lines.append(f"ERROR: {EXCEPTIONS}: nothing is held back any more by {place}")
+        elif count not in (None, len(held)):
+            good = False
+            lines.append(f"ERROR: {EXCEPTIONS}: {place} holds back {len(held)} tests, not {count}")
     by_file = defaultdict(list)
     for t in unlisted:
         by_file[t.file].append(t)
@@ -491,6 +527,11 @@ def check(root, show_gates=False):
             lines.append(f"         and {len(tests) - 5} more")
     listed = len(missing) - len(unlisted)
     lines.append(f"{len(every)} tests, {listed} known to run in no gate ({EXCEPTIONS})")
+    if not good:
+        lines.append(
+            "What to do: add a gate that compiles and picks the test, or a line with a reason in "
+            f"{EXCEPTIONS}. `--gates` shows what each command runs."
+        )
     return lines, good
 
 

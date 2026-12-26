@@ -61,7 +61,8 @@ jobs:
       - name: test
         run: cargo test --workspace
       # `--workspace` builds core as the harness uses it: without its HTTP client, its artwork cache
-      # and WebTransport. These two do not need a Mac or a media engine (#437).
+      # and WebTransport. The next two steps build it with them; that needs no Mac and no media
+      # engine (#437).
       - name: clippy (core's HTTP client, artwork, WebTransport)
         run: >
           cargo clippy -p quasar-client-core --features artwork,webtransport-agent
