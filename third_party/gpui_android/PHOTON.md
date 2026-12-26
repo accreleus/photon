@@ -214,11 +214,11 @@ run on Android 9.
    surface lost before they ran, by Home or a lock during the launch, was followed by one that set the
    flag, so they never ran and the window stayed blank. They are two facts now, and the loop does not
    run at the frame rate while there is no surface to draw on.
-35. **When the software keyboard went** (`GpuiActivity.followKeyboard`; `lifecycle::SoftwareKeyboard`,
+35. **When the software keyboard went** (`GpuiActivity.showsKeyboard`; `lifecycle::SoftwareKeyboard`,
    tested on any host; `jni::keyboard_gone`). Its user can close it without the app being told, and a host
    that asks for it again after a return has to know. The window's insets say it, by type from Android 11
-   and by what they are over the bars' before that. A view has one insets listener: whatever else reads
-   the decor view's insets has to report the keyboard from the same one. With a field focused the
+   and by what they are over the bars' before that. A view has one insets listener, so
+   `drawEdgeToEdge`'s reports it beside the insets (item 38). With a field focused the
    window's soft input state is `SOFT_INPUT_STATE_HIDDEN` (`appAsksForKeyboard`): under `NativeActivity`'s
    unspecified one Android itself shows the keyboard when the window comes forward, closed by its user or
    not (`SHOW_AUTO_EDITOR_FORWARD_NAV`), so the host has to ask for one that is to come back.
@@ -226,21 +226,75 @@ run on Android 9.
    activity is gone, and `std::process::exit` runs the C library's handlers and static destructors while
    binder and driver threads still run: one crash at address 0 in a binder thread was seen 16 ms after it.
 
+### First look
+
+Type-checked, and their rules tested on a host; no Android has run them yet.
+
+37. **The heavier weights of a variable Roboto** (`src/font_weight.rs`, new, tested on any host;
+   `src/android/platform.rs`, `src/lib.rs`). From Android 12 Roboto is one variable file, with no
+   static medium, semibold or bold beside it. `cosmic-text` shapes any weight, but `gpui_wgpu` chooses
+   among faces by their weight class and rasterises a face at its default instance, so every weight was
+   drawn regular. Static faces at 500, 600 and 700 are now made from the file at start-up and added to the
+   family. The advances are `HVAR`'s, or `gvar`'s in a font without one. The file is not trusted: anything
+   in it that cannot be followed means no such face, and regular text. Checked against `skrifa` on Android
+   15's own file: every point and advance of its 3,362 glyphs within one unit, and 450 KB for each weight.
+   The three are made at the same time, before the first frame, since `gpui_wgpu` looks a family's faces up
+   once: 7 to 15 ms on a Mac, and some 80 ms in a build without optimisation. Kerning stays the regular
+   weight's, and hinting is left out. The right place is `gpui_wgpu`, which would do it for every
+   platform; drop this then.
+38. **Edge to edge, with the real insets** (`src/insets.rs`, new, tested on any host; `src/lib.rs`;
+   `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `drawEdgeToEdge`,
+   `reportInsets`; `src/android/jni.rs`: `nativeWindowInsets`, `update_safe_area`;
+   `src/android/window.rs`: `set_safe_area`). The window is laid out under the system's bars and beside a
+   cutout on every Android, not only where Android 15 insists, and the safe area is what `WindowInsets` say
+   of the bars, the cutout, the home gesture's strip and the keyboard. The content rectangle is still used
+   for a host whose activity reports none. A host needs no `windowOptOutEdgeToEdgeEnforcement`.
+39. **The system's bars** (`src/android/jni.rs`: `set_system_bars`;
+   `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetSystemBars`): dark or light
+   icons, and hidden, with the swipes that begin at the window's edges kept for the app. On the UI thread,
+   unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it. The activity
+   keeps what was asked for, and asks again when it resumes and when its window gets the focus back:
+   another window may have changed the bars.
+40. **Another "Display size"** (`src/android/window.rs`: `set_scale_factor`; `src/android/jni.rs`:
+   `apply_init_window`, `apply_config_changed`; `src/event_stages.rs`: `Scale`, tested on any host). The
+   scale was read when the window opened and never again, and touches and the mouse kept a copy of their
+   own. There is one now, which everything that converts reads as it does so.
+41. **The launch screen stays until the first frame**
+   (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `surfaceRedrawNeededAsync`,
+   `gpuiFirstFrame`; `src/android/window.rs`: `take_first_frame`; `src/android/jni.rs`:
+   `tell_first_frame`). `NativeActivity` says that the window is drawn as soon as it is asked, and the
+   system then took the launch screen away from an empty surface. For a new surface the answer now waits
+   for GPUI's first frame, 2 s at most, and not at all once the activity has stopped. Surfaces are numbered
+   (`src/lifecycle.rs`: `FirstFrame`, tested on any host), so a frame on one that has gone does not answer
+   for the next.
+42. **The person's settings**
+   (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `reportSystemSettings`;
+   `src/android/jni.rs`: `system_settings`, `observe_system_settings`): the font scale, the animators'
+   duration scale and "High contrast text", at start-up and with every change. The last has no public name
+   before API 36; its key in `Settings.Secure` is read, and off is assumed if the system refuses. One that
+   the system does not let be followed is read again with the others.
+43. **Where the text cursor is** (`src/android/window.rs`: `update_ime_position`; `src/android/jni.rs`:
+   `set_cursor`; `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetCursor`;
+   `src/event_stages.rs`: `Scale::cursor`). The input method was never told: the positions had no matrix,
+   which `CursorAnchorInfo.Builder.build` refuses, and were given for the decor view, not the one with the
+   input connection. They were logical pixels, too. They are the window's own now, with the matrix that
+   takes them to the screen.
+
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
-two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
-Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
-which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
-(COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called;
+two; a mouse's click is always a single click to GPUI; the system's emoji font
+(COLR v1 from Android 13) is not drawn, since `swash` reads COLR v0 and bitmaps only, and the bitmap font
+that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in its system image;
+`InputMethodManager.updateSelection` is not called;
 the characters of a hardware keyboard come from Android's virtual key map and not from the keyboard's
 own layout, so a German one types as an American one does (A2).
 
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`src/font_weight.rs`, `src/insets.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages lifecycle raw_input text_input; do
+for f in event_stages font_weight insets lifecycle raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -250,7 +304,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 36 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 43 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

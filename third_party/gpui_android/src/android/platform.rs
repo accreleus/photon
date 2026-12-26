@@ -684,9 +684,22 @@ impl AndroidPlatform {
                 log::warn!("no compatible emoji font loaded — emoji glyphs may not render");
             }
 
+            // From Android 12 Roboto is one variable file, of which only the
+            // default weight is drawn: the heavier ones become faces of their own.
+            if let Ok(roboto) = std::fs::read("/system/fonts/Roboto-Regular.ttf") {
+                let started = Instant::now();
+                let faces = crate::font_weight::heavier_faces(&roboto);
+                log::info!(
+                    "Roboto: {} heavier faces made in {:?}",
+                    faces.len(),
+                    started.elapsed()
+                );
+                owned_font_data.extend(faces.into_iter().map(std::borrow::Cow::Owned));
+            }
+
             if !owned_font_data.is_empty() {
                 if let Err(e) = text_system.add_fonts(owned_font_data) {
-                    log::warn!("failed to add bundled emoji font: {e:#}");
+                    log::warn!("failed to add fonts: {e:#}");
                 }
             }
         }

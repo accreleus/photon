@@ -10,11 +10,47 @@
 //! the loop's complexity testable: every branch below has a unit test.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Frame-pump cadence used when momentum scrolling or a fling animation needs
 /// continuous frames. Mirrors `android::jni::FRAME_POLL_INTERVAL`.
 pub const FRAME_POLL_INTERVAL: Duration = Duration::from_millis(8);
+
+/// Device pixels per logical pixel, shared by everything that has to turn one into
+/// the other. It changes while the window is open ("Display size"), so a clone is
+/// kept, never the number.
+#[derive(Clone, Debug)]
+pub struct Scale(Arc<AtomicU32>);
+
+impl Scale {
+    pub fn new(scale: f32) -> Self {
+        Scale(Arc::new(AtomicU32::new(scale.to_bits())))
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Sets it for every clone. Whether it changed.
+    pub fn set(&self, scale: f32) -> bool {
+        self.0.swap(scale.to_bits(), Ordering::Relaxed) != scale.to_bits()
+    }
+
+    /// A place in the window, in logical pixels.
+    pub fn logical(&self, x: f32, y: f32) -> (f32, f32) {
+        let scale = self.get();
+        (x / scale, y / scale)
+    }
+
+    /// The text cursor in the window's own pixels, as Android's views count: x, top and
+    /// bottom.
+    pub fn cursor(&self, x: f32, y: f32, height: f32) -> (f32, f32, f32) {
+        let scale = self.get();
+        (x * scale, y * scale, (y + height) * scale)
+    }
+}
 
 /// One-shot frame demand registered by GPUI's `schedule_frame`.
 ///
@@ -364,6 +400,18 @@ mod tests {
         ] {
             assert_eq!(url_for_log(url), shown);
         }
+    }
+
+    /// What was handed a clone when the window opened follows a later change.
+    #[test]
+    fn a_scale_is_the_present_one_for_everyone_who_has_it() {
+        let window = Scale::new(2.0);
+        let touches = window.clone();
+        assert_eq!(touches.logical(300.0, 600.0), (150.0, 300.0));
+        assert!(!window.set(2.0));
+        assert!(window.set(3.0));
+        assert_eq!(touches.logical(300.0, 600.0), (100.0, 200.0));
+        assert_eq!(touches.cursor(100.0, 200.0, 20.0), (300.0, 600.0, 660.0));
     }
 
     #[test]

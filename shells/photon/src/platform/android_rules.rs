@@ -1,10 +1,13 @@
 //! The Android backend's own rules, with nothing of Android's in them: what a display is called
-//! and what the build may say it decodes. Compiled for Android
+//! and laid out as, what the person's settings mean, how the system's bars look, and what the
+//! build may say it decodes. Compiled for Android
 //! (`platform::android` uses them) and for any target's tests, so they are tested on a Mac or on
 //! Linux too.
 
+use crate::design::{Appearance, Contrast};
 use crate::device::{Decoders, Form};
 use crate::screens::Screen;
+use crate::theme::Layout;
 
 /// The smallest width, in density-independent pixels, Android itself calls a tablet (the `sw600dp`
 /// resource qualifier).
@@ -18,6 +21,74 @@ pub fn form_for(width: f32, height: f32) -> Form {
         Form::Pad
     } else {
         Form::Phone
+    }
+}
+
+/// How a frame of `form` is laid out in a window `width` by `height` points, as on iOS: a tablet at
+/// the pad form's scale, a phone with every token at its own size.
+pub fn layout_for(form: Form, width: f32, height: f32) -> Layout {
+    if form == Form::Pad {
+        Layout::of(form, width, height)
+    } else {
+        Layout::DESKTOP
+    }
+}
+
+/// The person's settings the screens follow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Accessibility {
+    pub reduce_motion: bool,
+    pub contrast: Contrast,
+    /// The text size against the system's default.
+    pub text_scale: f32,
+}
+
+impl Default for Accessibility {
+    fn default() -> Self {
+        Accessibility {
+            reduce_motion: false,
+            contrast: Contrast::default(),
+            text_scale: 1.0,
+        }
+    }
+}
+
+impl Accessibility {
+    /// From what Android says: `Configuration.fontScale`, the animators' duration scale (0 with
+    /// "Remove animations" on; a slower or faster scale is not less motion) and "High contrast
+    /// text". Android has no setting for less transparency. How far text grows is the screens' to
+    /// limit (`design::TextSize::scale`).
+    pub fn read(font_scale: f32, animator_scale: f32, high_contrast_text: bool) -> Self {
+        Accessibility {
+            reduce_motion: animator_scale == 0.0,
+            contrast: Contrast {
+                increase: high_contrast_text,
+                reduce_transparency: false,
+            },
+            text_scale: if font_scale.is_finite() && font_scale > 0.0 {
+                font_scale
+            } else {
+                1.0
+            },
+        }
+    }
+}
+
+/// How the system's bars look over a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemBars {
+    /// Dark icons, which a light screen needs.
+    pub dark_icons: bool,
+    pub hidden: bool,
+}
+
+/// The bars over `screen`, drawn in `appearance` (`theme::sync`'s, so the person's own choice of
+/// theme counts and not only the system's). A session has the whole display, from its loader to
+/// its failure card, as on iOS (`photon_mobile_session_on_screen`).
+pub fn system_bars(screen: &Screen, appearance: Appearance) -> SystemBars {
+    SystemBars {
+        dark_icons: appearance == Appearance::Light,
+        hidden: screen.is_session(),
     }
 }
 
@@ -83,6 +154,87 @@ mod tests {
         assert_eq!(form_for(600.0, 960.0), Form::Pad);
         assert_eq!(form_for(1280.0, 800.0), Form::Pad, "a tablet on its side");
         assert_eq!(form_for(0.0, 0.0), Form::Phone, "nothing known yet");
+    }
+
+    /// Displays as Android reports them, in density-independent pixels: the form is the same both
+    /// ways up, and so is the layout it is drawn in.
+    #[test]
+    fn a_display_has_one_form_and_one_layout_both_ways_up() {
+        for (what, width, height, form) in [
+            ("a phone", 411.0, 914.0, Form::Phone),
+            ("a small phone", 320.0, 569.0, Form::Phone),
+            ("a foldable, folded", 360.0, 841.0, Form::Phone),
+            ("a foldable, open", 673.0, 841.0, Form::Pad),
+            ("a small tablet", 600.0, 960.0, Form::Pad),
+            ("a tablet", 800.0, 1280.0, Form::Pad),
+        ] {
+            assert_eq!(form_for(width, height), form, "{what}");
+            assert_eq!(form_for(height, width), form, "{what}, on its side");
+            let upright = layout_for(form, width, height);
+            assert_eq!(upright, layout_for(form, height, width), "{what}");
+            assert_eq!(upright.scale > 1.0, form == Form::Pad, "{what}");
+            assert!(!upright.tv, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_settings_mean_what_they_do_on_ios() {
+        assert_eq!(
+            Accessibility::read(1.0, 1.0, false),
+            Accessibility::default()
+        );
+        let all = Accessibility::read(1.3, 0.0, true);
+        assert!(all.reduce_motion && all.contrast.increase && !all.contrast.reduce_transparency);
+        assert_eq!(all.text_scale, 1.3);
+        for slower in [0.5, 10.0] {
+            assert!(!Accessibility::read(1.0, slower, false).reduce_motion);
+        }
+    }
+
+    /// A scale that is none leaves the text as it is; one below or above the screens' range is
+    /// theirs to limit.
+    #[test]
+    fn the_font_scale_is_followed_within_the_screens_range() {
+        let drawn = |font_scale: f32| {
+            let system = Accessibility::read(font_scale, 1.0, false).text_scale;
+            crate::design::TextSize::System.scale(system)
+        };
+        for none in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(drawn(none), 1.0, "{none}");
+        }
+        assert_eq!(drawn(0.85), 1.0, "Android's smallest");
+        assert_eq!(drawn(1.15), 1.15);
+        assert_eq!(drawn(2.0), crate::design::tokens::TEXT_SCALE_LARGEST);
+    }
+
+    /// Over every screen the app draws: a session hides the bars, and nothing else does.
+    #[test]
+    fn the_bars_are_hidden_in_a_session_and_readable_elsewhere() {
+        let mut sessions = 0;
+        for fixture in crate::fixtures::all() {
+            for appearance in [Appearance::Dark, Appearance::Light] {
+                let bars = system_bars(&fixture.screen, appearance);
+                let session = matches!(fixture.screen, Screen::Session(_));
+                sessions += usize::from(session);
+                assert_eq!(bars.hidden, session, "{}", fixture.name);
+                assert_eq!(bars.dark_icons, appearance == Appearance::Light);
+            }
+        }
+        assert!(sessions > 0);
+    }
+
+    /// The launch screen is the first frame's canvas in the theme Photon starts with, so that nothing
+    /// flashes between them (`android/icon/generate.py` wrote the file from the design tokens).
+    #[test]
+    fn the_launch_screen_is_the_canvas_of_the_first_frame() {
+        use crate::design::{tokens, ThemeChoice};
+        for system in [Appearance::Light, Appearance::Dark] {
+            assert_eq!(ThemeChoice::default().resolve(system), Appearance::Dark);
+        }
+        let file = include_str!("../../android/gradle/app/src/main/res/values/colors.xml");
+        let canvas = tokens::SURF_CANVAS >> 8;
+        let colour = format!("<color name=\"launch_background\">#{canvas:06X}</color>");
+        assert!(file.contains(&colour), "{colour}: {file}");
     }
 
     #[test]

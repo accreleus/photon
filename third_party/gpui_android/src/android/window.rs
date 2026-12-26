@@ -32,6 +32,8 @@
 
 #![allow(unsafe_code)]
 
+use crate::event_stages::Scale;
+use crate::lifecycle::FirstFrame;
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui::{
@@ -42,7 +44,6 @@ use gpui::{
 };
 use gpui_foreign_parent::sync::SyncResizeDebounce;
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
-use jni::objects::{Global, JObject};
 use parking_lot::Mutex;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, HasDisplayHandle, HasWindowHandle,
@@ -445,13 +446,13 @@ struct WindowState {
     /// Cached display geometry.
     width: i32,
     height: i32,
-    scale_factor: f32,
+    scale_factor: Scale,
 
     /// Safe area insets in physical (device) pixels.
     ///
-    /// Updated from `AndroidApp::content_rect()` during `InitWindow` and
-    /// `WindowResized`.  The top inset accounts for the status bar / notch,
-    /// and the bottom inset accounts for the navigation bar / gesture area.
+    /// What the activity's `WindowInsets` cover (`crate::insets`), taken over
+    /// during `InitWindow` and `WindowResized`: the bars, the cutout, the home
+    /// gesture's strip and the software keyboard.
     safe_area_insets: SafeAreaInsets,
 
     /// Last IME anchor sent to Java. Avoid repeated JNI work for unchanged carets.
@@ -533,6 +534,8 @@ pub struct AndroidWindow {
     /// The next frame must build every view again: a new surface emptied the
     /// sprite atlas that cached views' paint refers to.
     render_all: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the present surface has a frame on it.
+    first_frame: Mutex<FirstFrame>,
     /// Latest Android thermal status (PowerManager), set from the JNI
     /// thermal callback; the event loop slows the frame pump as it rises.
     thermal_status: std::sync::atomic::AtomicU32,
@@ -595,7 +598,7 @@ impl AndroidWindow {
             recovery: None,
             width,
             height,
-            scale_factor,
+            scale_factor: Scale::new(scale_factor),
             safe_area_insets: SafeAreaInsets::default(),
             last_ime_bounds: None,
             appearance: WindowAppearance::Light,
@@ -620,6 +623,7 @@ impl AndroidWindow {
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            first_frame: Mutex::default(),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         }))
     }
@@ -636,7 +640,7 @@ impl AndroidWindow {
             recovery: None,
             width,
             height,
-            scale_factor,
+            scale_factor: Scale::new(scale_factor),
             safe_area_insets: SafeAreaInsets::default(),
             last_ime_bounds: None,
             appearance: WindowAppearance::Light,
@@ -661,6 +665,7 @@ impl AndroidWindow {
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            first_frame: Mutex::default(),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         })
     }
@@ -821,7 +826,7 @@ impl AndroidWindow {
             state.width = new_w;
             state.height = new_h;
             state.last_ime_bounds = None;
-            let scale = state.scale_factor;
+            let scale = state.scale_factor.get();
 
             // update_drawable_size calls device.poll(Wait), so remove the
             // renderer and release WindowState before invoking it.
@@ -880,7 +885,7 @@ impl AndroidWindow {
             let mut state = self.state.lock();
             state.width = width;
             state.height = height;
-            state.scale_factor = scale;
+            state.scale_factor.set(scale);
             state.last_ime_bounds = None;
             state.resize_callback.take()
         };
@@ -998,7 +1003,18 @@ impl AndroidWindow {
         };
         if let Some(renderer) = restore.renderer.as_mut() {
             renderer.draw(scene);
+            self.first_frame.lock().drew();
         }
+    }
+
+    /// The window is on a new surface, which the activity calls `number`.
+    pub fn expect_first_frame(&self, number: i32) {
+        self.first_frame.lock().surface(number);
+    }
+
+    /// The surface whose first frame was drawn since this was last asked, if one was.
+    pub fn take_first_frame(&self) -> Option<i32> {
+        self.first_frame.lock().take()
     }
 
     /// Invoke the `request_frame_callback` if one is registered.
@@ -1263,8 +1279,8 @@ impl AndroidWindow {
     pub fn logical_size(&self) -> Size<Pixels> {
         let state = self.state.lock();
         Size {
-            width: Pixels(state.width as f32 / state.scale_factor),
-            height: Pixels(state.height as f32 / state.scale_factor),
+            width: Pixels(state.width as f32 / state.scale_factor.get()),
+            height: Pixels(state.height as f32 / state.scale_factor.get()),
         }
     }
 
@@ -1281,7 +1297,12 @@ impl AndroidWindow {
 
     /// Display scale factor (device pixels per logical pixel).
     pub fn scale_factor(&self) -> f32 {
-        self.state.lock().scale_factor
+        self.state.lock().scale_factor.get()
+    }
+
+    /// The same, for what outlives a change of it.
+    fn scale(&self) -> Scale {
+        self.state.lock().scale_factor.clone()
     }
 
     /// Returns the current safe area insets in physical (device) pixels.
@@ -1292,7 +1313,44 @@ impl AndroidWindow {
     /// Returns the current safe area insets in logical pixels.
     pub fn safe_area_insets_logical(&self) -> SafeAreaInsets {
         let state = self.state.lock();
-        state.safe_area_insets.to_logical(state.scale_factor)
+        state.safe_area_insets.to_logical(state.scale_factor.get())
+    }
+
+    /// The display's density changed with no new size of the surface: GPUI lays
+    /// out again, in as many points as the window now has.
+    pub fn set_scale_factor(&self, scale: f32) {
+        let (size, callback) = {
+            let mut state = self.state.lock();
+            if !state.scale_factor.set(scale) {
+                return;
+            }
+            state.last_ime_bounds = None;
+            let size = Size {
+                width: DevicePixels(state.width),
+                height: DevicePixels(state.height),
+            };
+            (size, state.resize_callback.take())
+        };
+        // Outside the lock, as in `handle_resize`.
+        if let Some(mut callback) = callback {
+            callback(size, scale);
+            let mut state = self.state.lock();
+            if state.resize_callback.is_none() {
+                state.resize_callback = Some(callback);
+            }
+        }
+    }
+
+    /// Set the safe area insets, in physical pixels.
+    pub fn set_safe_area(&self, sides: crate::insets::Sides) {
+        let insets = SafeAreaInsets {
+            top: sides.top as f32,
+            bottom: sides.bottom as f32,
+            left: sides.left as f32,
+            right: sides.right as f32,
+        };
+        log::info!("safe area, physical px: {insets:?}");
+        self.state.lock().safe_area_insets = insets;
     }
 
     /// Update the safe area insets from the content rect provided by the system.
@@ -1516,13 +1574,6 @@ pub struct AndroidPlatformWindow {
     /// replaced when `on_input` is called.
     momentum_input_cb:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
-    /// Java objects retained after the first successful IME anchor update.
-    ime_jni_cache: Mutex<Option<ImeJniCache>>,
-}
-
-struct ImeJniCache {
-    input_method_manager: Global<JObject<'static>>,
-    decor_view: Global<JObject<'static>>,
 }
 
 struct MainThreadInputHandler(Option<PlatformInputHandler>);
@@ -1776,7 +1827,6 @@ impl AndroidPlatformWindow {
             title: String::new(),
             momentum,
             momentum_input_cb: Arc::new(Mutex::new(noop_input_cb)),
-            ime_jni_cache: Mutex::new(None),
         }
     }
 
@@ -1819,8 +1869,8 @@ impl HasDisplayHandle for AndroidPlatformWindow {
 impl PlatformWindow for AndroidPlatformWindow {
     fn bounds(&self) -> gpui::Bounds<gpui::Pixels> {
         let state = self.window.state.lock();
-        let w = state.width as f32 / state.scale_factor;
-        let h = state.height as f32 / state.scale_factor;
+        let w = state.width as f32 / state.scale_factor.get();
+        let h = state.height as f32 / state.scale_factor.get();
         gpui::Bounds {
             origin: gpui::point(gpui::px(0.0), gpui::px(0.0)),
             size: gpui::size(gpui::px(w), gpui::px(h)),
@@ -2153,7 +2203,7 @@ impl PlatformWindow for AndroidPlatformWindow {
         // The threshold is in logical pixels (~8 px ≈ ~3 mm at 160 dpi).
         {
             let cb = Arc::clone(&input_cb);
-            let scale_factor = self.window.scale_factor();
+            let scale = self.window.scale();
             let momentum = Arc::clone(&self.momentum);
             let touch_state = Mutex::new(AndroidTouchState::default());
             let claimed_contacts = Arc::clone(&self.window.direct_contact_claims);
@@ -2171,8 +2221,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     };
                     text_input::deliver(&mut text);
                 }
-                let logical_x = touch.x / scale_factor;
-                let logical_y = touch.y / scale_factor;
+                let (logical_x, logical_y) = scale.logical(touch.x, touch.y);
                 let modifiers = gpui::Modifiers::default();
                 let position = gpui::point(gpui::px(logical_x), gpui::px(logical_y));
 
@@ -2192,8 +2241,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     let contact_was_claimed = claimed_contacts.lock().contains(&touch.id);
                     if phase == gpui::PointerPhase::Move && contact_was_claimed {
                         for sample in &touch.history {
-                            let sample_x = sample.x / scale_factor;
-                            let sample_y = sample.y / scale_factor;
+                            let (sample_x, sample_y) = scale.logical(sample.x, sample.y);
                             let _ = cb.lock()(gpui::PlatformInput::Pointer(gpui::PointerEvent {
                                 phase: gpui::PointerPhase::Move,
                                 device,
@@ -2487,9 +2535,9 @@ impl PlatformWindow for AndroidPlatformWindow {
         // ── Mouse → PlatformInput ────────────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
-            let scale_factor = self.window.scale_factor();
+            let scale = self.window.scale();
             self.window.on_mouse(move |event| {
-                if let Some(input) = mouse_input(event, scale_factor) {
+                if let Some(input) = mouse_input(event, &scale) {
                     let _ = cb.lock()(input);
                 }
             });
@@ -2625,178 +2673,21 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn update_ime_position(&self, bounds: gpui::Bounds<gpui::Pixels>) {
-        // Update the IME candidate window position via JNI.
-        // Calls InputMethodManager.updateCursorAnchorInfo() with a
-        // CursorAnchorInfo built from the given bounds.
-        // Requires API level 21+ (Lollipop).
-
-        use crate::android::jni as jni_helpers;
-        use jni::objects::JValue;
-
         let x: f32 = bounds.origin.x.into();
         let y: f32 = bounds.origin.y.into();
         let h: f32 = bounds.size.height.into();
-        let ime_bounds = (x, y, h);
-        // Coalesce: identical carets skip the JNI round-trip entirely (the
-        // predicate is unit-tested in `crate::event_stages`).
-        if !crate::event_stages::ime_anchor_changed(
-            self.window.state.lock().last_ime_bounds,
-            x,
-            y,
-            h,
-        ) {
-            return;
-        }
-
-        if self.ime_jni_cache.lock().is_some() {
-            let updated = jni_helpers::with_env(|env| {
-                let cache = self.ime_jni_cache.lock();
-                let cache = cache
-                    .as_ref()
-                    .ok_or_else(|| "IME JNI cache was cleared".to_string())?;
-                update_cursor_anchor_info(
-                    env,
-                    cache.input_method_manager.as_obj(),
-                    cache.decor_view.as_obj(),
-                    x,
-                    y,
-                    h,
-                )
-            });
-            if updated.is_ok() {
-                self.window.state.lock().last_ime_bounds = Some(ime_bounds);
-            } else {
-                // The Activity/view may have been recreated; resolve fresh
-                // objects on the next update rather than retaining stale refs.
-                self.ime_jni_cache.lock().take();
+        let scale = {
+            let mut state = self.window.state.lock();
+            // Coalesce: identical carets skip the JNI round-trip entirely (the
+            // predicate is unit-tested in `crate::event_stages`).
+            if !crate::event_stages::ime_anchor_changed(state.last_ime_bounds, x, y, h) {
+                return;
             }
-            return;
-        }
-
-        let updated = jni_helpers::with_env(|env| {
-            let activity = jni_helpers::activity(env)?;
-
-            // 1. Get InputMethodManager
-            let service_name = env.new_string("input_method").map_err(|e| e.to_string())?;
-            let imm = env
-                .call_method(
-                    &activity,
-                    jni::jni_str!("getSystemService"),
-                    jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                    &[JValue::Object(&service_name)],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if imm.is_null() {
-                return Err("getSystemService returned null".to_string());
-            }
-
-            // 2. Build CursorAnchorInfo
-            let builder = env
-                .new_object(
-                    jni::jni_str!("android/view/inputmethod/CursorAnchorInfo$Builder"),
-                    jni::jni_sig!("()V"),
-                    &[],
-                )
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-
-            let _ = env.call_method(
-                &builder,
-                jni::jni_str!("setInsertionMarkerLocation"),
-                jni::jni_sig!("(FFFFI)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
-                &[
-                    JValue::Float(x),
-                    JValue::Float(y),
-                    JValue::Float(y + h * 0.8),
-                    JValue::Float(y + h),
-                    JValue::Int(0),
-                ],
-            );
-            env.exception_clear();
-
-            let anchor_info = env
-                .call_method(
-                    &builder,
-                    jni::jni_str!("build"),
-                    jni::jni_sig!("()Landroid/view/inputmethod/CursorAnchorInfo;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if anchor_info.is_null() {
-                return Err("CursorAnchorInfo.build() returned null".to_string());
-            }
-
-            // 3. Get decor view: activity.getWindow().getDecorView()
-            let window = env
-                .call_method(
-                    &activity,
-                    jni::jni_str!("getWindow"),
-                    jni::jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if window.is_null() {
-                return Err("getWindow() returned null".to_string());
-            }
-
-            let decor_view = env
-                .call_method(
-                    &window,
-                    jni::jni_str!("getDecorView"),
-                    jni::jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if decor_view.is_null() {
-                return Err("getDecorView() returned null".to_string());
-            }
-
-            // 4. imm.updateCursorAnchorInfo(view, info)
-            let update = env.call_method(
-                &imm,
-                jni::jni_str!("updateCursorAnchorInfo"),
-                jni::jni_sig!("(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V"),
-                &[JValue::Object(&decor_view), JValue::Object(&anchor_info)],
-            );
-            if let Err(error) = update {
-                env.exception_clear();
-                return Err(error.to_string());
-            }
-
-            if let (Ok(input_method_manager), Ok(decor_view)) =
-                (env.new_global_ref(&imm), env.new_global_ref(&decor_view))
-            {
-                *self.ime_jni_cache.lock() = Some(ImeJniCache {
-                    input_method_manager,
-                    decor_view,
-                });
-            }
-
-            log::trace!("update_ime_position: x={:.0} y={:.0} h={:.0}", x, y, h);
-
-            Ok(())
-        });
-        if updated.is_ok() {
-            self.window.state.lock().last_ime_bounds = Some(ime_bounds);
-        }
+            state.last_ime_bounds = Some((x, y, h));
+            state.scale_factor.clone()
+        };
+        let (x, top, bottom) = scale.cursor(x, y, h);
+        crate::android::jni::set_cursor(x, top, bottom);
     }
 }
 
@@ -2805,10 +2696,10 @@ const LINES_PER_NOTCH: f32 = 3.0;
 
 /// One step of a mouse as GPUI's event. `None` for what GPUI has none for: relative motion, and
 /// the side buttons, which Android also sends as the Back and Forward keys.
-fn mouse_input(event: super::AndroidMouseEvent, scale_factor: f32) -> Option<gpui::PlatformInput> {
+fn mouse_input(event: super::AndroidMouseEvent, scale: &Scale) -> Option<gpui::PlatformInput> {
     use crate::raw_input::MouseStep;
-    let (x, y) = event.position;
-    let position = gpui::point(gpui::px(x / scale_factor), gpui::px(y / scale_factor));
+    let (x, y) = scale.logical(event.position.0, event.position.1);
+    let position = gpui::point(gpui::px(x), gpui::px(y));
     let modifiers = super::keyboard::android_meta_to_modifiers(event.meta_state);
     let gpui_button = |button: u32| match button {
         1 => Some(gpui::MouseButton::Left),
@@ -2858,67 +2749,6 @@ fn mouse_input(event: super::AndroidMouseEvent, scale_factor: f32) -> Option<gpu
         }
         MouseStep::MovedBy { .. } => return None,
     })
-}
-
-fn update_cursor_anchor_info(
-    env: &mut jni::Env<'_>,
-    input_method_manager: &jni::objects::JObject<'_>,
-    decor_view: &jni::objects::JObject<'_>,
-    x: f32,
-    y: f32,
-    height: f32,
-) -> std::result::Result<(), String> {
-    use jni::objects::JValue;
-
-    let builder = env
-        .new_object(
-            jni::jni_str!("android/view/inputmethod/CursorAnchorInfo$Builder"),
-            jni::jni_sig!("()V"),
-            &[],
-        )
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-
-    let _ = env.call_method(
-        &builder,
-        jni::jni_str!("setInsertionMarkerLocation"),
-        jni::jni_sig!("(FFFFI)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
-        &[
-            JValue::Float(x),
-            JValue::Float(y),
-            JValue::Float(y + height * 0.8),
-            JValue::Float(y + height),
-            JValue::Int(0),
-        ],
-    );
-    env.exception_clear();
-
-    let anchor_info = env
-        .call_method(
-            &builder,
-            jni::jni_str!("build"),
-            jni::jni_sig!("()Landroid/view/inputmethod/CursorAnchorInfo;"),
-            &[],
-        )
-        .and_then(|value| value.l())
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-    if anchor_info.is_null() {
-        return Err("CursorAnchorInfo.build() returned null".to_string());
-    }
-
-    let _ = env.call_method(
-        input_method_manager,
-        jni::jni_str!("updateCursorAnchorInfo"),
-        jni::jni_sig!("(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V"),
-        &[JValue::Object(decor_view), JValue::Object(&anchor_info)],
-    );
-    env.exception_clear();
-    Ok(())
 }
 
 // ── Fallback atlas ────────────────────────────────────────────────────────────

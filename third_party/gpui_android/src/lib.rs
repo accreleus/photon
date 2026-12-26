@@ -7,6 +7,7 @@
 pub use gpui;
 
 pub mod event_stages;
+pub mod insets;
 pub mod momentum;
 pub mod packages;
 pub mod platform_view;
@@ -19,6 +20,8 @@ pub use text_input::KeyboardType;
 mod accessibility;
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(target_os = "android", test))]
+mod font_weight;
 #[cfg(any(target_os = "android", test))]
 pub mod lifecycle;
 

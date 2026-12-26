@@ -43,7 +43,7 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -120,6 +120,7 @@ fn app_active() -> bool {
 /// processes them AFTER `poll_events` returns.
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
+static SYSTEM_SETTINGS_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The software keyboard, as the activity last reported it from its UI thread.
 static KEYBOARD: parking_lot::Mutex<SoftwareKeyboard> =
@@ -130,6 +131,18 @@ static KEYBOARD: parking_lot::Mutex<SoftwareKeyboard> =
 pub fn keyboard_gone() -> Option<Instant> {
     KEYBOARD.lock().gone()
 }
+
+/// What covers the window's edges, as the activity last reported.
+static WINDOW_INSETS: parking_lot::Mutex<Option<crate::insets::WindowInsets>> =
+    parking_lot::Mutex::new(None);
+
+/// The activity's number for the window's present surface. It is set before the glue
+/// hears of the surface, and does not change while one is being taken over: the UI
+/// thread waits for that.
+static SURFACE_NUMBER: AtomicI32 = AtomicI32::new(0);
+
+/// The person's settings, as the activity last reported.
+static SYSTEM_SETTINGS: parking_lot::Mutex<Option<SystemSettings>> = parking_lot::Mutex::new(None);
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
@@ -980,13 +993,16 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
 
                 // Trigger GPUI resize so layout adapts to new dimensions.
                 existing.handle_resize();
+                existing.expect_first_frame(SURFACE_NUMBER.load(Ordering::Relaxed));
+                // Another "Display size" while the app was off screen.
+                existing.set_scale_factor(scale_factor);
 
-                let cr = app.content_rect();
-                existing.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
+                update_safe_area(app, &existing);
             } else {
                 match platform.open_window(native_window, scale_factor, false) {
                     Ok(win) => {
                         with_startup(Startup::surface_bound);
+                        win.expect_first_frame(SURFACE_NUMBER.load(Ordering::Relaxed));
                         log::info!(
                             "window opened — id={:#x} scale={:.1}",
                             win.id(),
@@ -1001,10 +1017,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
                             win.set_appearance(crate::android::window::WindowAppearance::Dark);
                         }
 
-                        let cr = app.content_rect();
-                        win.update_safe_area_from_content_rect(
-                            cr.left, cr.top, cr.right, cr.bottom,
-                        );
+                        update_safe_area(app, &win);
                     }
                     Err(e) => {
                         log::error!("failed to open window: {e:#}");
@@ -1015,22 +1028,41 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
     }
 }
 
-/// Deferred `WindowResized` stage: reconfigure the surface and safe area.
-fn apply_window_resized(app: &AndroidApp) {
-    log::debug!("deferred: WindowResized");
-    if let Some(platform) = PLATFORM.get() {
-        if let Some(win) = platform.primary_window() {
-            win.handle_resize();
+/// Keeps the window's safe area what the activity last reported; the content
+/// rectangle for a host whose activity reports no insets.
+fn update_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
+    let reported = *WINDOW_INSETS.lock();
+    match reported {
+        Some(insets) => win.set_safe_area(insets.safe_area()),
+        None => {
             let cr = app.content_rect();
             win.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
         }
     }
 }
 
-/// Deferred `ConfigChanged` stage: refresh keyboard layout and dark-mode.
-fn apply_config_changed() {
+/// Deferred `WindowResized` stage: reconfigure the surface and safe area.
+fn apply_window_resized(app: &AndroidApp) {
+    log::debug!("deferred: WindowResized");
+    if let Some(platform) = PLATFORM.get() {
+        if let Some(win) = platform.primary_window() {
+            win.handle_resize();
+            update_safe_area(app, &win);
+        }
+    }
+}
+
+/// Deferred `ConfigChanged` stage: refresh keyboard layout, dark-mode and the
+/// display's density.
+fn apply_config_changed(app: &AndroidApp) {
     log::debug!("deferred: ConfigChanged");
     if let Some(platform) = PLATFORM.get() {
+        if let (Some(native_window), Some(win)) = (app.native_window(), platform.primary_window()) {
+            platform.update_primary_display(&native_window, &app.asset_manager());
+            if let Some(display) = platform.primary_display() {
+                win.set_scale_factor(display.scale_factor());
+            }
+        }
         platform.notify_keyboard_layout_change();
         let is_dark = query_night_mode_via_jni();
         if let Some(win) = platform.primary_window() {
@@ -1136,6 +1168,8 @@ fn maybe_run_init_callbacks(iteration: u64) {
     platform.flush_main_thread_tasks();
     if let Some(win) = platform.primary_window() {
         win.request_frame();
+        // Here, not with the next frame: there may be none for a while.
+        tell_first_frame(&win);
     }
 }
 
@@ -1168,6 +1202,7 @@ fn pump_frame_if_needed(
     platform.flush_main_thread_tasks();
     if let Some(win) = platform.primary_window() {
         win.request_frame();
+        tell_first_frame(&win);
     }
 
     // Drain lifecycle events that arrived during rendering
@@ -1329,7 +1364,12 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // 3. ConfigChanged
         if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
-            apply_config_changed();
+            apply_config_changed(app);
+        }
+
+        // 4. The person's settings
+        if SYSTEM_SETTINGS_PENDING.swap(false, Ordering::Relaxed) {
+            tell_system_settings();
         }
 
         // Process input events.
@@ -1819,6 +1859,168 @@ pub fn set_pointer_capture(on: bool) {
     });
     if let Err(error) = result {
         log::warn!("gpuiSetPointerCapture failed: {error}");
+    }
+}
+
+// ── the window's edges, the first frame and the person's settings ─────────────
+
+/// Calls a method of the activity's own that takes and returns nothing much, on
+/// whichever thread; the activity goes on to its UI thread itself.
+fn tell_activity(
+    name: &'static jni::strings::JNIStr,
+    signature: jni::signature::MethodSignature<'static, 'static>,
+    arguments: &[JValue],
+) {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(&activity, name, signature, arguments).e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("{name:?} failed: {error}");
+    }
+}
+
+/// The icons on the system's bars: `dark_icons` over a light screen. `hidden` gives
+/// the whole display to the app, and the swipes that begin at its edges; the first
+/// such swipe shows the bars for a moment. Call it when either changes.
+pub fn set_system_bars(dark_icons: bool, hidden: bool) {
+    tell_activity(
+        jni::jni_str!("gpuiSetSystemBars"),
+        jni::jni_sig!("(ZZ)V"),
+        &[JValue::Bool(dark_icons), JValue::Bool(hidden)],
+    );
+}
+
+/// Tells the activity of a surface that has just got its first frame: the launch
+/// screen can go. Call it after every frame.
+fn tell_first_frame(win: &super::window::AndroidWindow) {
+    if let Some(number) = win.take_first_frame() {
+        tell_activity(
+            jni::jni_str!("gpuiFirstFrame"),
+            jni::jni_sig!("(I)V"),
+            &[JValue::Int(number)],
+        );
+    }
+}
+
+/// Where the text cursor is, for the input method's own window: in the window's
+/// pixels.
+pub(crate) fn set_cursor(x: f32, top: f32, bottom: f32) {
+    tell_activity(
+        jni::jni_str!("gpuiSetCursor"),
+        jni::jni_sig!("(FFF)V"),
+        &[JValue::Float(x), JValue::Float(top), JValue::Float(bottom)],
+    );
+}
+
+/// What the person set for every app, as Android gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemSettings {
+    /// `Configuration.fontScale`.
+    pub font_scale: f32,
+    /// `Settings.Global.ANIMATOR_DURATION_SCALE`; 0 with "Remove animations".
+    pub animator_scale: f32,
+    /// "High contrast text".
+    pub high_contrast_text: bool,
+}
+
+type SettingsObserver = Box<dyn FnMut(SystemSettings)>;
+
+thread_local! {
+    static SETTINGS_OBSERVER: RefCell<Option<SettingsObserver>> = const { RefCell::new(None) };
+}
+
+/// The person's settings now; `None` with an activity that does not report them.
+pub fn system_settings() -> Option<SystemSettings> {
+    *SYSTEM_SETTINGS.lock()
+}
+
+/// Tells `observer` the settings each time one changes, on GPUI's thread, outside any
+/// update of GPUI's and before the next frame. One observer; set it before the event
+/// loop runs.
+pub fn observe_system_settings(observer: impl FnMut(SystemSettings) + 'static) {
+    SETTINGS_OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+}
+
+fn tell_system_settings() {
+    let Some(settings) = system_settings() else {
+        return;
+    };
+    SETTINGS_OBSERVER.with(|slot| {
+        if let Some(observer) = slot.borrow_mut().as_mut() {
+            observer(settings);
+        }
+    });
+}
+
+/// Has the event loop look at what the UI thread left for it.
+fn wake_event_loop() {
+    if let Some(platform) = PLATFORM.get() {
+        platform
+            .foreground_executor()
+            .dispatch_on_main_thread(|| {});
+    }
+}
+
+/// The window has a new surface, `number`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSurfaceNumber(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    number: i32,
+) {
+    SURFACE_NUMBER.store(number, Ordering::Relaxed);
+}
+
+/// The window's insets changed: `WindowInsets::from_report`'s numbers.
+///
+/// # Safety
+/// Must only be called from the JVM on a valid JNI thread, with an `int[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeWindowInsets(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    report: *mut std::ffi::c_void,
+    by_type: u8,
+) {
+    if env.is_null() || report.is_null() {
+        return;
+    }
+    // SAFETY: the JVM's environment for this call and this thread.
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env as *mut jni::sys::JNIEnv) };
+    let _ = env.with_env(|env| -> Result<(), jni::errors::Error> {
+        // SAFETY: the type the Java declaration gives it, for this call.
+        let report =
+            unsafe { jni::objects::JIntArray::from_raw(env, report as jni::sys::jintArray) };
+        let mut numbers = [0; crate::insets::WindowInsets::REPORT];
+        report.get_region(env, 0, &mut numbers)?;
+        let insets = crate::insets::WindowInsets::from_report(&numbers, by_type != 0);
+        if WINDOW_INSETS.lock().replace(insets) != Some(insets) {
+            WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
+            wake_event_loop();
+        }
+        Ok(())
+    });
+}
+
+/// One of the person's settings changed, or the activity starts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSystemSettings(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    font_scale: f32,
+    animator_scale: f32,
+    high_contrast_text: u8,
+) {
+    let settings = SystemSettings {
+        font_scale,
+        animator_scale,
+        high_contrast_text: high_contrast_text != 0,
+    };
+    if SYSTEM_SETTINGS.lock().replace(settings) != Some(settings) {
+        SYSTEM_SETTINGS_PENDING.store(true, Ordering::Relaxed);
+        wake_event_loop();
     }
 }
 
