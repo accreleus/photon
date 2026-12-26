@@ -66,8 +66,8 @@ texts made for another version, and any file that is not the text `texts.tsv` ha
 
 The corresponding source of the bundled runtime is offered in the same place as the app: each
 alpha release page on GitHub (`accreleus/photon`) has it attached, beside the `.dmg`, as
-`Photon-<version>-macos-gstreamer-source.tar`. The Rust crates that cargo downloads to build
-`libgstrsrtp.dylib` are not in it.
+`Photon-<version>-macos-gstreamer-source.tar`. The Rust crates that cargo downloads,
+and Rust's standard library, which `libgstrsrtp.dylib` is built with, are not in it.
 
 The notices of the Rust crates inside `libgstrsrtp.dylib` are in
 `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`, which also names the plugin's exact source; the MPL-2.0 text

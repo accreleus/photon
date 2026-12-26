@@ -284,8 +284,9 @@ jobs:
                                name under Patches/ are in homebrew/core at that commit
           homebrew-cache/      what those formulae download: source archives, resources and patches
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
-                               the modified libgstapplemedia.dylib from them. It is Photon's
-                               build, not Homebrew's:
+                               the modified libgstapplemedia.dylib from them. The app has it
+                               instead of Homebrew's when its SBOM calls that file
+                               Photon-patched:
                                photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
           photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
                                libidn2.0.dylib, modified on 2026-12-26, from them. It is
@@ -294,9 +295,9 @@ jobs:
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
 
-          Not in this archive: the Rust crates that cargo downloads to build libgstrsrtp.dylib. Cargo.lock in
-          the gst-plugins-rs source names them, and THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app lists
-          those that the library is built with.
+          Not in this archive: the Rust crates that cargo downloads, and Rust's standard library, which
+          libgstrsrtp.dylib is built with. Cargo.lock in the gst-plugins-rs source names the crates, and
+          THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app lists them.
           EOF
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
           ls -l "$SRC.tar"
