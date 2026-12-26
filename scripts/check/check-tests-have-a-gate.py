@@ -18,6 +18,8 @@ it builds nothing and takes about two seconds. A file with tests that no module 
   upstream's own tests in a vendored crate can stand there without a number.
 
 What it cannot see:
+- tests of a crate that cargo downloads: a `rustc --test` line whose file a command found (`$(…)`) is
+  no gate of this repository's tests;
 - whether a command is reached: one behind a variable, a step's `if:` or a `uname` branch counts as
   run. And the answer joins the gates: the local one, and workflows that are started by hand;
 - tests that a macro makes, `#[rstest]` and `#[test_case]` among them: they are not noticed at all.
@@ -125,6 +127,8 @@ def gates_in(root, file, system, found, seen):
             looped = [(k, v) for k, v in loops.items() if re.search(rf"\$\{{?{k}\b", source)]
             for more in [{k: value} for k, v in looped for value in v] or [{}]:
                 path = Path(expand(source, names | more)).as_posix()
+                if "$(" in path:  # a command found it: a file of a crate that is not here
+                    continue
                 if not (root / path).is_file():
                     raise Unreadable(f"{file}: which file is {source}, in `rustc --test`?")
                 found.append(Gate(file, system, ".", ("rustc", path)))

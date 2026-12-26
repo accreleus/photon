@@ -2,9 +2,10 @@
 # (WebGPU, WebGL2 fallback), served by Quasar's control plane at /play beside the React app.
 #
 # Its own workspace and its own Cargo.lock, seeded from `shells/photon/Cargo.lock` (so `gpui` is
-# the same commit, 233ef4e): the browser-only crates and the two patched fork crates below stay
-# out of the native shell's lock and builds. `cargo tree -i sotf-gpui-toolkit-gpui` must show one
-# source. Built with `scripts/web/build-play.sh`, never a plain `cargo build` (see README.md).
+# the same source but for our changes to the browser's crates): the browser-only crates and Photon's
+# fork of gpui (below) stay out of the native shell's lock and builds. `cargo tree -i
+# sotf-gpui-toolkit-gpui` must show one source. Built with `scripts/web/build-play.sh`, never a
+# plain `cargo build` (see README.md).
 [workspace]
 
 [package]
@@ -43,7 +44,8 @@ fixtures = ["photon/fixtures"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 photon = { path = "../photon", default-features = false, features = ["platform-stub"] }
 quasar-client-core = { path = "../../core", default-features = false, features = ["artwork"] }
-# Same spec as photon's: same URL, same package, no `rev` (one gpui source, the lock pins it).
+# Same spec as photon's: same URL, same package, no `rev`. The `[patch]` below replaces the source for
+# every crate that has this spec, so there is one gpui.
 gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
 gpui_web = { package = "sotf-gpui-toolkit-gpui-web", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
 gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
@@ -68,13 +70,15 @@ block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634
 # Threads that start under the /play policy (no eval, no blob: workers): third_party/wasm_thread/PHOTON.md.
 wasm_thread = { path = "../../third_party/wasm_thread" }
 
-# The fork's web backend and its wgpu renderer, vendored at the commit the lock pins for `gpui`
-# (233ef4e) with the browser fixes `third_party/gpui_web/PHOTON.md` and
-# `third_party/gpui_wgpu/PHOTON.md` list (clicks, a transparent canvas over the <video>, the shadow
-# stride). Patched here only, so the native shell's Linux build is not affected.
+# gpui from Photon's own fork (docs/adr/0009-gpui-fork.md): upstream's commit that the native shell's
+# lock pins (233ef4e), and one commit for each change that the browser build needs. The specs above
+# and in the toolkit's crates keep upstream's address, which this replaces. All three have the same
+# `rev`: the fork's crates name each other by path, so with all three here there is one `gpui`
+# (`scripts/check/check-lock-files.sh`). The native builds keep upstream's.
 [patch."https://github.com/pierreaubert/sotf-3rdparties"]
-sotf-gpui-toolkit-gpui-web = { path = "../../third_party/gpui_web" }
-sotf-gpui-toolkit-gpui-wgpu = { path = "../../third_party/gpui_wgpu" }
+sotf-gpui-toolkit-gpui = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "4040bc520b00f948f6ef9ca61a14ea27ec6958d0" }
+sotf-gpui-toolkit-gpui-web = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "4040bc520b00f948f6ef9ca61a14ea27ec6958d0" }
+sotf-gpui-toolkit-gpui-linux = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "4040bc520b00f948f6ef9ca61a14ea27ec6958d0" }
 
 [patch."https://github.com/pierreaubert/gpui-toolkit"]
 gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }

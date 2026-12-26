@@ -36,12 +36,6 @@ third_party/gpui_ios/src/ios/window/fallback_atlas.rs | 2 | compiled for iOS and
 third_party/gpui_ios/src/ios/window/text_input_view/tests.rs | 9 | needs a booted simulator; check-photon-ios-text-fields.sh runs them by hand (#441)
 third_party/gpui_ios/src/ios/window/types.rs | 5 | compiled for iOS and tvOS only (#441)
 
-third_party/gpui_wgpu/ | the renderer of Linux and the browser: vendored, not built here
-third_party/gpui_web/src/canvas_fallback.rs | upstream's tests of the web backend: vendored, not built here
-third_party/gpui_web/src/canvas_size.rs | upstream's tests of the web backend: vendored, not built here
-third_party/gpui_web/src/events.rs | upstream's test of the web backend, wasm only: vendored, not built here
-third_party/gpui_web/src/glyph_cache.rs | upstream's tests of the web backend: vendored, not built here
-third_party/gpui_web/src/run_replacements.rs | upstream's tests of the web backend: vendored, not built here
 third_party/gpui_ui_kit/src/slider/tests.rs | upstream's leftover, in no module: slider.rs has a `mod tests` of its own: vendored, not built here
 third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_classic_family | 1 | neither macOS nor Windows, so a Linux run of the kit (#439)
 third_party/gpui_ui_kit/src/theme/tests.rs::platform_appearance_selects_fluent_family | Windows only: vendored, not built here

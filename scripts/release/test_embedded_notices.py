@@ -53,7 +53,7 @@ def old_output(*, web: bool = False) -> str:
     good = ["sotf-gpui-toolkit-gpui-macros 0.1.0", "sotf-gpui-toolkit-scheduler 0.1.0"]
     if web:
         good.append(f"{mod.WEB_CRATE} 0.1.0")
-    # /play compiles the copy in third_party/gpui_wgpu, whose licence file is repaired.
+    # /play compiles gpui_wgpu from Photon's fork, where its licence file is repaired.
     (good if web else bare).append("sotf-gpui-toolkit-gpui-wgpu 0.1.3")
     return document(
         section("Apache License 2.0 (Apache-2.0)", ["plain 0.17.14 <https://x.invalid>"], BARE_APACHE),

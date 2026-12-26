@@ -128,20 +128,25 @@ is in that build, or when that cannot be ruled out: `/play`'s notices carry this
 the Flatpak share one list, so when one of them needs a notice, both carry it
 (`docs/release-checklist.md`).
 
-## GPUI web backend and wgpu renderer (browser build)
+## GPUI, its web backend and wgpu renderer (browser build)
 
-- **What:** `third_party/gpui_web/` and `third_party/gpui_wgpu/`, vendored with the local changes
-  their `PHOTON.md` lists (W1–W5 and G1–G3); used only by `shells/photon-web`. `VENDORED.md`,
-  `VENDORING.md` and `PATCHES.md` in those directories are the upstream fork's own history against
-  Zed, copied with the snapshot.
-- **Source:** `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`
-  (`gpui/crates/gpui_web`, `gpui/crates/gpui_wgpu`), a fork of Zed's GPUI.
+- **What:** the gpui crates that `/play` is built from, `gpui_web` and `gpui_wgpu` among them, with
+  Photon's changes. Not in this repository: `shells/photon-web/Cargo.toml` pins the revision
+  ([ADR-0009](docs/adr/0009-gpui-fork.md)).
+- **Source:** Photon's fork `accreleus/sotf-3rdparties`, branch `photon`, which starts at
+  `233ef4e2dccd42e50ed1d5d63c729cbfe8506722` of `pierreaubert/sotf-3rdparties`, a fork of Zed's
+  GPUI. Each change is a commit there and a row in `gpui/crates/gpui_web/PHOTON.md` (W1–W3, W5–W7) or
+  `gpui/crates/gpui_wgpu/PHOTON.md` (G1–G3). The notices give upstream's address for these crates,
+  because their manifests do.
 - **Licence:** Apache-2.0, Copyright 2022 - 2025 Zed Industries, Inc. (`LICENSE-APACHE` in each
-  directory).
+  of the two directories).
 - **Inside it:** the text contrast and gamma correction in `gpui_wgpu/src/shaders.wgsl` is adapted
   from `microsoft/terminal` at `1283c0f5b99a2961673249fa77c6b986efb5086c`: MIT, Copyright (c)
   Microsoft Corporation (`packaging/licenses/vendor/microsoft-terminal-1283c0f5/LICENSE`). `gpui`
-  itself, which is not vendored, has code from there too (`src/platform.rs`).
+  itself has code from there too (`src/platform.rs`).
+- **Not used:** the same repository has two directories under GPL-3.0, `rdsd2pcm` and `vst3-sys`.
+  Neither is in a lock file of Photon, so neither is compiled
+  (`scripts/check/check-lock-files.sh`).
 
 ## GPUI macOS backend
 

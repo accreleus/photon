@@ -219,6 +219,12 @@ done
             with self.assertRaisesRegex(mod.Unreadable, "alone.sh: which file is"):
                 mod.check(self.root)
 
+    def test_a_file_that_a_command_found_is_no_gate_for_a_file_here(self):
+        self.write("core/src/rules.rs", test_fn("rule"))
+        self.write(LIB, test_fn("plain") + "mod rules;\n")
+        self.gate("cargo test --lib plain", 'rustc --test "$(folder_of core)/src/rules.rs"')
+        self.says("no gate runs 1 test(s) of core/src/rules.rs", "rule")
+
     def test_a_package_the_check_cannot_name_is_refused(self):
         self.gate("cargo test -p $pkg --lib")
         with self.assertRaisesRegex(mod.Unreadable, r"ci\.yml: no package \$pkg .*-p \$pkg --lib"):

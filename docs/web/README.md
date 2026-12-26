@@ -62,6 +62,9 @@ installed.
 vendored crate under `third_party/<crate>/` lacks a non-empty `PHOTON.md` or licence file, or if a
 file of a crate changes without its `PHOTON.md` changing and naming that file. It compares with the
 branch the change merges into; the script's docstring has the rules and how it picks that base.
+`gpui`, its web backend and its wgpu renderer are not there: they come from Photon's fork
+([ADR-0009](../adr/0009-gpui-fork.md)), and `check-photon-web-fork.sh` reads their source where
+cargo has it.
 
 **CI workflow.** `.github/workflows/play-web.yml` runs on every pull request that touches what the
 bundle is built from (its `paths` filter: `shells/photon-web`, the `photon` shell it compiles, `design/`, the web
@@ -175,7 +178,7 @@ against `fake-quasar`, and compares them with the pictures in `scripts/web/play-
 page, a session with its hint "Input captured" over a stand-in video, and the sign-in form.
 
 **When to run it.** By hand, on a Mac, before a merge that touches the UI kit (`third_party/gpui*`, the
-gpui-toolkit revision), the web shell (`shells/photon-web`) or the gpui revision. It takes about 15 seconds.
+gpui-toolkit revision), the web shell (`shells/photon-web`) or the revision of the gpui fork. It takes about 15 seconds.
 CI does not run it: on GitHub's Linux runners the same Chrome leaves the canvas blank (two attempts, with
 three sets of switches). CI runs the self-test of its rules (`check-photon-web.sh`, step 6), which needs no browser.
 

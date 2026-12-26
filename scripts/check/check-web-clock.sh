@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # scripts/check/check-web-clock.sh — no std clock in what `/play` is built from.
 #
-#   scripts/check/check-web-clock.sh
+#   scripts/check/check-web-clock.sh [<folder>...]
 #
 # On wasm32-unknown-unknown `std::time::Instant::now()` and `SystemTime::now()` compile, pass clippy
 # and panic when they are called ("time not implemented on this platform"). So core and the shell
-# take their clock from `quasar_client_core::timing` (in core: `crate::timing`), and the vendored
-# crates from `web_time`. Both are std's own clock on every other platform. `Duration` is only a
+# take their clock from `quasar_client_core::timing` (in core: `crate::timing`), and the crates
+# from elsewhere from `web_time`. Both are std's own clock on every other platform. `Duration` is only a
 # length of time and may be std's.
 #
-# Looked at: core, the shell, its browser shell, the toolkit, and the browser's backends and threads.
+# Looked at: core, the shell, its browser shell, the toolkit and the browser's threads; or, with
+# arguments, only the folders given. The browser's backends are in Photon's fork of gpui, which only
+# cargo has: `check-photon-web-fork.sh` gives their folders. A folder without a Rust file fails.
 # Not looked at: `core/src/timing.rs`, where the clock is chosen, and the shell's backends for other
 # platforms.
 # A line that has to name std's clock says why, with `// std-clock: <why>`.
@@ -21,11 +23,14 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-SOURCES=(core/src shells/photon/src shells/photon-web/src
-    third_party/gpui_ui_kit/src third_party/gpui_web/src third_party/gpui_wgpu/src
-    third_party/wasm_thread/src)
+SOURCES=("$@")
+[[ $# != 0 ]] || SOURCES=(core/src shells/photon/src shells/photon-web/src
+    third_party/gpui_ui_kit/src third_party/wasm_thread/src)
 for folder in "${SOURCES[@]}"; do
-    [[ -d "$folder" ]] || { echo "check-web-clock: no folder $folder" >&2; exit 1; }
+    [[ -d "$folder" && -n "$(find "$folder" -name '*.rs' -print)" ]] || {
+        echo "check-web-clock: no Rust file in $folder" >&2
+        exit 1
+    }
 done
 
 # Also a bare `use std::time;` or a `use std::time::{` that wraps onto the next lines; and `time::`
@@ -38,7 +43,7 @@ found=$(grep -vE '^[^:]+:[0-9]+:[[:space:]]*//|// std-clock:|^core/src/timing\.r
     <<<"$found" || [[ $? == 1 ]])
 if [[ -n "$found" ]]; then
     echo "$found" >&2
-    echo "check-web-clock: std's clock panics in a browser: use core's timing, or web_time in third_party/" >&2
+    echo "check-web-clock: std's clock panics in a browser: use core's timing, or web_time in the crates from elsewhere" >&2
     exit 1
 fi
 echo "web clock: ok"
