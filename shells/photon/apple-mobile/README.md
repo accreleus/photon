@@ -11,7 +11,8 @@ foreign-parent mode. Same model, same screens, no per-platform copy. Evidence:
   engine is opt-in (feature `media`, `photon`'s `media-gstreamer-apple-mobile`): it is core's
   Apple adapter (VideoToolbox decode, the zero-copy `CAMetalLayer` present path, CoreAudio
   through `osxaudiosink`) over the official GStreamer XCFramework's monolithic `libGStreamer.a`,
-  with its plugins registered statically. `build.sh` links it when the framework is in
+  without the OpenSSL in it, and the OpenSSL of `docs/licenses/openssl-lock.json`
+  (`scripts/build/build-apple-media.sh`), with its plugins registered statically. `build.sh` links it when the framework is in
   `build/tvos-deps/` and says so when it is not. Without it core has no engine (`NoMediaEngine`),
   so core's `can_start_sessions` says no session can start: the library offers no Launch and
   says once that this build cannot play streams yet.
@@ -111,7 +112,7 @@ a default member: `cargo build` in `shells/photon` stays the macOS shell.
 ## Build and run (simulator, unsigned; for an iPhone see "Run on an iPhone")
 
 Needs the stable toolchain with the `aarch64-apple-ios-sim` / `aarch64-apple-tvos-sim` targets
-(Photon's pinned 1.100.0 has none installed on the build Mac), Xcode 27 and `xcodegen`.
+(Photon's pinned 1.100.0 has none installed on the build Mac), Xcode 27, `xcodegen` and `jq`.
 
 ```sh
 scripts/build/fetch-tvos-gstreamer.sh         # once: the pinned GStreamer XCFramework (iOS + tvOS)

@@ -33,7 +33,7 @@ seed = ["photon/fixtures"]
 # Core's GStreamer engine over the official GStreamer XCFramework (`photon`'s
 # `media-gstreamer-apple-mobile`): sessions start and play. `build.sh` turns it on when
 # `build/tvos-deps/GStreamer.xcframework` exists, sets up the pkg-config shims the GStreamer sys
-# crates read, and links `libGStreamer.a` into the app.
+# crates read, and links `libGStreamer.a`, without its OpenSSL, and the locked OpenSSL into the app.
 media = ["photon/media-gstreamer-apple-mobile"]
 # tvOS with `media`: Photon's patched `applemedia` instead of the framework's stock plugin.
 tvos-patched-applemedia = ["media", "photon/tvos-patched-applemedia"]
