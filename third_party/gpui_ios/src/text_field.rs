@@ -1,0 +1,797 @@
+//! The focused text field, as the native text input needs to know it, and the rules every edit
+//! from that input follows.
+//!
+//! One hidden `UITextView` per window receives the system keyboard's text and passes it to GPUI.
+//! GPUI's input handler does not say which field that is or what it holds, so the app names it with
+//! [`set_focused_text_field`] while it renders. [`TextSession`] is the window's side: it holds no
+//! UIKit, so its rules are tested on any host (`TextSession`'s tests, and an app's own over real
+//! GPUI fields).
+//!
+//! - A window's focus has a **generation**. It moves whenever the named field, its incarnation or
+//!   the input handler's focus changes, and never comes back to an earlier number.
+//! - The native view is set up for one generation. Every edit first makes GPUI's focus current
+//!   ([`TextTarget::make_current`]), then sets the view up for it if that moved.
+//! - An edit is bound to the generation it was made in and is delivered to that field or to none.
+//!   What the person types now is made in the field focused now. What continues something the view
+//!   was holding (a composition, a replacement, a whole value) is made in the generation the view
+//!   was set up for, and so is all that follows from it, until it ends ([`Leftover`]).
+//! - While the view is being set up nothing it does is an edit.
+//! - A secure field keeps no native text. Which one is secure is the toolkit's to say, in one place
+//!   ([`set_secure_text_input_source`]); the app does not name it so.
+//! - Text for a secure field is taken only from the form a frame has shown ([`set_text_form`]): what
+//!   is typed after a form has ended and before the next display-link frame reaches no field.
+
+use crate::KeyboardType;
+use gpui::{FocusId, ModifiersChangedEvent, TextInputStateChange, Window, WindowId};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// How the system keyboard treats a text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextFieldTraits {
+    pub keyboard: KeyboardType,
+    /// Words rather than a literal (an address, a name typed as it is): the system's default
+    /// capitalisation, correction and spell checking. Never in a secure field.
+    pub prose: bool,
+}
+
+/// The text field with focus.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FocusedTextField {
+    /// Its element id: two fields of one screen differ by it.
+    pub id: String,
+    /// Which one of that id: a field removed and made again is another field. The app moves it on
+    /// when what holds the field is replaced.
+    pub incarnation: u64,
+    /// Its accessible name.
+    pub label: String,
+    pub traits: TextFieldTraits,
+}
+
+/// Say how this backend learns that the text input with keyboard focus in a window is a secure text
+/// field: the app passes the toolkit's `secure_text_input` before it opens a window (`gpui-ui-kit`'s
+/// `input/secure.rs` has the rule). Such a field has secure entry, with no suggestions, corrections
+/// or learning, and no text kept in the native view. An app that installs an input handler without
+/// having set a source is at fault: it is logged as an error once, and is a debug assertion. Main
+/// thread.
+pub fn set_secure_text_input_source(source: fn(WindowId) -> bool) {
+    SECURE_SOURCE.with(|set| set.set(Some(source)));
+}
+
+/// What the source says of `window`. Asked before every edit and after every frame, so there is no
+/// copy to go out of date.
+fn secure_text_input(window: WindowId) -> bool {
+    SECURE_SOURCE
+        .with(Cell::get)
+        .is_some_and(|secure| secure(window))
+}
+
+/// An input handler is being installed, so a source has to have been set.
+#[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+pub(crate) fn expect_secure_text_input_source() {
+    if SECURE_SOURCE.with(Cell::get).is_none() {
+        if !NO_SOURCE_SAID.with(|said| said.replace(true)) {
+            log::error!(
+                "GPUI iOS: no secure text input source is set (set_secure_text_input_source): every \
+                 text field is treated as an ordinary one"
+            );
+        }
+        debug_assert!(false, "no secure text input source is set");
+    }
+}
+
+/// What the app last said about a window's focused text field.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Named {
+    /// Nothing: the app does not use [`set_focused_text_field`]. Its fields are told apart by GPUI's
+    /// focus alone.
+    #[default]
+    Untracked,
+    /// No text field has focus.
+    None,
+    Field(FocusedTextField),
+}
+
+#[derive(Default)]
+struct WindowFocus {
+    generation: u64,
+    named: Named,
+    /// The focus GPUI's input handler belongs to.
+    handler: Option<FocusId>,
+    /// The focused field takes text (it is not disabled or read-only).
+    accepts_text: bool,
+    /// It is a secure one.
+    secure: bool,
+    /// The app's count of ended forms ([`set_text_form`]).
+    form: u64,
+}
+
+/// What text made in a window now is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// No field, or one that takes no text.
+    Nobody,
+    Ordinary,
+    Secure,
+}
+
+impl WindowFocus {
+    fn receiver(&self) -> Receiver {
+        match self.named {
+            Named::None => Receiver::Nobody,
+            Named::Field(_) if !self.accepts_text => Receiver::Nobody,
+            _ if self.secure => Receiver::Secure,
+            _ => Receiver::Ordinary,
+        }
+    }
+}
+
+thread_local! {
+    static SECURE_SOURCE: Cell<Option<fn(WindowId) -> bool>> = const { Cell::new(None) };
+    static NO_SOURCE_SAID: Cell<bool> = const { Cell::new(false) };
+    /// By window id. Main thread, as everything UIKit.
+    static FOCUS: RefCell<HashMap<u64, WindowFocus>> = RefCell::default();
+    /// One count for all windows, so a generation is never another window's either.
+    static GENERATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn update(window: WindowId, change: impl FnOnce(&mut WindowFocus) -> bool) {
+    FOCUS.with(|windows| {
+        let mut windows = windows.borrow_mut();
+        let focus = windows.entry(window.as_u64()).or_default();
+        if change(focus) {
+            focus.generation = GENERATIONS.with(|count| {
+                count.set(count.get() + 1);
+                count.get()
+            });
+        }
+    });
+}
+
+fn read<R>(window: WindowId, read: impl FnOnce(&WindowFocus) -> R) -> R {
+    FOCUS.with(|windows| match windows.borrow().get(&window.as_u64()) {
+        Some(focus) => read(focus),
+        None => read(&WindowFocus::default()),
+    })
+}
+
+/// Say which text field of `window` has focus, or that none has. Call it on every render: a field
+/// left unnamed for one is a field that went away. Main thread. The native text input follows
+/// before the next edit, or after the frame, so it is safe to call while rendering.
+pub fn set_focused_text_field(window: &Window, field: Option<FocusedTextField>) {
+    name_field(window.window_handle().window_id(), field);
+}
+
+pub(crate) fn name_field(window: WindowId, field: Option<FocusedTextField>) {
+    let named = field.map_or(Named::None, Named::Field);
+    update(window, |focus| {
+        let changed = focus.named != named;
+        focus.named = named;
+        changed
+    });
+}
+
+/// Say which form the secure fields of `window` are in: a count the app moves on when a form with a
+/// secure field ends (it was sent, answered or left), the field staying on screen or not. Call it on
+/// every render, with [`set_focused_text_field`]. An ordinary field goes on through it.
+pub fn set_text_form(window: &Window, form: u64) {
+    note_form(window.window_handle().window_id(), form);
+}
+
+pub(crate) fn note_form(window: WindowId, form: u64) {
+    update(window, |focus| {
+        let changed = focus.form != form && focus.secure;
+        focus.form = form;
+        changed
+    });
+}
+
+/// What the native view does with text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextStorage {
+    /// Keep it, as the keyboard's context for corrections and composition.
+    Keep,
+    /// Keep none.
+    Discard,
+}
+
+/// The native text view of a window.
+pub trait NativeText {
+    /// Drop its text and undo history.
+    fn clear(&self);
+    fn set_storage(&self, storage: TextStorage);
+    /// Give it `field`'s traits and accessible name, and secure entry or not. What UIKit does to its
+    /// text meanwhile is no edit.
+    fn apply(&self, field: &FocusedTextField, secure: bool);
+}
+
+/// Whether GPUI's focus is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Current {
+    /// GPUI has drawn what was dirty: the field named and the input handler are the focused ones.
+    Yes,
+    /// GPUI is running (a frame, or an event being handled): it cannot take an edit now.
+    Busy,
+}
+
+impl Current {
+    /// What a window is while GPUI draws a frame in it, or handles an event.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+    pub(crate) fn while_gpui(draws: bool, handles_an_event: bool) -> Self {
+        if draws || handles_an_event {
+            Self::Busy
+        } else {
+            Self::Yes
+        }
+    }
+}
+
+/// Whether the focused field takes text once GPUI has said `change`; `before`: whether it did.
+#[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+pub(crate) fn takes_text_after(change: TextInputStateChange, before: bool) -> bool {
+    match change {
+        TextInputStateChange::FocusGained => true,
+        TextInputStateChange::FocusLost => false,
+        TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => before,
+    }
+}
+
+/// GPUI's side of a window: its focused text field.
+pub trait TextTarget {
+    /// Draw if dirty, so that the focused field is the named one and has the input handler.
+    fn make_current(&self) -> Current;
+    /// The focus GPUI's input handler belongs to, if there is one.
+    fn handler_focus(&self) -> Option<FocusId>;
+    /// Whether there is one, of a field that takes text.
+    fn accepts_text(&self) -> bool;
+    /// Type `text` in place of the marked text if there is some, and otherwise of the selection.
+    fn insert(&self, text: &str);
+    /// Replace the whole value with `text`, which may be empty.
+    fn replace_all(&self, text: &str);
+    /// Mark `text`, in the same place. `selected` (UTF-16) is counted from its start. Empty: the
+    /// marked text goes.
+    fn mark(&self, text: &str, selected: Range<usize>);
+    fn unmark(&self);
+    /// Delete the selection or the character before the caret. In marked text, what is left of it
+    /// stays marked.
+    fn delete_backward(&self);
+}
+
+/// Marked text and the caret in it (UTF-16) after a Backspace; `None` with the caret at its start,
+/// where the Backspace is no edit of it. A field ends its composition with every edit that is not
+/// its platform's, a Backspace key too, and the keyboard goes on with what is left.
+#[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+pub(crate) fn backspace_in_marked(marked: &str, caret: usize) -> Option<(String, usize)> {
+    let mut start = 0;
+    for (byte, character) in marked.char_indices() {
+        let end = start + character.len_utf16();
+        if (start + 1..=end).contains(&caret) {
+            let mut left = marked.to_owned();
+            left.remove(byte);
+            return Some((left, start));
+        }
+        start = end;
+    }
+    None
+}
+
+/// The one event that has GPUI draw first if it is dirty and changes nothing. It never has modifiers:
+/// GPUI takes one that appears here and goes again for a press of that key alone.
+#[doc(hidden)]
+pub fn draw_if_dirty_event() -> ModifiersChangedEvent {
+    ModifiersChangedEvent::default()
+}
+
+/// What an edit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Typed text, or the text that commits a composition.
+    Typed,
+    Backspace,
+    Paste,
+    /// Marked text: a composition, begun or going on.
+    Mark,
+    /// The end of one: it is kept as it is, or nothing of it is left.
+    Unmark,
+    /// Of the text the native view holds.
+    Document,
+}
+
+/// What has come of an input that no field takes. Of one whose field lost focus the keyboard can have
+/// its own copy, and go on with it until the frame that follows has the view set up for the next field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leftover {
+    None,
+    /// An edit of the text the view held: more may follow, until something is typed.
+    Document,
+    /// Of a composition: what is typed next ends it, and is part of it.
+    Composition,
+}
+
+/// How many display-link frames a secure field drops what is left of another field's composition for,
+/// after the view was set up. UIKit hands that over as it reloads the keyboard, in the turns of the run
+/// loop that follow: these are 50 ms at 120 Hz and 100 ms at 60 Hz, longer than that takes, and shorter
+/// than a person needs to begin a composition in the new field.
+const LEFT_COMPOSITION_FRAMES: u8 = 6;
+
+/// Marked text in a secure field: GPUI's field and the native view are given none.
+#[derive(Default)]
+enum SecureMarks {
+    #[default]
+    None,
+    /// A composition begun in this field, as last marked. It is wiped when the composition ends.
+    Own(String),
+    /// Focus came from a field in the middle of a composition, which may still go on.
+    Left {
+        /// Some of it has come here: the text that commits it is of it.
+        marked: bool,
+        /// Until this no longer holds ([`LEFT_COMPOSITION_FRAMES`]).
+        frames: u8,
+    },
+}
+
+impl SecureMarks {
+    fn left(marked: bool) -> Self {
+        Self::Left {
+            marked,
+            frames: LEFT_COMPOSITION_FRAMES,
+        }
+    }
+}
+
+impl Drop for SecureMarks {
+    fn drop(&mut self) {
+        if let Self::Own(text) = self {
+            wipe(text);
+        }
+    }
+}
+
+/// Overwrite `text` and leave it empty.
+fn wipe(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    bytes.fill(0);
+    // Read, so that writing them is not left out.
+    std::hint::black_box(&bytes);
+}
+
+/// An edit that may go ahead, and the generation it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Edit {
+    generation: u64,
+    storage: TextStorage,
+}
+
+/// A window's native text input: what it is set up for, and every edit from it.
+///
+/// `native` is the view's own implementation of the method called, which stores the text. It runs
+/// only for a field that keeps native text.
+pub struct TextSession {
+    window: WindowId,
+    /// The generation the view is set up for; none until the first and after [`Self::suspend`].
+    applied: Cell<Option<u64>>,
+    /// The field whose traits the view has, and whether it has secure entry.
+    traits: RefCell<Option<(FocusedTextField, bool)>>,
+    composing: Cell<bool>,
+    leftover: Cell<Leftover>,
+    secure_marks: RefCell<SecureMarks>,
+    /// The view is being set up: what it does meanwhile is no edit.
+    setting_up: Cell<bool>,
+    /// The form ([`set_text_form`]) the last display-link frame showed.
+    shown_form: Cell<u64>,
+    /// No frame has followed [`Self::suspend`]: there is no field to edit.
+    suspended: Cell<bool>,
+    /// The view was suspended in the middle of a composition, which GPUI's field has still marked.
+    unmark_due: Cell<bool>,
+}
+
+impl TextSession {
+    pub fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            applied: Cell::new(None),
+            traits: RefCell::new(None),
+            composing: Cell::new(false),
+            leftover: Cell::new(Leftover::None),
+            secure_marks: RefCell::default(),
+            setting_up: Cell::new(false),
+            shown_form: Cell::new(0),
+            suspended: Cell::new(false),
+            unmark_due: Cell::new(false),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        read(self.window, |focus| focus.generation)
+    }
+
+    /// The generation an event made now belongs to, to compare when it is delivered later.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+    pub(crate) fn stamp(&self) -> u64 {
+        self.generation()
+    }
+
+    fn receiver(&self) -> Receiver {
+        read(self.window, WindowFocus::receiver)
+    }
+
+    /// Whether the focused field is a secure one whose form no frame has shown: what is typed now was
+    /// typed for the form that has ended. An edit has GPUI draw first, and that draw is not such a
+    /// frame.
+    fn form_not_shown(&self) -> bool {
+        secure_text_input(self.window)
+            && read(self.window, |focus| focus.form) != self.shown_form.get()
+    }
+
+    /// Set the view up for the focus as it is now: emptied, with that field's keyboard and name,
+    /// and storing what it allows. Whether it was set up for another.
+    fn catch_up(&self, view: &dyn NativeText) -> bool {
+        let generation = self.generation();
+        if self.applied.get() == Some(generation) {
+            return false;
+        }
+        self.applied.set(Some(generation));
+        self.leave_composition();
+        self.setting_up.set(true);
+        view.clear();
+        if let Some((field, secure)) = self.field_to_apply() {
+            // UIKit may end an input of its own here, or set the view's text again.
+            view.apply(&field, secure);
+            view.clear();
+        }
+        view.set_storage(match self.receiver() {
+            Receiver::Ordinary => TextStorage::Keep,
+            Receiver::Secure | Receiver::Nobody => TextStorage::Discard,
+        });
+        self.setting_up.set(false);
+        true
+    }
+
+    /// A composition, if there is one, is of a field the view is no longer set up for. A secure field
+    /// that has focus now waits for what is left of it.
+    fn leave_composition(&self) {
+        let marks = self.secure_marks.take();
+        let marked = self.leftover.get() == Leftover::Composition
+            || matches!(marks, SecureMarks::Left { marked: true, .. });
+        let left = self.composing.replace(false) || marked || !matches!(marks, SecureMarks::None);
+        if left && self.receiver() == Receiver::Secure {
+            self.leftover.set(Leftover::None);
+            self.secure_marks.replace(SecureMarks::left(marked));
+        } else if marked {
+            self.leftover.set(Leftover::Composition);
+        }
+    }
+
+    /// A frame has followed the one that set the view up.
+    fn count_frame(&self) {
+        let mut marks = self.secure_marks.borrow_mut();
+        if let SecureMarks::Left { frames, .. } = &mut *marks {
+            *frames -= 1;
+            if *frames == 0 {
+                *marks = SecureMarks::None;
+            }
+        }
+    }
+
+    /// The focused field and whether it is secure, if the view has other traits or another name.
+    fn field_to_apply(&self) -> Option<(FocusedTextField, bool)> {
+        let mut last = self.traits.borrow_mut();
+        let (field, secure) = read(self.window, |focus| {
+            let secure = match focus.receiver() {
+                // The traits stay: the keyboard is about to go, not to change, or the field takes no
+                // text for the moment.
+                Receiver::Nobody => return None,
+                receiver => receiver == Receiver::Secure,
+            };
+            match &focus.named {
+                Named::Field(field) => Some((field.clone(), secure)),
+                // The host sets the keyboard of an app that names no field, all but secure entry.
+                _ if secure || last.is_some() => Some((FocusedTextField::default(), secure)),
+                _ => None,
+            }
+        })?;
+        if last.as_ref().is_some_and(|(applied, was_secure)| {
+            *was_secure == secure && applied.traits == field.traits && applied.label == field.label
+        }) {
+            return None;
+        }
+        *last = Some((field.clone(), secure));
+        Some((field, secure))
+    }
+
+    /// Whether the view is set up for the focus as it is now. Between a draw and the next frame or
+    /// edit it may not be, and what it holds is another field's.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+    pub(crate) fn is_current(&self) -> bool {
+        self.applied.get() == Some(self.generation())
+            && secure_text_input(self.window) == read(self.window, |focus| focus.secure)
+    }
+
+    /// GPUI has drawn: note its input handler, and what the toolkit says of the field it is for.
+    fn note_focus(&self, target: &dyn TextTarget) {
+        let handler = target.handler_focus();
+        let accepts_text = target.accepts_text();
+        let secure = secure_text_input(self.window);
+        update(self.window, |focus| {
+            let changed = (focus.handler, focus.accepts_text, focus.secure)
+                != (handler, accepts_text, secure);
+            focus.handler = handler;
+            focus.accepts_text = accepts_text;
+            focus.secure = secure;
+            changed
+        });
+    }
+
+    /// After a display-link frame: the view follows the focused field, and the person sees its form.
+    pub fn sync(&self, view: &dyn NativeText, target: &dyn TextTarget) {
+        if self.unmark_due.replace(false) {
+            target.unmark();
+        }
+        self.note_focus(target);
+        if !self.catch_up(view) {
+            self.count_frame();
+        }
+        self.leftover.set(Leftover::None);
+        self.shown_form.set(read(self.window, |focus| focus.form));
+        self.suspended.set(false);
+    }
+
+    /// The window can no longer say what is focused (it is going, or the app left the foreground):
+    /// the view keeps nothing, and no edit is taken, until the next frame. That one also ends a
+    /// composition that was going on: GPUI may be running now.
+    pub fn suspend(&self, view: &dyn NativeText) {
+        view.clear();
+        view.set_storage(TextStorage::Discard);
+        self.applied.set(None);
+        self.traits.borrow_mut().take();
+        if self.composing.replace(false) {
+            self.unmark_due.set(true);
+        }
+        self.secure_marks.take();
+        self.suspended.set(true);
+    }
+
+    /// Forget the window.
+    pub fn close(&self, view: &dyn NativeText) {
+        self.suspend(view);
+        FOCUS.with(|windows| windows.borrow_mut().remove(&self.window.as_u64()));
+    }
+
+    /// Start an edit: make the focus current, set the view up for it, and bind the edit to its
+    /// field. `None` drops it.
+    fn begin(&self, kind: Kind, view: &dyn NativeText, target: &dyn TextTarget) -> Option<Edit> {
+        if self.setting_up.get() || self.suspended.get() {
+            return None;
+        }
+        match target.make_current() {
+            Current::Yes => {}
+            Current::Busy => return None,
+        }
+        self.note_focus(target);
+        let composing =
+            self.composing.get() || matches!(*self.secure_marks.borrow(), SecureMarks::Own(_));
+        let moved = self.catch_up(view);
+        let left_now = moved && composing;
+        let taken = if self.receiver() == Receiver::Secure {
+            self.secure_takes(kind, moved, left_now)
+        } else {
+            !self.is_leftover(kind, moved, left_now)
+        };
+        if !taken || self.form_not_shown() {
+            return None;
+        }
+        Some(Edit {
+            generation: self.generation(),
+            storage: match self.receiver() {
+                Receiver::Nobody => return None,
+                Receiver::Ordinary => TextStorage::Keep,
+                Receiver::Secure => TextStorage::Discard,
+            },
+        })
+    }
+
+    /// Whether an edit belongs to an input whose field has lost focus, from under a composition just now
+    /// (`left_now`) or earlier in this frame.
+    fn is_leftover(&self, kind: Kind, moved: bool, left_now: bool) -> bool {
+        let leftover = self.leftover.get();
+        let of_composition = left_now || leftover == Leftover::Composition;
+        let (dropped, next) = match kind {
+            Kind::Typed | Kind::Backspace | Kind::Paste => (of_composition, Leftover::None),
+            Kind::Unmark => (moved || leftover != Leftover::None, Leftover::None),
+            Kind::Mark if of_composition => (true, Leftover::Composition),
+            Kind::Mark => (false, Leftover::None),
+            Kind::Document if of_composition => (true, Leftover::Composition),
+            Kind::Document if moved => (true, Leftover::Document),
+            Kind::Document => (leftover == Leftover::Document, leftover),
+        };
+        self.leftover.set(next);
+        dropped
+    }
+
+    /// Whether a secure field takes an edit. A composition begun in it ends with every edit but its own:
+    /// the text that commits it is taken, and a Backspace takes it back. One that another field was left
+    /// in the middle of (`left_now`, by this edit) is dropped to its end or for a few frames.
+    fn secure_takes(&self, kind: Kind, moved: bool, left_now: bool) -> bool {
+        let mut marks = self.secure_marks.borrow_mut();
+        let (taken, next) = match (&mut *marks, kind) {
+            (SecureMarks::None, Kind::Mark) if self.form_not_shown() => {
+                (false, Some(SecureMarks::left(true)))
+            }
+            (SecureMarks::None, kind) => (!self.is_leftover(kind, moved, false), None),
+            // `mark` and `unmark` go on with it.
+            (SecureMarks::Own(_), Kind::Mark | Kind::Unmark) => (true, None),
+            (SecureMarks::Own(_), kind) => (kind != Kind::Backspace, Some(SecureMarks::None)),
+            (SecureMarks::Left { .. }, Kind::Typed | Kind::Unmark) if left_now => {
+                (false, Some(SecureMarks::None))
+            }
+            (SecureMarks::Left { marked, .. }, kind) if left_now || kind == Kind::Mark => {
+                *marked |= kind != Kind::Paste;
+                (false, None)
+            }
+            (SecureMarks::Left { .. }, Kind::Document) => (false, None),
+            (SecureMarks::Left { marked, .. }, Kind::Typed) => (!*marked, Some(SecureMarks::None)),
+            (SecureMarks::Left { .. }, Kind::Unmark) => (false, Some(SecureMarks::None)),
+            (SecureMarks::Left { .. }, _) => (true, Some(SecureMarks::None)),
+        };
+        if let Some(next) = next {
+            *marks = next;
+        }
+        taken
+    }
+
+    /// Run the view's own part of `edit`, then GPUI's if the focus is still the edit's.
+    fn finish(&self, edit: Edit, native: impl FnOnce(), deliver: impl FnOnce()) {
+        if edit.storage == TextStorage::Keep {
+            native();
+        }
+        if self.generation() == edit.generation {
+            deliver();
+        }
+    }
+
+    /// `insertText:`
+    pub fn insert(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        text: &str,
+        native: impl FnOnce(),
+    ) {
+        if let Some(edit) = self.begin(Kind::Typed, view, target) {
+            self.composing.set(false);
+            self.finish(edit, native, || target.insert(text));
+        }
+    }
+
+    /// The secure field that `paste:` may go to, in the form the person sees, for [`Self::paste`]:
+    /// taken when the person asks for it, before the text is read. An ordinary field's paste is the
+    /// view's own affair.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+    pub(crate) fn pastes_into(&self) -> Option<u64> {
+        let into = self.applied.get()?;
+        let secure = self.is_current() && self.receiver() == Receiver::Secure;
+        (secure && !self.form_not_shown()).then_some(into)
+    }
+
+    /// `paste:` in the secure field `into`: typed text, less its line breaks (the field is one line).
+    /// Nothing if another field, or none, has focus by now, or its form has ended.
+    pub fn paste(&self, view: &dyn NativeText, target: &dyn TextTarget, into: u64, text: &str) {
+        let Some(edit) = self.begin(Kind::Paste, view, target) else {
+            return;
+        };
+        if edit.storage != TextStorage::Discard || edit.generation != into {
+            return;
+        }
+        let text = text.replace(['\n', '\r'], "");
+        if !text.is_empty() {
+            self.composing.set(false);
+            self.finish(edit, || {}, || target.insert(&text));
+        }
+    }
+
+    /// `deleteBackward`
+    pub fn delete_backward(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        native: impl FnOnce(),
+    ) {
+        if let Some(edit) = self.begin(Kind::Backspace, view, target) {
+            self.finish(edit, native, || target.delete_backward());
+        }
+    }
+
+    /// `setMarkedText:selectedRange:`. An empty text takes the composition out; with none there is
+    /// nothing to take out, and the field's selection stays. In a secure
+    /// field the session holds the marked text, and nothing else does.
+    pub fn mark(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        text: &str,
+        selected: Range<usize>,
+        native: impl FnOnce(),
+    ) {
+        let begun = !text.is_empty();
+        let kind = if begun { Kind::Mark } else { Kind::Unmark };
+        if let Some(edit) = self.begin(kind, view, target) {
+            if edit.storage == TextStorage::Discard {
+                self.secure_marks.replace(if begun {
+                    SecureMarks::Own(text.to_owned())
+                } else {
+                    SecureMarks::None
+                });
+                return;
+            }
+            let composing = self.composing.replace(begun);
+            self.finish(edit, native, || {
+                if begun || composing {
+                    target.mark(text, selected);
+                }
+            });
+        }
+    }
+
+    /// `unmarkText`: the marked text stays, as it is. A secure field is given it now.
+    pub fn unmark(&self, view: &dyn NativeText, target: &dyn TextTarget, native: impl FnOnce()) {
+        if let Some(edit) = self.begin(Kind::Unmark, view, target) {
+            self.composing.set(false);
+            let marks = self.secure_marks.take();
+            self.finish(edit, native, || match &marks {
+                SecureMarks::Own(text) => target.insert(text),
+                _ => target.unmark(),
+            });
+        }
+    }
+
+    /// `replaceRange:withText:` and its like. An ordinary field's is the view's own affair (the
+    /// range is one of its text). A secure field's view is empty, so there it is an insertion.
+    pub fn replace_range(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        text: &str,
+        native: impl FnOnce(),
+    ) {
+        if let Some(edit) = self.begin(Kind::Document, view, target) {
+            self.finish(edit, native, || {
+                if edit.storage == TextStorage::Discard {
+                    target.insert(text);
+                }
+            });
+        }
+    }
+
+    /// `setText:` and its like: the whole value, empty included.
+    pub fn replace_all(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        text: &str,
+        native: impl FnOnce(),
+    ) {
+        if let Some(edit) = self.begin(Kind::Document, view, target) {
+            self.finish(edit, native, || {
+                if edit.storage == TextStorage::Discard {
+                    target.replace_all(text);
+                }
+            });
+        }
+    }
+
+    /// GPUI has drawn: whether a hardware key that types may go on to it. `stamp`: the generation
+    /// the key was pressed in, for one that had to wait, which goes to the field of then or to none.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+    pub(crate) fn takes_key(&self, stamp: Option<u64>) -> bool {
+        let takes = stamp.is_none_or(|stamp| self.generation() == stamp) && !self.form_not_shown();
+        if takes {
+            // Typed, and no part of a composition.
+            self.secure_marks.take();
+        }
+        takes
+    }
+}
+
+#[cfg(test)]
+mod tests;

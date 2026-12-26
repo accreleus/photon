@@ -20,6 +20,7 @@ mod ios_window;
 mod misc;
 mod register;
 mod renderer;
+mod text_input_view;
 mod touch;
 mod types;
 
