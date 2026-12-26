@@ -373,6 +373,7 @@ pub fn android_foreign_key(
     editor.window.handle_key_event(AndroidKeyEvent {
         key_code,
         action,
+        repeat: false,
         meta_state,
         unicode_char,
     });

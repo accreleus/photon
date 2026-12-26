@@ -126,6 +126,8 @@ system's Back (`ad help` names the press), never a Back button that the app draw
 | 3.8 | On Search, tap the field, Back, then a keyboard's Escape (`adb shell input keyevent 111`) | the field is cleared and the page stays: Escape is not Back | screenshot |
 | 3.9 | The same two Backs in the search palette's field, in Account's "rename a device", and in the sign-in's e-mail field | the keyboard hides, then that layer closes, and the page behind it stays; from the sign-in, the form before it | any that differs |
 | 3.10 | From a game's page reached through the library, hold Back (`adb shell input keyevent --longpress 4`) | one page back | any that differs |
+| 3.11 | With no saved server, tap the address field, then `adb shell input keyevent 111` (Escape) and `adb shell input keyevent --longpress 111`; then tap beside the field and Escape again | the app stays while the field has the focus; the last one leaves it, once | keep recording |
+| 3.12 | On Search with `rally` in the field and the keyboard up, a Back that the input method sends itself: from an on-screen keyboard with a Back key (Hacker's Keyboard has one) | the page before, once, and the search keeps its text | which keyboard |
 
 ### 4. The key is deleted
 

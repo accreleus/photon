@@ -77,7 +77,7 @@ use photon::model::{AppModel, Lifecycle, Platform};
 use photon::platform::android as platform;
 use photon::screens::{self, Chrome, Focus, Screen, Ui};
 use photon::theme::len;
-use photon::view::{self, GpuiHost, ModelView, SystemBack, UnclaimedEscape};
+use photon::view::{self, EscapePress, GpuiHost, ModelView, UnclaimedEscape};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};
 
 /// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
@@ -461,8 +461,11 @@ fn keep_screen_on(app: &AndroidApp, on: bool) {
 /// is never for the keyboard.
 fn leave_on_back(cx: &mut Context<AndroidView>) -> Subscription {
     let pressed = || {
-        let back = gpui_android::event_stages::back_press()?;
-        Some(SystemBack { held: back.held })
+        let press = gpui_android::text_input::escape_press()?;
+        Some(EscapePress {
+            back: press.back,
+            held: press.held,
+        })
     };
     view::install_system_back(pressed, activity::leave, cx)
 }
