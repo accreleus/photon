@@ -4,7 +4,9 @@
 //! Each datagram is validated by the contract's drop rules and its coverage range marked as it
 //! arrives; an oversized block is rejoined from its parts. A frame is handed on when all of its
 //! `frag_count` datagrams have arrived, or at its deadline (one frame interval after its first
-//! datagram) with what did. A newer complete frame never waits behind an older incomplete one,
+//! datagram) with what did. A caller that was held up may have datagrams waiting: after a hold-up a
+//! frame past its deadline is left for as long as more of it is read, half a frame interval at most
+//! ([`PyroWaveReceiver::poll`]). A newer complete frame never waits behind an older incomplete one,
 //! and a frame that is not after the last one handed on is dropped. Lost blocks reach the
 //! decoder as [`BLOCK_LOST`](crate::pyrowave::BLOCK_LOST), so it conceals them.
 
@@ -14,8 +16,14 @@ use std::collections::BTreeMap;
 use super::wire::{after16, PyroWaveHeader, VideoHeader};
 use crate::pyrowave::{FrameUpload, Layout, SequenceHeader, UploadBuilder};
 
-/// Incomplete frames held at once; a newer one past this drops the oldest.
+/// Incomplete frames held at once; a newer one past this pushes the oldest out: handed on if it was
+/// past its deadline at the last poll, else dropped.
 pub const MAX_PENDING_FRAMES: usize = 4;
+/// How often the caller polls (the session's `TICK`).
+const POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// A gap between two polls up to this long is never taken for a caller that was held up: twice
+/// [`POLL_INTERVAL`]. It matters at frame rates above 120 fps only.
+pub const POLL_JITTER: Duration = Duration::from_millis(4);
 /// A larger `frag_count` is refused (about 4K at 1 Gbit/s at 60 fps fits well inside).
 pub const MAX_FRAG_COUNT: u16 = 8192;
 
@@ -69,6 +77,10 @@ struct Pending {
     /// 255 slots per datagram.
     oversized_slots: usize,
     first_arrival: Instant,
+    /// When a poll after a hold-up found the frame past its deadline and left it.
+    left_at: Option<Instant>,
+    /// `seen_count` at the last poll that left it.
+    seen_at_poll: u16,
 }
 
 /// One PyroWave configuration's receiver.
@@ -79,6 +91,7 @@ pub struct PyroWaveReceiver {
     frame_interval: Duration,
     pending: Vec<Pending>,
     last_released: Option<u16>,
+    last_poll: Option<Instant>,
     pub counters: RxCounters,
 }
 
@@ -94,6 +107,7 @@ impl PyroWaveReceiver {
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps.max(1))),
             pending: Vec::new(),
             last_released: None,
+            last_poll: None,
             counters: RxCounters::default(),
         })
     }
@@ -119,15 +133,20 @@ impl PyroWaveReceiver {
             self.counters.invalid += 1;
             return Vec::new();
         }
+        let mut out = Vec::new();
         let n = self.layout.total_blocks;
         let idx = match self.pending.iter().position(|p| p.frame_seq == h.frame_seq) {
             Some(i) => i,
             None => {
                 if self.pending.len() >= MAX_PENDING_FRAMES {
-                    // Drop the oldest incomplete frame.
-                    let oldest = self.oldest_index();
-                    self.pending.remove(oldest);
-                    self.counters.dropped_frames += 1;
+                    let oldest = self.pending.remove(self.oldest_index());
+                    if oldest.left_at.is_some() {
+                        // The last poll would have handed it on but for the hold-up. Dropped here,
+                        // a caller that is held up again and again would show nothing.
+                        out = self.release(oldest, false);
+                    } else {
+                        self.counters.dropped_frames += 1;
+                    }
                 }
                 self.pending.push(Pending {
                     frame_seq: h.frame_seq,
@@ -141,6 +160,8 @@ impl PyroWaveReceiver {
                     oversized: BTreeMap::new(),
                     oversized_slots: 0,
                     first_arrival: now,
+                    left_at: None,
+                    seen_at_poll: 0,
                 });
                 self.pending.len() - 1
             }
@@ -148,7 +169,7 @@ impl PyroWaveReceiver {
         let p = &mut self.pending[idx];
         if h.frag_count != p.frag_count || p.seen[h.frag_index as usize] {
             self.counters.invalid += 1;
-            return Vec::new();
+            return out;
         }
         p.seen[h.frag_index as usize] = true;
         p.seen_count += 1;
@@ -157,21 +178,40 @@ impl PyroWaveReceiver {
         }
         if p.seen_count == p.frag_count {
             let done = self.pending.remove(idx);
-            return self.release(done, true);
+            out.extend(self.release(done, true));
         }
-        Vec::new()
+        out
     }
 
     /// Releases every frame whose deadline has passed.
+    ///
+    /// The caller polls every [`POLL_INTERVAL`] and pushes what arrives in between. When the last
+    /// poll is longer ago than half a frame interval, the caller did not run: an agent sends a
+    /// frame within that time (`codec-pyrowave.md` §Rate, Pacing), so the rest of one may have
+    /// arrived and wait to be pushed. A frame past its deadline is then left, and handed on by a
+    /// later poll: the first that finds nothing new of it, or the last one within half a frame
+    /// interval. So after a hold-up, and only then, a frame that stays incomplete is handed on up to
+    /// half an interval past the contract's "one frame interval".
     pub fn poll(&mut self, now: Instant) -> Vec<ReadyFrame> {
+        let on_time = (self.frame_interval / 2).max(POLL_JITTER);
+        let held_up = self
+            .last_poll
+            .is_some_and(|last| now.duration_since(last) > on_time);
+        self.last_poll = Some(now);
+        let (deadline, longest) = (self.frame_interval, self.frame_interval / 2);
+        let late = |p: &Pending| now >= p.first_arrival + deadline;
+        let give_up = |p: &Pending| match p.left_at {
+            None => !held_up,
+            Some(at) => p.seen_count == p.seen_at_poll || now + POLL_INTERVAL > at + longest,
+        };
         let mut out = Vec::new();
-        while let Some(i) = self
-            .pending
-            .iter()
-            .position(|p| now >= p.first_arrival + self.frame_interval)
-        {
+        while let Some(i) = self.pending.iter().position(|p| late(p) && give_up(p)) {
             let p = self.pending.remove(i);
             out.extend(self.release(p, false));
+        }
+        for p in self.pending.iter_mut().filter(|p| late(p)) {
+            p.left_at.get_or_insert(now);
+            p.seen_at_poll = p.seen_count;
         }
         out
     }
@@ -457,6 +497,151 @@ mod tests {
             assert_eq!(up.offsets[i as usize] == BLOCK_LOST, inside, "block {i}");
         }
         assert!(up.zero > 0 && up.offsets.contains(&BLOCK_ZERO));
+    }
+
+    /// A receiver that was given the first datagrams of a frame at `t0` and polled every 2 ms until
+    /// `until` after it, and the datagrams that are still to come.
+    fn a_frame_begun(
+        fps: u32,
+        t0: Instant,
+        until: Duration,
+    ) -> (PyroWaveReceiver, Vec<(VideoHeader, Vec<u8>)>) {
+        let (h, frame) = fixture("detail_320x192_hi.pwv1");
+        let n = Layout::new(h.width, h.height).unwrap().total_blocks;
+        let mut rx = PyroWaveReceiver::new(0, h, fps).unwrap();
+        let mut dgs = datagrams(&frame, 1, 1111, n);
+        let rest = dgs.split_off(20);
+        for (vh, p) in &dgs {
+            assert!(rx.push(vh, p, t0).is_empty());
+        }
+        let mut at = Duration::ZERO;
+        while at <= until {
+            assert!(rx.poll(t0 + at).is_empty(), "not at {at:?}");
+            at += Duration::from_millis(2);
+        }
+        (rx, rest)
+    }
+
+    #[test]
+    fn a_receiver_that_runs_gives_a_frame_up_at_its_deadline() {
+        let t0 = Instant::now();
+        let (mut rx, _) = a_frame_begun(60, t0, Duration::from_millis(16));
+        let out = rx.poll(t0 + Duration::from_millis(18));
+        assert_eq!(out.len(), 1, "the first poll past 16.7 ms");
+        assert!(!out[0].complete && out[0].upload.lost > 0);
+    }
+
+    /// #469: the client did not run for longer than the deadline, and the rest of the frame came
+    /// meanwhile. Its timer may well come up before the datagrams that wait, and again before all of
+    /// them are read.
+    #[test]
+    fn a_receiver_that_was_held_up_waits_while_a_frame_grows() {
+        let t0 = Instant::now();
+        let (mut rx, rest) = a_frame_begun(60, t0, Duration::from_millis(4));
+        let awake = t0 + Duration::from_millis(30);
+        let mut out = Vec::new();
+        for (i, part) in rest.chunks(rest.len().div_ceil(4)).enumerate() {
+            let now = awake + POLL_INTERVAL * i as u32;
+            assert!(rx.poll(now).is_empty(), "part {i} is not read yet");
+            for (vh, p) in part {
+                out.extend(rx.push(vh, p, now));
+            }
+        }
+        assert_eq!(out.len(), 1);
+        assert!(out[0].complete);
+        assert_eq!(out[0].upload.lost, 0);
+        assert_eq!(rx.counters.partial_frames, 0);
+    }
+
+    #[test]
+    fn a_receiver_that_was_held_up_gives_a_frame_up_that_stops_growing() {
+        let t0 = Instant::now();
+        let ms = |ms| t0 + Duration::from_millis(ms);
+        // Nothing comes: the next poll gives the frame up, on time or late once more.
+        for next in [32, 60] {
+            let (mut rx, _) = a_frame_begun(60, t0, Duration::from_millis(4));
+            assert!(rx.poll(ms(30)).is_empty());
+            let out = rx.poll(ms(next));
+            assert_eq!(out.len(), 1, "nothing came by {next} ms");
+            assert!(!out[0].complete && out[0].upload.lost > 0);
+        }
+        // Something comes, then nothing more. The same datagram once again is nothing.
+        let (mut rx, rest) = a_frame_begun(60, t0, Duration::from_millis(4));
+        assert!(rx.poll(ms(30)).is_empty());
+        assert!(rx.push(&rest[0].0, &rest[0].1, ms(31)).is_empty());
+        assert!(rx.poll(ms(32)).is_empty(), "it has grown");
+        assert!(rx.push(&rest[0].0, &rest[0].1, ms(33)).is_empty());
+        assert_eq!(rx.poll(ms(34)).len(), 1, "it has not grown since");
+    }
+
+    /// However a frame grows, it is given up half a frame interval after the first late poll, at the
+    /// last poll before that.
+    #[test]
+    fn a_receiver_that_was_held_up_waits_for_half_a_frame_interval_at_most() {
+        let t0 = Instant::now();
+        for (fps, most) in [(60, 8), (120, 4)] {
+            let (mut rx, rest) = a_frame_begun(fps, t0, Duration::from_millis(4));
+            let awake = t0 + Duration::from_millis(30);
+            assert!(rx.poll(awake).is_empty());
+            let given_up = (1..=10).find(|&i| {
+                let now = awake + POLL_INTERVAL * i;
+                assert!(rx
+                    .push(&rest[i as usize].0, &rest[i as usize].1, now)
+                    .is_empty());
+                !rx.poll(now).is_empty()
+            });
+            let after = given_up.map(|i| (POLL_INTERVAL * i).as_millis());
+            assert_eq!(
+                after,
+                Some(most),
+                "ms after the first late poll at {fps} fps"
+            );
+        }
+    }
+
+    /// The gap that counts as a hold-up at 60 fps is 8.3 ms, half a frame interval.
+    #[test]
+    fn a_gap_of_more_than_half_a_frame_interval_is_a_hold_up() {
+        let t0 = Instant::now();
+        for (last, gap, held_up) in [(10, 8, false), (8, 10, true)] {
+            let (mut rx, _) = a_frame_begun(60, t0, Duration::from_millis(last));
+            let out = rx.poll(t0 + Duration::from_millis(last + gap));
+            assert_eq!(out.is_empty(), held_up, "a gap of {gap} ms");
+        }
+    }
+
+    /// Every poll comes after a hold-up of four frames and more, and every frame lacks a datagram.
+    /// The newer frames push the ones out that the poll left: those are handed on, not dropped.
+    #[test]
+    fn a_receiver_that_is_held_up_again_and_again_still_hands_frames_on() {
+        let (h, frame) = fixture("flat_200x114_lo.pwv1");
+        let n = Layout::new(h.width, h.height).unwrap().total_blocks;
+        for (fps, gap) in [(60, 68), (120, 40)] {
+            let mut rx = PyroWaveReceiver::new(0, h, fps).unwrap();
+            let t0 = Instant::now();
+            let mut out = Vec::new();
+            let mut begun = 0;
+            for wake in 1..=100 {
+                let now = Duration::from_millis(wake * gap);
+                out.extend(rx.poll(t0 + now));
+                while now.as_secs_f64() * f64::from(fps) >= f64::from(begun) {
+                    let mut dgs = datagrams(&frame, begun, 1111, n);
+                    dgs.pop();
+                    for (vh, p) in &dgs {
+                        out.extend(rx.push(vh, p, t0 + now));
+                    }
+                    begun += 1;
+                }
+            }
+            let handed_on = out.len();
+            assert!(
+                handed_on * 5 >= usize::from(begun) * 4,
+                "{handed_on} of {begun} frames at {fps} fps"
+            );
+            assert!(out.iter().all(|f| !f.complete));
+            assert!(out.is_sorted_by(|a, b| a.frame_seq < b.frame_seq));
+            assert_eq!(rx.counters.partial_frames, handed_on as u64);
+        }
     }
 
     #[test]
