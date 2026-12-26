@@ -89,13 +89,24 @@ they are there.
    way. Photon's host calls neither hook: `photon_mobile_set_active(false)` (`sceneWillResignActive`,
    which every way into the background passes through) calls `gpui_ios_discard_touch_scroll`.
 
+5. **A label, hint or value that goes away is taken off the element (2026-12-27).** When a node
+   changed, `IosWindow::refresh_accessibility` (`src/ios/window/accessibility.rs`) wrote a text only
+   if there was a new one, so the element kept the old one: the value of a field that had been
+   emptied, for example. It now writes `nil` (`TextChange`, `src/accessibility/text_change.rs`, a new
+   module of `src/accessibility.rs`). The diff reported such a change already, and an element is made
+   new for each node, so a new one has no old texts. tvOS uses the same path.
+   Tests: `text_change.rs` stands alone and runs on a Mac with `rustc --test` (its first lines).
+   `src/accessibility/tests.rs` has one for the diff's side, which has never been compiled or run: no
+   gate builds this crate's tests, and Cargo does not offer them on a Mac (#441). Neither shows what
+   UIKit or VoiceOver does; that was not tried on a device or a simulator.
+
 Not changed: the trackpad/indirect pan (`handle_indirect_scroll`) still dispatches each gesture
 update at once (it now renders on the tick like everything else). The 120 Hz opt-in and the display
 link's `preferredFrameRateRange` belong to the Swift host, not this crate.
 
 ## Upstream
 
-Items 2 to 4 are meant to be contributed to `pierreaubert/gpui-toolkit` later; nothing has been
+Items 2 to 5 are meant to be contributed to `pierreaubert/gpui-toolkit` later; nothing has been
 filed or pushed there yet. The patch is the diff of this directory against `crates/gpui-ios` at
 eb292cf, minus the manifest (item 1).
 

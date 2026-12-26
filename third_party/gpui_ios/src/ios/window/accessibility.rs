@@ -11,6 +11,7 @@ use super::misc::{
     UIAccessibilityPostNotification,
 };
 use super::register::register_accessibility_element_class;
+use crate::accessibility::text_change::TextChange;
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 
 pub(super) fn accessibility_traits_for_node(
@@ -74,6 +75,20 @@ pub(super) fn accessibility_value_for_node(
         (_, Some(true)) => Some("expanded".to_string()),
         (_, Some(false)) => Some("collapsed".to_string()),
         _ => None,
+    }
+}
+
+/// The string an element is given for `change`, `nil` for a text that goes away; `None`: the element
+/// keeps what it has.
+///
+/// # Safety
+///
+/// On the main thread, as every use of the element it is for. The string is autoreleased.
+unsafe fn text_to_write(change: TextChange<'_>) -> Option<*mut Object> {
+    match change {
+        TextChange::Keep => None,
+        TextChange::Clear => Some(std::ptr::null_mut()),
+        TextChange::Set(text) => Some(unsafe { super::super::ns_string_from_str(text) }),
     }
 }
 
@@ -188,22 +203,22 @@ impl IosWindow {
                     continue;
                 };
 
-                if changes.label_changed
-                    && let Some(label) = node.label.as_deref()
-                {
-                    let label = super::super::ns_string_from_str(label);
+                // A new element has none of these texts. This one keeps what it was given until it
+                // is given another one, or none.
+                let label = TextChange::of(changes.label_changed, node.label.as_deref());
+                if let Some(label) = text_to_write(label) {
                     let _: () = msg_send![element, setAccessibilityLabel: label];
                 }
-                if changes.hint_changed
-                    && let Some(hint) = node.hint.as_deref()
-                {
-                    let hint = super::super::ns_string_from_str(hint);
+                let hint = TextChange::of(changes.hint_changed, node.hint.as_deref());
+                if let Some(hint) = text_to_write(hint) {
                     let _: () = msg_send![element, setAccessibilityHint: hint];
                 }
-                if changes.value_changed
-                    && let Some(value) = accessibility_value_for_node(node)
-                {
-                    let value = super::super::ns_string_from_str(&value);
+                let value = changes
+                    .value_changed
+                    .then(|| accessibility_value_for_node(node))
+                    .flatten();
+                let value = TextChange::of(changes.value_changed, value.as_deref());
+                if let Some(value) = text_to_write(value) {
                     let _: () = msg_send![element, setAccessibilityValue: value];
                 }
                 if changes.frame_changed {

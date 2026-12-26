@@ -14,6 +14,11 @@ use std::collections::HashMap;
 #[path = "accessibility/accesskit_bridge.rs"]
 mod accesskit_bridge;
 
+// Used by the iOS/tvOS window only.
+#[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
+#[path = "accessibility/text_change.rs"]
+pub(crate) mod text_change;
+
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 pub(crate) use accesskit_bridge::{
     init_accesskit, update_accesskit_scale_factor, update_accesskit_tree,
