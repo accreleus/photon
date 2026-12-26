@@ -8,6 +8,7 @@ pub use gpui;
 
 pub mod event_stages;
 pub mod insets;
+pub mod key_layout;
 pub mod momentum;
 pub mod packages;
 pub mod platform_view;
@@ -24,6 +25,8 @@ pub mod android;
 mod font_weight;
 #[cfg(any(target_os = "android", test))]
 pub mod lifecycle;
+#[cfg(any(target_os = "android", test))]
+mod reader_cursor;
 
 #[cfg(target_os = "android")]
 pub fn current_platform(headless: bool) -> std::rc::Rc<dyn gpui::Platform> {

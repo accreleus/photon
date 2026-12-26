@@ -1,8 +1,8 @@
 # Walk: input on the Android emulator
 
-For whoever next has the emulator (ADR-0008, slice A2). **Written without a device: nothing below has
-been run**, and the APK has not been built with this code, `GpuiActivity.java` included. Expect the
-first step to find something.
+For whoever next has the emulator (ADR-0008, slice A2). Written without a device. Most of it has run since,
+on 2026-12-25 and 26 on the Android 15 emulator; pull requests #282 and #322 list what was seen and what was
+not tried.
 
 Use the T3 device tools for everything a person does with the screen: `device_list`, `device_open`,
 then the bound `agent-device` command (`open`, `snapshot`, `press`, `screenshot`). `adb` is only for
@@ -164,6 +164,31 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | 4.13 | after Home and back, tap the picture with a finger | touch works as in 1.8 |
 | 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1`, without a click, sends one press |
 | 4.15 | on the sign-in form against `fake-quasar` (`photon-build.sh android --fake-quasar`), type the password on the on-screen keyboard and at once click Sign in with 4.8's mouse; again with a controller's A on the focused button | the whole password is sent each time: what was typed is delivered before the click and before the controller |
+| 4.16 | a held key, against `fake-quasar`: a keyboard through `uinput` as in 4.11, with the keys 1, 2, 3, 14, 15, 16, 18, 26, 28, 29, 30, 33, 42, 43, 57, 58, 69, 76, 79, 83, 100, 105 and 106. On the sign-in form with a wrong password, the focus in Password: `ev 1,28,1`, two seconds, `ev 1,28,0` | one attempt in `fake-quasar`'s log and one message |
+| 4.17 | the same with Space (57) held on a focused button that toggles something; then in Search a letter (30), Backspace (14) and Left (105) held | the button toggles once. The letter, Backspace and the arrow repeat until they are let go |
+| 4.18 | 4.16's keyboard set to French, in Search: 16; 3; Shift (42) with 3; AltGr (100) with 18 | `a`, `é`, `2`, `€` |
+| 4.19 | dead keys on it: 26 then 18; 26 then 57; 26 twice; 26 then 16 with a pause and Shift between; 26 then 28 | `ê`; `^`; `^`; `Â`; `^` and then one search |
+| 4.20 | the layout set to Turkish F: in Search type a word, Control (29) with 33, then 33 alone | all is selected, and `a` replaces it. Android calls this key F, and only the layout says that it is the A: by its code it would be the shortcut for Find games. (French and German prove nothing here: they give their letters the right codes themselves) |
+| 4.21 | change the layout to German in Settings while Photon stays open, come back, and press 26, 16 and 43 in Search | `ü`, `q` and `#`, at the first press |
+| 4.22 | the keypad's 1 (79) in Search, with Num Lock on and after 69 | `1`; then the cursor goes to the end and nothing is typed |
+| 4.23 | in Search type `ab🔑` on the on-screen keyboard, Left (105) on the hardware one and at once Backspace on the screen; then 26 and a letter on the screen | `a🔑`; then the letter alone, with no accent |
+| 4.24 | Escape (1) held for two seconds, two screens away from Home; then with a dialog open there | back one screen; then the dialog closed and the screen still there, however long it is held |
+| 4.25 | Enter (28) held for two seconds on Play | one launch in `fake-quasar`'s log. The loader and the session that follow get nothing from it: no Cancel is pressed, no `k` 28 is sent |
+| 4.26 | Space (57) held on a button that opens a screen or a dialog with the focus in a text field | the button acts once and the field stays empty. Let go and press again: one space |
+| 4.27 | Caps Lock (58) pressed and let go, on the German layout, in Search: 16; Shift (42) with 16; 3. Then 58 again and 16 | `Q`, `q`, `"`, `q` |
+| 4.28 | a key through the input connection: type `abc` in Search with 4.16's keyboard, tap the field, and press Backspace on the on-screen keyboard three times, then hold it with more text there | one character each time, though the input method never saw the text; held, it goes on. Gboard may ask for a deletion instead of sending the key: `adb shell dumpsys input_method` names the one in use; try AOSP's too |
+| 4.29 | a dead key and then another field, French, on the sign-in form with the focus in Email: 26, Tab (15), 18. Again with a tap on Password instead of Tab | with Tab, `^` in Email and `e` in Password. With the tap, nothing in Email and `e` in Password: never `ê` |
+| 4.30 | a key held through Home, outside a session: a letter (30) down in Search, two seconds, Home, back to Photon, one second, and up. Again with Space on a focused button | Android goes on repeating it, but nothing is typed or pressed after the return until the key is pressed anew |
+| 4.30a | the same with the notification shade instead of Home: the letter down in Search, `adb shell cmd statusbar expand-notifications`, two seconds, `adb shell cmd statusbar collapse`, one second, and up. On a French layout also 26, the shade, back, 18 | nothing is typed after the shade has gone; `e` and not `ê` |
+| 4.31 | the keypad without Num Lock: 5 (76) on a focused button and in Search; the dot (83) in Search with the cursor before a letter. Then with Num Lock | 5 does nothing and presses nothing; the dot deletes the letter. Then `5` and the layout's `.` |
+| 4.32 | Shift (42) with the keypad's 1 (79) in Search, the cursor in the middle, without Num Lock and with it | selects to the end; then `1` |
+
+The layout of such a keyboard can be chosen only by hand in Android's settings (System, Physical keyboard):
+`adb` has no command for it. **What an emulator cannot show:** the emulator's own keyboard sends the host's
+keys as an American one, so typing on the host proves nothing about layouts; a real keyboard that names its
+own country; and an on-screen keyboard's own handling of a hardware keyboard other than that of the image's.
+4.23's first part has to fall within one frame, so seeing it work once proves little: the rule is in the host
+tests (`text_input.rs`).
 
 ## 5. Say what happened
 

@@ -214,6 +214,8 @@ impl std::fmt::Display for AndroidBackend {
 /// Maps the subset of Android `KeyEvent` fields that GPUI needs.
 #[derive(Clone, Debug)]
 pub struct AndroidKeyEvent {
+    /// The keyboard it is on (`getDeviceId()`).
+    pub device: i32,
     /// Android key-code (`android.view.KeyEvent.KEYCODE_*`).
     pub key_code: i32,
     /// `ACTION_DOWN = 0`, `ACTION_UP = 1`.
@@ -224,6 +226,10 @@ pub struct AndroidKeyEvent {
     pub meta_state: i32,
     /// Unicode character produced (0 if none).
     pub unicode_char: u32,
+    /// The accent a dead key puts on the next character (0 on any other key).
+    pub accent: u32,
+    /// The character or accent the key produces with nothing held (0 if not known).
+    pub plain_char: u32,
 }
 
 /// One step of a mouse whose cursor shows, for GPUI (`raw_input::Mouse`).

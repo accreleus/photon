@@ -1,13 +1,14 @@
 # Walk: the first look
 
 The launcher icon, the launch screen, the window's edges, text weight, the person's settings and the tablet
-form, on an emulator. **None of it has run on Android.** What is decided without Android is tested on a host
-(`gpui_android`'s `insets` and `font_weight`, `platform::android_rules`); this walk is for what is not.
+form, on an emulator. Much of it has run on the Android 15 emulator, on 2026-12-26; pull request #317 lists what
+was seen and what was not tried. On the emulators for Android 9 and 11 the app opens no window (#416).
+What is decided without Android is tested on a host (`gpui_android`'s `insets` and `font_weight`, `platform::android_rules`); this walk is for what is not.
 
 Three images, because the calls differ: **A** Android 15 phone with gesture navigation, **B** Android 15 tablet
 (`-d pixel_tablet`), **C** Android 11 (API 30: the launch screen and the fonts are the old ones, the insets
 come as on 15), **D** Android 9 or 10 (API 28 or 29: the insets and the bars go by other calls altogether).
-**D is owed: no such image is installed.** What C passes says nothing about D's rows. Rows name the image
+**C and D are owed:** the emulators show no window there. What C passes says nothing about D's rows. Rows name the image
 where it matters; everything else is on A.
 
 ```sh
