@@ -17,6 +17,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 thread_local! {
     /// The windows whose focused field is secure, as the toolkit says it.
     static SECURE: RefCell<HashSet<WindowId>> = RefCell::default();
+    /// The time, as the sessions have it.
+    static NOW: Cell<Instant> = Cell::new(Instant::now());
 }
 
 fn toolkit_says(window: WindowId, secure: bool) {
@@ -33,6 +35,8 @@ fn toolkit_says(window: WindowId, secure: bool) {
 struct View {
     log: Log,
     text: RefCell<String>,
+    /// Some of the text is marked.
+    marked: Cell<bool>,
     stored: RefCell<Vec<String>>,
     storage: Cell<Option<TextStorage>>,
     applied: RefCell<Vec<FocusedTextField>>,
@@ -49,6 +53,7 @@ impl View {
 impl NativeText for View {
     fn clear(&self) {
         self.text.borrow_mut().clear();
+        self.marked.set(false);
     }
     fn set_storage(&self, storage: TextStorage) {
         self.log.borrow_mut().push(format!("{storage:?}"));
@@ -60,6 +65,9 @@ impl NativeText for View {
             .borrow_mut()
             .push(format!("{secure} {}", field.label));
         self.applied.borrow_mut().push(field.clone());
+    }
+    fn has_marked_text(&self) -> bool {
+        self.marked.get()
     }
 }
 
@@ -78,6 +86,8 @@ struct Gpui {
     values: RefCell<BTreeMap<&'static str, String>>,
     /// How much of the end of the value is marked.
     marked: Cell<usize>,
+    /// How much of the end of it is selected.
+    selected: Cell<usize>,
     state: Cell<Current>,
 }
 
@@ -130,11 +140,12 @@ impl Gpui {
         }
     }
 
-    /// As the toolkit's field does with no range: in place of the marked text.
+    /// As the toolkit's field does with no range: in place of the marked text, else of the selection.
     fn replace_marked(&self, text: &str) {
-        let marked = self.marked.replace(0);
+        let (marked, selected) = (self.marked.replace(0), self.selected.replace(0));
+        let replaced = if marked > 0 { marked } else { selected };
         self.edit(|value| {
-            value.truncate(value.len() - marked);
+            value.truncate(value.len() - replaced);
             value.push_str(text);
         });
     }
@@ -162,6 +173,9 @@ impl TextTarget for Gpui {
         self.edit(|value| text.clone_into(value));
     }
     fn mark(&self, text: &str, _selected: Range<usize>) {
+        if !mark_edits(text, self.marked.get() > 0) {
+            return;
+        }
         self.log.borrow_mut().push(format!("mark {text}"));
         self.replace_marked(text);
         self.marked.set(text.len());
@@ -170,9 +184,9 @@ impl TextTarget for Gpui {
         self.marked.set(0);
     }
     fn delete_backward(&self) {
-        self.marked.set(0);
         self.edit(|value| {
-            value.pop();
+            let deleted = value.pop().map_or(0, char::len_utf8);
+            self.marked.set(self.marked.get().saturating_sub(deleted));
         });
     }
 }
@@ -192,7 +206,10 @@ impl Rig {
         });
         let view = View::default();
         let rig = Self {
-            session: TextSession::new(window),
+            session: TextSession {
+                clock: || NOW.get(),
+                ..TextSession::new(window)
+            },
             gpui: Gpui {
                 log: Rc::clone(&view.log),
                 window,
@@ -203,6 +220,7 @@ impl Rig {
                 disabled: Cell::new(false),
                 form: Cell::new(0),
                 marked: Cell::new(0),
+                selected: Cell::new(0),
                 values: RefCell::default(),
                 state: Cell::new(Current::Yes),
             },
@@ -220,14 +238,24 @@ impl Rig {
         self.session.sync(&self.view, &self.gpui);
     }
 
+    /// `count` frames, `apart` milliseconds from one to the next.
+    fn frames(&self, count: u64, apart: u64) {
+        for _ in 0..count {
+            NOW.set(NOW.get() + Duration::from_millis(apart));
+            self.tick();
+        }
+    }
+
     fn insert(&self, text: &str) {
         self.session
             .insert(&self.view, &self.gpui, text, || self.view.store(text));
     }
 
     fn mark(&self, text: &str) {
-        self.session
-            .mark(&self.view, &self.gpui, text, 0..0, || self.view.store(text));
+        self.session.mark(&self.view, &self.gpui, text, 0..0, || {
+            self.view.store(text);
+            self.view.marked.set(!text.is_empty());
+        });
     }
 
     fn replace_all(&self, text: &str) {
@@ -424,13 +452,18 @@ fn focused_from_a_composition(window: u64, set_up: bool) -> Rig {
 
 #[test]
 fn a_composition_left_for_a_secure_field_is_dropped_to_its_end() {
+    // Unmarked, or marked as nothing, it can still be committed.
     let ends: [fn(&Rig); 3] = [
         |rig| rig.insert("ni hao"),
         |rig| {
             rig.session
                 .unmark(&rig.view, &rig.gpui, || panic!("native"));
+            rig.insert("ni hao");
         },
-        |rig| rig.mark(""),
+        |rig| {
+            rig.mark("");
+            rig.insert("ni hao");
+        },
     ];
     for (window, (set_up, end)) in (110..).zip(
         [false, true]
@@ -447,6 +480,11 @@ fn a_composition_left_for_a_secure_field_is_dropped_to_its_end() {
         end(&rig);
         assert_eq!(rig.gpui.value(PASSWORD), "ab", "window {window}");
         assert_eq!(rig.stored(), ["ni"]);
+        // Its end is not the end of the wait.
+        rig.replace_range("ni hao");
+        accented(&rig);
+        assert_eq!(rig.gpui.value(PASSWORD), "ab", "window {window}");
+        rig.frames(16, 16);
         accented(&rig);
         assert_eq!(rig.gpui.value(PASSWORD), "ab\u{e9}", "window {window}");
     }
@@ -500,38 +538,316 @@ fn other_input_ends_the_wait_for_a_composition_that_was_left() {
     }
 }
 
-/// A late mark that nothing commits: the key that is typed some frames on is the person's.
+/// Frames, the milliseconds from one to the next, and whether a wait is over after them: at 60 Hz, at
+/// 120 Hz, and with frames that take long.
+const WAITS: [(u64, u64, bool); 7] = [
+    (0, 0, false),
+    (15, 16, false),
+    (16, 16, true),
+    (31, 8, false),
+    (32, 8, true),
+    (5, 100, false),
+    (6, 100, true),
+];
+
+/// A late mark that nothing commits: the key that is typed once the wait is over is the person's.
 #[test]
-fn a_late_mark_costs_no_key_once_its_frames_are_over() {
-    for frames in 0..=LEFT_COMPOSITION_FRAMES + 1 {
-        let rig = focused_from_a_composition(130 + u64::from(frames), true);
+fn a_late_mark_costs_no_key_once_the_wait_is_over() {
+    for (window, (frames, apart, over)) in (130..).zip(WAITS) {
+        let rig = focused_from_a_composition(window, true);
         rig.mark("ni h");
-        (0..frames).for_each(|_| rig.tick());
+        rig.frames(frames, apart);
         rig.insert("p");
-        let expected = if frames < LEFT_COMPOSITION_FRAMES {
-            "ab"
-        } else {
-            "abp"
-        };
-        assert_eq!(rig.gpui.value(PASSWORD), expected, "after {frames} frames");
+        let expected = if over { "abp" } else { "ab" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
     }
 }
 
-/// Nothing late at all: a composition that is begun some frames on is this field's.
+/// Nothing late at all: a composition that is begun then is this field's.
 #[test]
 fn the_first_composition_arrives_once_the_wait_for_another_is_over() {
-    for frames in 0..=LEFT_COMPOSITION_FRAMES + 1 {
-        let rig = focused_from_a_composition(140 + u64::from(frames), true);
-        (0..frames).for_each(|_| rig.tick());
+    for (window, (frames, apart, over)) in (140..).zip(WAITS) {
+        let rig = focused_from_a_composition(window, true);
+        rig.frames(frames, apart);
         rig.mark(ACCENT);
         rig.insert(LETTER);
-        let expected = if frames < LEFT_COMPOSITION_FRAMES {
-            "ab"
-        } else {
-            "ab\u{e9}"
-        };
-        assert_eq!(rig.gpui.value(PASSWORD), expected, "after {frames} frames");
+        let expected = if over { "ab\u{e9}" } else { "ab" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
     }
+}
+
+/// A replaced range and a whole value are dropped until then.
+#[test]
+fn a_replacement_arrives_once_the_wait_for_a_composition_is_over() {
+    for (window, (frames, apart, over)) in (190..).zip(WAITS) {
+        let rig = focused_from_a_composition(window, true);
+        rig.frames(frames, apart);
+        rig.replace_range("c");
+        let expected = if over { "abc" } else { "ab" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+        rig.replace_all("d");
+        let expected = if over { "d" } else { "ab" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+    }
+}
+
+/// None of it marked here: an insertion is dropped for the first frames, however long they take, and the
+/// wait goes on. One that comes later is typed, and ends the wait.
+#[test]
+fn text_inserted_while_a_composition_is_awaited_is_dropped_for_the_first_frames() {
+    let limit = u64::from(LEFT_COMPOSITION_FRAMES);
+    for (window, (frames, apart)) in (200..).zip([
+        (0, 0),
+        (1, 8),
+        (limit - 1, 8),
+        (limit - 1, 100),
+        (limit, 8),
+        (limit + 1, 8),
+    ]) {
+        let rig = focused_from_a_composition(window, true);
+        rig.frames(frames, apart);
+        rig.insert("p");
+        let expected = if frames < limit { "ab" } else { "abp" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+        // The wait goes on, or is over. No frame in between: it could be the last of the wait.
+        rig.mark(ACCENT);
+        rig.insert(LETTER);
+        let expected = if frames < limit { "ab" } else { "abp\u{e9}" };
+        let value = rig.gpui.value(PASSWORD);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+    }
+    // By the edit that finds focus moved, too, and by more than one.
+    let rig = focused_from_a_composition(206, false);
+    rig.insert("ni hao");
+    rig.insert("ma");
+    assert_eq!(rig.gpui.value(PASSWORD), "ab");
+    rig.frames(limit, 8);
+    rig.insert("p");
+    assert_eq!(rig.gpui.value(PASSWORD), "abp");
+}
+
+#[test]
+fn an_unmark_does_not_end_the_wait_for_a_composition_that_was_left() {
+    for (window, set_up) in [(207, false), (208, true)] {
+        let rig = focused_from_a_composition(window, set_up);
+        rig.session
+            .unmark(&rig.view, &rig.gpui, || panic!("native"));
+        rig.insert("ni hao");
+        rig.replace_range("ni hao");
+        accented(&rig);
+        assert_eq!(rig.gpui.value(PASSWORD), "ab", "set up: {set_up}");
+    }
+}
+
+/// An ordinary field's composition that a Backspace, a replacement or a new value ended, as the view
+/// has it, is not one that focus leaves.
+#[test]
+fn a_composition_that_the_view_has_ended_is_not_awaited() {
+    let edits: [fn(&Rig, bool); 3] = [
+        |rig, marked| {
+            rig.session.delete_backward(&rig.view, &rig.gpui, || {
+                rig.view.marked.set(marked);
+            });
+        },
+        |rig, marked| {
+            rig.session.replace_range(&rig.view, &rig.gpui, "n", || {
+                rig.view.marked.set(marked);
+            });
+        },
+        |rig, marked| {
+            rig.session.replace_all(&rig.view, &rig.gpui, "n", || {
+                rig.view.marked.set(marked);
+            });
+        },
+    ];
+    for (window, (marked, edit)) in (210..).zip(
+        [false, true]
+            .into_iter()
+            .flat_map(|marked| edits.map(|edit| (marked, edit))),
+    ) {
+        let rig = Rig::on(window, SEARCH);
+        rig.mark("n");
+        edit(&rig, marked);
+        rig.gpui.focus(Some(PASSWORD));
+        rig.tick();
+        rig.insert("p");
+        let expected = if marked { "" } else { "p" };
+        assert_eq!(rig.gpui.value(PASSWORD), expected, "window {window}");
+    }
+}
+
+/// The view has no marked text any more, GPUI's field still has: what gives the composition up, or the
+/// frame after the app was away, reaches the field.
+#[test]
+fn a_composition_that_the_view_has_ended_still_ends_in_the_field() {
+    let edits: [(fn(&Rig), &str); 3] = [
+        (
+            |rig| {
+                rig.session
+                    .delete_backward(&rig.view, &rig.gpui, || rig.view.marked.set(false));
+            },
+            "n",
+        ),
+        (
+            |rig| {
+                rig.session
+                    .replace_range(&rig.view, &rig.gpui, "", || rig.view.marked.set(false));
+            },
+            "ni",
+        ),
+        (
+            |rig| {
+                rig.session
+                    .replace_all(&rig.view, &rig.gpui, "", || rig.view.marked.set(false));
+            },
+            "ni",
+        ),
+    ];
+    for (window, (edit, left)) in (230..).zip(edits) {
+        let rig = Rig::on(window, SEARCH);
+        rig.insert("a");
+        rig.mark("ni");
+        edit(&rig);
+        assert_eq!(rig.gpui.value(SEARCH), format!("a{left}"));
+        rig.mark("");
+        assert_eq!(rig.gpui.value(SEARCH), "a", "window {window}");
+
+        rig.mark("ni");
+        edit(&rig);
+        rig.session.suspend(&rig.view);
+        rig.tick();
+        assert_eq!(rig.gpui.marked.get(), 0, "window {window}");
+        assert_eq!(rig.gpui.value(SEARCH), format!("a{left}"));
+    }
+}
+
+/// A Backspace down to nothing, or a hardware key, has ended the marked text of GPUI's field: marking
+/// nothing then leaves what the person has selected.
+#[test]
+fn an_empty_mark_leaves_the_selection_of_a_field_with_nothing_marked() {
+    let ends: [(fn(&Rig), &str); 2] = [
+        (
+            |rig| rig.session.delete_backward(&rig.view, &rig.gpui, || {}),
+            "one ",
+        ),
+        (
+            |rig| {
+                assert!(rig.session.takes_key(None));
+                rig.gpui.marked.set(0);
+            },
+            "one n",
+        ),
+    ];
+    for (window, (end, value)) in (240..).zip(ends) {
+        let rig = Rig::on(window, SEARCH);
+        rig.insert("one ");
+        rig.mark("n");
+        end(&rig);
+        rig.gpui.selected.set(2);
+        rig.mark("");
+        assert_eq!(rig.gpui.value(SEARCH), value, "window {window}");
+        // What is marked next takes the place of the selection.
+        rig.mark("x");
+        let replaced = format!("{}x", &value[..value.len() - 2]);
+        assert_eq!(rig.gpui.value(SEARCH), replaced, "window {window}");
+    }
+}
+
+/// A key has ended a secure field's composition: focus that moves later does not leave one.
+#[test]
+fn a_composition_that_a_key_ended_is_awaited_for_the_same_time() {
+    for (window, (frames, apart, over)) in (220..).zip(WAITS) {
+        let rig = composing_in_a_secure_field(window);
+        rig.session.end_held_mark();
+        rig.frames(frames, apart);
+        rig.gpui.focus(Some(CONFIRM));
+        rig.tick();
+        rig.insert("p");
+        let expected = if over { "p" } else { "" };
+        let value = rig.gpui.value(CONFIRM);
+        assert_eq!(value, expected, "{frames} frames, {apart} ms");
+    }
+}
+
+/// A secure field's own composition, left with its form, or for a secure or an ordinary field: the
+/// text that commits it is dropped, with a mark before it or none, and ends the wait.
+#[test]
+fn a_composition_left_in_a_secure_field_reaches_no_field() {
+    let left: [(&'static str, fn(&Rig)); 3] = [
+        (PASSWORD, |rig| rig.gpui.end_form()),
+        (CONFIRM, |rig| rig.gpui.focus(Some(CONFIRM))),
+        (SEARCH, |rig| rig.gpui.focus(Some(SEARCH))),
+    ];
+    for (window, (more, (next, leave))) in (170..).zip(
+        [false, true]
+            .into_iter()
+            .flat_map(|more| left.map(|left| (more, left))),
+    ) {
+        let rig = composing_in_a_secure_field(window);
+        leave(&rig);
+        rig.tick();
+        let before = rig.gpui.value(next);
+        if more {
+            rig.mark(LETTER);
+            rig.tick();
+            rig.replace_range(LETTER);
+        }
+        rig.insert(LETTER);
+        assert_eq!(rig.gpui.value(next), before, "{next}, more: {more}");
+        assert_eq!(rig.stored(), [""; 0], "{next}, more: {more}");
+        rig.frames(6, 8);
+        rig.insert("p");
+        assert_eq!(rig.gpui.value(next), before + "p", "{next}, more: {more}");
+    }
+}
+
+/// The text that commits it may come after the first frames, with no mark before it: it is dropped
+/// until the wait is over, and what is typed after it is not.
+#[test]
+fn a_late_commit_of_a_secure_fields_composition_reaches_no_field() {
+    for (window, next) in [(250, CONFIRM), (251, SEARCH)] {
+        let rig = composing_in_a_secure_field(window);
+        rig.gpui.focus(Some(next));
+        rig.tick();
+        rig.frames(6, 8);
+        rig.insert(LETTER);
+        assert_eq!(rig.gpui.value(next), "", "{next}");
+        rig.insert("p");
+        assert_eq!(rig.gpui.value(next), "p", "{next}");
+    }
+}
+
+/// An arrow or the Tab key, say.
+#[test]
+fn a_key_that_types_nothing_ends_a_secure_fields_composition_too() {
+    let rig = composing_in_a_secure_field(180);
+    rig.session.end_held_mark();
+    assert!(!holds_marked_text(&rig));
+    rig.session.delete_backward(&rig.view, &rig.gpui, || {});
+    assert_eq!(rig.gpui.value(PASSWORD), "a");
+
+    let rig = composing_in_a_secure_field(181);
+    rig.session.end_held_mark();
+    rig.session.unmark(&rig.view, &rig.gpui, || {});
+    assert_eq!(rig.gpui.value(PASSWORD), "ab");
+    accented(&rig);
+    assert_eq!(rig.gpui.value(PASSWORD), "ab\u{e9}");
+
+    // One that moves focus: what the keyboard still has of the composition is dropped.
+    let rig = composing_in_a_secure_field(182);
+    rig.session.end_held_mark();
+    rig.gpui.focus(Some(SEARCH));
+    rig.tick();
+    rig.insert(LETTER);
+    assert_eq!(rig.gpui.value(SEARCH), "");
+    rig.frames(6, 8);
+    rig.insert("p");
+    assert_eq!(rig.gpui.value(SEARCH), "p");
 }
 
 /// On to a third field in the same frame: it is still the first one's.
@@ -545,6 +861,7 @@ fn a_composition_left_twice_reaches_neither_field() {
         rig.insert("ni hao");
         assert_eq!(rig.gpui.value(PASSWORD), "ab");
         assert_eq!(rig.gpui.value(next), "", "{next}");
+        rig.frames(6, 8);
         rig.insert("n");
         assert_eq!(rig.gpui.value(next), "n");
     }
@@ -626,14 +943,13 @@ fn a_composition_whose_field_lost_focus_is_dropped_to_its_end() {
 /// composition: what comes next is new, whatever it is.
 #[test]
 fn the_first_input_after_a_composition_was_left_arrives_whole() {
-    let inputs: [(&'static str, fn(&Rig)); 3] = [
+    let inputs: [(&'static str, fn(&Rig)); 2] = [
         (ADDRESS, |rig| {
             rig.mark("n");
             rig.mark("ni");
             rig.insert("you");
         }),
         (ADDRESS, |rig| rig.insert("you")),
-        (PASSWORD, |rig| rig.insert("you")),
     ];
     // Whether an edit of the old composition still came before the frame.
     for (window, (more, (next, input))) in (42..).zip(
@@ -641,10 +957,6 @@ fn the_first_input_after_a_composition_was_left_arrives_whole() {
             .into_iter()
             .flat_map(|more| inputs.map(|input| (more, input))),
     ) {
-        if more && next == PASSWORD {
-            // Dropped with what follows it: `a_composition_left_for_a_secure_field_is_dropped_to_its_end`.
-            continue;
-        }
         let rig = Rig::on(window, SEARCH);
         rig.mark("ni");
         rig.gpui.focus(Some(next));
@@ -740,6 +1052,9 @@ fn what_the_view_does_while_it_is_set_up_is_no_edit() {
         }
         fn apply(&self, _: &FocusedTextField, _: bool) {
             self.write();
+        }
+        fn has_marked_text(&self) -> bool {
+            self.0.view.has_marked_text()
         }
     }
     impl Echo<'_> {
@@ -1142,6 +1457,7 @@ fn a_composition_of_an_ended_form_is_dropped_to_its_end() {
     rig.tick();
     rig.insert("ni hao");
     assert_eq!(rig.gpui.value(PASSWORD), "");
+    rig.frames(6, 8);
     rig.insert("p");
     assert_eq!(rig.gpui.value(PASSWORD), "p");
 }
@@ -1240,11 +1556,13 @@ fn an_empty_mark_ends_a_composition_and_edits_nothing_else() {
     rig.mark("");
     assert_eq!(*rig.view.log.borrow(), [""; 0]);
 
-    // The keyboard gives up a composition whose field has lost focus: the next key is new.
+    // The keyboard gives up a composition whose field has lost focus: what is typed after the first
+    // frames is new.
     rig.mark("ni");
     rig.gpui.focus(Some(PASSWORD));
     rig.tick();
     rig.mark("");
+    rig.frames(6, 8);
     rig.insert("p");
     assert_eq!(rig.gpui.value(PASSWORD), "p");
 }

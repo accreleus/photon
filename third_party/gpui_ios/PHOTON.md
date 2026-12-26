@@ -86,12 +86,21 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
    - **A composition in a secure field.** The session holds the text last marked, and GPUI's field and
      the view are given none of it. The text that commits it is taken in its place, and `unmarkText`
      inserts what is held. `deleteBackward` takes the composition back and nothing else. A paste, a
-     hardware key that types or a replacement ends it and goes through. What is held is wiped as it ends.
-   - **Focus that comes from a field in the middle of a composition** to a secure field: what is left of
-     that composition is dropped, with the text that commits it, and so are replacements. A Backspace, a
-     paste or a hardware key that types ends this and goes through. It also ends by itself, some frames
-     after the view was set up (`LEFT_COMPOSITION_FRAMES`). Text inserted with no marked text before it
-     is typed text.
+     replacement or any hardware key ends it and goes through. What is held is wiped as it ends.
+   - **Focus that comes from a field in the middle of a composition** to a secure field, or from a secure
+     field in the middle of one to any: what is left of that composition is dropped, with the text that
+     commits it, and so are `unmarkText`, replacements and a value the system fills in. This lasts for 6
+     frames and 250 ms after the view was set up, whichever is longer (`LEFT_COMPOSITION_FRAMES`,
+     `LEFT_COMPOSITION_TIME`): an assumption, not a measured time. Text inserted with nothing marked
+     before it is dropped for the 6 frames alone, and then ends the wait. Marked text of the secure field
+     that was left counts as marked before it. This has a cost, which in a password only a missing dot
+     shows: a letter typed on the on-screen keyboard within the 6 frames is lost, and after marked text
+     the first letter within the whole time. A Backspace, a paste into a secure field or a hardware key
+     that types ends the wait at once and goes through (an ordinary field's paste is the view's own, and
+     may come as text it inserts).
+   - Whether an ordinary field is still in the middle of a composition after a Backspace, a replacement or
+     a new value is asked of the view (`markedTextRange`), for this wait only: what gives a composition up
+     still reaches GPUI's field while that has marked text.
    - A panic inside GPUI ends the app (`or_abort` in `ios_window.rs`), one in the app's own view or model
      code during a frame or an event too. The app's orderly end (a session's stop, storage) does not run
      then. The log line says only that it happened.
