@@ -154,6 +154,7 @@ impl PointerLock for CaptureLock {
 }
 
 /// Game input on Android.
+#[cfg(photon_android)]
 pub type Input = Feed<Traced<InputSink>>;
 
 /// Core's router behind Android's events and the shared touch model (module docs). `T` is where
