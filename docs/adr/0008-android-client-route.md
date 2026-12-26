@@ -20,8 +20,8 @@ licences.
 
 `pierreaubert/gpui-toolkit` ships `crates/gpui-android` at the `rev` Photon already pins for
 `gpui-ios` and `gpui-ui-kit` (`eb292cf`): a `gpui::Platform` over `android-activity`
-(`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan; a GLES
-fallback is intended and unverified), cosmic-text over the system fonts, JNI for IME, insets and
+(`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan; its
+OpenGL ES fallback failed on the emulators for Android 9 and 11, #416), cosmic-text over the system fonts, JNI for IME, insets and
 system chrome, and a Java
 host (`GpuiActivity`). The fork's `gpui` itself has no Android backend; this crate is it.
 
@@ -92,13 +92,15 @@ Licence consequences (the notices gate applies):
   already on the user's system" case of LGPL-2.1 section 6, so the build also ships what the
   static platforms owe: the corresponding source, the build scripts and pin, and relink and
   re-sign instructions (Photon is MIT and its source is public).
-- **Open question for the owner, not settled here:** does shipping GStreamer as one bundled
-  `libgstreamer_android.so`, with the corresponding source, the build scripts and pin, and
-  relink and re-sign instructions, meet LGPL-2.1 for a distributed APK? Recommended answer: yes,
-  on those terms, treated like the static Apple mobile builds rather than like a system
-  library. No APK is distributed until the owner has answered. Nothing is linked yet: all of it is checked against the
-  real link when the slice lands, not assumed.
-- Excluded from the plugin set: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
+- **Decided by the owner, 2026-12-26:** Photon ships GStreamer on Android as one shared
+  `libgstreamer_android.so`, with everything the LGPL asks for: the licence texts and notices readable in
+  the app, the complete source of exactly these versions, the build scripts and the pin, and instructions
+  to rebuild the library, put it into the app and sign it again, tried by someone who did not write them.
+  A script opens the finished APK and fails when something is missing or not allowed; no build with
+  GStreamer in it leaves the build machine unless that script has passed on that exact file. #374 has the
+  whole list. This decision publishes nothing: a release needs the owner's word of its own.
+- Excluded from the plugin set, judged by the source files that are compiled into each library and not only
+  by the package's licence field: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
   sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
   AAC codec is shipped; decode is the device's MediaCodec.
 - The slice adds: an Android mode of the notices script with its own output (the Android
@@ -149,7 +151,9 @@ private-file vault with a warning until then. Lists and settings: the app's file
 ## Parity matrix (iOS/iPadOS feature → Android)
 
 Status words: **works** (seen on the emulator), **built** (compiles, not verified), **missing**.
-Kept current in the tracking issue; this is the state when the ADR was written.
+This is the state when the ADR was written. The present one is the Android column of
+[`docs/platform-parity.md`](../platform-parity.md): since 2026-12-27 slices A0 to A4 and most of A6 are in
+`integration/0.6.9`, and A5, the media engine, is missing.
 
 | Feature (iOS/iPadOS) | Android today | Slice |
 |---|---|---|
