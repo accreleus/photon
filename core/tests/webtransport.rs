@@ -171,8 +171,7 @@ fn pyrowave_frames_audio_input_and_feedback_flow_then_a_clean_close() {
         closed(ev).is_some()
     });
     assert_eq!(closed(&rest), Some(&WtClose::ClientClosed));
-    std::thread::sleep(Duration::from_millis(100));
-    let log = agent.log();
+    let log = agent.log_once(|log| !log.byes.is_empty() && !log.input_datagrams.is_empty());
     assert_eq!(log.hellos[0]["client"], "native");
     assert_eq!(log.hellos[0]["pyrowave"], true);
     assert_eq!(log.hellos[0]["audio_red"], true);
