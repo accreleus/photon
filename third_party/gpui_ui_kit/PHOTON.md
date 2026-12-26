@@ -203,11 +203,24 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
      caret, behind it; or before, in and behind the selection), so that each piece's layout
      can be asked at paint. The drawing is the same.
 
-   Not solved here: text drawn from right to left takes the boundary painted nearest to the
-   pointer, which is right for a click on a letter, but a drag across a change of direction
-   selects by the text's order and not by the screen's; and a text longer than its field
-   still runs past the field's edge, as upstream (a single-line field does not scroll its
-   text). Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
+   - Of two boundaries painted at one place the last wins: a font that draws two letters as
+     one glyph ("fi") reports the boundary between them where the glyph ends, so a click
+     behind such a pair goes behind it, and none goes between the two letters.
+   - A platform that marks text and asks where it is before the next frame is drawn
+     (`bounds_for_range`) is told where the range begins, a caret wide, as long as the text
+     before it is as it was painted (`TextPlace::x_of_unmoved`); a record made in the other
+     state (secure or plain) answers nothing. Failing that, a range that begins inside the
+     marked text or at its end (X11 asks for the caret behind what it has just marked) is
+     told where the marked text begins. A click with an outdated record still goes to the
+     end.
+   - No record is made of a text longer than 2,000 characters
+     (`text_place::LONGEST_RECORDED`): finding its boundaries takes time that grows with the
+     square of its length, on every paint. A click on such a text goes to its end, a drag
+     selects nothing by place, and an input method's window stands at the field's corner.
+
+   Not solved here: a click on text drawn from right to left is not supported; and a text
+   longer than its field still runs past the field's edge, as upstream (a single-line field
+   does not scroll its text). Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
    `src/input.rs`, `src/input/edit_state.rs`, `src/input/misc.rs`; tests in a test window:
    `src/input/place_tests.rs` (they find the letters on screen from the drawn caret, click on
    them with a mouse and a finger, and check the caret and the typed text; the test platform

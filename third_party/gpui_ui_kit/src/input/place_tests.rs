@@ -26,6 +26,7 @@ struct Form {
     text: Rc<RefCell<String>>,
     inset: f32,
     size: InputSize,
+    password: bool,
 }
 
 impl gpui::Render for Form {
@@ -34,6 +35,7 @@ impl gpui::Render for Form {
         div().pl(px(self.inset)).w(px(self.inset + 400.0)).child(
             Input::new(FIELD)
                 .size(self.size)
+                .password(self.password)
                 .value(self.text.borrow().clone())
                 .on_text_change(move |new, _, _| {
                     new.clone_into(&mut text.borrow_mut());
@@ -52,12 +54,24 @@ struct Rig<'a> {
 impl<'a> Rig<'a> {
     /// The form in an active window, drawn once.
     fn new(cx: &'a mut TestAppContext, text: &str, inset: f32, size: InputSize) -> Self {
+        Self::with(cx, text, inset, size, false)
+    }
+
+    /// The same, as a password field when `password`.
+    fn with(
+        cx: &'a mut TestAppContext,
+        text: &str,
+        inset: f32,
+        size: InputSize,
+        password: bool,
+    ) -> Self {
         let held = Rc::new(RefCell::new(text.to_owned()));
         let shown = Rc::clone(&held);
         let (form, cx) = cx.add_window_view(|_, _| Form {
             text: shown,
             inset,
             size,
+            password,
         });
         cx.update(|window, _| window.activate_window());
         let mut rig = Rig {
@@ -135,6 +149,25 @@ impl<'a> Rig<'a> {
             "the boundaries are drawn one after another: {drawn:?}"
         );
         drawn
+    }
+
+    /// What the field answers a platform's text input about the range `range` (UTF-16) and
+    /// about the point `at`, with no frame drawn in between.
+    fn asked(
+        &mut self,
+        range: std::ops::Range<usize>,
+        at: Point<Pixels>,
+    ) -> (Option<gpui::Bounds<Pixels>>, Option<usize>) {
+        let field = self.cx.debug_bounds(FIELD).expect("the field is drawn");
+        let entity = self.entity();
+        self.cx.update(|window, cx| {
+            entity.update(cx, |input, cx| {
+                (
+                    EntityInputHandler::bounds_for_range(input, range, field, window, cx),
+                    EntityInputHandler::character_index_for_point(input, at, window, cx),
+                )
+            })
+        })
     }
 
     /// The height at which the text is.
@@ -409,4 +442,154 @@ fn a_click_on_a_letter_with_a_combining_mark_stays_outside_it(cx: &mut TestAppCo
     );
     rig.type_text("|");
     assert_eq!(rig.holds(), "ae\u{301}|b");
+}
+
+#[gpui::test]
+fn a_marked_text_is_told_where_it_begins_before_the_next_frame(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx, TEXT, 400.0, InputSize::Md);
+    // The caret is behind "William", and that is drawn.
+    let drawn = rig.boundaries(&[0, 7]);
+    let field = rig.cx.debug_bounds(FIELD).expect("the field is drawn");
+    let entity = rig.entity();
+    // A platform's text input marks a character there and asks at once where it is: no frame
+    // is drawn between the two. Wayland's asks for the marked text; X11's asks for the
+    // selection, which is the caret behind what was just marked.
+    let (marked, caret) = rig.cx.update(|window, cx| {
+        entity.update(cx, |input, cx| {
+            EntityInputHandler::replace_and_mark_text_in_range(
+                input,
+                None,
+                "\u{306b}",
+                Some(1..1),
+                window,
+                cx,
+            );
+            (
+                EntityInputHandler::bounds_for_range(input, 7..8, field, window, cx),
+                EntityInputHandler::bounds_for_range(input, 8..8, field, window, cx),
+            )
+        })
+    });
+    for (asked, what) in [(marked, "the marked text"), (caret, "the caret behind it")] {
+        let asked = asked.expect("an answer");
+        assert!(
+            (asked.left() - drawn[1]).abs() < px(1.0),
+            "asked for {what}: the marked text begins where the caret was drawn, at {:?}; \
+             told {:?} (the field's corner is at {:?})",
+            drawn[1],
+            asked.left(),
+            field.left()
+        );
+    }
+    assert!(
+        drawn[1] - field.left() > px(20.0),
+        "the caret was well inside the field"
+    );
+}
+
+#[gpui::test]
+fn a_range_and_a_point_are_answered_in_utf16_behind_an_emoji(cx: &mut TestAppContext) {
+    // A face (two UTF-16 units, one character), a space, "William".
+    let mut rig = Rig::new(cx, "\u{1F600} William", 400.0, InputSize::Md);
+    // The caret ends before the "W": UTF-16 offset 3, the third character.
+    let drawn = rig.boundaries(&[0, 2, 3]);
+    let row = rig.row();
+    let (range, index) = rig.asked(3..4, point(drawn[2] + px(2.0), row));
+    let range = range.expect("where the W is");
+    assert!(
+        (range.left() - drawn[2]).abs() < px(1.0),
+        "the W begins where the caret before it is drawn, at {:?}: {range:?}",
+        drawn[2]
+    );
+    assert!(range.size.width > px(4.0), "a letter wide: {range:?}");
+    assert_eq!(
+        index,
+        Some(3),
+        "the point is at the W, counted in UTF-16 units"
+    );
+}
+
+#[gpui::test]
+fn a_password_field_answers_a_range_and_a_point_from_its_mask(cx: &mut TestAppContext) {
+    let mut rig = Rig::with(cx, "secret", 400.0, InputSize::Md, true);
+    let drawn = rig.boundaries(&[0, 3]);
+    let row = rig.row();
+    let (range, index) = rig.asked(3..4, point(drawn[1] + px(2.0), row));
+    let range = range.expect("where the fourth dot is");
+    assert!(
+        (range.left() - drawn[1]).abs() < px(1.0),
+        "the fourth dot begins where the caret before it is drawn, at {:?}: {range:?}",
+        drawn[1]
+    );
+    assert!(range.size.width > px(4.0), "a dot wide: {range:?}");
+    assert_eq!(index, Some(3));
+}
+
+#[gpui::test]
+fn a_click_on_a_text_too_long_for_a_record_goes_to_its_end(cx: &mut TestAppContext) {
+    // One letter more than a record is made of (`text_place::LONGEST_RECORDED`).
+    let long = "a".repeat(super::text_place::LONGEST_RECORDED + 1);
+    let mut rig = Rig::new(cx, &long, 400.0, InputSize::Md);
+    let field = rig.cx.debug_bounds(FIELD).expect("the field is drawn");
+    // On a letter near the text's start.
+    rig.click(point(field.left() + px(40.0), field.center().y));
+    rig.type_text("|");
+    assert!(
+        rig.holds().ends_with("a|"),
+        "typed at the end; the bar is at {:?} of {}",
+        rig.holds().find('|'),
+        long.len()
+    );
+}
+
+#[gpui::test]
+fn a_later_clause_of_a_marked_text_is_told_its_own_place(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx, TEXT, 400.0, InputSize::Md);
+    let drawn = rig.boundaries(&[0, 7]);
+    let field = rig.cx.debug_bounds(FIELD).expect("the field is drawn");
+    let entity = rig.entity();
+    // Two characters are marked behind "William", the caret between them, and that is drawn.
+    rig.cx.update(|window, cx| {
+        entity.update(cx, |input, cx| {
+            EntityInputHandler::replace_and_mark_text_in_range(
+                input,
+                None,
+                "\u{306b}\u{307b}",
+                Some(1..1),
+                window,
+                cx,
+            );
+        });
+    });
+    rig.draw();
+    let second = rig.caret();
+    assert!(
+        second - drawn[1] > px(4.0),
+        "the second character begins a character behind the first: {second:?}, {:?}",
+        drawn[1]
+    );
+    // The platform changes the second one and asks where it begins, with no frame between:
+    // what stands before it, the first marked character too, is as it was painted.
+    let asked = rig
+        .cx
+        .update(|window, cx| {
+            entity.update(cx, |input, cx| {
+                EntityInputHandler::replace_and_mark_text_in_range(
+                    input,
+                    None,
+                    "\u{306b}\u{3093}",
+                    Some(1..1),
+                    window,
+                    cx,
+                );
+                EntityInputHandler::bounds_for_range(input, 8..9, field, window, cx)
+            })
+        })
+        .expect("an answer");
+    assert!(
+        (asked.left() - second).abs() < px(1.0),
+        "the second character begins at {second:?}; told {:?} (the marked text begins at {:?})",
+        asked.left(),
+        drawn[1]
+    );
 }
