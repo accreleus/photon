@@ -748,10 +748,17 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// field keeps focus and what was typed in it, and gets a new connection
     /// when the activity is back.
     pub fn suspend(&mut self) {
-        self.accent = 0;
-        self.typing = None;
+        self.keys_left();
         self.go_blind();
         self.live = false;
+    }
+
+    /// The keys go elsewhere: the notification shade, a system's dialog or another
+    /// app beside this one has them. What is held now types nothing once they are
+    /// back, and no accent waits for them. The field and its connection stay.
+    pub fn keys_left(&mut self) {
+        self.accent = 0;
+        self.typing = None;
     }
 
     /// Keyboard `device` was unplugged or switched off: no key of it is held.
@@ -2976,12 +2983,20 @@ mod tests {
             deliver_key(&mut session, e);
             assert_eq!(session.field.text(), "e");
         }
-        // The activity was left.
+        // The activity was left, or only its window lost the focus.
+        for leave in [TextInput::suspend, TextInput::keys_left] {
+            let mut session = Session::new();
+            deliver_key(&mut session, acute);
+            leave(&mut session.input);
+            deliver_key(&mut session, e);
+            assert_eq!(session.field.text(), "e");
+        }
+        // Without a pause the input method goes on where it was.
         let mut session = Session::new();
-        deliver_key(&mut session, acute);
-        session.input.suspend();
-        deliver_key(&mut session, e);
-        assert_eq!(session.field.text(), "e");
+        session.compose("a");
+        session.input.keys_left();
+        session.compose("ab");
+        assert_eq!(session.field.text(), "ab");
         // The on-screen keyboard typed or deleted.
         for (request, text) in [
             (typed("x"), "abxe"),
@@ -3238,6 +3253,7 @@ mod tests {
         };
         assert_eq!(typed(release), "a");
         assert_eq!(typed(|session| session.input.suspend()), "a");
+        assert_eq!(typed(|session| session.input.keys_left()), "a");
         assert_eq!(typed(|session| session.input.device_gone(0)), "a");
         // What another key or another keyboard does.
         assert_eq!(typed(|session| session.input.device_gone(1)), "aa");

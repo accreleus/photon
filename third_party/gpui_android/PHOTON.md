@@ -292,8 +292,9 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    a button pressed it again and again, and a shortcut ran again. Here a repeat goes on only for a character in
    a text field, Backspace, Delete, Tab, the arrows, Home, End and the page keys. A character goes on only
    if its press typed too (`TextInput::lets_through`): Space held on a button that opens a field does not
-   fill the field, nor does a key still held when the activity is back, which Android goes on repeating. A
-   host's raw-input consumer still gets every event.
+   fill the field, nor does a key still held when the activity is back, or only the window's focus
+   (`TextInput::keys_left`), which Android goes on repeating. A host's raw-input consumer still gets every
+   event.
 47. **The layout of the key's own keyboard** (`src/key_layout.rs`, new, tested on any host; `src/lib.rs`;
    `src/android/jni.rs`: `layout_character`). Characters came from Android's virtual keyboard, so every
    keyboard typed as an American one. They come from the `KeyCharacterMap` of the event's device, asked for
@@ -303,8 +304,8 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
 48. **Dead keys** (`src/text_input.rs`: `TextInput::press`, `dead_accent`; `src/android/jni.rs`:
    `join_accent`). They did nothing. The accent joins the next character; Space or the same key again
    types it alone, as the ASCII sign where there is one; before a key it does not join it is typed first. It
-   belongs to the field and to its keyboard, and goes when the field changes, another keyboard types or the
-   input method edits. Nothing shows while it waits. An acute or a diaeresis typed alone stays `´` or `¨`, as
+   belongs to the field and to its keyboard, and goes when the field changes, another keyboard types, the
+   input method edits or the window loses the focus. Nothing shows while it waits. An acute or a diaeresis typed alone stays `´` or `¨`, as
    in Android's own fields, and does not become `'` or `"`.
 49. **Key names and the keypad** (`src/text_input.rs`: `Key::{layout_name, on_the_keypad}`;
    `src/android/keyboard.rs`). A letter or sign is named by what the layout has on the key, for the key
