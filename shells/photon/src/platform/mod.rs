@@ -154,6 +154,14 @@ pub const fn android() -> bool {
     cfg!(photon_android)
 }
 
+/// A dead key's keystroke is named by the mark it would put on the next letter ("´"), and
+/// carries no character of its own: the Mac. Elsewhere the name is the key's place on a US
+/// keyboard, or the platform joins mark and letter itself, so a name there is never text.
+/// Decided by the target, as [`desktop_window`] is.
+pub const fn dead_key_named_by_its_mark() -> bool {
+    cfg!(target_os = "macos")
+}
+
 pub use backend::{
     // audio and mic devices
     audio,
