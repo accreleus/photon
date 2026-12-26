@@ -48,6 +48,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. Fails when any package of the installed media runtime is not the release lock's (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, loudly). |
 | `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
 | `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
+| `test-some-tests.sh` | Self-test of `lib/some-tests.sh`, which fails a test step whose name filter matched no test. Builds nothing. |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
 | `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with and without its debug features. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |

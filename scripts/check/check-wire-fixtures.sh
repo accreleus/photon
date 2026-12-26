@@ -40,5 +40,7 @@ else
   esac
 fi
 
-cargo test -p quasar-client-core --lib wire::
-cargo test -p quasar-client-core --test wire_fixtures
+# shellcheck source=scripts/lib/some-tests.sh
+source "$repo_root/scripts/lib/some-tests.sh"
+some_tests cargo test -p quasar-client-core --lib wire::
+some_tests cargo test -p quasar-client-core --test wire_fixtures
