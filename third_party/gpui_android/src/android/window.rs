@@ -1507,7 +1507,7 @@ impl Target for TextTarget<'_> {
         });
     }
 
-    fn key(&mut self, key: Key) {
+    fn dispatch(&mut self, key: Key) {
         dispatch_key(key, self.dispatch);
     }
 }
@@ -2411,6 +2411,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                 let key = Key {
                     code: key_event.key_code,
                     down,
+                    repeat: key_event.repeat,
                     meta: key_event.meta_state,
                     unicode: key_event.unicode_char,
                 };
@@ -3001,6 +3002,7 @@ mod tests {
         w.handle_key_event(AndroidKeyEvent {
             key_code: 29, // KEYCODE_A
             action: 0,
+            repeat: false,
             meta_state: 0,
             unicode_char: b'a' as u32,
         });

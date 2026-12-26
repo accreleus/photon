@@ -217,6 +217,8 @@ pub struct AndroidKeyEvent {
     pub key_code: i32,
     /// `ACTION_DOWN = 0`, `ACTION_UP = 1`.
     pub action: i32,
+    /// Pressed again only because it is held (`getRepeatCount() > 0`).
+    pub repeat: bool,
     /// Modifier bitmask (`META_SHIFT_ON`, `META_CTRL_ON`, …).
     pub meta_state: i32,
     /// Unicode character produced (0 if none).

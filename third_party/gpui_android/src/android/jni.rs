@@ -650,14 +650,11 @@ fn process_input_events(app: &AndroidApp) {
                                 meta_state as i32,
                             );
 
-                            let _key = crate::event_stages::KeyDispatch::begin(
-                                key_code as i32,
-                                direction,
-                                key_event.repeat_count(),
-                            );
+                            let repeat = key_event.repeat_count() > 0;
                             let key_event = crate::android::AndroidKeyEvent {
                                 key_code: key_code as i32,
                                 action,
+                                repeat,
                                 meta_state: meta_state as i32,
                                 unicode_char,
                             };
@@ -1929,12 +1926,14 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     connection: i64,
     key_code: i32,
     down: u8,
+    repeat: u8,
     meta: i32,
     unicode: i32,
 ) -> u8 {
     let key = Key {
         code: key_code,
         down: down != 0,
+        repeat: repeat != 0,
         meta,
         // Negative: a dead key's accent.
         unicode: unicode.max(0).unsigned_abs(),

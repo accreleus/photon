@@ -1191,7 +1191,7 @@ mod unclaimed_rig {
     use photon::model::platform::RuntimeFactory;
     use photon::model::AppModel;
     use photon::runtime::{Published, Runtime, WorkerJob};
-    use photon::view::{self, ModelView, SystemBack, UnclaimedEscape};
+    use photon::view::{self, EscapePress, ModelView, UnclaimedEscape};
     use quasar_client_core::control_http::TransportFailure;
     use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
     use quasar_client_core::player::{
@@ -1418,7 +1418,7 @@ mod unclaimed_rig {
         view: Entity<LiveView>,
         told: Rc<Told>,
         /// What the host says of the key being dispatched ([`Rig::back`]).
-        pressed: Rc<Cell<Option<SystemBack>>>,
+        pressed: Rc<Cell<Option<EscapePress>>>,
         /// How often the host was asked to leave the app.
         pub left: Rc<Cell<usize>>,
         pub cx: HeadlessAppContext,
@@ -1487,7 +1487,17 @@ mod unclaimed_rig {
 
         /// One press of the system's Back, or a repeat of one that is `held`.
         pub fn back(&mut self, held: bool) {
-            self.pressed.set(Some(SystemBack { held }));
+            self.pressed.set(Some(EscapePress { back: true, held }));
+            self.escape();
+            self.pressed.set(None);
+        }
+
+        /// A repeat of a keyboard's Escape that is held down.
+        pub fn held_escape(&mut self) {
+            self.pressed.set(Some(EscapePress {
+                back: false,
+                held: true,
+            }));
             self.escape();
             self.pressed.set(None);
         }
@@ -1904,6 +1914,41 @@ fn a_system_back_in_the_first_forms_field_leaves_the_app() {
     rig.back(false);
     assert_eq!(rig.left.get(), 1, "the app is left with this press");
     assert_eq!(entry(&mut rig), typed, "the address stays");
+}
+
+/// A keyboard's Escape in the first form's field is the field's: the app stays, though it has
+/// nothing to go back to. With no field focused it leaves, once however long it is held.
+fn a_keyboards_escape_leaves_the_app_from_no_field_and_once() {
+    use photon::screens::{AddServer, AddStep};
+    use unclaimed_rig::*;
+    let mut rig = Rig::on_the_certificate_dialog().with_a_system_back();
+    rig.blur();
+    rig.back(false);
+    rig.focus_address();
+    rig.escape();
+    assert_eq!(rig.left.get(), 0, "it stays in the field");
+    assert!(matches!(
+        rig.screen(),
+        Screen::AddServer(AddServer {
+            step: AddStep::Entry { .. },
+            ..
+        })
+    ));
+    rig.blur();
+    rig.escape();
+    for _ in 0..3 {
+        rig.held_escape();
+    }
+    assert_eq!(rig.left.get(), 1);
+
+    // From a page further in it is one step, and never on out of the app.
+    let mut rig = Rig::signed_in().with_a_system_back();
+    assert!(rig.model(|model| model.navigate(Route::Library)));
+    rig.blur();
+    rig.escape();
+    rig.held_escape();
+    assert_eq!(rig.route(), Route::Home);
+    assert_eq!(rig.left.get(), 0);
 }
 
 /// In a form's field Back is the form's own: not while a sign-in is in flight, then to the form
@@ -5177,6 +5222,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_system_back_in_the_first_forms_field_leaves_the_app",
         a_system_back_in_the_first_forms_field_leaves_the_app,
+    ),
+    (
+        "a_keyboards_escape_leaves_the_app_from_no_field_and_once",
+        a_keyboards_escape_leaves_the_app_from_no_field_and_once,
     ),
     (
         "a_system_back_in_a_form_field_is_the_forms_own",

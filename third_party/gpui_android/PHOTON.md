@@ -106,8 +106,9 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    not reported as Alt. The space key is named `space`, as elsewhere, where buttons look for it. A key
    without a name here is called after its character; it was dropped. An input method that commits a
    lone line break for its Enter key, as AOSP's does in a field with no action, sends Enter.
-   Back is Escape to GPUI, and `event_stages::back_press` tells a host which of the two it is, and
-   whether it is held, while the key is dispatched.
+   Back is Escape to GPUI, and `text_input::escape_press` tells a host which of the two it is, and
+   whether it is held, while that one key is dispatched. A Back that an input method sends through its
+   connection is the system's as well.
 18. **The deep link that starts the app is delivered** (`src/android/jni.rs`, `src/packages.rs`,
    feature `deeplink`). It comes from the activity's `onCreate`, before the native thread has stored
    the `AndroidApp` or the app has registered a handler, and was dropped. The bridge uses the

@@ -8,6 +8,7 @@
 //! [`ImeEvent`] → [`deliver`], on GPUI's thread, before anything else reaches
 //! the window → [`field_edits`] → the field. All positions are UTF-16.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -160,6 +161,8 @@ pub enum Request {
 pub struct Key {
     pub code: i32,
     pub down: bool,
+    /// Pressed again only because it is held.
+    pub repeat: bool,
     /// `KeyEvent.getMetaState()`.
     pub meta: i32,
     /// The character it types, as whoever sent it says; 0 for none, or for the
@@ -168,8 +171,10 @@ pub struct Key {
 }
 
 // `android.view.KeyEvent`.
+const KEYCODE_BACK: i32 = 4;
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_DEL: i32 = 67;
+const KEYCODE_ESCAPE: i32 = 111;
 const KEYCODE_FORWARD_DEL: i32 = 112;
 const META_ALT_ON: i32 = 0x02;
 const META_ALT_LEFT_ON: i32 = 0x10;
@@ -739,6 +744,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             self.push(ImeEvent::Key(Key {
                 code: KEYCODE_ENTER,
                 down,
+                repeat: false,
                 meta: 0,
                 unicode: u32::from('\n'),
             }));
@@ -1170,8 +1176,60 @@ pub trait Target {
     /// Do to that field what [`field_edits`] says of `event`.
     fn edit(&mut self, event: ImeEvent);
 
-    /// Give the window a key.
-    fn key(&mut self, key: Key);
+    /// Give the window a key. Called by [`Target::key`] alone.
+    fn dispatch(&mut self, key: Key);
+
+    /// Give the window a key, with [`escape_press`] saying what it is.
+    fn key(&mut self, key: Key) {
+        let _dispatched = Dispatched::begin(key);
+        self.dispatch(key);
+    }
+}
+
+/// A press of the key that GPUI calls Escape: a keyboard's, or the system's Back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscapePress {
+    /// The system's Back.
+    pub back: bool,
+    /// A repeat of a key that is held down, not a press of its own.
+    pub held: bool,
+}
+
+thread_local! {
+    static ESCAPE_PRESS: Cell<Option<EscapePress>> = const { Cell::new(None) };
+}
+
+/// The press of Escape or Back that is being dispatched now, on this thread.
+///
+/// GPUI has one name for the two. A host for which they differ asks this from a
+/// keystroke interceptor or observer: it answers for the time that one key's GPUI
+/// event is dispatched, and `None` at any other. Text and keys that an input
+/// method had queued before it are dispatched for themselves.
+///
+/// The input method is offered the keys of the native queue first and takes the
+/// Back that hides it. One that it sends itself, through its connection, is the
+/// system's Back as well.
+pub fn escape_press() -> Option<EscapePress> {
+    ESCAPE_PRESS.get()
+}
+
+/// `key` is dispatched while this lives.
+struct Dispatched(Option<EscapePress>);
+
+impl Dispatched {
+    fn begin(key: Key) -> Self {
+        let press = matches!(key.code, KEYCODE_BACK | KEYCODE_ESCAPE) && key.down;
+        Dispatched(ESCAPE_PRESS.replace(press.then_some(EscapePress {
+            back: key.code == KEYCODE_BACK,
+            held: key.repeat,
+        })))
+    }
+}
+
+impl Drop for Dispatched {
+    fn drop(&mut self) {
+        ESCAPE_PRESS.set(self.0);
+    }
 }
 
 /// Hand on what the input method asked for, in its order. This comes before
@@ -1367,6 +1425,8 @@ mod tests {
         others: Vec<(u32, Field)>,
         /// What the field held when a key other than an edit reached the window.
         keys: Vec<(i32, String)>,
+        /// What [`escape_press`] said at each of them.
+        escapes: Vec<Option<EscapePress>>,
     }
 
     impl Target for Session {
@@ -1388,8 +1448,9 @@ mod tests {
             self.field.receive(event);
         }
 
-        fn key(&mut self, key: Key) {
+        fn dispatch(&mut self, key: Key) {
             if key.down {
+                self.escapes.push(escape_press());
                 self.keys.push((key.code, self.field.text()));
             }
         }
@@ -1398,6 +1459,7 @@ mod tests {
     const ENTER: Key = Key {
         code: 66,
         down: true,
+        repeat: false,
         meta: 0,
         unicode: '\n' as u32,
     };
@@ -1411,6 +1473,7 @@ mod tests {
                 id: 1,
                 others: Vec::new(),
                 keys: Vec::new(),
+                escapes: Vec::new(),
             };
             session.input.focus(Some(keyboard));
             session.draw();
@@ -1749,6 +1812,47 @@ mod tests {
         assert_eq!(session.keys[1], (66, "hunter2xy".to_owned()));
     }
 
+    /// An Escape that an input method had queued is an Escape, and the Back it
+    /// was delivered ahead of is the only Back.
+    #[test]
+    fn back_is_told_from_an_escape_queued_before_it() {
+        let was = |back, held| Some(EscapePress { back, held });
+        let (back, escape) = (press(4, 0, '\0'), press(111, 0, '\0'));
+        let mut session = Session::new();
+        let _ = session.send(typed("a"));
+        let _ = session.send(Request::Key(escape));
+        deliver_key(&mut session, back);
+        assert_eq!(
+            session.keys,
+            [(111, "a".to_owned()), (4, "a".to_owned())],
+            "in their order"
+        );
+        assert_eq!(session.escapes, [was(false, false), was(true, false)]);
+        assert_eq!(escape_press(), None, "over with the dispatch");
+        // One that the input method sends itself is the system's too.
+        session.draw();
+        session.escapes.clear();
+        let _ = session.send(Request::Key(back));
+        deliver(&mut session);
+        assert_eq!(session.escapes, [was(true, false)]);
+        // Held; any other key; and a release.
+        session.escapes.clear();
+        for key in [back, escape] {
+            session.key(Key {
+                repeat: true,
+                ..key
+            });
+        }
+        session.key(ENTER);
+        assert_eq!(session.escapes, [was(true, true), was(false, true), None]);
+        let released = Dispatched::begin(Key {
+            down: false,
+            ..back
+        });
+        assert_eq!(escape_press(), None);
+        drop(released);
+    }
+
     #[test]
     fn what_follows_a_key_that_changes_the_field_is_not_for_the_next() {
         let mut session = Session::new();
@@ -1929,6 +2033,7 @@ mod tests {
         Key {
             code,
             down: true,
+            repeat: false,
             meta,
             unicode: u32::from(unicode),
         }
