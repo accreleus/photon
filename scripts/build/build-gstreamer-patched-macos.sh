@@ -159,8 +159,9 @@ while IFS= read -r dependency; do
     esac
 done < <(otool -L "$OUT_DIR/libgstapplemedia.dylib" | tail -n +2 | awk '{print $1}')
 
-if otool -L "$OUT_DIR/libgstapplemedia.dylib" | tail -n +2 | awk '{print $1}' \
-    | grep -q '^@rpath/libgst.*-1\.0\.0\.dylib$'; then
+linked="$(otool -L "$OUT_DIR/libgstapplemedia.dylib" | tail -n +2 | awk '{print $1}')" \
+    || fail "could not read what $OUT_DIR/libgstapplemedia.dylib links"
+if [[ "$linked" =~ @rpath/libgst[^[:space:]]*-1\.0\.0\.dylib ]]; then
     fail "the built plugin still resolves a GStreamer library by @rpath"
 fi
 

@@ -42,7 +42,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 doctor_apple() {
     [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] \
         && ok "Apple Silicon Mac" || need "an Apple Silicon Mac" "build on one (Intel Macs are not supported)"
-    if xcode-select -p 2>/dev/null | grep -q '\.app/'; then
+    if grep -q '\.app/' < <(xcode-select -p 2>/dev/null); then
         ok "Xcode ($(xcodebuild -version 2>/dev/null | head -1))"
     else
         need "Xcode (the full app, not only the Command Line Tools)" \
@@ -57,7 +57,7 @@ doctor_macos() {
     xcrun -sdk macosx metal --version >/dev/null 2>&1 && ok "Metal toolchain" \
         || need "Xcode's Metal toolchain (GPUI compiles shaders)" "xcodebuild -downloadComponent MetalToolchain"
     if have rustup; then
-        rustup toolchain list | grep -q "^$TOOLCHAIN" && ok "Rust $TOOLCHAIN" \
+        grep -q "^$TOOLCHAIN" < <(rustup toolchain list) && ok "Rust $TOOLCHAIN" \
             || need "Rust $TOOLCHAIN (Photon's pinned toolchain)" "rustup toolchain install $TOOLCHAIN"
     fi
     if have brew; then
@@ -104,7 +104,7 @@ doctor_linux() {
         return
     fi
     ok "flatpak"
-    flatpak remotes --user 2>/dev/null | grep -q '^flathub' && ok "flathub remote (user)" \
+    grep -q '^flathub' < <(flatpak remotes --user 2>/dev/null) && ok "flathub remote (user)" \
         || need "the flathub remote" \
             "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
     local ref
@@ -142,7 +142,7 @@ doctor_android() {
     local major sdkmanager installed
     have rustup && ok "rustup" || need "rustup" "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
     if have rustup; then
-        rustup toolchain list | grep -q "^$TOOLCHAIN" && ok "Rust $TOOLCHAIN" \
+        grep -q "^$TOOLCHAIN" < <(rustup toolchain list) && ok "Rust $TOOLCHAIN" \
             || need "Rust $TOOLCHAIN (Photon's pinned toolchain)" "rustup toolchain install $TOOLCHAIN"
         installed="$(rustup "+$TOOLCHAIN" target list --installed 2>/dev/null || true)"
         grep -qx aarch64-linux-android <<<"$installed" && ok "Rust $TOOLCHAIN target aarch64-linux-android" \
