@@ -2680,8 +2680,8 @@ fn a_key_before_the_closed_menus_frame_ends_nothing() {
     }
 }
 
-/// A tap on an empty place of the open menu takes the ring away, and the focus with it: Return and Space
-/// then press nothing. With the menu closed, a shortcut of every screen works with a button focused.
+/// A tap on an empty place of the open menu takes the ring away, and the focus with it, and a scroll takes
+/// End session's: Return and Space then press nothing. With the menu closed, a shortcut of every screen works with a button focused.
 fn a_tap_beside_the_menus_buttons_leaves_none_to_press() {
     use palette_rig::{app, draw, press, signed_in_tablet};
     use photon::model::hud::HudTab;
@@ -2815,6 +2815,68 @@ fn a_tap_beside_the_menus_buttons_leaves_none_to_press() {
     model(&mut cx, &|model| {
         assert!(open_menu(model), "the menu is still open")
     });
+
+    // A finger's scroll: a pointer that moves, and no tap. End session loses the focus, another button not.
+    for (id, keeps) in [
+        (elements::HUD_EXIT.to_owned(), false),
+        (elements::hud_tab(HudTab::Games), true),
+    ] {
+        cx.update_window(window, |_, window, app| {
+            let chosen = Button::focus_handle_for(SharedString::from(id.clone()), app);
+            window.focus(&chosen, app);
+        })
+        .unwrap();
+        draw(&mut cx, window);
+        for y in [650.0, 640.0] {
+            cx.update_window(window, |_, window, app| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: gpui::point(px(500.0), px(y)),
+                        pressed_button: None,
+                        modifiers: gpui::Modifiers::default(),
+                    }),
+                    app,
+                );
+            })
+            .unwrap();
+        }
+        assert_eq!(focused(&mut cx, window, &id), keeps, "{id} after a scroll");
+        draw(&mut cx, window);
+        // With a key the person finds the way back: to the first button, or on from the one that is left.
+        press(&mut cx, window, "tab");
+        let next = if keeps { HudTab::Input } else { HudTab::Games };
+        assert!(
+            focused(&mut cx, window, &elements::hud_tab(next)),
+            "Tab after a scroll from {id}"
+        );
+    }
+    // A finger that comes down on End session and slides off is no press, and gives it no focus.
+    cx.update_window(window, |_, window, app| window.blur(app))
+        .unwrap();
+    draw(&mut cx, window);
+    let end = photon::theme::placed(elements::HUD_EXIT)
+        .expect("End session is drawn")
+        .center();
+    cx.update_window(window, |_, window, app| {
+        window.dispatch_event(
+            gpui::PlatformInput::Pointer(gpui::PointerEvent {
+                phase: gpui::PointerPhase::Down,
+                device: gpui::PointerDevice::Touch,
+                pointer_id: 0,
+                timestamp_ns: 0,
+                position: end,
+                pressure: None,
+                buttons: Vec::new(),
+                modifiers: gpui::Modifiers::default(),
+            }),
+            app,
+        );
+    })
+    .unwrap();
+    assert!(
+        nothing(&mut cx, window),
+        "a finger came down on End session"
+    );
 
     // A tap on a button presses it and gives it the focus, and Escape goes on from there.
     choose_end(&mut cx);
