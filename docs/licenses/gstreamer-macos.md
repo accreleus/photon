@@ -20,10 +20,12 @@ remains.
 
 The licences of what the app bundles are: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice and
 its GStreamer plugin (LGPL-2.1-or-later or MPL-1.1), GLib and gettext's libintl (LGPL-2.1-or-later), OpenSSL
-(Apache-2.0), X11/XCB (MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus and SRTP
-(BSD-3-Clause). They are those of the Homebrew formulae, except for gettext: the formula gives the licence of
-the whole package, whose programs are under the GPL, and the app has only `libintl`, which gettext puts under
-the LGPL (`ThirdPartyLicenses/runtime/gettext-COPYING`). `libusrsctp` (the SCTP stack the `sctp` plugin links)
+(Apache-2.0), X11/XCB (MIT), PCRE2 (BSD-3-Clause with the PCRE2 exception), ORC (BSD-2-Clause/BSD-3-Clause), Opus and SRTP
+(BSD-3-Clause). They are those of the Homebrew formulae, which a release compares with this table's, with three
+exceptions. For gettext the formula gives the licence of the whole package, whose programs are under the GPL, and
+the app has only `libintl`, which gettext puts under the LGPL (`ThirdPartyLicenses/runtime/gettext-COPYING`). For
+GStreamer it leaves out the MPL-2.0 of the `rsrtp` plugin, and for PCRE2 the exception, which PCRE2's own
+`LICENCE.md` names. `libusrsctp` (the SCTP stack the `sctp` plugin links)
 comes from Homebrew's own `libusrsctp` formula and retains its upstream BSD license, so it has its own package
 row.
 
@@ -37,6 +39,11 @@ skeleton of such a parser names the GPL-3.0-or-later in its header, with this ex
 
 Neither library is a parser generator, so each stays under its own licence, the LGPL.
 
+`libgstreamer-1.0` also has a scanner that Flex 2.6.4 wrote, for the same pipeline descriptions. By Flex's terms such a
+scanner carries no conditions: "You are free to do whatever you please with scanners generated using flex; for them, you
+are not even bound by the above copyright." Flex's text is in the app for completeness
+(`ThirdPartyLicenses/runtime/gstreamer-flex-COPYING`).
+
 Two of the Perl scripts that write assembler code for OpenSSL's `libcrypto` on Apple Silicon offer the GPL as a
 choice. The app has neither under the GPL:
 
@@ -46,6 +53,11 @@ choice. The app has neither under the GPL:
   INSTEAD OF those given above." The app has the file under the Apache License 2.0, and that part under the BSD terms.
 - `crypto/sha/asm/sha512-armv8.pl`, which writes the code for SHA-256 and SHA-512, is under the Apache License 2.0
   and adds: "Permission to use under GPLv2 terms is granted." The app has it under the Apache License 2.0.
+
+In Photon's repository, `docs/licenses/gstreamer-macos-gpl-files.tsv` lists each file that names the GPL near its
+beginning, in every source archive of the runtime, code or not: why the app has nothing of it or, for the few that it
+has, under what terms they are. A release searches the archives again (`scripts/release/gpl_headers.py`) and stops at a
+file that is not in the list.
 
 `libnice.10.dylib` and `libintl.8.dylib` are Photon's own builds, from unchanged source. See "Two libraries
 built from source" below.
@@ -82,7 +94,9 @@ texts made for another version, and any file that is not the text `texts.tsv` ha
 `check-macos-bundle-licences.sh` repeats these checks on the built app.
 
 The corresponding source of the bundled runtime is offered in the same place as the app: the
-alpha release attaches it beside the `.dmg`, as `Photon-<version>-macos-gstreamer-source.tar`. The
+alpha release attaches it beside the `.dmg`, as `Photon-<version>-macos-gstreamer-source.tar`. It has, for each
+package from Homebrew, the formula that its bottle was built with, taken from the installed package and compared
+with the release lock, and everything that this formula downloads. The
 Rust crates that cargo downloads, and Rust's standard library, which `libgstrsrtp.dylib` is built with,
 are not in it. Their source is public:
 
@@ -226,6 +240,21 @@ comparing its code and data, not by trusting the staging flag — and records it
 Photon-patched build with a pointer to the patch directory and the build script, so the shipped
 manifest never describes a modified binary as Homebrew's. Every other plugin must be the bottle's, apart
 from the load commands and the signature that staging rewrites, and the SBOM calls it Homebrew's.
+
+## Packages whose code is in a library
+
+Three packages are no libraries of their own in the app, but their code comes into one when Homebrew builds it:
+
+| Package | Version | Library | How it comes in | How the version is known |
+|---|---|---|---|---|
+| xtrans | 1.6.0 | `libX11.6.dylib` | `src/xlibi18n/xim_trans.c` includes its `transport.c`, which includes the others | Homebrew has had 1.6.0 since 2025-03-09, and built this libX11 on 2026-10-17. The library has the code (`__XimXTransConnect` and others) and does not show the version |
+| xorgproto | 2026.1 | `libX11.6.dylib` | `src/util/makekeys` makes the table of key names from `keysymdef.h`, `XF86keysym.h`, `Sunkeysym.h`, `DECkeysym.h` and `HPkeysym.h` | the record of the libX11 bottle in Homebrew's registry names it, and the library has key names that 2025.1 lacks, such as `XF86ContextualInsert` |
+| xcb-proto | 1.17.0 | `libxcb.1.dylib` | `src/c_client.py` makes `xproto.c`, `bigreq.c` and `xc_misc.c` from its XML files | libxcb 1.17.0 asks for 1.17.0 at least, which is the newest |
+
+No bottle records xtrans or xcb-proto. The packages are in the release lock under `built_in`, in the SBOM, and with
+their notices in `ThirdPartyLicenses/runtime/`: The Open Group, Digital, Hewlett-Packard, NCR, Oracle, The XFree86
+Project, Apollo, and Massey, Sharp, Triplett and Torni, all under permissive licences. The second text in
+`HPkeysym.h`, counted as HPND in the lock and the SBOM, is that licence with a second disclaimer.
 
 ## Two libraries built from source: libnice and libintl
 

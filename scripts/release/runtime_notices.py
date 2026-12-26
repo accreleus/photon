@@ -24,6 +24,8 @@ A problem is
   lines there. `REQUIRED` does not come from the table, so a row that was dropped, or that has the text
   of another one, fails too;
 - a package without a licence text, or an LGPL package without the LGPL text;
+- a package of `built_in` in the release lock, whose code is in a bundled library, that the SBOM lacks or does not
+  name for that library;
 - a licence file that only points to another file which is not there (PCRE2's old COPYING);
 - a text or the plugin's notices made for another version than the locked one;
 - a libnice that uses GnuTLS, or a libnice or libintl that the SBOM does not call Photon's build;
@@ -139,6 +141,10 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "Copyright (c) 2018, Serge Guelton",
         ),
     ),
+    "gstreamer-flex-COPYING": (
+        ("libgstreamer-1.0.0.dylib",),
+        ("You are free to do whatever you please with scanners generated using flex",),
+    ),
     "gstreamer-SOURCE-NOTICES.txt": (
         (
             "libgstreamer-1.0.0.dylib",
@@ -253,6 +259,49 @@ REQUIRED: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("libsrtp2.1.dylib",),
         ("Dolby Laboratories, Inc.",),
     ),
+    "xcb-proto-COPYING": (
+        ("libxcb.1.dylib",),
+        (
+            "Bart Massey, Jamey Sharp, and Josh Triplett",
+        ),
+    ),
+    "xcb-proto-SOURCE-NOTICES.txt": (
+        ("libxcb.1.dylib",),
+        (
+            "Mikko Torni and Josh Triplett",
+        ),
+    ),
+    "xorgproto-COPYING-x11proto": (
+        ("libX11.6.dylib",),
+        (
+            "The XFree86 Project Inc.",
+            "Apollo Computer Inc.",
+        ),
+    ),
+    "xorgproto-SOURCE-NOTICES.txt": (
+        ("libX11.6.dylib",),
+        (
+            "The Open Group",
+            "Digital Equipment Corporation",
+            "the names of Hewlett Packard or Digital",
+            "Oracle and/or its affiliates",
+        ),
+    ),
+    "xtrans-COPYING": (
+        ("libX11.6.dylib",),
+        (
+            "The Open Group",
+            "NCR Corporation",
+        ),
+    ),
+    "xtrans-SOURCE-NOTICES.txt": (
+        ("libX11.6.dylib",),
+        (
+            "The Open Group",
+            "NCR Corporation",
+            "Oracle and/or its affiliates",
+        ),
+    ),
 }
 
 # "<package>-<name>", where the name is what the package calls the file.
@@ -302,6 +351,11 @@ class Text:
     archive: str
     archive_sha256: str
     member: str
+
+
+def built_in(lock: Path) -> dict[str, dict]:
+    """The packages that are no libraries of their own, whose code is in a bundled library."""
+    return {k: v for k, v in json.loads(lock.read_text(encoding="utf-8"))["built_in"].items() if k != "_comment"}
 
 
 def without_revision(version: str) -> str:
@@ -507,6 +561,27 @@ def check_patched(app: Path, files: list[dict[str, str]]) -> list[str]:
     return problems
 
 
+def check_built_in(document: dict, lock: Path) -> list[str]:
+    """The SBOM has each package whose code is in a bundled library, and says of the library that it is from it."""
+    problems = []
+    packages = {p["name"]: p for p in document["packages"]}
+    files = {f["SPDXID"]: f["fileName"].rpartition("/")[2] for f in document["files"]}
+    named = {
+        (files.get(r["spdxElementId"]), r["relatedSpdxElement"])
+        for r in document["relationships"]
+        if r["relationshipType"] == "GENERATED_FROM"
+    }
+    for name, pin in built_in(lock).items():
+        package = packages.get(name)
+        if package is None or (package["versionInfo"], package["licenseDeclared"]) != (pin["version"], pin["licence"]):
+            problems.append(f"the SBOM does not have {name} {pin['version']}, whose code is in {', '.join(pin['into'])}")
+            continue
+        for library in pin["into"]:
+            if library in files.values() and (library, package["SPDXID"]) not in named:
+                problems.append(f"the SBOM does not say that code of {name} is in {library}")
+    return problems
+
+
 def crates_in_binary(data: bytes) -> tuple[set[tuple[str, str]], set[str]]:
     """`(crate, version)` of each registry crate and the name of each git crate `data` mentions."""
     registry = {(c.decode(), v.decode()) for c, v in CRATE_PATH_RE.findall(data)}
@@ -627,6 +702,7 @@ def check_tree(tree: str, notices: Path) -> list[str]:
 def stage(packages: list[tuple[str, str, str]], runtime: Path, lock: Path, texts_dir: Path) -> list[str]:
     """Add the committed texts to `runtime` and return what is still wrong."""
     gstreamer = json.loads(lock.read_text(encoding="utf-8"))["bottles"]["gstreamer"]["version"]
+    packages = packages + [(name, p["version"], p["licence"]) for name, p in built_in(lock).items()]
     versions = {name: without_revision(version) for name, version, _ in packages}
     texts, problems = load_texts(texts_dir / "texts.tsv")
     for text in texts:
@@ -662,6 +738,7 @@ def check_app(app: Path) -> list[str]:
     problems += check_files(runtime, texts)
     problems += check_required(runtime, {f["fileName"].rpartition("/")[2] for f in document["files"]})
     problems += check_patched(app, document["files"])
+    problems += check_built_in(document, RELEASE_LOCK)
     problems += check_plugin_notices(runtime, without_revision(versions.get("gstreamer", "unknown")))
     problems += check_packages(runtime, [(p["name"], p["licenseDeclared"]) for p in packages])
     problems += check_pointers(runtime)

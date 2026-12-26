@@ -257,32 +257,27 @@ jobs:
           # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
           # the binaries. This is it, attached to the release beside the .dmg.
           SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
-          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae"
-          packages=()
-          while IFS=$'\t' read -r package _; do
-            [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
-          done < docs/licenses/gstreamer-macos-runtime.tsv
-          # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
-          # patches, checksum-verified by brew; and the formulae themselves, which are the build
-          # scripts.
-          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
-          for package in "${packages[@]}"; do
-            cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
-          done
+          # The formula that each bottle was built with, what it downloads, and the packages whose code is in a
+          # library, each compared with the release lock.
+          python3 -B scripts/release/gather_homebrew_sources.py "$SRC"
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
           # Photon's own builds, the patched applemedia plugin, libnice and libintl: the source, the patches
           # and the build script with all it reads, in the folders that it expects. The scripts run from there
           # before the archive is made.
           scripts/release/gather-own-builds.sh "$SRC"
+          # Each file that names the GPL in these archives is in the committed list, with the reason.
+          python3 -B scripts/release/gpl_headers.py "$SRC"
           scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
           cat > "$SRC/README.txt" <<EOF
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
-          homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               of the bundled packages: their build scripts. The patches that they
-                               name under Patches/ are in homebrew/core at that commit
+          homebrew-formulae/   for each package that comes from Homebrew, the formula that its bottle was
+                               built with: its build script, and the patches that homebrew/core carries
+                               for it
           homebrew-cache/      what those formulae download: source archives, resources and patches
+          built-in/            packages whose code comes into a library when Homebrew builds it: xtrans and
+                               xorgproto into libX11, xcb-proto into libxcb
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
                                the modified libgstapplemedia.dylib from them. The app has it
                                instead of Homebrew's when its SBOM calls that file

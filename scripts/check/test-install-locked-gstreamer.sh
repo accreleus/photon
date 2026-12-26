@@ -12,7 +12,7 @@ fail() {
     for file in calls out; do [[ ! -s "$tmp/$file" ]] || sed "s/^/    $file | /" "$tmp/$file" >&2; done
     exit 1
 }
-unset GITHUB_ACTIONS GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset GITHUB_ACTIONS RUNNER_ENVIRONMENT GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -173,17 +173,26 @@ drifted
 if BREW_FAILS=version install --yes; then fail "a runtime that is not the locked one passed"; fi
 says "  gstreamer is 9.9, the release lock has 1.28.10_2" "another version than the lock's"
 
-# Changes in the clone are somebody's: refused, before anything is removed. Only GitHub Actions,
-# which sets exactly `true`, resets it.
-for value in "" 1 false; do
+# Changes in the clone are somebody's: refused, before anything is removed. Only a runner that GitHub hosts, which
+# sets exactly these two values, resets it; a self-hosted one is somebody's machine.
+for values in ": " "1:github-hosted" "false:github-hosted" ":github-hosted" "true:" "true:self-hosted"; do
     drifted
     echo mine >"$core/mine.rb"
-    if GITHUB_ACTIONS="$value" install --yes; then fail "GITHUB_ACTIONS='$value': changes in the clone passed"; fi
-    says "has local changes" "GITHUB_ACTIONS='$value'"
-    [[ -f "$core/mine.rb" ]] || fail "GITHUB_ACTIONS='$value' deleted a file in the clone"
-    grep -qx "gstreamer 1.28.9" "$tmp/installed" || fail "GITHUB_ACTIONS='$value' removed a package"
+    if GITHUB_ACTIONS="${values%%:*}" RUNNER_ENVIRONMENT="${values#*:}" install --yes; then fail "'$values': changes in the clone passed"; fi
+    says "has local changes" "'$values'"
+    [[ -f "$core/mine.rb" ]] || fail "'$values' deleted a file in the clone"
+    grep -qx "gstreamer 1.28.9" "$tmp/installed" || fail "'$values' removed a package"
+    # Without such changes, a package at the locked version stays there.
+    rm "$core/mine.rb"
+    GITHUB_ACTIONS="${values%%:*}" RUNNER_ENVIRONMENT="${values#*:}" install --yes || fail "the run with '$values' failed"
+    grep -qx 'uninstall --ignore-dependencies --force gstreamer srtp' "$tmp/calls" || fail "'$values' replaced a package at the locked version"
 done
-GITHUB_ACTIONS=true install --yes || fail "the run in GitHub Actions failed"
+drifted
+echo mine >"$core/mine.rb"
+GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted install --yes || fail "the run in GitHub Actions failed"
+# There the package at the locked version goes too: it can be from another bottle.
+grep -qx 'uninstall --ignore-dependencies --force gstreamer openssl@4 srtp' "$tmp/calls" \
+    || fail "GitHub Actions did not replace every installed package of the table"
 [[ ! -e "$core/mine.rb" ]] || fail "GitHub Actions kept a change in the clone"
 runtime_is_locked
 full_clone "GitHub Actions"

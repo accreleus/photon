@@ -18,6 +18,7 @@ APP_BUNDLE="$1"
 NOTICE_DIR="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/runtime"
 SBOM="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/gstreamer-runtime.spdx.json"
 MANIFEST="$(cd "$(dirname "$0")/../.." && pwd)/docs/licenses/gstreamer-macos-runtime.tsv"
+LOCK="$(dirname "$MANIFEST")/gstreamer-macos-release-lock.json"
 # Start empty: a text left from an earlier run could hide one that is missing now.
 rm -rf "$NOTICE_DIR"
 mkdir -p "$NOTICE_DIR"
@@ -231,10 +232,13 @@ fi
 jq -Rn \
     --arg comment "$sbom_comment" \
     --rawfile package_rows "$metadata" \
-    --rawfile file_rows "$files" '
+    --rawfile file_rows "$files" \
+    --slurpfile lock "$LOCK" '
     def rows($text): $text | split("\n") | map(select(length > 0) | split("\t"));
     (rows($package_rows)) as $packages |
     (rows($file_rows)) as $files |
+    # Packages that are no libraries of their own, whose code is in one of the files.
+    ($lock[0].built_in | del(._comment) | to_entries) as $built_in |
     {
       spdxVersion: "SPDX-2.3",
       dataLicense: "CC0-1.0",
@@ -247,7 +251,13 @@ jq -Rn \
         versionInfo: .[1], licenseDeclared: .[2], downloadLocation: .[3],
         checksums: [{algorithm: "SHA256", checksumValue: .[4]}],
         filesAnalyzed: true
-      })),
+      }) + ($built_in | map({
+        name: .key, SPDXID: ("SPDXRef-Package-" + .key),
+        versionInfo: .value.version, licenseDeclared: .value.licence, downloadLocation: .value.url,
+        checksums: [{algorithm: "SHA256", checksumValue: .value.sha256}],
+        filesAnalyzed: false,
+        comment: ("Not a library of its own: its code is in " + (.value.into | join(", ")) + ". " + .value.how + ".")
+      }))),
       files: ($files | to_entries | map({
         fileName: .value[0], SPDXID: ("SPDXRef-File-" + ((.key + 1) | tostring)),
         checksums: [{algorithm: "SHA256", checksumValue: .value[1]}],
@@ -257,9 +267,12 @@ jq -Rn \
       relationships: ($files | to_entries | map({
         spdxElementId: ("SPDXRef-Package-" + (.value[2] | gsub("[^A-Za-z0-9.-]"; "-"))),
         relationshipType: "CONTAINS", relatedSpdxElement: ("SPDXRef-File-" + ((.key + 1) | tostring))
-      }))
+      }) + [$files | to_entries[] | . as $file | $built_in[]
+        | select(.value.into | index($file.value[0] | split("/") | last))
+        | {spdxElementId: ("SPDXRef-File-" + (($file.key + 1) | tostring)),
+           relationshipType: "GENERATED_FROM", relatedSpdxElement: ("SPDXRef-Package-" + .key)}])
     }' > "$SBOM"
 
-jq -e '.packages | length == 15' "$SBOM" >/dev/null
+jq -e --slurpfile lock "$LOCK" '.packages | length == 15 + ($lock[0].built_in | del(._comment) | length)' "$SBOM" >/dev/null
 jq -e '.files | length > 40' "$SBOM" >/dev/null
 echo "==> generated GStreamer SPDX SBOM and installed license texts"

@@ -98,7 +98,7 @@ class Case(unittest.TestCase):
         contents = self.app / "Contents"
         for folder in ("Frameworks", "PlugIns/gstreamer", "Helpers", "Resources/ThirdPartyLicenses"):
             (contents / folder).mkdir(parents=True)
-        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib"):
+        for name in ("libpcre2-8.0.dylib", "libintl.8.dylib", "libusrsctp.2.dylib", "libX11.6.dylib", "libxcb.1.dylib"):
             (contents / "Frameworks" / name).write_bytes(b"native")
         for i in range(40):
             (contents / f"Frameworks/libgst{i}-1.0.0.dylib").write_bytes(b"native")
@@ -349,6 +349,17 @@ class GeneratorTest(Case):
         self.assert_passes(self.generate())
         self.assert_passes(self.check())
 
+    def test_packages_whose_code_is_in_a_library(self) -> None:
+        self.assert_passes(self.generate())
+        document = self.sbom()
+        packages = {p["SPDXID"]: p for p in document["packages"]}
+        files = {f["SPDXID"]: f["fileName"].rpartition("/")[2] for f in document["files"]}
+        found = {(files[r["spdxElementId"]], packages[r["relatedSpdxElement"]]["name"]) for r in document["relationships"] if r["relationshipType"] == "GENERATED_FROM"}
+        self.assertEqual(found, {("libX11.6.dylib", "xtrans"), ("libX11.6.dylib", "xorgproto"), ("libxcb.1.dylib", "xcb-proto")})
+        self.assertEqual(len(packages), len(table()) + 3)
+        for name in ("xtrans-COPYING", "xorgproto-COPYING-x11proto", "xcb-proto-SOURCE-NOTICES.txt"):
+            self.assertTrue((self.runtime / name).is_file(), name)
+
     def test_a_library_of_gnutls_fails(self) -> None:
         (self.app / "Contents/Frameworks/libgnutls.30.dylib").write_bytes(b"native")
         self.assert_fails(self.generate(), "staged runtime file has no SBOM package mapping: libgnutls.30.dylib")
@@ -402,6 +413,28 @@ class BundleCheckTest(Case):
             with self.subTest(code):
                 path.write_bytes(mach_o(code))
                 self.assert_fails(self.check(), "libnice.10.dylib is not built with OpenSSL")
+
+    def test_a_package_whose_code_is_in_a_library_must_be_named(self) -> None:
+        path = self.runtime.parent / "gstreamer-runtime.spdx.json"
+        before = path.read_text()
+
+        def without_package(d: dict) -> None:
+            d["packages"] = [p for p in d["packages"] if p["name"] != "xtrans"]
+
+        def without_relation(d: dict) -> None:
+            d["relationships"] = [r for r in d["relationships"] if r.get("relatedSpdxElement") != "SPDXRef-Package-xcb-proto"]
+
+        def other_version(d: dict) -> None:
+            next(p for p in d["packages"] if p["name"] == "xorgproto")["versionInfo"] = "2025.1"
+
+        for change, words in ((without_package, "the SBOM does not have xtrans 1.6.0, whose code is in libX11.6.dylib"),
+                              (without_relation, "the SBOM does not say that code of xcb-proto is in libxcb.1.dylib"),
+                              (other_version, "the SBOM does not have xorgproto 2026.1")):
+            with self.subTest(change.__name__):
+                document = json.loads(before)
+                change(document)
+                path.write_text(json.dumps(document))
+                self.assert_fails(self.check(), words)
 
     def test_the_licences_of_the_plugins_count(self) -> None:
         self.assertIn(f"asked {self.app}\n", self.check()[1])
@@ -537,6 +570,7 @@ class CommittedFilesTest(unittest.TestCase):
     def test_texts_match_the_runtime_table(self) -> None:
         self.assertEqual(self.problems, [])
         packages = {row[0]: row for row in table()}
+        packages |= {k: [k, p["version"], p["licence"], p["url"], p["sha256"]] for k, p in mod.built_in(mod.RELEASE_LOCK).items()}
         gstreamer = json.loads(mod.RELEASE_LOCK.read_text())["bottles"]["gstreamer"]["version"]
         for text in self.rows:
             with self.subTest(text=text.file_name):

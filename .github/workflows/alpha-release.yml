@@ -168,59 +168,27 @@ jobs:
           # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
           # the binaries. This is it, attached to the release beside the .dmg.
           SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
-          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae"
-          packages=()
-          while IFS=$'\t' read -r package _; do
-            [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
-          done < docs/licenses/gstreamer-macos-runtime.tsv
-          # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
-          # patches, checksum-verified by brew; and the formulae themselves, which are the build
-          # scripts.
-          for package in "${packages[@]}"; do
-            cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
-          done
-          # Patches that homebrew/core carries itself (`file "Patches/..."`): `brew fetch` downloads
-          # only those with an address of their own.
-          patches="$(sed -n 's/^[[:space:]]*file "\([^"]*\)".*/\1/p' "$SRC"/homebrew-formulae/*.rb | sort -u)"
-          while IFS= read -r patch; do
-            [[ -n "$patch" ]] || continue
-            mkdir -p "$SRC/homebrew-formulae/$(dirname "$patch")"
-            cp "$(brew --repository homebrew/core)/$patch" "$SRC/homebrew-formulae/$patch"
-            echo "==> $patch"
-          done <<<"$patches"
-          scripts/release/cache-gitlab-sources.sh "$SRC/homebrew-cache" "$SRC"/homebrew-formulae/*.rb
-          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
-          # Everything those formulae build from is there: the archives that the runtime table names,
-          # and each archive, resource and patch with a checksum in a formula. A patch is embedded in
-          # its formula (`:DATA`), one of homebrew/core's files, or has an address and a checksum;
-          # another kind would need a rule of its own.
-          have="$(find "$SRC/homebrew-cache/downloads" -type f -exec shasum -a 256 {} + | cut -d' ' -f1)"
-          want="$(awk -F'\t' '!/^#/ && NF { print $5, $1 }' docs/licenses/gstreamer-macos-runtime.tsv
-            awk -F'"' '/^[[:space:]]*sha256 "/ { n = split(FILENAME, f, "/"); print $2, f[n] }' \
-              "$SRC"/homebrew-formulae/*.rb)"
-          while read -r sha from; do
-            grep -qx "$sha" <<<"$have" || { echo "ERROR: source $sha of $from is missing" >&2; exit 1; }
-          done <<<"$want"
-          if grep -nE '^[[:space:]]*patch\b' "$SRC"/homebrew-formulae/*.rb \
-            | grep -vE ':[[:space:]]*patch( :p[0-9]+)?( do|,? :DATA)$'; then
-            echo "ERROR: the patches above are of a kind that this step does not know" >&2
-            exit 1
-          fi
-          echo "==> $(wc -l <<<"$want" | tr -d ' ') checksums of the table and the formulae are all there"
+          # The formula that each bottle was built with, what it downloads, and the packages whose code is in a
+          # library, each compared with the release lock.
+          python3 -B scripts/release/gather_homebrew_sources.py "$SRC"
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
           # Photon's own builds, the patched applemedia plugin, libnice and libintl: the source, the patches
           # and the build script with all it reads, in the folders that it expects. The scripts run from there
           # before the archive is made.
           scripts/release/gather-own-builds.sh "$SRC"
+          # Each file that names the GPL in these archives is in the committed list, with the reason.
+          python3 -B scripts/release/gpl_headers.py "$SRC"
           scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
           cat > "$SRC/README.txt" <<EOF
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
-          homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               of the bundled packages: their build scripts, and the patches that
-                               homebrew/core itself carries for them
+          homebrew-formulae/   for each package that comes from Homebrew, the formula that its bottle was
+                               built with: its build script, and the patches that homebrew/core carries
+                               for it
           homebrew-cache/      what those formulae download: source archives, resources and patches
+          built-in/            packages whose code comes into a library when Homebrew builds it: xtrans and
+                               xorgproto into libX11, xcb-proto into libxcb
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
                                the modified libgstapplemedia.dylib from them. It is Photon's
                                build, not Homebrew's:
@@ -429,7 +397,8 @@ jobs:
             echo "SBOM, the licence texts, and instructions for substituting your own builds under"
             echo "\`Photon.app/Contents/Resources/ThirdPartyLicenses\`. Its corresponding source is"
             echo "attached here as **\`Photon-$VERSION-macos-gstreamer-source.tar\`**: the source archives,"
-            echo "resources and patches of the packages below, their Homebrew formulae, and the source,"
+            echo "resources and patches of the packages below, for those from Homebrew the formula that the bottle"
+            echo "was built with, and the source,"
             echo "patches and build scripts of the three libraries that Photon builds itself, \`libgstapplemedia.dylib\`,"
             echo "\`libnice.10.dylib\` and \`libintl.8.dylib\`. Not in it are the Rust crates that cargo downloads, and"
             echo "Rust's standard library, which \`libgstrsrtp.dylib\` is built with. The app's"
@@ -446,6 +415,8 @@ jobs:
             echo "|---|---|---|---|"
             awk -F '\t' '!/^#/ && NF >= 4 { printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }' \
               docs/licenses/gstreamer-macos-runtime.tsv
+            jq -r '.built_in | del(._comment) | to_entries[] | "| \(.key) (in \(.value.into | join(", "))) | \(.value.version) | \(.value.licence) | \(.value.url) |"' \
+              docs/licenses/gstreamer-macos-release-lock.json
             jq -r '.patched_plugins.applemedia.source | "| \(.package) (patched applemedia) | \(.version) | LGPL-2.1-or-later | \(.url) |"' \
               docs/licenses/gstreamer-macos-release-lock.json
             echo
