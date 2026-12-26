@@ -321,17 +321,23 @@ pub fn install_keys_without_focus<V: ModelView>(
         if window.window_handle() != target {
             return;
         }
-        let drawn = !window.context_stack().is_empty();
-        if drawn
-            && !gpui_ui_kit::Button::focus_handle_for(crate::elements::SESSION_VIDEO, cx)
-                .is_focused(window)
-        {
+        let contexts = window.context_stack();
+        let drawn = !contexts.is_empty();
+        let in_session =
+            |context: &gpui::KeyContext| context.contains(crate::screens::SESSION_CONTEXT);
+        if drawn && !contexts.iter().any(in_session) {
             return;
         }
+        // One of the session's own buttons has it. Those take a key only while the menu is open: the
+        // focus is still at End session where the menu closed and the picture's focus is on its way.
+        let button = drawn
+            && !gpui_ui_kit::Button::focus_handle_for(crate::elements::SESSION_VIDEO, cx)
+                .is_focused(window);
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let tab = key == "tab" && !(held.platform || held.control || held.alt);
+        let pressed = button && matches!(key, "enter" | "space");
         // Nothing binds it anywhere, as most of what is typed: no screen is asked for.
-        if !tab
+        if !(tab || pressed)
             && cx
                 .all_bindings_for_input(std::slice::from_ref(&event.keystroke))
                 .is_empty()
@@ -355,8 +361,8 @@ pub fn install_keys_without_focus<V: ModelView>(
         let picture = keys
             .as_ref()
             .is_some_and(|keys| keys.control == crate::elements::SESSION_VIDEO);
-        // The picture's own keys, with the focus on it, need no help.
-        if (drawn && picture) || (key == "escape" && !picture) {
+        // An open menu's button keeps its keys, and the picture with the focus on it needs no help.
+        if drawn && button != picture || key == "escape" && !picture {
             return;
         }
         let Some(keys) = keys else {
@@ -372,7 +378,14 @@ pub fn install_keys_without_focus<V: ModelView>(
             return;
         };
         let tab = tab && keys.tab;
-        if !(tab || keys.bind(&event.keystroke, cx)) {
+        let bound = keys.bind(&event.keystroke, cx);
+        if button && !bound && key != "escape" {
+            // Not the closed menu's button: nobody's.
+            cx.stop_propagation();
+            window.focus(&gpui_ui_kit::Button::focus_handle_for(keys.control, cx), cx);
+            return;
+        }
+        if !(tab || bound) {
             return;
         }
         let handle = gpui_ui_kit::Button::focus_handle_for(keys.control, cx);
