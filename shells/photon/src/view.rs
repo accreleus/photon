@@ -356,6 +356,7 @@ pub fn install_keys_without_focus<V: ModelView>(
     cx: &mut Context<V>,
 ) -> Subscription {
     let target = window.window_handle();
+    cx.set_global(KeysWithoutFocus(target));
     let view = cx.weak_entity();
     cx.intercept_keystrokes(move |event, window, cx| {
         // No context: no control that is drawn has the focus. `window.focused` also answers with one
@@ -516,6 +517,42 @@ pub fn install_system_back<V: ModelView>(
             cx.notify();
         });
     })
+}
+
+/// The window whose host gives a key its place as the key comes ([`install_keys_without_focus`]), by
+/// rules of its own for Tab, the picture and a screen reader's cursor: [`keys_keep_a_place`] leaves
+/// that window alone. One for the app: a host that installs it has one window.
+struct KeysWithoutFocus(gpui::AnyWindowHandle);
+
+impl gpui::Global for KeysWithoutFocus {}
+
+/// A session's frame that draws nothing the focus is on gives the keys a place once it is drawn
+/// ([`crate::screens::Keys::place`]). A control that goes while it has the focus (a banner pressed
+/// away, a bar that is hidden at rest) would leave them at the window's root otherwise, where no
+/// context binds an arrow, Escape or a shortcut of the session, for every later frame.
+///
+/// Not on a host that finds the place as a key comes, and not under a prompt the window draws, whose
+/// buttons have the focus and no context. What the model asked for stands wherever this frame
+/// draws it.
+fn keys_keep_a_place(model: &AppModel, screen: &Screen, window: &mut Window, cx: &mut App) {
+    let asked_as_keys_come = cx
+        .try_global::<KeysWithoutFocus>()
+        .is_some_and(|keys| keys.0 == window.window_handle());
+    if asked_as_keys_come {
+        return;
+    }
+    let place = crate::screens::Keys::place(screen, model.keyboard_open());
+    let Some(place) = place else {
+        return;
+    };
+    let place = gpui_ui_kit::Button::focus_handle_for(place, cx);
+    window.defer(cx, move |window, cx| {
+        // No context: nothing that is drawn has the focus. A place that is not drawn either is
+        // asked once, and no frame follows that.
+        if window.context_stack().is_empty() && !window.has_active_prompt() {
+            window.focus(&place, cx);
+        }
+    });
 }
 
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live
@@ -1501,6 +1538,7 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &mut Window, cx: &mut App
                 window.focus(&shown, cx);
             }
         }
+        keys_keep_a_place(model, screen, window, cx);
         let buttons = elements
             .iter()
             .filter(|element| element.kind == crate::elements::ElementKind::Button)

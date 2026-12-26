@@ -184,8 +184,9 @@ impl AppModel {
                 self.hud.verdict_due_ms = 0;
             }
         }
-        // A section that closes to the bar: its own button. What had the focus in it is drawn no
-        // longer, and a key would go nowhere from there.
+        // A section that closes to the bar: its own button, wherever the focus was. A control
+        // inside the section is drawn no longer, and a key would go nowhere from there; from a
+        // control of the bar, which is still drawn, the focus goes to that button all the same.
         if let (Some(Open::Shelf(tab)), Some(Open::Bar)) = (was, open) {
             self.want_focus = Some(super::FocusTarget::Element(elements::hud_tab(tab)));
         }
@@ -828,9 +829,10 @@ impl AppModel {
         }
         // A session comes on screen with its menu closed, also where another one's was open: a swap from
         // the server, or an end. The focus is still at what was pressed last, End session perhaps, and
-        // the next Return would end this one. On the desktop a person's focus stays where it is when a
-        // session starts, but not when it takes another's place: End session is drawn all the while
-        // there, and what was chosen for the old session is not chosen for the new one.
+        // the next Return would end this one. On the desktop the model asks for nothing when a session
+        // starts: the view gives the focus to the picture if nothing that is drawn has it (`view::ring`,
+        // `Keys::place`). It does ask when a session takes another's place: End session is drawn all
+        // the while there, and what was chosen for the old session is not chosen for the new one.
         if !self.hud.focus_asked && self.hud_on_screen() {
             self.hud.focus_asked = true;
             let replaced = std::mem::take(&mut self.hud.replaced);
