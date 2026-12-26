@@ -28,7 +28,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `fetch-android-gstreamer.sh` | Downloads GStreamer's official Android archive, as `docs/licenses/gstreamer-android-lock.json` pins it, and unpacks the listed arm64 libraries. |
-| `build-openssl.sh` | Builds the OpenSSL that `docs/licenses/openssl-lock.json` pins as static libraries, for the platform given as its target (so far `android-arm64`). |
+| `build-openssl.sh` | Builds the OpenSSL that `docs/licenses/openssl-lock.json` pins as static libraries, for the platform given as its target: Android, iOS and tvOS, the last two for devices and for simulators. |
 | `link-gstreamer-android.py` | Links the listed libraries, and no other, into `libgstreamer_android.so`, with a record of what went in. |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
