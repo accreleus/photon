@@ -883,14 +883,19 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
     let res_hints: Vec<&String> = columns.resolution_hint.iter().collect();
-    let body = div()
-        .id("game.options.columns")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&ui.focus.options_scroll)
+    // As tall as the tallest column: beside each other they would else be stretched to the list's
+    // view, which then takes them for a list that fits and does not scroll.
+    let beside = div()
+        .flex_none()
+        .w_full()
         .flex()
-        .when(narrow, |body| body.flex_col())
+        .map(|columns| {
+            if narrow {
+                columns.flex_col()
+            } else {
+                columns.min_h_full()
+            }
+        })
         .child(option_column(
             "Codec",
             &columns.codec,
@@ -927,6 +932,15 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             ui,
             cx,
         ));
+    let body = div()
+        .id("game.options.columns")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&ui.focus.options_scroll)
+        .flex()
+        .flex_col()
+        .child(beside);
     let verdict = div()
         .flex()
         .items_start()

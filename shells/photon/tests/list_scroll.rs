@@ -597,7 +597,69 @@ fn account_sections_that_fit_do_not_scroll() {
     }
 }
 
+/// The launch options beside each other in a window lower than they are, as on a large phone held
+/// sideways: every choice can be reached with the finger, and the lines between the columns go all the
+/// way down.
+fn every_launch_option_can_be_reached() {
+    let options = |form: Form, window: (f32, f32)| {
+        let screen = photon::fixtures::all()
+            .into_iter()
+            .find(|fixture| fixture.name == "options-default")
+            .expect("the launch options' fixture")
+            .screen;
+        let Screen::Frame(frame) = &screen else {
+            panic!("not a frame");
+        };
+        let Page::Game(game) = &frame.page else {
+            panic!("not a game page");
+        };
+        let columns = &game.options.as_ref().expect("the options are open").columns;
+        let last: Vec<String> = [&columns.codec, &columns.fps, &columns.resolution]
+            .into_iter()
+            .map(|rows| rows.last().expect("a row").id.clone())
+            .collect();
+        let rig = rig(screen, form, window);
+        let list = rig.focus.options_scroll.clone();
+        (rig, list, last)
+    };
+    for low in [
+        (Form::Phone, (914.0, 411.0)),
+        (Form::Phone, (956.0, 440.0)),
+        (Form::Phone, (852.0, 393.0)),
+        (Form::Phone, (411.0, 700.0)),
+        (Form::Mac, (1120.0, 420.0)),
+    ] {
+        let (mut rig, list, last) = options(low.0, low.1);
+        assert!(
+            f32::from(list.max_offset().y) > 20.0,
+            "{low:?}: room to scroll"
+        );
+        for id in last {
+            // As far down as it goes, or until the row shows (the figures may be under the rows).
+            for _ in 0..200 {
+                if in_view(&list, &id) {
+                    break;
+                }
+                rig.scroll(&list, 20.0);
+            }
+            assert!(in_view(&list, &id), "{low:?}: {id} can be reached");
+            rig.scroll(&list, -10_000.0);
+            assert_eq!(offset(&list), 0.0, "{low:?}: and back");
+        }
+    }
+    let (_, list, _) = options(Form::Mac, (1120.0, 900.0));
+    assert_eq!(
+        f32::from(list.max_offset().y),
+        0.0,
+        "nothing to scroll where they fit"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "every_launch_option_can_be_reached",
+        every_launch_option_can_be_reached,
+    ),
     (
         "every_account_section_can_be_reached",
         every_account_section_can_be_reached,
