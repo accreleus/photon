@@ -1125,11 +1125,12 @@ fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
     (rig, runtime)
 }
 
-/// Another session in this one's place during a launch, on the desktop: the loader is for the
-/// session it followed and goes with it, the new one's menu is on screen, and the resting focus is
-/// asked for on that refresh.
+/// Another session in this one's place behind the loader, on the desktop: a session that was
+/// resumed is launched again when its host turns out to be gone, and until a host is found that
+/// relaunch has no id. The loader stays over it, so its menu is not on screen on the refresh that
+/// sees the change, and the resting focus is asked for when the new session's menu shows.
 #[test]
-fn a_session_in_anothers_place_during_a_launch_asks_for_the_resting_focus() {
+fn a_session_in_anothers_place_behind_the_loader_asks_for_the_resting_focus_when_it_shows() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig_on(&store, home_state(&NAMES), Form::Mac);
     let starting = LaunchProgress {
@@ -1143,14 +1144,21 @@ fn a_session_in_anothers_place_during_a_launch_asks_for_the_resting_focus() {
     rig.model.tick();
     assert!(loader_on(&rig).is_some(), "the loader is up");
     let rest = crate::model::hud::rest_focus(rig.model.form());
+    // The relaunch after a stale resume, waiting for a host: the same game, no id yet.
+    let mut waiting = loading_state(2, PlaybackPhase::Launching, starting.clone());
+    waiting.session.as_mut().expect("a session").id = None;
+    runtime.publish(waiting);
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some(), "the loader stays");
     let _ = rig.model.take_focus();
+    // A host is found: the new session, with its own id.
     let mut other = loading_state(2, PlaybackPhase::Starting, starting);
     other.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0x5e56));
     runtime.publish(other);
     rig.model.tick();
     assert!(
         matches!(rig.model.screen(), Screen::Session(session) if session.loader.is_none()),
-        "the loader went with the session it was for"
+        "the new session's menu is on screen"
     );
     assert_eq!(
         rig.model.take_focus(),
