@@ -376,8 +376,10 @@ build_android() {
     # The vendored UI crates' licence texts, an asset of the APK (app/build.gradle.kts).
     local licences="$REPO_ROOT/scripts/release/mobile_backend_licences.py"
     python3 "$licences" write android "$gradle/app/build/licences"
-    (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
+    # Gradle builds over an older APK and keeps the room of what it takes out.
     local apk="$REPO_ROOT/$ANDROID_APK"
+    rm -f "$apk"
+    (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
     python3 "$licences" check android "$apk"
     if [[ -n "$gstreamer" ]]; then
         # The licence check compares it with the library that was built (#374).
