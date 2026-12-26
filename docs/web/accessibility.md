@@ -1,10 +1,11 @@
 # /play and screen readers (#274): design note
 
 Status: design accepted 2026-12-25. Slice 1 (the press) comes with this note. The mirror (slice 2)
-waits only for the way we carry changes to gpui core, which #63 decides; #285, which it waited for
+goes into Photon's fork of gpui ([ADR-0009](../adr/0009-gpui-fork.md)); #285, which it waited for
 too, is in. Written from the source at `e55f74a6`, before #285; nothing here was run in a browser or
 with a screen reader, and what needs that is listed at the end. `core:` is gpui core,
-`sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`; `gpui_*` paths are in `third_party/`.
+`sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`; `gpui_web` is in the fork, in
+`gpui/crates/gpui_web/`, and the other `gpui_*` paths are in `third_party/`.
 
 ## 1. Is the issue true? Yes, and the cause is one level lower than it says
 
@@ -135,12 +136,12 @@ Once switched on, a screen reader reads the named controls in order, follows foc
 
 | File | Change | Lines, about |
 |---|---|---|
-| gpui core `window.rs`, `window/a11y.rs`, by the route of #63 | The gates opened; gpui's test window records the calls | 80 |
-| `third_party/gpui_web/src/a11y_mirror.rs` (new) | Tree to DOM steps: roles, names, states, order, the secure rule. Plain `std` | 250, and 250 of tests |
-| `third_party/gpui_web/src/a11y.rs` (new) | The switch, callbacks, timer, applying the steps | 250 |
+| gpui core `window.rs`, `window/a11y.rs`, in the fork | The gates opened; gpui's test window records the calls | 80 |
+| `gpui_web/src/a11y_mirror.rs` (new) | Tree to DOM steps: roles, names, states, order, the secure rule. Plain `std` | 250, and 250 of tests |
+| `gpui_web/src/a11y.rs` (new) | The switch, callbacks, timer, applying the steps | 250 |
 | `gpui_web` `window.rs`, `events.rs`, `ime_mirror.rs`, `gpui_web.rs`, `PHOTON.md` | Hooks only | 40 |
 | `shells/photon-web/src/live.rs` | Pause while captured | 10 |
-| `scripts/check/check-photon-web.sh` | Runs the new tests | 10 |
+| `scripts/check/check-photon-web-fork.sh` | Runs the new tests | 10 |
 
 A button with no press action is written as `aria-disabled`: gpui has no disabled state to pass on.
 Statuses are readable but silent; alerts use `role="alert"`.

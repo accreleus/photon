@@ -5,10 +5,12 @@
 #
 #   0. third_party/: every crate has PHOTON.md + LICENSE, and PHOTON.md names each changed file
 #      (first, so that no other failure hides it)
+#   0a. the lock files: one gpui, and nothing Photon does not take from its repository
 #   0b. every character of the app's own text is in a font the build ships (check-web-glyphs.py)
 #   1. rustfmt --check
 #   2. clippy -D warnings for wasm32-unknown-unknown, threaded (the shipped build: atomics, so
 #      RUSTC_BOOTSTRAP=1 for the vendored wasm_thread's feature gate) with `fixtures`
+#   2b. the browser's crates in Photon's fork of gpui (`check-photon-web-fork.sh`)
 #   3. the bootstrap's route and token tests (node --test)
 #   4. serve-play.py compiles and passes its tests
 #   5. the third-party notices check passes its tests
@@ -29,6 +31,10 @@ echo "==> [photon-web 0] third_party records and licences"
 python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 python3 -B "$REPO_ROOT/scripts/check/test_check_third_party_docs.py"
 
+echo "==> [photon-web 0a] lock files"
+bash "$REPO_ROOT/scripts/check/test-check-lock-files.sh"
+bash "$REPO_ROOT/scripts/check/check-lock-files.sh"
+
 echo "==> [photon-web 0b] every character the app draws is in a font this build ships"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_web_glyphs.py")
 python3 -B "$REPO_ROOT/scripts/check/check-web-glyphs.py"
@@ -40,11 +46,9 @@ echo "==> [photon-web 2] clippy, wasm32-unknown-unknown, threaded, fixtures"
 (cd "$CRATE" && RUSTC_BOOTSTRAP=1 cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown \
     --features fixtures --target-dir "$CRATE/target/check" -- -D warnings)
 
-echo "==> [photon-web 2b] the composition rule, on the host"
+echo "==> [photon-web 2b] the fork's part: its rules on the host, and the code that asks them"
+bash "$REPO_ROOT/scripts/check/check-photon-web-fork.sh"
 mkdir -p "$CRATE/target/check"
-rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
-    "$REPO_ROOT/third_party/gpui_web/src/composition.rs" -o "$CRATE/target/check/composition_tests"
-"$CRATE/target/check/composition_tests"
 
 echo "==> [photon-web 2c] the rejoin record's rule, on the host"
 rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \

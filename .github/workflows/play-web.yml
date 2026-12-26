@@ -4,7 +4,7 @@ name: play-web
 # Quasar's React web client:
 #   1. scripts/check/check-core-wasm.sh
 #   2. scripts/check/check-photon-web.sh (third_party record/licence gate, fmt, clippy,
-#      bootstrap tests, serve-play tests)
+#      the browser's crates in Photon's fork of gpui, bootstrap tests, serve-play tests)
 #   3. scripts/web/build-play.sh (threaded wasm32 release build, wasm-opt -Oz, precompressed
 #      .br/.gz assets, play/THIRD-PARTY-NOTICES.txt + font OFL texts, 2.5 MiB brotli budget)
 #   4. tarball (play.html + play/) and its SHA-256 checksum, uploaded as a workflow artifact.
@@ -12,6 +12,16 @@ name: play-web
 # Runs on pull requests and develop pushes that touch what the bundle is built from (the paths
 # below), and by hand from the Actions tab. Needs no secrets and publishes no release. Read-only;
 # never `pull_request_target`.
+#
+# No other workflow that starts by itself checks Photon's fork of gpui (docs/adr/0009-gpui-fork.md),
+# so everything that can move its pin or change its checks is in both lists of paths:
+#   the pin       shells/photon-web/** (Cargo.toml, Cargo.lock) and packaging/licenses/** (the commit
+#                 row of embedded-notices.tsv)
+#   lock files    **/Cargo.lock: check-lock-files.sh reads every one
+#   the checks    check-photon-web.sh, check-photon-web-fork.sh, check-lock-files.sh and its test,
+#                 check-web-clock.sh, lib/some-tests.sh, which one of them sources, and check-photon-secure-fields.sh, which
+#                 had the fork's part before and still looks at this shell's src/lib.rs
+# check-web-clock.sh also reads core's native media engine, which is left out below: ci.yml runs it too.
 on:
   workflow_dispatch:
   pull_request:
@@ -22,6 +32,11 @@ on:
       - "design/**"
       - "scripts/web/**"
       - "scripts/check/check-photon-web.sh"
+      - "scripts/check/check-photon-web-fork.sh"
+      - "scripts/check/check-lock-files.sh"
+      - "scripts/check/test-check-lock-files.sh"
+      - "scripts/check/check-photon-secure-fields.sh"
+      - "scripts/lib/some-tests.sh"
       - "scripts/check/check-core-wasm.sh"
       - "scripts/check/check-web-clock.sh"
       - "scripts/check/check-third-party-docs.py"
@@ -40,8 +55,10 @@ on:
       - "packaging/licenses/**"
       - "third_party/**"
       - "THIRD_PARTY.md"
+      - "docs/licenses/**"
+      - "LICENSE"
       - "Cargo.toml"
-      - "Cargo.lock"
+      - "**/Cargo.lock"
       - "core/Cargo.toml"
       - "core/build.rs"
       - "core/src/**"
@@ -59,6 +76,11 @@ on:
       - "design/**"
       - "scripts/web/**"
       - "scripts/check/check-photon-web.sh"
+      - "scripts/check/check-photon-web-fork.sh"
+      - "scripts/check/check-lock-files.sh"
+      - "scripts/check/test-check-lock-files.sh"
+      - "scripts/check/check-photon-secure-fields.sh"
+      - "scripts/lib/some-tests.sh"
       - "scripts/check/check-core-wasm.sh"
       - "scripts/check/check-web-clock.sh"
       - "scripts/check/check-third-party-docs.py"
@@ -77,8 +99,10 @@ on:
       - "packaging/licenses/**"
       - "third_party/**"
       - "THIRD_PARTY.md"
+      - "docs/licenses/**"
+      - "LICENSE"
       - "Cargo.toml"
-      - "Cargo.lock"
+      - "**/Cargo.lock"
       - "core/Cargo.toml"
       - "core/build.rs"
       - "core/src/**"

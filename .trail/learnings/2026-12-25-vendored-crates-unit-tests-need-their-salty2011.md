@@ -15,9 +15,9 @@ touches:
 ---
 
 ## Decided
-- `scripts/check/check-photon-secure-fields.sh` runs the unit tests of the vendored `gpui_ui_kit`, `gpui_macos` and `gpui_web`. The gates' `cargo test` never reaches them: the crates are path dependencies through `[patch]`, outside both workspaces.
+- `scripts/check/check-photon-secure-fields.sh` runs the unit tests of the vendored `gpui_ui_kit` and `gpui_macos`. The gates' `cargo test` never reaches them: the crates are path dependencies through `[patch]`, outside both workspaces.
 - The kit and the macOS backend are built with `cargo test -p photon -p gpui-ui-kit -p sotf-gpui-toolkit-gpui-macos --features photon/snapshots --lib --no-run`, and only their own test binaries are run. Selecting `photon` with `snapshots` is what turns on `gpui/test-support` for the kit (three of the kit's test modules need it); `--features` cannot name a non-member package's feature.
-- `gpui_web`'s rules for a secure field live in `src/secure_mirror.rs`, plain `std` on purpose, and are compiled with `rustc --test` on the host.
+- `gpui_web`'s rules for a secure field live in `src/secure_mirror.rs`, plain `std` on purpose, and are compiled with `rustc --test` on the host. Since ADR-0009 the crate is in Photon's fork, and `scripts/check/check-photon-web-fork.sh` does it.
 - gpui core is not vendored, so a per-field flag cannot ride on its `InputHandler`. The kit exports `secure_text_input(WindowId)` and each backend has `set_secure_text_input_source`; the shell passes one to the other. The rule is written once, in `third_party/gpui_ui_kit/src/input/secure.rs`.
 
 ## Tried and ruled out

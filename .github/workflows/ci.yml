@@ -163,6 +163,10 @@ jobs:
       # play-web.yml runs it too, but not for a change in core's native media engine, which the check reads.
       - name: No std clock in what /play is built from
         run: scripts/check/check-web-clock.sh
+      - name: Lock files (one gpui, none of its repository's GPL crates)
+        run: |
+          scripts/check/test-check-lock-files.sh
+          scripts/check/check-lock-files.sh
 
   protocol-pin:
     name: protocol submodule pin/drift

@@ -18,7 +18,8 @@ in two of its crates, `gpui_web` and `gpui_wgpu`, and Photon carried whole copie
 - **`/play` uses it now, by full revision.** `shells/photon-web/Cargo.toml` replaces three crates of
   upstream's address: `gpui`, `gpui_web` and `gpui_linux`. The fork's crates name each other by
   path, so the rest follows, and there is one `gpui` in the build. If one of the three were left
-  out, there would be two.
+  out, crates of upstream's newest commit would come in beside the fork's: a second `gpui`, or a second
+  `gpui_wgpu`. `scripts/check/check-lock-files.sh` refuses both.
 - **The native builds stay on upstream's `233ef4e`** with their own copies in `third_party/`, until
   a later step of #63. Until then a change in the fork reaches `/play` only. The shadow fix in
   `gpui_wgpu` is one: iOS, Android and Linux draw with that crate too, without the fix.

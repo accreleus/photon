@@ -1,7 +1,7 @@
 # photon-web: the player in a browser (/play)
 
-Photon's GPUI model and screens, compiled to `wasm32-unknown-unknown` and drawn by the fork's
-`gpui_web` (WebGPU, WebGL2 fallback). Quasar's control plane serves it at `/play` beside the React
+Photon's GPUI model and screens, compiled to `wasm32-unknown-unknown` and drawn by
+`gpui_web` (WebGPU, WebGL2 fallback) from Photon's fork of gpui (below). Quasar's control plane serves it at `/play` beside the React
 web app on the same origin (accreleus/quasar#1766). Issue #23 is the first stage; measurements and
 decisions are in [`docs/web/README.md`](../../docs/web/README.md).
 
@@ -71,7 +71,30 @@ Threads: core's player (and the artwork decoders) run on Web Workers over shared
 the page's thread (gpui_web's `multithreaded` is off). The page's thread must never block: a
 contended lock there would trap, so nothing on it waits on the player.
 
-Gates: `scripts/check/check-photon-web.sh` (fmt, clippy for wasm, the bootstrap's tests) and
+## The gpui fork
+
+`Cargo.toml` pins one revision of `accreleus/sotf-3rdparties`, branch `photon`, for gpui and its web
+crates. [ADR-0009](../../docs/adr/0009-gpui-fork.md) has the reasons and what a reviewer of a new pin
+checks. To change something there:
+
+1. One commit on a branch of the fork that starts at `photon`: the change with a `PHOTON` mark, and
+   its row in the crate's `PHOTON.md`.
+2. To build Photon with it before it is pushed, let git take the fork from your clone, and give cargo
+   a home of its own, so that the unpushed commit stays out of the usual one:
+
+   ```sh
+   export CARGO_HOME=<an empty folder> CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1
+   export GIT_CONFIG_KEY_0="url.file://<your clone>.insteadOf"
+   export GIT_CONFIG_VALUE_0=https://github.com/accreleus/sotf-3rdparties
+   ```
+
+3. Here, the new revision in the three `[patch]` lines, in `Cargo.lock` and in the `commit` row of
+   `packaging/licenses/embedded-notices.tsv`. In the lock only `source` lines may change: cargo can
+   pick other versions of unrelated crates when it writes the file, so look at the difference.
+
+## Gates
+
+`scripts/check/check-photon-web.sh` (fmt, clippy for wasm, the bootstrap's tests) and
 `scripts/check/check-core-wasm.sh`. Before a merge that touches this shell, the UI kit or the gpui revision, also
 run `scripts/web/check-play-drawing.mjs` by hand on a Mac: it compares what `/play` draws with committed
 pictures ([`docs/web/README.md`](../../docs/web/README.md)).

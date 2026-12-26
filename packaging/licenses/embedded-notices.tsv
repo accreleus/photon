@@ -39,6 +39,11 @@
 # file's SHA-256, without network access. A row for a crate or version that an output does not have
 # is skipped; a crate that needs one of these notices and has none fails the build.
 #
+# Photon's fork, accreleus/sotf-3rdparties, is the commit 233ef4e of pierreaubert/sotf-3rdparties with
+# Photon's changes to gpui_web and gpui_wgpu (docs/adr/0009-gpui-fork.md). Only /play is built from it. The
+# rows name upstream's repository, where the same files are; in the fork, gpui_wgpu's own licence file is
+# right, so its licence row is for the native builds.
+#
 # Sources:
 #   zed-1.25.2: gpui/UPSTREAM_ZED_LICENSE-APACHE in the fork, byte-identical to LICENSE-APACHE of
 #     zed-industries/zed at v1.25.2 (d25fa01ccd788d812f236810b71af4feff6b2e38). In the fork,
@@ -57,6 +62,7 @@
 #   microsoft-terminal-1283c0f5: the commit the comments in gpui name. The file has CRLF line
 #     endings; the notices carry it with LF.
 commit	*	https://github.com/pierreaubert/sotf-3rdparties	233ef4e2dccd42e50ed1d5d63c729cbfe8506722
+commit	*	https://github.com/accreleus/sotf-3rdparties	4040bc520b00f948f6ef9ca61a14ea27ec6958d0
 commit	block	https://github.com/pierreaubert/sotf-3rdparties	5a4634af0916b5f53effa5ef6340efd90af32285
 commit	*	https://github.com/pierreaubert/gpui-toolkit	eb292cf5b114b190cd0bd053203d8fa9b44e75c6
 licence	sotf-collections	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/collections	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
