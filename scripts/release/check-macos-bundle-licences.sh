@@ -99,4 +99,5 @@ if [[ "$failures" -gt 0 ]]; then
     echo "ERROR: $failures licence problem(s) in $APP" >&2
     exit 1
 fi
-echo "==> licence check passed: $checked bundled native files, all recorded, no GPL-only component"
+echo "==> licence check passed: $checked bundled native files, all recorded in the SBOM; every one that is"
+echo "    allowed only by its name is on the list of allowed names"

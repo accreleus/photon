@@ -173,7 +173,12 @@ class Case(unittest.TestCase):
 class GeneratorTest(Case):
     def test_complete_runtime_passes_generator_and_bundle_check(self) -> None:
         self.assert_passes(self.generate())
-        self.assert_passes(self.check())
+        result = self.check()
+        self.assert_passes(result)
+        # The sentence says what was compared: records and names.
+        self.assertTrue(result[1].endswith(
+            f"==> licence check passed: {len(self.sbom()['files'])} bundled native files, all recorded in the SBOM; "
+            "every one that is\n    allowed only by its name is on the list of allowed names\n"), result[1])
         names = {f.name for f in self.runtime.iterdir()}
         self.assertIn("pcre2-LICENCE.md", names)
         self.assertIn("libusrsctp-LICENSE.md", names)
