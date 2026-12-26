@@ -237,6 +237,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright © 1991-2024 Unicode, Inc.",
         "The compiler-builtins crate is available for use under both the MIT license",
         "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",
+        "Copyright (c) 2017 The Rust Project Developers",
+        "Copyright (c) 2020 The Rust Project Developers",
     ),
     "rust-std-deps": (
         "Copyright (c) 2016-2018 The gimli Developers",
@@ -247,8 +249,6 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2014 Alex Crichton",
         "Copyright 2016 The rust-dwarf Developers",
         "Copyright (c) 2019 The Crossbeam Project Developers",
-        "Copyright (c) 2017 The Rust Project Developers",
-        "Copyright (c) 2020 The Rust Project Developers",
     ),
     "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
     "rustc-hash": ("Copyright 2015 The Rust Project Developers.",),
