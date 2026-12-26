@@ -111,6 +111,15 @@ impl NativeText for TextView {
         // reloads.
         self.set_up(|view| apply_traits(view, field, secure));
     }
+
+    fn has_marked_text(&self) -> bool {
+        if self.0.is_null() {
+            return false;
+        }
+        // SAFETY: a live view on the main thread.
+        let marked: *mut Object = unsafe { msg_send![self.0, markedTextRange] };
+        !marked.is_null()
+    }
 }
 
 /// `view` is a live `GPUITextInputView`, on the main thread.

@@ -341,6 +341,9 @@ impl NativeText for View {
     fn apply(&self, field: &FocusedTextField, secure: bool) {
         *self.applied.borrow_mut() = Some((field.clone(), secure));
     }
+    fn has_marked_text(&self) -> bool {
+        false
+    }
 }
 
 /// GPUI's side as `IosWindow` does it, over a test window.

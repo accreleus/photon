@@ -19,7 +19,7 @@ use crate::native::{DynamicTypeCategory, IosSceneMetrics, SizeClass};
 use crate::platform_view::NativePlatformViewHost;
 use crate::text_field::{
     Current, TextSession, TextTarget, backspace_in_marked, draw_if_dirty_event,
-    expect_secure_text_input_source, takes_text_after,
+    expect_secure_text_input_source, mark_edits, takes_text_after,
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
@@ -612,6 +612,8 @@ impl IosWindow {
             if !self.text_session.takes_key(stamp) {
                 return DispatchEventResult::default();
             }
+        } else if matches!(input, PlatformInput::KeyDown(_)) {
+            self.text_session.end_held_mark();
         }
         self.call_input_callback(input)
     }
@@ -980,8 +982,9 @@ impl IosWindow {
     }
 }
 
-/// Hand GPUI a frame, an event, a text edit or a change of the window. If it panics the app ends here, below everything that
-/// would still use the window. The log line says only that it happened: no log has text from a field.
+/// Hand GPUI a frame, an event, a text edit or a change of the window. If it panics the app ends here,
+/// below everything that would still use the window. The log line says only that it happened: no log
+/// has text from a field.
 pub(crate) fn or_abort<R>(run: impl FnOnce() -> R) -> R {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
         log::error!("GPUI iOS: a panic inside GPUI; the app ends");
@@ -1043,12 +1046,18 @@ impl TextTarget for IosWindow {
 
     fn mark(&self, text: &str, selected: std::ops::Range<usize>) {
         self.with_input_handler(|handler| {
-            handler.replace_and_mark_text_in_range(None, text, Some(selected));
+            if mark_edits(text, handler.marked_text_range().is_some()) {
+                handler.replace_and_mark_text_in_range(None, text, Some(selected));
+            }
         });
     }
 
     fn unmark(&self) {
-        self.with_input_handler(PlatformInputHandler::unmark_text);
+        self.with_input_handler(|handler| {
+            if handler.marked_text_range().is_some() {
+                handler.unmark_text();
+            }
+        });
     }
 
     fn delete_backward(&self) {
