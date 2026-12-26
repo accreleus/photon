@@ -145,7 +145,7 @@ GPUI's view, and Linux's `wl_subsurface`. GPUI never redraws for video.
 | The view, its place and its surface's callbacks | `GpuiVideoLayer.java`, `GpuiActivity.gpuiVideo*` (vendored) |
 | JNI both ways | `gpui_android::android::video_surface` (vendored) |
 | `Video`: where the view goes, the display link (`AChoreographer`) | `../src/platform/android/video.rs`, `../src/platform/android_video.rs` |
-| What an engine is given: a handle that names a target, which lends out one surface at a time | `../src/platform/android_surface.rs` |
+| What an engine is given: a handle that names a target, which lends out one surface at a time | `../../../core/src/media_candidate/android_target.rs` |
 
 What was compared (read in AOSP's sources for Android 9 and 15, not tried):
 

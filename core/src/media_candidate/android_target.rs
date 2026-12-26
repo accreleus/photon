@@ -1,7 +1,7 @@
 //! Android's video surface as a media engine receives it: the target a
-//! [`NativeSurfaceKind::AndroidSurface`] handle names, the twin of core's `WaylandSurfaceTarget`.
-//! Nothing here calls Android, so it is tested on every target, and it can move into core as it
-//! is when the engine needs it (ADR-0008 §2).
+//! [`NativeSurfaceKind::AndroidSurface`] handle names, the twin of [`super::WaylandSurfaceTarget`].
+//! The shell makes it and the engine produces into it (ADR-0008 §2). Nothing here calls Android, so
+//! it is tested on every target.
 //!
 //! **The handle.** A number of the target's own, never an address: [`AndroidSurfaceTarget::resolve`]
 //! looks it up among the targets the shell holds in this process, so a stale one resolves to
@@ -29,11 +29,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, MutexGuard, PoisonError, Weak};
 
-use quasar_client_core::media_candidate::{
-    NativeSurface, NativeSurfaceKind, NATIVE_SURFACE_ABI_VERSION,
-};
-use quasar_client_core::sync::Mutex;
-use quasar_client_core::timing::{Duration, Instant};
+use super::{NativeSurface, NativeSurfaceKind, NATIVE_SURFACE_ABI_VERSION};
+use crate::sync::Mutex;
+use crate::timing::{Duration, Instant};
 
 /// One reference on an `ANativeWindow`, given back when dropped.
 pub struct HeldWindow {
