@@ -1,7 +1,8 @@
-use super::super::{cache_unless_empty, REPORT_BODY_LIMIT_BYTES};
+use super::super::REPORT_BODY_LIMIT_BYTES;
 use super::AndroidProofResult::{NoPicture, NotConfigured, NotStarted, Picture};
 use super::*;
 use crate::test_rng::Rng;
+use crate::timing::Instant;
 use serde_json::{json, Value};
 
 const AVC: &str = "video/avc";
@@ -139,6 +140,22 @@ fn android_software(slow_cpu: bool) -> Vec<AndroidDecoderInfo> {
     ];
     let [old_avc, old_hevc] = old;
     vec![avc, old_avc, hevc, old_hevc]
+}
+
+impl AndroidDecode {
+    /// The first choice of a process, with all the time there is (`choice` has the rest).
+    fn choose(
+        listed: &[AndroidDecoderInfo],
+        software_allowed: bool,
+        mut prove: impl FnMut(AndroidAttempt<'_>) -> AndroidProofResult,
+    ) -> Self {
+        let mut known = AndroidDecoders::default();
+        let question = known.question().expect("nothing is known");
+        let now = Instant::now();
+        let prove = |attempt: AndroidAttempt<'_>, _| prove(attempt);
+        known.learn(question.ask(listed, software_allowed, now, || now, prove));
+        known.kept().clone()
+    }
 }
 
 /// The names chosen, and those asked for a proof, in order. `works`: whose decode gives a picture.
@@ -559,24 +576,95 @@ fn a_decoder_is_asked_only_for_the_codec_it_lists() {
     assert_eq!(asked, ["both", "both"]);
 }
 
+// --- the shell's list ----------------------------------------------------------------------------
+
+#[test]
+fn a_line_of_the_shell_s_list_is_a_decoder() {
+    let line = "OMX.a\tc2.a\tvideo/avc\t1\t1\t0\t1\t1\t1\t0\tmain,high";
+    let expected = AndroidDecoderInfo {
+        name: "OMX.a".to_string(),
+        canonical_name: Some("c2.a".to_string()),
+        mime: AVC.to_string(),
+        hardware: true,
+        sizes: [AT_30, AT_60],
+        low_latency: true,
+        profiles: vec!["main".to_string(), "high".to_string()],
+        ten_bit: false,
+    };
+    assert_eq!(AndroidDecoderInfo::from_line(line), Some(expected));
+    let old = "a\t\tvideo/hevc\t0\t0\t0\t0\t0\t0\t1\t";
+    let old = AndroidDecoderInfo::from_line(old).expect("Android 9 has no canonical name");
+    assert_eq!((old.canonical_name, old.profiles), (None, Vec::new()));
+    assert!(old.ten_bit && !old.hardware && old.sizes == [NEITHER, NEITHER]);
+}
+
+/// Android 9 leaves the field empty.
+#[test]
+fn before_android_10_the_name_tells_what_is_hardware() {
+    let hardware = |name: &str| {
+        let line = format!("{name}\t\tvideo/avc\t\t1\t1\t1\t1\t0\t0\thigh");
+        AndroidDecoderInfo::from_line(&line).unwrap().hardware
+    };
+    for name in [
+        "OMX.qcom.video.decoder.avc",
+        "OMX.Exynos.avc.dec",
+        "OMX.SEC.avc.dec",
+        "c2.exynos.h264.decoder",
+        "ARC.h264.decode",
+    ] {
+        assert!(hardware(name), "{name}");
+    }
+    for name in [
+        "OMX.google.h264.decoder",
+        "OMX.ffmpeg.h264.decoder",
+        "c2.android.avc.decoder",
+        "OMX.SEC.avc.sw.dec",
+        "OMX.qcom.video.decoder.hevcswvdec",
+        "some.decoder",
+    ] {
+        assert!(!hardware(name), "{name}");
+    }
+}
+
+/// The shell's Java asks for the sizes this file reads, in the same order, at the rate promised.
+#[test]
+fn the_shell_asks_for_the_heights_core_reads() {
+    let java = include_str!(
+        "../../../../shells/photon/android/gradle/app/src/main/java/dev/accreleus/photon/DecoderList.java"
+    );
+    let sizes = HEIGHTS.map(|height| format!("{{{}, {height}}}", height * 16 / 9));
+    let sizes = format!(" int[][] SIZES = {{{}}};\n", sizes.join(", "));
+    assert!(java.contains(&sizes), "{sizes}");
+    assert!(java.contains(" int RATE = 60;\n"));
+}
+
+#[test]
+fn a_line_that_is_not_one_is_no_decoder() {
+    let line = "a\ta\tvideo/avc\t1\t1\t1\t1\t1\t0\t0\thigh";
+    assert!(AndroidDecoderInfo::from_line(line).is_some());
+    let fields: Vec<&str> = line.split('\t').collect();
+    for count in 0..fields.len() {
+        let short = fields[..count].join("\t");
+        assert_eq!(AndroidDecoderInfo::from_line(&short), None, "{short:?}");
+    }
+    assert_eq!(AndroidDecoderInfo::from_line(&format!("{line}\t")), None);
+    for flag in 3..10 {
+        let mut odd = fields.clone();
+        odd[flag] = "true";
+        assert_eq!(AndroidDecoderInfo::from_line(&odd.join("\t")), None);
+    }
+}
+
 // --- hostile lists -------------------------------------------------------------------------------
 
 #[test]
-fn an_empty_list_claims_nothing_and_is_not_kept() {
+fn an_empty_list_proves_nothing() {
     let nothing = all_proved(&[]);
     assert!(nothing.is_empty());
-    assert_eq!(nothing, AndroidDecode::default());
-    claims_nothing(&report(&nothing));
-
-    let cell = crate::sync::Mutex::new(None);
-    let probe = |listed: Vec<AndroidDecoderInfo>| {
-        cache_unless_empty(&cell, AndroidDecode::is_empty, || all_proved(&listed))
-    };
-    assert!(probe(Vec::new()).is_empty());
-    let kept = probe(pixel_5());
-    assert!(kept.h264.is_some());
-    assert_eq!(probe(Vec::new()), kept, "what was proved stays");
-    // One codec alone is worth keeping.
+    // No device has one, so it was not read, and H.264 is not given up.
+    assert_eq!(nothing.h264_floor, Some(AndroidProof::H264At720));
+    claims_nothing(&report(&AndroidDecode::default()));
+    // One codec alone is something.
     for mime in [AVC, HEVC] {
         assert!(!all_proved(&[decoder("one", mime)]).is_empty());
     }
@@ -820,6 +908,40 @@ fn one_codec_alone_is_reported_alone() {
         assert_eq!(report["audio"]["codecs"], json!(["opus"]));
         assert_eq!(report["bandwidth_kbps"], 50_000);
     }
+}
+
+/// H.264 while it has no decoder and may still get one: what the server needs to offer a session.
+#[test]
+fn h264_that_may_still_be_found_is_reported_like_one_that_was() {
+    let listed = [decoder("avc", AVC), decoder("hevc", HEVC)];
+    let busy = AndroidDecode::choose(&listed, false, |attempt| match attempt.decoder {
+        "hevc" => Picture,
+        _ => NotConfigured,
+    });
+    let with_hevc = report(&busy);
+    assert_eq!(with_hevc["codecs"]["h264"], true);
+    assert_eq!(with_hevc["codecs"]["hevc"], true);
+    assert_eq!(with_hevc["max_decode_height"], 1080);
+    assert_eq!(
+        with_hevc["decode"]["h264"],
+        json!({
+            "hw": true,
+            "profiles": ["constrained-baseline", "main", "high"],
+            "levels": ["4.2"],
+            "max_height": 1080,
+        })
+    );
+    // Alone, at the height that the device lists.
+    let mut small = decoder("avc", AVC);
+    small.sizes = [AT_30, AT_60];
+    let alone = report(&AndroidDecode::choose(&[small], false, |_| NoPicture));
+    assert_eq!(alone["max_decode_height"], 720);
+    assert_eq!(alone["metrics"]["render_path"], RENDER_PATH_ANDROID);
+    assert_eq!(alone["audio"]["codecs"], json!(["opus"]));
+    // A device that has none, and a build without the engine.
+    let none = AndroidDecode::choose(&[decoder("vp9", "video/vp9")], false, |_| Picture);
+    claims_nothing(&report(&none));
+    claims_nothing(&report_with(false, &busy).to_value());
 }
 
 #[test]
