@@ -13,11 +13,15 @@
 
 use crate::timing::{Duration, Instant};
 use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use url::{Host, Url};
+use wtransport::config::{DnsLookupFuture, DnsResolver, IpBindConfig, TokioDnsResolver};
 use wtransport::{ClientConfig, Endpoint};
 
 use super::audio::{AudioDeduper, AudioPacket};
@@ -32,7 +36,8 @@ use super::wire::{
 use crate::media_candidate::TrustPolicy;
 use crate::pyrowave::SequenceHeader;
 
-/// The handshake deadline: session up and `hello_ack` received, per attempt.
+/// The handshake deadline: the agent's address found, session up and `hello_ack` received, per
+/// attempt.
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// The whole connect, every `session_not_ready` retry included (spec §4: 60 s overall).
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(60);
@@ -299,7 +304,68 @@ pub fn spawn(runtime: &tokio::runtime::Handle, target: WtTarget, options: WtOpti
     }
 }
 
-fn client_config(target: &WtTarget) -> Result<ClientConfig, WtClose> {
+/// How a connect goes: who resolves a host name, the two deadlines, and the pause after a
+/// `session_not_ready`.
+#[derive(Clone, Copy)]
+struct ConnectBy<'a> {
+    dns: &'a (dyn DnsResolver + Sync),
+    /// [`HANDSHAKE_DEADLINE`]; tests shorten it.
+    attempt: Duration,
+    /// [`CONNECT_DEADLINE`]; tests shorten it.
+    whole: Duration,
+    /// [`NOT_READY_RETRY`]; a test makes it longer.
+    pause: Duration,
+}
+
+const CONNECT_BY: ConnectBy<'static> = ConnectBy {
+    dns: &TokioDnsResolver,
+    attempt: HANDSHAKE_DEADLINE,
+    whole: CONNECT_DEADLINE,
+    pause: NOT_READY_RETRY,
+};
+
+/// The address of the agent `url` names: its own, or the first one its host name resolves to.
+async fn agent_address(url: &str, dns: &(dyn DnsResolver + Sync)) -> Result<SocketAddr, WtClose> {
+    let failed = |why: String| WtClose::ConnectFailed(why);
+    let url = Url::parse(url).map_err(|e| failed(format!("invalid URL: {e}")))?;
+    if url.scheme() != "https" {
+        return Err(failed("invalid URL: the scheme is not https".into()));
+    }
+    let port = url.port().unwrap_or(443);
+    match url.host() {
+        Some(Host::Ipv4(ip)) => Ok((ip, port).into()),
+        Some(Host::Ipv6(ip)) => Ok((ip, port).into()),
+        Some(Host::Domain(name)) => dns
+            .resolve(&format!("{name}:{port}"))
+            .await
+            .map_err(|e| failed(format!("cannot resolve domain: {e}")))?
+            .ok_or_else(|| failed("cannot resolve domain".into())),
+        None => Err(failed("invalid URL: no host".into())),
+    }
+}
+
+/// The socket for an agent at `agent`: one of its address family. An IPv4 address written as an
+/// IPv6 one is reached through a socket for both.
+fn bind_for(agent: SocketAddr) -> IpBindConfig {
+    match agent {
+        SocketAddr::V4(_) => IpBindConfig::InAddrAnyV4,
+        SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some() => IpBindConfig::InAddrAnyDual,
+        SocketAddr::V6(_) => IpBindConfig::InAddrAnyV6,
+    }
+}
+
+/// Gives the connect the address that was found, so that an attempt resolves a name once.
+#[derive(Debug)]
+struct Found(SocketAddr);
+
+impl DnsResolver for Found {
+    fn resolve(&self, _host: &str) -> Pin<Box<dyn DnsLookupFuture>> {
+        let agent = self.0;
+        Box::pin(async move { Ok(Some(agent)) })
+    }
+}
+
+fn client_config(target: &WtTarget, agent: SocketAddr) -> Result<ClientConfig, WtClose> {
     let tls = client_tls(&target.cert_hashes, &target.trust).map_err(WtClose::ConnectFailed)?;
     let mut transport = wtransport::quinn::TransportConfig::default();
     // About 380 datagrams make one 1080p PyroWave frame at 200 Mbit/s: leave room for bursts.
@@ -309,8 +375,9 @@ fn client_config(target: &WtTarget) -> Result<ClientConfig, WtClose> {
         wtransport::quinn::IdleTimeout::try_from(Duration::from_secs(10)).expect("10 s fits"),
     ));
     Ok(ClientConfig::builder()
-        .with_bind_default()
+        .with_bind_config(bind_for(agent))
         .with_custom_tls_and_transport(tls, transport)
+        .dns_resolver(Found(agent))
         .build())
 }
 
@@ -358,10 +425,23 @@ impl Control {
     }
 }
 
-/// Connects and completes `hello`, retrying `session_not_ready`.
+/// The log's line for a failed connect: no connection, a refused certificate or session, or no
+/// `hello_ack` in time. There is none for an agent that answered `hello` with an error or a `bye`,
+/// nor for a control stream that broke before the `hello_ack` ([`WtClose::Lost`]).
+fn failed_connect_line(close: &WtClose, local_port: Option<u16>) -> Option<String> {
+    match (close, local_port) {
+        (WtClose::ConnectFailed(_) | WtClose::ConnectTimeout, Some(port)) => Some(format!(
+            "photon-webtransport: the connect failed (local port {port})"
+        )),
+        _ => None,
+    }
+}
+
+/// Connects and completes `hello`, retrying `session_not_ready`, within `by.whole`.
 async fn handshake(
     target: &WtTarget,
     options: &WtOptions,
+    by: ConnectBy<'_>,
 ) -> Result<
     (
         Endpoint<wtransport::endpoint::endpoint_side::Client>,
@@ -380,10 +460,15 @@ async fn handshake(
     }
     .to_json();
     let mut retries = 0;
+    let end = tokio::time::Instant::now() + by.whole;
     loop {
-        let endpoint = Endpoint::client(client_config(target)?)
-            .map_err(|e| WtClose::ConnectFailed(format!("endpoint: {e}")))?;
+        let mut endpoint = None;
         let attempt = async {
+            let agent = agent_address(&target.url, by.dns).await?;
+            let endpoint = endpoint.insert(
+                Endpoint::client(client_config(target, agent)?)
+                    .map_err(|e| WtClose::ConnectFailed(format!("endpoint: {e}")))?,
+            );
             let conn = endpoint
                 .connect(target.url.as_str())
                 .await
@@ -414,21 +499,36 @@ async fn handshake(
                 }
             }
         };
-        match tokio::time::timeout(HANDSHAKE_DEADLINE, attempt).await {
-            Err(_) => return Err(WtClose::ConnectTimeout),
+        let until = end.min(tokio::time::Instant::now() + by.attempt);
+        let result = tokio::time::timeout_at(until, attempt).await;
+        let failed = |close: WtClose, endpoint: Option<Endpoint<_>>| {
+            let port = endpoint.and_then(|e| Some(e.local_addr().ok()?.port()));
+            if let Some(line) = failed_connect_line(&close, port) {
+                crate::log_line!("{line}");
+            }
+            Err(close)
+        };
+        match result {
+            Err(_) => return failed(WtClose::ConnectTimeout, endpoint),
             Ok(Ok((conn, control, ack))) => {
                 if ack.wt_proto > super::wire::WT_PROTO {
                     return Err(WtClose::Protocol(format!("wt_proto {}", ack.wt_proto)));
                 }
+                let endpoint = endpoint.expect("the connection came through it");
                 return Ok((endpoint, conn, control, ack));
             }
             Ok(Err(WtClose::Refused { code, .. }))
                 if code == "session_not_ready" && retries < NOT_READY_RETRIES =>
             {
                 retries += 1;
-                tokio::time::sleep(NOT_READY_RETRY).await;
+                let retry = tokio::time::Instant::now() + by.pause;
+                tokio::time::sleep_until(end.min(retry)).await;
+                if tokio::time::Instant::now() >= end {
+                    // No time is left for another attempt: the last one's socket is the one to name.
+                    return failed(WtClose::ConnectTimeout, endpoint);
+                }
             }
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(e)) => return failed(e, endpoint),
         }
     }
 }
@@ -594,26 +694,23 @@ pub async fn run(
     events: &mpsc::UnboundedSender<WtEvent>,
     commands: mpsc::UnboundedReceiver<WtCommand>,
 ) -> WtClose {
-    run_with(target, options, events, commands, CONNECT_DEADLINE).await
+    run_with(target, options, events, commands, CONNECT_BY).await
 }
 
-/// [`run`], with the overall connect deadline as a parameter (tests shorten it).
+/// [`run`], with the way to connect as a parameter.
 async fn run_with(
     target: WtTarget,
     options: WtOptions,
     events: &mpsc::UnboundedSender<WtEvent>,
     mut commands: mpsc::UnboundedReceiver<WtCommand>,
-    connect_deadline: Duration,
+    by: ConnectBy<'_>,
 ) -> WtClose {
     // A close asked for during the handshake ends it at once: each attempt can take the whole
     // 10 s deadline, and `session_not_ready` retries several. The whole connect, retries
-    // included, is bounded by `connect_deadline` (spec §4), so a fallback never waits longer.
+    // included, is bounded by `by.whole` (spec §4), so a fallback never waits longer.
     let mut early = VecDeque::new();
     let handshake = tokio::select! {
-        r = tokio::time::timeout(connect_deadline, handshake(&target, &options)) => match r {
-            Ok(r) => r,
-            Err(_) => Err(WtClose::ConnectTimeout),
-        },
+        r = handshake(&target, &options, by) => r,
         () = closed_by_caller(&mut commands, &mut early) => return WtClose::ClientClosed,
     };
     let (_endpoint, conn, mut control, ack) = match handshake {
@@ -1127,7 +1224,10 @@ mod tests {
             WtOptions::default(),
             &ev_tx,
             cmd_rx,
-            deadline,
+            ConnectBy {
+                whole: deadline,
+                ..CONNECT_BY
+            },
         ));
         assert_eq!(close, WtClose::ConnectTimeout);
         assert_eq!(close.fallback_reason(), Some("connect_timeout"));
@@ -1140,6 +1240,428 @@ mod tests {
             agent.log().hellos.len() > 1,
             "it retried before the deadline"
         );
+    }
+
+    /// A resolver for one name: it answers with `address`, or, without one, never.
+    #[derive(Debug, Default)]
+    struct Names {
+        address: Option<SocketAddr>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl DnsResolver for Names {
+        fn resolve(&self, host: &str) -> Pin<Box<dyn DnsLookupFuture>> {
+            self.asked.lock().unwrap().push(host.into());
+            match self.address {
+                Some(address) => Box::pin(async move { Ok(Some(address)) }),
+                None => Box::pin(std::future::pending()),
+            }
+        }
+    }
+
+    fn target_at(url: &str) -> WtTarget {
+        WtTarget {
+            url: url.into(),
+            token: "t".into(),
+            session_id: "s".into(),
+            cert_hashes: vec![[1; 32]],
+            trust: TrustPolicy::default(),
+        }
+    }
+
+    fn one_thread() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// Whether this machine has `at`, an IPv6 address. Some containers have none: then a line that
+    /// cargo does not hide says that the half of a test which needs it is left out.
+    fn has_ipv6(at: &str) -> bool {
+        let has = std::net::UdpSocket::bind((at, 0)).is_ok();
+        if !has {
+            crate::log_line!("SKIPPED: this machine has no {at}, so the IPv6 half is not tested");
+        }
+        has
+    }
+
+    #[test]
+    fn the_url_gives_the_agents_address() {
+        let rt = one_thread();
+        let names = Names {
+            address: Some("198.51.100.7:4433".parse().unwrap()),
+            ..Names::default()
+        };
+        let address = |url: &str| rt.block_on(agent_address(url, &names));
+        for (url, at) in [
+            ("https://192.0.2.10:4433/wt", "192.0.2.10:4433"),
+            ("https://192.0.2.10/wt", "192.0.2.10:443"),
+            ("https://[2001:db8::1]:4433/wt", "[2001:db8::1]:4433"),
+        ] {
+            assert_eq!(address(url), Ok(at.parse().unwrap()), "{url}");
+        }
+        assert!(names.asked.lock().unwrap().is_empty(), "nothing to resolve");
+        let found = address("https://agent.example:4433/wt/host-a");
+        assert_eq!(found, Ok("198.51.100.7:4433".parse().unwrap()));
+        assert_eq!(*names.asked.lock().unwrap(), ["agent.example:4433"]);
+
+        // A name may lead to an interface, which the connect needs too.
+        let link: SocketAddr =
+            std::net::SocketAddrV6::new("fe80::1".parse().unwrap(), 4433, 0, 7).into();
+        let names = Names {
+            address: Some(link),
+            ..Names::default()
+        };
+        let found = rt.block_on(agent_address("https://agent.example:4433/wt", &names));
+        assert_eq!(found, Ok(link));
+        let handed_on = rt.block_on(Found(link).resolve("agent.example:4433"));
+        assert_eq!(handed_on.unwrap(), Some(link));
+    }
+
+    /// A URL cannot name an interface, and the media connection is https only. Neither gets as far
+    /// as a resolver or a socket.
+    #[test]
+    fn a_url_without_a_usable_address_is_a_failed_connect() {
+        let rt = one_thread();
+        let names = Names::default();
+        let by = ConnectBy {
+            dns: &names,
+            ..CONNECT_BY
+        };
+        for url in [
+            "https://[fe80::1%en0]:4433/wt",
+            "https://[fe80::1%25en0]:4433/wt",
+            "http://agent.example:4433/wt",
+            "agent.example",
+        ] {
+            let close = rt.block_on(handshake(&target_at(url), &WtOptions::default(), by));
+            let close = close.err().expect("no connection");
+            assert!(
+                matches!(&close, WtClose::ConnectFailed(why) if why.starts_with("invalid URL: ")),
+                "{url}: {close:?}"
+            );
+        }
+        assert!(names.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_socket_is_of_the_family_of_the_agents_address() {
+        let rt = one_thread();
+        let _guard = rt.enter();
+        for (agent, bind, local) in [
+            ("192.0.2.10:4433", "InAddrAnyV4", "0.0.0.0"),
+            ("[2001:db8::1]:4433", "InAddrAnyV6", "::"),
+            ("[::ffff:192.0.2.10]:4433", "InAddrAnyDual", "::"),
+        ] {
+            let agent: SocketAddr = agent.parse().unwrap();
+            assert_eq!(format!("{:?}", bind_for(agent)), bind, "{agent}");
+            if agent.is_ipv6() && !has_ipv6("::") {
+                continue;
+            }
+            let config = client_config(&target_at("https://agent.example/wt"), agent).unwrap();
+            let endpoint = Endpoint::client(config).unwrap();
+            let ip = endpoint.local_addr().unwrap().ip();
+            assert_eq!(ip.to_string(), local, "{agent}");
+        }
+    }
+
+    /// An agent on either family is reached by its address and by a name, which is resolved once for
+    /// each attempt.
+    #[cfg(feature = "webtransport-agent")]
+    #[test]
+    fn an_agent_is_reached_by_address_and_by_name() {
+        use crate::webtransport::agent::{self, AgentScript, AgentVideo};
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        for ip in ["127.0.0.1", "::1"] {
+            if ip == "::1" && !has_ipv6(ip) {
+                continue;
+            }
+            let video = AgentVideo::Standard {
+                codec: "h264".into(),
+                frames: vec![vec![0; 100]],
+                width: 320,
+                height: 192,
+            };
+            let at = SocketAddr::new(ip.parse().unwrap(), 0);
+            let mut script = AgentScript::new("t", "s", video);
+            // The first `hello` is asked to come again.
+            script.not_ready = 1;
+            let agent = agent::start_at(rt.handle(), script, at).unwrap();
+            let named = format!("https://agent.example:{}/wt", agent.addr.port());
+            for (url, lookups) in [(named, 2), (agent.url(), 0)] {
+                let names = Names {
+                    address: Some(agent.addr),
+                    ..Names::default()
+                };
+                let target = WtTarget {
+                    cert_hashes: vec![agent.cert_sha256],
+                    ..target_at(&url)
+                };
+                let by = ConnectBy {
+                    dns: &names,
+                    ..CONNECT_BY
+                };
+                let options = WtOptions::default();
+                let (endpoint, _conn, _control, ack) = rt
+                    .block_on(handshake(&target, &options, by))
+                    .unwrap_or_else(|close| panic!("{url}: {close:?}"));
+                assert_eq!(ack.video.codec, "h264");
+                assert_eq!(
+                    endpoint.local_addr().unwrap().is_ipv4(),
+                    agent.addr.is_ipv4()
+                );
+                assert_eq!(names.asked.lock().unwrap().len(), lookups, "{url}");
+            }
+        }
+    }
+
+    /// Without hashes the server's trust rules get the URL's name, whatever address it leads to: an
+    /// authority that the player pinned vouches for that name only.
+    #[cfg(feature = "webtransport-agent")]
+    #[test]
+    fn the_certificate_is_checked_for_the_urls_name() {
+        use crate::media_candidate::ServerPin;
+        use crate::webtransport::agent::{self, AgentScript, AgentVideo};
+        use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
+        // An authority of the player's own, and what it issued for one name.
+        let key = || rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut ca = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, "Photon Test CA");
+        let ca_key = key();
+        let ca_der = ca.self_signed(&ca_key).unwrap().der().to_vec();
+        let leaf_key = key();
+        let leaf = rcgen::CertificateParams::new(vec!["agent.example".into()])
+            .unwrap()
+            .signed_by(&leaf_key, &rcgen::Issuer::new(ca, ca_key))
+            .unwrap()
+            .der()
+            .to_vec();
+        let hash = crate::tls_pin::fingerprint(&leaf);
+        let shown = wtransport::Identity::new(
+            CertificateChain::single(Certificate::from_der(leaf).unwrap()),
+            PrivateKey::from_der_pkcs8(leaf_key.serialize_der()),
+        );
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let video = AgentVideo::Standard {
+            codec: "h264".into(),
+            frames: vec![vec![0; 100]],
+            width: 320,
+            height: 192,
+        };
+        let script = AgentScript::new("t", "s", video);
+        let at = "127.0.0.1:0".parse().unwrap();
+        let agent = agent::start_as(rt.handle(), script, at, (shown, hash)).unwrap();
+        let connect = |name: &str| {
+            let names = Names {
+                address: Some(agent.addr),
+                ..Names::default()
+            };
+            let target = WtTarget {
+                cert_hashes: Vec::new(),
+                trust: TrustPolicy {
+                    pin: ServerPin::Ca {
+                        der: ca_der.clone(),
+                    },
+                    ..TrustPolicy::default()
+                },
+                ..target_at(&format!("https://{name}:{}/wt", agent.addr.port()))
+            };
+            let by = ConnectBy {
+                dns: &names,
+                ..CONNECT_BY
+            };
+            let connected = rt.block_on(handshake(&target, &WtOptions::default(), by));
+            connected.map(|_| ())
+        };
+        assert_eq!(connect("agent.example"), Ok(()));
+        let refused = connect("other.example");
+        assert!(
+            matches!(&refused, Err(WtClose::ConnectFailed(why)) if why.contains("certificate")),
+            "{refused:?}"
+        );
+    }
+
+    /// A name that is not resolved uses up the attempt's time, and a close ends the wait at once.
+    #[test]
+    fn finding_the_address_is_part_of_the_connect() {
+        let rt = one_thread();
+        let names = Names::default();
+        let target = target_at("https://agent.example:4433/wt");
+        let attempt = Duration::from_millis(300);
+        let by = ConnectBy {
+            dns: &names,
+            attempt,
+            ..CONNECT_BY
+        };
+        let started = Instant::now();
+        let close = rt.block_on(handshake(&target, &WtOptions::default(), by));
+        assert_eq!(close.err(), Some(WtClose::ConnectTimeout));
+        let took = started.elapsed();
+        assert!(
+            took >= attempt && took < attempt + Duration::from_secs(2),
+            "{took:?}"
+        );
+
+        let by = ConnectBy {
+            dns: &names,
+            ..CONNECT_BY
+        };
+        let (events, _) = mpsc::unbounded_channel();
+        let (commands, received) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let close = rt.block_on(async {
+            let run = run_with(target, WtOptions::default(), &events, received, by);
+            let close = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                commands.send(WtCommand::Close).unwrap();
+            };
+            tokio::join!(run, close).0
+        });
+        assert_eq!(close, WtClose::ClientClosed);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(names.asked.lock().unwrap().len(), 2, "both were waiting");
+    }
+
+    #[test]
+    fn a_failed_connect_is_logged_with_its_local_port() {
+        for close in [WtClose::ConnectTimeout, WtClose::ConnectFailed("x".into())] {
+            assert_eq!(
+                failed_connect_line(&close, Some(50123)).as_deref(),
+                Some("photon-webtransport: the connect failed (local port 50123)")
+            );
+            assert_eq!(failed_connect_line(&close, None), None, "no socket yet");
+        }
+        let answered = WtClose::Refused {
+            code: "auth_failed".into(),
+            message: None,
+        };
+        assert_eq!(failed_connect_line(&answered, Some(50123)), None);
+    }
+
+    /// Set in the child process that `a_failed_connect_writes_one_line` starts.
+    const CHILD: &str = "PHOTON_FAILED_CONNECT_CHILD";
+
+    /// Each failed connect is one line in the log, whichever of the two deadlines ended it. The log
+    /// is stderr, so a second process of this test program connects, and this one counts.
+    #[test]
+    fn a_failed_connect_writes_one_line() {
+        if let Ok(ends) = std::env::var(CHILD) {
+            let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}/wt", silent.local_addr().unwrap());
+            let soon = Duration::from_millis(200);
+            let by = match ends.as_str() {
+                "attempt" => ConnectBy {
+                    attempt: soon,
+                    ..CONNECT_BY
+                },
+                _ => ConnectBy {
+                    whole: soon,
+                    ..CONNECT_BY
+                },
+            };
+            let target = target_at(&url);
+            let started = Instant::now();
+            let close = one_thread().block_on(handshake(&target, &WtOptions::default(), by));
+            assert_eq!(close.err(), Some(WtClose::ConnectTimeout));
+            assert!(
+                started.elapsed() < HANDSHAKE_DEADLINE / 2,
+                "the shorter one"
+            );
+            return;
+        }
+        for ends in ["attempt", "whole"] {
+            let log = log_of_a_child("a_failed_connect_writes_one_line", ends);
+            assert_eq!(failed_ports(&log).len(), 1, "{ends}: {log}");
+        }
+    }
+
+    /// What this program logs when it runs `test` alone, with [`CHILD`] set to `value`.
+    fn log_of_a_child(test: &str, value: &str) -> String {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(format!("webtransport::session::tests::{test}"))
+            .args(["--exact", "--nocapture"])
+            .env(CHILD, value)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{value}: {log}");
+        log
+    }
+
+    /// The local ports in the log's lines about failed connects.
+    fn failed_ports(log: &str) -> Vec<&str> {
+        log.lines()
+            .filter_map(|l| l.strip_prefix("photon-webtransport: the connect failed (local port "))
+            .filter_map(|l| l.strip_suffix(")"))
+            .collect()
+    }
+
+    /// The whole connect's time runs out in the pause after a `session_not_ready`: no attempt
+    /// begins any more, and the one line names the socket of the last one.
+    #[cfg(feature = "webtransport-agent")]
+    #[test]
+    fn a_connect_that_ends_in_a_pause_begins_no_other_attempt() {
+        use crate::webtransport::agent::{self, AgentScript, AgentVideo};
+        if std::env::var_os(CHILD).is_none() {
+            let log = log_of_a_child(
+                "a_connect_that_ends_in_a_pause_begins_no_other_attempt",
+                "pause",
+            );
+            let ports = failed_ports(&log);
+            assert_eq!(ports.len(), 1, "{log}");
+            let seen = log.lines().find_map(|l| l.strip_prefix("the agent saw "));
+            assert_eq!(Some(ports[0]), seen, "{log}");
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let video = AgentVideo::Standard {
+            codec: "h264".into(),
+            frames: vec![vec![0; 100]],
+            width: 320,
+            height: 192,
+        };
+        let mut script = AgentScript::new("t", "s", video);
+        script.not_ready = u32::MAX;
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let names = Names {
+            address: Some(agent.addr),
+            ..Names::default()
+        };
+        let target = WtTarget {
+            cert_hashes: vec![agent.cert_sha256],
+            ..target_at(&format!("https://agent.example:{}/wt", agent.addr.port()))
+        };
+        // Time enough for the first attempt on a busy machine, and a pause that outlasts the rest.
+        let by = ConnectBy {
+            dns: &names,
+            whole: Duration::from_secs(2),
+            pause: Duration::from_secs(60),
+            ..CONNECT_BY
+        };
+        let started = Instant::now();
+        let close = rt.block_on(handshake(&target, &WtOptions::default(), by));
+        assert_eq!(close.err(), Some(WtClose::ConnectTimeout));
+        assert!(started.elapsed() >= by.whole);
+        assert_eq!(names.asked.lock().unwrap().len(), 1, "one attempt");
+        let log = agent.log();
+        assert_eq!(log.clients.len(), 1);
+        crate::log_line!("the agent saw {}", log.clients[0].port());
     }
 
     /// A pong whose `tc` no `Duration` can hold is dropped, not a panic.
