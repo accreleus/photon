@@ -2620,6 +2620,48 @@ fn a_closed_menus_controls_get_no_key() {
     }
 }
 
+/// A loader that comes over the picture while that has the focus, as after a session: Tab goes to its
+/// Cancel, and Return then presses it.
+fn a_loader_over_the_picture_has_the_keys() {
+    use palette_rig::{app, draw, press, signed_in_tablet};
+    use photon::model::AppModel;
+    use quasar_client_core::player::PlaybackPhase::Playing;
+    use touched::{focused, open};
+
+    let host = Rc::new(playing::Host::default());
+    let mut cx = app();
+    let model = signed_in_tablet(Rc::new(playing::Runtimes(Rc::clone(&host))));
+    let (window, view) = open(&mut cx, model);
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+        draw(cx, window);
+    };
+    let loader = |model: &AppModel| matches!(model.screen(), Screen::Session(session) if session.loader.is_some());
+    host.session.set(Some((Playing, 0)));
+    model(&mut cx, &|model| {
+        model.tick();
+    });
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    host.session.set(None);
+    model(&mut cx, &|model| {
+        model.tick();
+        model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+        assert!(loader(model), "the press's loader");
+    });
+    assert!(focused(&mut cx, window, elements::SESSION_VIDEO));
+    assert!(press(&mut cx, window, "tab"));
+    assert!(focused(&mut cx, window, elements::LOADER_CANCEL), "Tab");
+    press(&mut cx, window, "enter");
+    model(&mut cx, &|model| assert!(!loader(model), "cancelled"));
+}
+
 /// The fixture's runtimes, with the session that [`playing::Host`] names.
 mod playing {
     use photon::device::{Decoders, DeviceFacts};
@@ -2654,7 +2696,7 @@ mod playing {
             Ok(Rc::new(Playing(inner, Rc::clone(&self.0))))
         }
         fn media_engine(&self) -> bool {
-            FixtureRuntimes.media_engine()
+            true
         }
     }
 
@@ -2724,6 +2766,10 @@ mod playing {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_loader_over_the_picture_has_the_keys",
+        a_loader_over_the_picture_has_the_keys,
+    ),
     (
         "a_closed_menus_controls_get_no_key",
         a_closed_menus_controls_get_no_key,

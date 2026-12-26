@@ -316,8 +316,16 @@ pub fn install_keys_without_focus<V: ModelView>(
     let view = cx.weak_entity();
     cx.intercept_keystrokes(move |event, window, cx| {
         // No context: no control that is drawn has the focus. `window.focused` also answers with one
-        // that is gone.
-        if window.window_handle() != target || !window.context_stack().is_empty() {
+        // that is gone. The picture keeps the focus under a loader or a card that comes over it, where
+        // it stands for nothing.
+        if window.window_handle() != target {
+            return;
+        }
+        let drawn = !window.context_stack().is_empty();
+        if drawn
+            && !gpui_ui_kit::Button::focus_handle_for(crate::elements::SESSION_VIDEO, cx)
+                .is_focused(window)
+        {
             return;
         }
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
@@ -344,8 +352,11 @@ pub fn install_keys_without_focus<V: ModelView>(
             return;
         }
         let keys = crate::screens::Keys::of(&screen);
-        let picture = |keys: &crate::screens::Keys| keys.control == crate::elements::SESSION_VIDEO;
-        if key == "escape" && !keys.as_ref().is_some_and(picture) {
+        let picture = keys
+            .as_ref()
+            .is_some_and(|keys| keys.control == crate::elements::SESSION_VIDEO);
+        // The picture's own keys, with the focus on it, need no help.
+        if (drawn && picture) || (key == "escape" && !picture) {
             return;
         }
         let Some(keys) = keys else {
