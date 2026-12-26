@@ -1,0 +1,4 @@
+The OpenGL API registry, xml/gl.xml of https://github.com/KhronosGroup/OpenGL-Registry, begins with:
+
+Copyright 2013-2020 The Khronos Group Inc.
+SPDX-License-Identifier: Apache-2.0

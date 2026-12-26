@@ -221,9 +221,10 @@ class EmbeddedNoticesTest(unittest.TestCase):
 
     def test_text_without_a_copyright_line_says_so(self) -> None:
         new = mod.apply_rows(every_crate(self.rows)[0], self.rows)
-        self.assertEqual(new.count("Copyright line: none in this file."), 1)
-        at = new.index("Copyright line: none in this file.")
-        self.assertIn("display-link", new[at - 200 : at])
+        above = new.split("Copyright line: none in this file.")[:-1]
+        self.assertEqual(len(above), 2)
+        for project in ("BrainiumLLC/display-link", "fschutt/fastblur"):
+            self.assertEqual(sum(project in text[-200:] for text in above), 1, project)
 
     def test_copyright_lines(self) -> None:
         for line in (

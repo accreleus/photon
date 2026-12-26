@@ -163,8 +163,10 @@ def description_errors(
             for m in filter(None, map(CONTAINED_RE.match, part.splitlines())):
                 sections.setdefault((m["crate"], m["version"]), []).append((spdx_id, lines))
     errors: list[str] = []
-    for key in sorted(listed & packages.keys()):
-        for crate_dir, _ in packages[key]:
+    for key in sorted(listed):
+        if key not in packages:
+            errors.append(f"{' '.join(key)}: not in cargo metadata, so its source cannot be read")
+        for crate_dir, _ in packages.get(key, ()):
             for path in description_files(crate_dir):
                 name = path.relative_to(crate_dir).as_posix()
                 if (*key, name) in NO_CODE_FROM:
@@ -301,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         errors, report = sweep(
             text, packages, _tsv_keys(args.audited), _tsv_keys(args.vendored, "prepend")
         )
-        errors += description_errors(text, packages)
+        errors = list(dict.fromkeys(errors + description_errors(text, packages)))
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
