@@ -1488,10 +1488,11 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
 /// The focus ring for this frame: on the focused element of `screen`'s focus map, after a key
 /// press or a controller's move (not after a click).
 ///
-/// End session keeps the focus only while a session's frame draws it. Where it does not (the
-/// input captured, a loader or a card over the picture, a game being swapped, the bar hidden),
-/// the focus goes to where it rests ([`crate::model::hud::rest_focus`]) after this frame: the
-/// button that comes back into view is then not the one a key presses.
+/// End session keeps the focus only while a session's frame draws it. Where it does not (a loader
+/// or a card over the picture, a game being swapped, the bar hidden), the focus goes to where it
+/// rests ([`crate::model::hud::rest_focus`]) after this frame: the button that comes back into
+/// view is then not the one a key presses. While the game has the input the model has asked the
+/// focus onto the picture already (`AppModel::follow_capture`), from End session as from Menu.
 ///
 /// The bar's chevron is one button with two names: Menu at rest, Close while the menu is open. A
 /// focus that rests on the one this frame does not draw goes to the other, where the frame draws
@@ -1500,8 +1501,9 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
 /// outside the session's menu (a pilot's summon and Escape with no frame between them). It is no
 /// move of the person's: nothing is armed by it, and where the model asks the focus to go after
 /// the menu opens or closes is unchanged. Where the frame draws neither (the input captured, a
-/// loader) nothing happens here; End session's rule above may then rest the focus on Menu, and
-/// the frame that draws the bar again, open or closed, finds it by this one.
+/// loader) nothing happens here. Under a loader End session's rule above may then rest the focus
+/// on Menu, and the frame that draws the bar again, open or closed, finds it by this one; while
+/// the game has the input the focus is on the picture, and this rule has nothing to move.
 pub fn ring(model: &AppModel, screen: &Screen, window: &mut Window, cx: &mut App) -> Ring {
     let end = gpui_ui_kit::Button::focus_handle_for(crate::elements::HUD_EXIT, cx);
     let end_focused = end.is_focused(window);

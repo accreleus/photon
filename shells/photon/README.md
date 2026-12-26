@@ -1313,10 +1313,16 @@ the drawing in `hud_view.rs`.
   elsewhere, never on End session: the next Space, Return or A is meant for the game. A focus that
   is lost (a banner pressed away, a session that starts, the bar hidden at rest with `never`) goes
   to the picture, not to Menu: the session's shortcuts work from there, and Tab, Space and
-  Return do nothing. End session
-  keeps the focus only while it is drawn and only for its own session: when the input is captured,
-  a loader lies over the picture, or another session takes this one's place, the focus goes to
-  where it rests. The bar's chevron is one button with two names (Menu at rest, Close while
+  Return do nothing. As the game takes
+  the input the focus goes to the picture too, from Menu and from End session alike, and it is
+  there when the input comes back: nobody has a ring then, and the way back into the menu is its
+  shortcut. Once the game has had the input in a session, a menu that closes rests the focus on
+  the picture, not on Menu, however it was opened, by the keyboard or the mouse; Menu is where it
+  rests only in a session the game never had (core takes the input at a session's start if the
+  window is key, so that is rare). A session that takes another's place has the focus on its
+  picture as well. End session
+  keeps the focus only while it is drawn and only for its own session: under a loader or a card, or
+  with the bar hidden, the focus goes to where it rests. The bar's chevron is one button with two names (Menu at rest, Close while
   open): a focus that rests on it stays on it as the menu opens or closes, in the frame that
   draws the change, so a key that comes before the next frame still has the menu around it. The summoned bar's hint line lists ⌃⌥⇧Q (closes), ⌃⌥⇧Z (captures and releases; a
   summon while captured released input) and Esc. ⇧S while released opens Stats. ⌃⌘F toggles full screen. ⌃⌥⇧Z while released captures.
