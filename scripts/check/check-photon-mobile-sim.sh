@@ -133,7 +133,7 @@ else
     fail "no $RUNTIME_PLATFORM simulator runtime is installed (xcodebuild -downloadPlatform $RUNTIME_PLATFORM)"
 fi
 echo "    $UDID ${kind#-} ${runtime#-}"
-if ! simctl 60 list devices booted | grep -q "$UDID"; then
+if ! grep -q "$UDID" < <(simctl 60 list devices booted); then
     simctl 90 boot "$UDID"
     BOOTED=1
 fi

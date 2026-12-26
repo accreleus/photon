@@ -35,7 +35,9 @@ echo "==> testing bundle layout: $APP_BUNDLE"
 
 # ── 1. No standalone libquasar_client_core.dylib ────────────────────────────────────────
 echo "--> no standalone libquasar_client_core.dylib"
-if find "$APP_BUNDLE" -name 'libquasar_client_core.dylib' | grep -q .; then
+standalone="$(find "$APP_BUNDLE" -name 'libquasar_client_core.dylib')" \
+    || fail "could not search $APP_BUNDLE"
+if [[ -n "$standalone" ]]; then
     fail "$APP_BUNDLE still contains libquasar_client_core.dylib -- the core should be statically linked, not staged as a standalone dylib"
 fi
 echo "    OK"
