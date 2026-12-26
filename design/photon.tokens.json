@@ -164,6 +164,7 @@
     "play-h": { "type": "length", "px": 44 },
     "title-inset": { "type": "length", "px": 84 },
     "form-panel-w": { "type": "length", "px": 560 },
+    "field-text": { "type": "length", "px": 14 },
     "session-notice-w": { "type": "length", "px": 360 },
     "verdict-dot": { "type": "length", "px": 7 },
     "verdict-dot-nudge": { "type": "length", "px": 5 },

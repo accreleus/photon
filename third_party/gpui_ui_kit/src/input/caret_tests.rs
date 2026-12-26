@@ -93,7 +93,7 @@ fn each_change_is_told_once_with_the_caret_that_is_drawn(cx: &mut TestAppContext
     assert!(editing(&mut rig), "it was asked");
     told_the_caret(&mut rig, "the focus");
 
-    let changes: [(&str, fn(&mut Rig)); 9] = [
+    let changes: [(&str, fn(&mut Rig)); 10] = [
         ("the caret", |rig| rig.key("left")),
         ("the text and the caret", |rig| rig.type_text("x")),
         ("to the start", |rig| rig.key("home")),
@@ -102,6 +102,7 @@ fn each_change_is_told_once_with_the_caret_that_is_drawn(cx: &mut TestAppContext
         ("the line under a finger", |rig| rig.slides_by(20.0)),
         ("the field's width", |rig| rig.width(NARROW + 60.0)),
         ("the place of the field: its page", |rig| rig.page_down()),
+        ("the text's size (#391)", |rig| rig.text_size(18.9)),
         ("the owner's text", |rig| rig.owner_sets("short")),
     ];
     for (what, change) in changes {
@@ -115,10 +116,18 @@ fn each_change_is_told_once_with_the_caret_that_is_drawn(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_caret_is_told_where_it_is_drawn_at_every_place_in_the_text(cx: &mut TestAppContext) {
-    // Before the first letter too, where no letter ends at the caret.
+    // Before the first letter too, where no letter ends at the caret; and all of it again with a
+    // larger text (#391).
     let mut rig = Rig::new(cx, "", NARROW);
     rig.focus();
-    for text in ["", "abc", LONG] {
+    for (text, size) in [
+        ("", 14.0),
+        ("abc", 14.0),
+        (LONG, 14.0),
+        ("", 18.9),
+        (LONG, 18.9),
+    ] {
+        rig.text_size(size);
         rig.owner_sets(text);
         rig.key("home");
         told_the_caret(&mut rig, "at the start");

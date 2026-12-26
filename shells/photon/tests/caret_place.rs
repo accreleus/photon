@@ -39,6 +39,8 @@ use photon::theme::Layout;
 const EMAIL: &str = "william.miller@example.com";
 /// The kit marks a field's caret with its id and this ending.
 const CARET: &str = "sign-in.email-cursor";
+/// How wide the font draws an "m" at the usual text size, up to a pixel.
+const M: f32 = 12.0;
 /// How far left of its drawn caret a boundary is taken to be: the middle of the pixel the
 /// caret's place is rounded up by.
 const CARET_SLACK: f32 = 0.5;
@@ -310,6 +312,13 @@ fn letters_take_their_clicks(form: Form, window: (f32, f32), text: f32) {
         width('m'),
         width('@'),
         width('i')
+    );
+
+    // At 135 % the letters did not grow before #391, and this case said nothing of it.
+    assert!(
+        (width('m') - px(M * text)).abs() < px(1.1),
+        "{case}: the m is {:?} wide, and {M} at the usual size",
+        width('m')
     );
 
     for letter in ['i', 'm', '@'] {

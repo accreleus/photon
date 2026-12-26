@@ -49,6 +49,9 @@ const KEYBOARD: (f32, f32) = (844.0, 200.0);
 /// Windows every form of these tests is lower than.
 const LOW: [(f32, f32); 2] = [SIDEWAYS, KEYBOARD];
 
+/// The person's text sizes: the usual one and the largest.
+const TEXT: [f32; 2] = [1.0, tokens::TEXT_SCALE_LARGEST];
+
 const NOTICE: &str = "You are signed out here. The server did not answer, so it may keep this \
                       sign-in until it expires. To be sure that it ends, change your password.";
 
@@ -58,16 +61,18 @@ const ENDLESS: u32 = 60;
 
 struct View {
     screen: Rc<RefCell<Screen>>,
+    layout: Layout,
     ui: Ui,
     /// The frames drawn since the last act.
     drawn: Rc<Cell<u32>>,
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(self.drawn.get() + 1);
         assert!(self.drawn.get() < ENDLESS, "frames without end");
         photon::theme::forget_placed();
+        photon::theme::sync_layout(self.layout, window, cx);
         // A copy for every frame, as the app draws it.
         screens::render(&self.screen.borrow(), &self.ui.clone(), cx)
     }
@@ -111,15 +116,22 @@ fn chrome_of(form: Form) -> Chrome {
     }
 }
 
-fn rig(screen: Screen, form: Form, (width, height): (f32, f32)) -> Rig {
+fn rig(screen: Screen, form: Form, window: (f32, f32)) -> Rig {
+    rig_at(screen, form, window, 1.0)
+}
+
+/// [`rig`] with text at `text` times its size.
+fn rig_at(screen: Screen, form: Form, (width, height): (f32, f32), text: f32) -> Rig {
     let mut cx = HeadlessAppContext::with_platform(text_system(), Arc::new(()), || Ok(None));
+    let layout = if form == Form::Tv {
+        Layout::of(form, width, height)
+    } else {
+        Layout::DESKTOP
+    }
+    .with_text(text);
     let safe = cx.update(|app| {
         photon::theme::install(app);
-        photon::theme::set_layout(if form == Form::Tv {
-            Layout::of(form, width, height)
-        } else {
-            Layout::DESKTOP
-        });
+        photon::theme::set_layout(layout);
         photon::theme::set_viewport(size(px(width), px(height)), app);
         screens::bind_keys(app);
         chrome_of(form).safe_area
@@ -153,6 +165,7 @@ fn rig(screen: Screen, form: Form, (width, height): (f32, f32)) -> Rig {
             *kept.borrow_mut() = Some(ui.focus.clone());
             app.new(|_| View {
                 screen: shown,
+                layout,
                 ui,
                 drawn: frames,
             })
@@ -454,12 +467,14 @@ fn many_servers() -> (Screen, uuid::Uuid) {
     (screen, uuid::Uuid::from_u128(12))
 }
 
-/// Run `run` in a window of [`LOW`], with a notice or without, by finger or wheel.
+/// Run `run` in a window of [`LOW`], with a notice or without, by finger or wheel, with text at its
+/// usual size and at 135 % (#391).
 fn every_control_of_the_sign_in_form_is_reached_and_pressed(run: usize) {
     let window = LOW[run % 2];
     let notice = run / 2 % 2 == 1;
-    let hand = [Hand::Finger, Hand::Wheel][run / 4];
-    let mut rig = rig(sign_in(notice), Form::Desktop, window);
+    let hand = [Hand::Finger, Hand::Wheel][run / 4 % 2];
+    let text = TEXT[run / 8];
+    let mut rig = rig_at(sign_in(notice), Form::Desktop, window, text);
     for id in [SIGN_IN_SUBMIT, SIGN_IN_CHANGE_SERVER] {
         rig.reach(hand, id);
         rig.press(id);
@@ -788,7 +803,7 @@ fn a_form_that_fits_does_not_scroll(run: usize) {
 }
 
 /// The server's address with an error and its details, the plain-HTTP warning, the saved servers:
-/// what is last on each is reached and pressed.
+/// what is last on each is reached and pressed, with text at its usual size and at 135 %.
 fn the_other_setup_forms_scroll_too(run: usize) {
     let (servers, last) = many_servers();
     let remove = elements::server_remove(last);
@@ -809,9 +824,9 @@ fn the_other_setup_forms_scroll_too(run: usize) {
         ),
         (servers, (1120.0, 700.0), vec![remove.as_str(), SERVERS_ADD]),
     ];
-    let (screen, window, ids) = cases[run / 2].clone();
+    let (screen, window, ids) = cases[run / 2 % 5].clone();
     let hand = [Hand::Finger, Hand::Wheel][run % 2];
-    let mut rig = rig(screen, Form::Desktop, window);
+    let mut rig = rig_at(screen, Form::Desktop, window, TEXT[run / 10]);
     let last = ids.last().unwrap();
     assert!(!rig.shows(last), "{window:?}: {last} is out of sight");
     for id in &ids {
@@ -1035,7 +1050,7 @@ type Case = (&'static str, usize, fn(usize));
 const CASES: &[Case] = &[
     (
         "every_control_of_the_sign_in_form_is_reached_and_pressed",
-        8,
+        16,
         every_control_of_the_sign_in_form_is_reached_and_pressed,
     ),
     (
@@ -1100,7 +1115,7 @@ const CASES: &[Case] = &[
     ),
     (
         "the_other_setup_forms_scroll_too",
-        10,
+        20,
         the_other_setup_forms_scroll_too,
     ),
     (

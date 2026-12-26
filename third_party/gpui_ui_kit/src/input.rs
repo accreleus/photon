@@ -181,6 +181,7 @@ pub struct Input {
     placeholder: Option<SharedString>,
     label: Option<SharedString>,
     size: InputSize,
+    text_size: Option<Pixels>,
     horizontal_padding: Option<gpui::Rems>,
     variant: InputVariant,
     disabled: bool,
@@ -212,6 +213,7 @@ pub struct Input {
     /// Focus handle for this input
     focus_handle: Option<FocusHandle>,
     aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
     aria_role: Option<AriaRole>,
 }
 
@@ -248,6 +250,7 @@ impl Input {
             placeholder: None,
             label: None,
             size: InputSize::default(),
+            text_size: None,
             horizontal_padding: None,
             variant: InputVariant::default(),
             disabled: false,
@@ -271,6 +274,7 @@ impl Input {
             on_selection_change: None,
             focus_handle: None,
             aria_label: None,
+            aria_description: None,
             aria_role: None,
         }
     }
@@ -319,6 +323,14 @@ impl Input {
     /// Set input size
     pub fn size(mut self, size: InputSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Photon delta 17: draw what is typed, its mask and the placeholder at `size` and not at the
+    /// text size of [`Self::size`]. The line, the caret and so the field's height grow with it;
+    /// the padding, a label and an error stay. For an app whose person chooses a text size.
+    pub fn text_size(mut self, size: Pixels) -> Self {
+        self.text_size = Some(size);
         self
     }
 
@@ -507,6 +519,14 @@ impl Input {
     /// Set an explicit ARIA label
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Photon delta 17: what assistive technology says after the field's name and value. For the
+    /// placeholder of a field that has a label: the kit gives the placeholder only as the name of a
+    /// field without one.
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
         self
     }
 
@@ -1868,12 +1888,16 @@ impl Render for InputEntity {
         let global_theme = cx.theme();
         let theme = InputTheme::from(global_theme.as_ref());
 
-        let (py, _text_size_class) = match props.size {
-            InputSize::Xs => (px(2.0), "text_xs"),
-            InputSize::Sm => (px(4.0), "text_xs"),
-            InputSize::Md => (px(8.0), "text_sm"),
-            InputSize::Lg => (px(12.0), "text_base"),
+        // The usual text size of each, in a window whose rem is the usual one.
+        let (py, usual_text) = match props.size {
+            InputSize::Xs => (px(2.0), px(12.0)),
+            InputSize::Sm => (px(4.0), px(12.0)),
+            InputSize::Md => (px(8.0), px(14.0)),
+            InputSize::Lg => (px(12.0), px(16.0)),
         };
+        // Photon delta 17: how much larger than that the owner wants it. What is a fixed number of
+        // pixels for a line of text grows by it.
+        let grown = props.text_size.map_or(1.0, |size| size / usual_text);
 
         let effective_error = props.effective_error();
         let has_error = effective_error.is_some();
@@ -2056,6 +2080,9 @@ impl Render for InputEntity {
             InputSize::Md => text_el.text_sm(),
             InputSize::Lg => text_el,
         };
+        if let Some(size) = props.text_size {
+            text_el = text_el.text_size(size);
+        }
 
         if props.multiline {
             let text = if display_text.is_empty() {
@@ -2085,8 +2112,8 @@ impl Render for InputEntity {
                 .w_full()
                 .flex_col()
                 .items_start()
-                .line_height(px(20.0))
-                .min_h(px(40.0))
+                .line_height(px(20.0 * grown))
+                .min_h(px(40.0 * grown))
                 .text_color(if props.value.is_empty() && !editing_text {
                     placeholder_color
                 } else {
@@ -2102,7 +2129,10 @@ impl Render for InputEntity {
                                 && let Some(position) = layout.position_for_index(cursor_byte)
                             {
                                 window.paint_quad(gpui::fill(
-                                    gpui::Bounds::new(position, gpui::size(px(1.5), px(20.0))),
+                                    gpui::Bounds::new(
+                                        position,
+                                        gpui::size(px(1.5), px(20.0 * grown)),
+                                    ),
                                     cursor_color,
                                 ));
                             }
@@ -2139,7 +2169,7 @@ impl Render for InputEntity {
                     InputSize::Sm => px(14.0),
                     InputSize::Md => px(20.0),
                     InputSize::Lg => px(24.0),
-                };
+                } * grown;
 
                 if !before.is_empty() {
                     pieces.push(Self::drawn_piece(0, before, &mut drawn).into_any_element());
@@ -2196,7 +2226,8 @@ impl Render for InputEntity {
             text_el = text_el
                 .debug_selector(move || format!("{id}-placeholder:{drawn_here}"))
                 .text_color(placeholder_color)
-                .child(display_text);
+                .min_w_0()
+                .child(one_line_hint(display_text));
         } else {
             let piece = Self::drawn_piece(0, display_text, &mut drawn);
             line = Some((vec![piece.into_any_element()], None));
@@ -2256,6 +2287,9 @@ impl Render for InputEntity {
         }
 
         let mut native = apply_native_accessibility(input_wrapper, native_label, &native_props);
+        if let Some(description) = &props.aria_description {
+            native = native.aria_description(description.clone());
+        }
         // Photon delta (PHOTON.md item 4): a single-line field's native role says what it
         // holds (an explicit `aria_role` still wins), and an assistive app may set its value
         // (`SetValue`) or replace its selection (`ReplaceSelectedText`), as password managers
@@ -2298,6 +2332,20 @@ impl Render for InputEntity {
 
         container
     }
+}
+
+/// A placeholder on one line: one that is longer than its field ends in an ellipsis (Photon delta
+/// 17). Before, it ran on over the field's edge.
+fn one_line_hint(text: SharedString) -> impl IntoElement {
+    let text = gpui::StyledText::new(text);
+    #[cfg(test)]
+    size_tests::note_hint(text.layout());
+    div()
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text)
 }
 
 /// A piece of a single-line text as it is drawn: the `char` index it begins at, its text, and
@@ -2450,6 +2498,10 @@ mod caret_tests;
 #[cfg(test)]
 #[path = "input/focus_tests.rs"]
 mod focus_tests;
+
+#[cfg(test)]
+#[path = "input/size_tests.rs"]
+mod size_tests;
 
 #[cfg(test)]
 mod window_tests;

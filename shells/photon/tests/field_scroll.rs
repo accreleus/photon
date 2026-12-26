@@ -36,6 +36,8 @@ use photon::theme::Layout;
 const PHONE: (f32, f32) = (390.0, 844.0);
 /// Sixty-four letters, wide and narrow ones, each the name of a key.
 const NAME: &str = "ThequietharbourbeyondthenorthernlighthouseatlowtideWWWiiiWWWmmm0";
+/// How wide the font draws ".com" at the usual text size, up to a pixel.
+const COM: f32 = 30.0;
 /// How long one case may take. Each runs for a few seconds.
 const CASE_LIMIT: Duration = Duration::from_secs(40);
 
@@ -342,6 +344,12 @@ fn the_letters_in_sight_take_their_clicks(text: f32) {
     assert!(
         frame.right() - end < px(24.0),
         "the text is longer than its field and ends at the field's edge: {end:?} in {frame:?}"
+    );
+    // At 135 % the letters did not grow before #391, and this case said nothing of it.
+    let wide = drawn[last] - drawn[last - 4];
+    assert!(
+        (wide - px(COM * text)).abs() < px(3.0),
+        "at {text}: \".com\" is {wide:?} wide, and {COM} at the usual size"
     );
     for letter in ['i', 'm', '@'] {
         let at = address.rfind(letter).unwrap();

@@ -128,6 +128,11 @@ impl Line {
             caret_at,
             width: pieces.last().map_or(0.0, |last| last.1),
             room: bounds.size.width.into(),
+            letters: window
+                .text_style()
+                .font_size
+                .to_pixels(window.rem_size())
+                .into(),
         });
         let offset = window.pixel_snap(px(offset));
         (offset, bounds.left() + px(caret_at.0) - offset)
