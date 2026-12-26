@@ -148,6 +148,26 @@ if [[ ! -f "$NICE_PLUGIN" ]]; then
 fi
 cp -f "$NICE_PLUGIN" "$PLUGIN_DEST/libgstnice.dylib"
 
+# libidn2 is Photon's own build, without gl/progname.c (build-libidn2-macos.sh). Put there before the
+# walk below, which then finds it staged and does not copy Homebrew's; on every run, so that a bundle
+# staged earlier gets it too.
+REBUILT_LIBIDN2="$REPO_ROOT/third_party/build/libidn2/libidn2.0.dylib"
+installed_libidn2="$(brew list --versions libidn2 || true)"
+if [[ -f "$REBUILT_LIBIDN2" \
+    && "libidn2 $(cat "$(dirname "$REBUILT_LIBIDN2")/version" 2>/dev/null)" == "$installed_libidn2" ]]; then
+    cp -f "$REBUILT_LIBIDN2" "$FRAMEWORK_DEST/libidn2.0.dylib"
+    echo "==> using Photon's build of libidn2.0.dylib"
+    echo "    sha256 $(shasum -a 256 "$REBUILT_LIBIDN2" | awk '{print $1}')"
+elif [[ "${PHOTON_RELEASE_STAGING:-0}" == "1" ]]; then
+    echo "ERROR: no build of libidn2 for the installed ${installed_libidn2:-(none)}" >&2
+    echo "       build it first: scripts/build/build-libidn2-macos.sh" >&2
+    exit 1
+else
+    echo "WARNING: staging Homebrew's libidn2 for a DEV build. Not for release." >&2
+    echo "         Build Photon's with scripts/build/build-libidn2-macos.sh" >&2
+    rm -f "$FRAMEWORK_DEST/libidn2.0.dylib"
+fi
+
 if [[ ! -x "$GST_SCANNER" ]]; then
     echo "ERROR: required GStreamer plugin scanner missing: $GST_SCANNER" >&2
     exit 1

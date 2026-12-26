@@ -209,6 +209,10 @@ jobs:
           echo "$sha  $SRC/photon-applemedia/$(basename "$url")" | shasum -a 256 -c -
           cp third_party/patches/gst-plugins-bad/*.patch scripts/build/build-gstreamer-patched-macos.sh \
             scripts/lib/applemedia-patches.sh "$SRC/photon-applemedia/"
+          # libidn2, which is not Homebrew's build: the source, the patch and the build script with all it
+          # reads, in the folders that it expects. The script runs from there before the archive is made.
+          scripts/release/gather-own-builds.sh "$SRC"
+          scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
           cat > "$SRC/README.txt" <<EOF
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
@@ -219,6 +223,9 @@ jobs:
           homebrew-cache/      every source archive, resource and patch those formulae use
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
                                the modified libgstapplemedia.dylib
+          photon-libidn2/      libidn2 source, Photon's patch and the script that builds the bundled
+                               libidn2.0.dylib, modified on 2026-12-26, from them:
+                               photon-libidn2/scripts/build/build-libidn2-macos.sh
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
           EOF
@@ -417,6 +424,11 @@ jobs:
             echo "[\`third_party/patches/gst-plugins-bad\`](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME/third_party/patches/gst-plugins-bad)"
             echo "and [\`scripts/build/build-gstreamer-patched-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-gstreamer-patched-macos.sh)"
             echo "rebuilds it (both are also in the source archive above)."
+            echo
+            echo "\`libidn2.0.dylib\` is modified, by Photon on 2026-12-26. It is built by"
+            echo "[\`scripts/build/build-libidn2-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-libidn2-macos.sh)"
+            echo "from the source in the table, without \`gl/progname.c\`, which only the command-line tool"
+            echo "needs. The source archive has the source, the patch and the script, ready to run."
           } > notes.md
           cat notes.md
 

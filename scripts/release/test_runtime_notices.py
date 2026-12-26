@@ -112,6 +112,7 @@ class Case(unittest.TestCase):
         # Staging rewrites the load commands of every plugin and signs it, also of the patched one.
         self.install_and_stage("libgstdtls.dylib", b"dtls code")
         self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code", b"code [photon-patched: av1C synthesis]")
+        self.install_libidn2(b"\0__idn2_bidi\0rest\0")
         for name in ("THIRD-PARTY-NOTICES.txt", "GStreamer-macOS.md"):
             (contents / "Resources/ThirdPartyLicenses" / name).write_text("text\n")
         self.runtime = contents / "Resources/ThirdPartyLicenses/runtime"
@@ -133,6 +134,16 @@ class Case(unittest.TestCase):
         (self.brew / "gstreamer/lib/gstreamer-1.0" / name).write_bytes(mach_o(code))
         staged = mach_o(staged_code or code, b"@rpath/libx.dylib", b"signature")
         (self.app / "Contents/PlugIns/gstreamer" / name).write_bytes(staged)
+
+    def install_libidn2(self, staged: bytes) -> None:
+        """Homebrew's in Homebrew, Photon's where its script leaves it, and `staged` in the app."""
+        for path, code in (
+            (self.brew / "libidn2/lib" / mod.LIBIDN2, b"\0__idn2_bidi\0_program_name\0_set_program_name\0"),
+            (self.repo / "third_party/build/libidn2" / mod.LIBIDN2, b"\0__idn2_bidi\0rest\0"),
+            (self.app / "Contents/Frameworks" / mod.LIBIDN2, staged),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(mach_o(code, signature=str(path).encode()))
 
     def sbom(self) -> dict:
         return json.loads((self.runtime.parent / "gstreamer-runtime.spdx.json").read_text())
@@ -302,18 +313,31 @@ class GeneratorTest(Case):
     def test_only_the_patched_plugin_is_called_patched(self) -> None:
         self.assert_passes(self.generate())
         for name, origin in self.origins().items():
-            expected = "Photon-patched (" if name == mod.PATCHED_LIBRARY else "Homebrew package "
+            patched = name in (mod.PATCHED_LIBRARY, mod.LIBIDN2)
+            expected = "Photon-patched (" if patched else "Homebrew package "
             self.assertTrue(origin.startswith(expected), (name, origin))
         self.assert_passes(self.check())
-        # The stock applemedia, staged: nothing is patched.
+        # The stock applemedia, staged: only libidn2 is patched.
         self.install_and_stage(mod.PATCHED_LIBRARY, b"stock code")
         self.assert_passes(self.generate())
-        self.assertFalse([o for o in self.origins().values() if "patched" in o])
+        self.assertEqual([n for n, o in self.origins().items() if "patched" in o], [mod.LIBIDN2])
         self.assert_passes(self.check())
 
     def test_other_changed_plugin_fails(self) -> None:
         self.install_and_stage("libgstdtls.dylib", b"dtls code", b"other code")
         self.assert_fails(self.generate(), "libgstdtls.dylib is not the plugin of the bottle")
+
+    def test_a_release_has_photons_libidn2(self) -> None:
+        homebrews = b"\0__idn2_bidi\0_program_name\0_set_program_name\0"
+        for code in (homebrews, b"\0__idn2_bidi\0another build\0"):
+            with self.subTest(code):
+                self.install_libidn2(code)
+                self.assert_fails(self.generate(), "libidn2.0.dylib is not the one that")
+        # A development build may have Homebrew's. The SBOM says so, and the bundle check refuses it.
+        self.install_libidn2(homebrews)
+        self.assert_passes(self.generate(release=False))
+        self.assertTrue(self.origins()[mod.LIBIDN2].startswith("Homebrew package libidn2 "))
+        self.assert_fails(self.check(), "libidn2.0.dylib contains gl/progname.c")
 
 
 class BundleCheckTest(Case):
@@ -357,6 +381,13 @@ class BundleCheckTest(Case):
                 path.write_text(json.dumps(document))
                 self.assert_fails(self.check(), error)
                 path.write_text(before)
+
+    def test_libidn2_with_progname_or_without_symbols_fails(self) -> None:
+        path = self.app / "Contents/Frameworks" / mod.LIBIDN2
+        for code in (b"\0__idn2_bidi\0_set_program_name\0", b"\0__idn2_bidi\0_program_name\0", b"\0_idn2_lookup_u8\0"):
+            with self.subTest(code):
+                path.write_bytes(mach_o(code))
+                self.assert_fails(self.check(), "libidn2.0.dylib contains gl/progname.c, or has no symbols to tell")
 
     def test_package_without_text_fails(self) -> None:
         (self.runtime / "libusrsctp-LICENSE.md").unlink()
@@ -475,6 +506,20 @@ class CommittedFilesTest(unittest.TestCase):
                     self.assertEqual(text.archive_sha256, text.sha256)
                     continue
                 self.assertEqual((text.archive, text.archive_sha256), (row[3], row[4]))
+
+    def test_the_lock_has_the_recipe_of_libidn2(self) -> None:
+        recipe = json.loads(mod.RELEASE_LOCK.read_text())["rebuilt_libraries"]["libidn2"]
+        script = (REPO_ROOT / recipe["built_by"]).read_text()
+        pins = dict(re.findall(r'^([A-Z0-9_]+)="([^"]*)"$', script, re.MULTILINE))
+        source, (patch,) = recipe["source"], recipe["patches"]
+        self.assertEqual(recipe["library"], mod.LIBIDN2)
+        self.assertEqual((source["version"], source["sha256"]), (pins["VERSION"], pins["TARBALL_SHA256"]))
+        self.assertEqual(source["url"], pins["TARBALL_URL"].replace("$TARBALL", f"libidn2-{pins['VERSION']}.tar.gz"))
+        self.assertTrue(pins["PATCH"].endswith("/" + patch["path"]))
+        self.assertEqual(patch["sha256"], pins["PATCH_SHA256"])
+        self.assertEqual(patch["sha256"], mod.sha256(REPO_ROOT / patch["path"]))
+        (row,) = [r for r in table() if r[0] == "libidn2"]
+        self.assertEqual((row[1], row[3], row[4]), (source["version"], source["url"], source["sha256"]))
 
     def test_every_committed_text_is_required(self) -> None:
         self.assertEqual({t.file_name for t in self.rows if t.path is not None}, set(mod.REQUIRED))

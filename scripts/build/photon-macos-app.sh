@@ -216,6 +216,18 @@ if [[ "${PHOTON_PATCHED_APPLEMEDIA:-$PATCHED_DEFAULT}" == 1 ]]; then
 else
     export PHOTON_PATCHED_APPLEMEDIA=0
 fi
+
+# libidn2 without gl/progname.c (scripts/build/build-libidn2-macos.sh, half a minute). A release always
+# builds it; a dev build when it is missing or for another version, and goes on with Homebrew's if that
+# fails. The stager decides which one it takes.
+LIBIDN2_DIR="$REPO_ROOT/third_party/build/libidn2"
+if [[ "$MODE" == release ]]; then
+    bash "$REPO_ROOT/scripts/build/build-libidn2-macos.sh"
+elif [[ ! -f "$LIBIDN2_DIR/libidn2.0.dylib" \
+    || "libidn2 $(cat "$LIBIDN2_DIR/version" 2>/dev/null)" != "$(brew list --versions libidn2)" ]]; then
+    bash "$REPO_ROOT/scripts/build/build-libidn2-macos.sh" \
+        || echo "==> WARNING: the libidn2 build failed; staging Homebrew's" >&2
+fi
 bash "$REPO_ROOT/scripts/build/stage-gstreamer-macos.sh" "$APP_BUNDLE"
 
 # Signing identity (header). An Apple-issued one is taken from the *valid* identities only (`-v`:

@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# scripts/release/check-macos-bundle-licences.sh — refuse a Photon.app whose bundled native code
-# would put GPL terms on Photon, or that lacks the notices its licences require.
+# scripts/release/check-macos-bundle-licences.sh — refuse a Photon.app with a native file that is not
+# recorded or not allowed by its name, or without the notices that the licences require.
 #
 #   scripts/release/check-macos-bundle-licences.sh <Photon.app>
 #
-# Photon is MIT. The GStreamer runtime it bundles is LGPL (with MIT, BSD, Apache and MPL parts),
-# which an MIT app may ship as replaceable dynamic libraries. Several of the Homebrew packages in
-# that closure also contain GPL-only programs or libraries (gnutls's libgnutls-openssl and tools,
-# gettext's libgettextlib/libgettextsrc/libtextstyle, libidn2's idn2 tool); shipping one of those
-# would make the whole app a GPL work. This check:
+# Photon is MIT. The GStreamer runtime it bundles is mostly LGPL, with MIT, BSD, Apache and MPL parts,
+# in replaceable dynamic libraries. Several of the Homebrew packages it comes from also have programs or
+# libraries that are GPL-only as a whole (gnutls's libgnutls-openssl and tools, gettext's
+# libgettextlib/libgettextsrc/libtextstyle, libidn2's idn2 tool), which the app is not to have. This check:
 #
 #   1. requires the notices: THIRD-PARTY-NOTICES.txt (Rust crates), GStreamer-macOS.md, the SPDX
 #      SBOM and its licence texts, which must be complete: a text for every package, none that only
 #      points to a file that is not there, and the notices of the crates in the Rust plugin, compared
 #      with the crates the plugin's own strings name (scripts/release/runtime_notices.py);
+#      runtime_notices.py also requires libidn2 to be the build without gl/progname.c
+#      (scripts/build/build-libidn2-macos.sh);
 #   2. requires every file under Contents/Frameworks, PlugIns and Helpers to be recorded in the
 #      SBOM (nothing unrecorded ships);
 #   3. for every file whose package carries a GPL component, requires the file to be that

@@ -171,6 +171,26 @@ plugin_origin() {
     printf '%s' "$PATCHED_ORIGIN"
 }
 
+# The same for libidn2, of which a release has Photon's build and never the bottle's.
+LIBIDN2_ORIGIN="Photon-patched (third_party/patches/libidn2; rebuild with scripts/build/build-libidn2-macos.sh) build of"
+libidn2_origin() {
+    local path="$1" reference
+    reference="$(dirname "$0")/../../third_party/build/libidn2/libidn2.0.dylib"
+    if [[ -f "$reference" ]] \
+        && python3 "$(dirname "$0")/runtime_notices.py" same-code "$path" "$reference"; then
+        printf '%s' "$LIBIDN2_ORIGIN"
+        return 0
+    fi
+    reference="$(brew --prefix libidn2)/lib/libidn2.0.dylib"
+    if [[ "$RELEASE" != 1 && -f "$reference" ]] \
+        && python3 "$(dirname "$0")/runtime_notices.py" same-code "$path" "$reference"; then
+        printf 'Homebrew'
+        return 0
+    fi
+    echo "ERROR: libidn2.0.dylib is not the one that scripts/build/build-libidn2-macos.sh made" >&2
+    return 1
+}
+
 files="$(mktemp)"
 while IFS= read -r path; do
     base="$(basename "$path")"
@@ -190,6 +210,8 @@ while IFS= read -r path; do
     origin="Homebrew"
     if [[ "$path" == *"/PlugIns/gstreamer/"* ]]; then
         origin="$(plugin_origin "$base" "$path")" || exit 1
+    elif [[ "$base" == libidn2.0.dylib ]]; then
+        origin="$(libidn2_origin "$path")" || exit 1
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$relative" "$digest" "$package" "$version" "$license" "$origin" >> "$files"

@@ -65,5 +65,27 @@
       ],
       "links_against": "the pinned Homebrew gstreamer 1.28.10 libraries, libgstcodecparsers included"
     }
+  },
+  "rebuilt_libraries": {
+    "_comment": "Not optional: a release bundles these instead of the bottle's library, and check-macos-bundle-licences.sh refuses the bottle's. The recipe is the pin -- source hash plus patch hashes -- not the resulting dylib, whose bytes depend on the compiler, the SDK and the installed libraries.",
+    "libidn2": {
+      "library": "libidn2.0.dylib",
+      "built_by": "scripts/build/build-libidn2-macos.sh",
+      "source": {
+        "package": "libidn2",
+        "version": "2.3.8",
+        "url": "https://ftpmirror.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz",
+        "sha256": "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a"
+      },
+      "patches": [
+        {
+          "path": "third_party/patches/libidn2/0001-gl-leave-progname-out-of-the-library.patch",
+          "sha256": "222aaad431baedfcda4081e4024b1e5104a2f405875a69bafb91526369f81c89",
+          "subject": "gl: leave progname out of the library",
+          "modified": "2026-12-26"
+        }
+      ],
+      "links_against": "the pinned Homebrew libunistring and gettext (libintl) libraries"
+    }
   }
 }

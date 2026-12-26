@@ -23,9 +23,15 @@ closure: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice-gstreame
 (LGPL-2.1-or-later or MPL-1.1), GLib/libintl (LGPL with formula-level gettext GPL components),
 OpenSSL (Apache-2.0), GnuTLS and its dependencies (LGPL/GPL formula-level combinations), X11/XCB
 (MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus/SRTP/p11-kit
-(BSD-3-Clause), and GMP/nettle/libidn2/libunistring/libtasn1 under their published dual or LGPL
-terms. `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
+(BSD-3-Clause), GMP/nettle/libunistring/libtasn1 under their published dual or LGPL terms, and
+libidn2 as below. `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
 formula and retains its upstream BSD license, so it has its own package row.
+
+**`libidn2.0.dylib` is modified:** Photon changed libidn2 2.3.8 on 2026-12-26 and builds it without
+`gl/progname.c` and `gl/progname.h`. Those two files are under GPL-3.0-or-later only and serve libidn2's
+command-line tool, which the app does not have.
+The files with a GNU licence that the library is compiled from are under GPL-2.0-or-later or
+LGPL-3.0-or-later, at the recipient's choice, or under the LGPL. See "libidn2, built from source" below.
 
 The `rsrtp` plugin (gst-plugins-rs `gst-plugin-rtp` 0.15.4) is staged for one reason: its
 `rtpav1depay` is the only AV1 RTP depayloader GStreamer ships, and it is the twin of the
@@ -42,8 +48,11 @@ Before a public binary release, the release job must:
 2. include the complete corresponding copyright and license texts, not only this summary;
 3. provide the LGPL notices, relinking/replacement instructions, and corresponding-source offer
    required by the exact distribution method;
-4. confirm that no GPL-only component from a broad Homebrew formula was copied merely because the
-   formula advertises it; and
+4. run `check-macos-bundle-licences.sh`: a library from a package whose license expression has a GPL term
+   must have one of the names allowed for that package, and a file in `Contents/PlugIns/gstreamer` must be a
+   plugin of the staging script's list or `libgstnice.dylib`. The check does not look at which source files
+   are in a library, except that libidn2 must not have the symbols of
+   `gl/progname.c`; and
 5. complete codec-patent and legal review for the intended distribution regions.
 
 `scripts/release/generate-gstreamer-sbom.sh` now emits a file-level SPDX 2.3 manifest and copies every
@@ -110,7 +119,7 @@ independently, in the locked source archives on 2026-12-25, and what they found 
 | p11-kit | 0.26.6 | 97 | holders that `COPYING` does not name: Red Hat, Collabora, Walter, Amazon; `compat.c` (UC Regents, Barcroft), `hash.c` (ISC), `pkcs11.h` (g10 Code, Jellinghaus) |
 | gmp | 6.3.0 | 122 | one holder line without licence words; otherwise all LGPL or GPL |
 | nettle | 4.0 | 493 | GOST code (Kravchenko, Eremin-Solenikov), `poly1305-internal.c` (floodyberry), `blowfish-bcrypt.c` (Solar Designer), DES (How), Serpent, public-domain notes |
-| libidn2 | 2.3.8 | 71 | `punycode.c` (Costello); otherwise all LGPL or GPL |
+| libidn2 | 2.3.8 | 71 | `punycode.c` (Costello); otherwise all LGPL, or LGPL or GPL. `gl/progname.c` is not compiled |
 | libunistring | 1.5 | 625 | nothing further: all LGPL or GPL |
 | libtasn1 | 4.21.0 | 20 | nothing further: all LGPL or GPL |
 
@@ -138,8 +147,7 @@ name, plugin version and element API are identical — and the engine has to kno
 the AV1 crash guard stand down and the capability report advertise AV1 at all. It is deliberately
 excluded from the series prepared for upstream submission (`docs/upstream/`).
 
-`gst-plugins-bad` is LGPL-2.1-or-later, and shipping a modified build brings obligations the stock
-one does not. All three are satisfied in-tree and must stay that way:
+`gst-plugins-bad` is LGPL-2.1-or-later. This is published with the modified build:
 
 1. **The modification is published.** `third_party/patches/gst-plugins-bad/` holds every patch, in
    upstream `git format-patch` shape, with the reasoning in the commit message.
@@ -189,6 +197,27 @@ comparing its code and data, not by trusting the staging flag — and records it
 Photon-patched build with a pointer to the patch directory and the build script, so the shipped
 manifest never describes a modified binary as Homebrew's. Every other plugin must be the bottle's, apart
 from the load commands and the signature that staging rewrites, and the SBOM calls it Homebrew's.
+
+## Modified library: libidn2, built from source
+
+- **Source:** <https://ftpmirror.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz>, SHA-256
+  `f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a`.
+- **Change:** `third_party/patches/libidn2/0001-gl-leave-progname-out-of-the-library.patch` takes
+  `gl/progname.c` and `gl/progname.h` off the list of sources, in `gl/Makefile.am` and `gl/Makefile.in`. Both
+  say at their top that Photon modified them on 2026-12-26. No other file is changed.
+- **Build:** `scripts/build/build-libidn2-macos.sh` checks both SHA-256 values, builds only the library, with
+  the options and the deployment target of Homebrew's, and compares the interface of the two. It installs
+  nothing.
+
+The recipe is pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. The source, the patch
+and the script are in the source archive of a release, in `photon-libidn2/`, from where the script runs:
+`photon-libidn2/scripts/build/build-libidn2-macos.sh`. The SBOM calls the library
+Photon-patched, after comparing its code with what the script made.
+
+To use another build, replace `Contents/Frameworks/libidn2.0.dylib`: its own name and the libraries it is
+linked with must be `@rpath/<name>`, as in the commands above, and the file must be signed again.
+
+## Release lock and approval
 
 `gstreamer-macos-release-lock.json` pins the Apple Silicon runner family, exact Xcode version/build,
 Homebrew/core commit, and top-level bottle digests. The release job disables Homebrew API installs

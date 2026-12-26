@@ -26,6 +26,7 @@ A problem is
 - a package without a licence text, or an LGPL package without the LGPL text;
 - a licence file that only points to another file which is not there (PCRE2's old COPYING);
 - a text or the plugin's notices made for another version than the locked one;
+- a libidn2 with gl/progname.c, or a library that the SBOM calls patched and that is not, or the reverse;
 - a bundled Rust library without its notices, or one whose own strings name a crate that the notices
   do not list in that version, or another Rust toolchain. The strings are read because the plugin's
   dependency tree alone is not what ships: Homebrew builds all plugins at once, and Cargo unites
@@ -65,6 +66,13 @@ PLUGIN_MPL = "gst-plugin-rtp-LICENSE-MPL-2.0"
 PATCHED_LIBRARY = "libgstapplemedia.dylib"
 # In the element description that third_party/patches/gst-plugins-bad/0003-*.patch changes.
 PATCHED_MARK = b"[photon-patched"
+
+# Photon's build of this one has no gl/progname.c, which is under the GPL without the Lesser option
+# (scripts/build/build-libidn2-macos.sh). The file's own symbols are in the symbol table if it is there;
+# the last name is another local symbol, so that a table without any does not pass.
+LIBIDN2 = "libidn2.0.dylib"
+PROGNAME_SYMBOLS = (b"\0_program_name\0", b"\0_set_program_name\0")
+LIBIDN2_LOCAL_SYMBOL = b"\0__idn2_bidi\0"
 
 # Shipped text -> the libraries that need it, and lines it must have: the holders, and for a text that is
 # in the app because of its licence alone, its title. After a version bump, look at the sources again.
@@ -526,12 +534,21 @@ def same_code(staged: Path, installed: Path) -> bool:
 
 
 def check_patched(app: Path, files: list[dict[str, str]]) -> list[str]:
-    """Only the plugin that carries Photon's mark is Photon-patched in the SBOM, and it is."""
+    """Photon-patched in the SBOM are the plugin that carries Photon's mark and libidn2, and they are."""
     problems = []
     for entry in files:
         name = entry["fileName"].rpartition("/")[2]
         path = app / entry["fileName"]
-        marked = name == PATCHED_LIBRARY and path.is_file() and PATCHED_MARK in path.read_bytes()
+        data = path.read_bytes() if name in (PATCHED_LIBRARY, LIBIDN2) and path.is_file() else b""
+        marked = name == PATCHED_LIBRARY and PATCHED_MARK in data
+        if name == LIBIDN2:
+            marked = LIBIDN2_LOCAL_SYMBOL in data and not any(s in data for s in PROGNAME_SYMBOLS)
+            if not marked:
+                problems.append(
+                    f"{name} contains gl/progname.c, or has no symbols to tell; a release has the one that "
+                    "scripts/build/build-libidn2-macos.sh makes"
+                )
+                continue
         said = entry.get("comment", "").startswith("Photon-patched")
         if said and not marked:
             problems.append(f"the SBOM calls {name} Photon-patched, and it is not")
