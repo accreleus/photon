@@ -218,6 +218,28 @@ fn diff_detects_frame_change() {
 }
 
 #[test]
+fn diff_detects_texts_that_go_away() {
+    let snapshot = |node: IosAccessibilityNode| {
+        IosAccessibilitySnapshot::new(
+            IosAccessibilityNode::new("root", IosAccessibilityRole::Container).child(node),
+        )
+    };
+    // The action keeps the node an element when it has no text left.
+    let field = || {
+        IosAccessibilityNode::new("a", IosAccessibilityRole::TextField)
+            .action(IosAccessibilityAction::Activate)
+    };
+    let prev = snapshot(field().label("Name").hint("Living room").value("Den"));
+    // A field that is empty has an empty value, which counts as none.
+    for next in [snapshot(field()), snapshot(field().value(""))] {
+        let diff = compute_accessibility_diff(Some(&prev), &next);
+        assert_eq!(diff.changed.len(), 1);
+        let changes = diff.changed[0].1;
+        assert!(changes.label_changed && changes.hint_changed && changes.value_changed);
+    }
+}
+
+#[test]
 fn diff_detects_traits_change() {
     let prev = IosAccessibilitySnapshot::new(
         IosAccessibilityNode::new("root", IosAccessibilityRole::Container).child(button("a", "A")),
