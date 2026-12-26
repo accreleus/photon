@@ -451,7 +451,8 @@ impl Render for LiveView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        crate::foot::above(screens::render(&screen, &ui, cx), session)
+        let hidden = crate::foot::out_of_sight(&screen, window);
+        crate::foot::above(screens::render(&screen, &ui, cx), session, hidden)
     }
 }
 

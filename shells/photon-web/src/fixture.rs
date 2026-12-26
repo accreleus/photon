@@ -33,6 +33,7 @@ impl Render for FixtureView {
         crate::foot::above(
             screens::render(&self.screen, &self.ui, cx),
             self.screen.is_session(),
+            crate::foot::out_of_sight(&self.screen, window),
         )
     }
 }
