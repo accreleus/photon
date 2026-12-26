@@ -20,13 +20,28 @@
 //! engine that is late still has valid memory (the lease holds a reference on the window); only its
 //! frames fail.
 //!
+//! **Whether anybody could see it.** A missing surface means nothing by itself: the app may be in
+//! the background, or the view hidden. [`AndroidSurfaceTarget::is_visible`] tells that from a
+//! window that is on the screen and stays black, and is made of two flags, both the shell's:
+//!
+//! - **The app's window** ([`AndroidSurfaceTarget::set_window_on_screen`]), one for the process. The
+//!   host sets it from the activity: true at its start (`onStart`), false at its stop (`onStop`). A
+//!   pause changes nothing, for the window still shows.
+//! - **The target's view** ([`AndroidSurfaceTarget::set_shown`]). The shell's video surface sets it:
+//!   true when a layout places the view, false when it hides the view. A new target has no view
+//!   placed; a retired one shows nothing any more.
+//!
+//! The system takes the surface before the activity's stop is heard, and brings a new one after its
+//! start. In both gaps the target is visible with no surface, for as long as the message takes. An
+//! engine therefore gives up on a visible target only after some seconds without a surface.
+//!
 //! **One producer.** A surface takes one producer at a time, and one that was painted by the CPU
 //! (`ANativeWindow_lock`) never takes a decoder again. There is one lease at a time, and a new
 //! player gets a new target (`VideoSurface::replace_layer`).
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, MutexGuard, PoisonError, Weak};
 
 use super::{NativeSurface, NativeSurfaceKind, NATIVE_SURFACE_ABI_VERSION};
@@ -68,6 +83,8 @@ struct State {
     /// Counts the surfaces that have come.
     generation: u64,
     leased: bool,
+    /// The view is placed in the window.
+    shown: bool,
     /// The decoded picture's size, from the engine.
     picture: Option<(u32, u32)>,
 }
@@ -82,6 +99,10 @@ pub struct AndroidSurfaceTarget {
 /// Every target made in this process. Weak: one nobody holds any more resolves to nothing.
 static TARGETS: Mutex<Vec<(u64, Weak<AndroidSurfaceTarget>)>> = Mutex::new(Vec::new());
 
+/// The app's window is on the screen. The host hears of the activity's start only if it began to
+/// listen in time, so this is true until a stop is heard.
+static WINDOW_ON_SCREEN: AtomicBool = AtomicBool::new(true);
+
 impl AndroidSurfaceTarget {
     /// A live target with no surface yet.
     pub fn new() -> Arc<Self> {
@@ -93,6 +114,7 @@ impl AndroidSurfaceTarget {
                 window: None,
                 generation: 0,
                 leased: false,
+                shown: false,
                 picture: None,
             }),
             changed: Condvar::new(),
@@ -134,6 +156,17 @@ impl AndroidSurfaceTarget {
     }
 
     // --- the shell's side -----------------------------------------------------------------------
+
+    /// The activity started (true) or stopped (false). For every target: the app has one window.
+    pub fn set_window_on_screen(on_screen: bool) {
+        WINDOW_ON_SCREEN.store(on_screen, Ordering::Relaxed);
+    }
+
+    /// The view was placed in the window (true) or hidden (false).
+    pub fn set_shown(&self, shown: bool) {
+        let mut state = self.state();
+        state.shown = shown && state.live;
+    }
 
     /// The view has a surface. A retired target gives it straight back.
     pub fn surface_created(&self, window: HeldWindow) {
@@ -178,6 +211,7 @@ impl AndroidSurfaceTarget {
     pub fn retire(&self) {
         let mut state = self.state();
         state.live = false;
+        state.shown = false;
         let window = state.window.take();
         drop(state);
         drop(window);
@@ -223,6 +257,12 @@ impl AndroidSurfaceTarget {
     /// The shell still wants frames here: worth asking for a surface again.
     pub fn is_live(&self) -> bool {
         self.state().live
+    }
+
+    /// Whether a picture here would be seen: the app's window is on the screen and the view is
+    /// placed in it (the module docs). It says nothing about a surface.
+    pub fn is_visible(&self) -> bool {
+        self.state().shown && WINDOW_ON_SCREEN.load(Ordering::Relaxed)
     }
 
     /// The decoded picture is `width` by `height`: the shell gives the view its shape at its next
@@ -417,6 +457,73 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         target.retire();
         assert!(engine.join().unwrap() < PATIENCE);
+    }
+
+    /// Holds the process's one window flag for a test, and leaves it as it was.
+    struct Window(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+    impl Window {
+        fn take() -> Self {
+            static ONE: Mutex<()> = Mutex::new(());
+            Window(ONE.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            AndroidSurfaceTarget::set_window_on_screen(true);
+        }
+    }
+
+    #[test]
+    fn a_target_is_visible_with_its_view_placed_in_a_window_on_the_screen() {
+        let _window = Window::take();
+        let target = AndroidSurfaceTarget::new();
+        for (on_screen, shown) in [(true, true), (true, false), (false, true), (false, false)] {
+            AndroidSurfaceTarget::set_window_on_screen(on_screen);
+            target.set_shown(shown);
+            assert_eq!(
+                target.is_visible(),
+                on_screen && shown,
+                "window on screen {on_screen}, view placed {shown}"
+            );
+        }
+    }
+
+    /// Leaving the app and coming back, in Android's order: the surface is the first to go and the
+    /// last to come, and the view stays placed all along.
+    #[test]
+    fn the_surface_goes_before_the_app_is_hidden_and_comes_after_it_is_shown() {
+        let _window = Window::take();
+        let target = AndroidSurfaceTarget::new();
+        target.set_shown(true);
+        target.surface_created(window(counter()));
+        let has_surface = || target.acquire(NOW).is_some();
+        assert_eq!((target.is_visible(), has_surface()), (true, true));
+        assert!(target.surface_destroyed(NOW));
+        assert_eq!((target.is_visible(), has_surface()), (true, false), "gap");
+        AndroidSurfaceTarget::set_window_on_screen(false);
+        assert_eq!((target.is_visible(), has_surface()), (false, false));
+        AndroidSurfaceTarget::set_window_on_screen(true);
+        assert_eq!((target.is_visible(), has_surface()), (true, false), "gap");
+        target.surface_created(window(counter()));
+        assert_eq!((target.is_visible(), has_surface()), (true, true));
+    }
+
+    /// The next player's target does not take over that the last one's view was placed, and the
+    /// last one's engine, on its way out, is not taken for one that should show something.
+    #[test]
+    fn a_new_target_has_no_view_placed_and_a_retired_one_never_again() {
+        let _window = Window::take();
+        let old = AndroidSurfaceTarget::new();
+        old.set_shown(true);
+        let new = AndroidSurfaceTarget::new();
+        assert!(old.is_visible() && !new.is_visible());
+        old.retire();
+        new.set_shown(true);
+        assert!(!old.is_visible() && new.is_visible());
+        old.set_shown(true);
+        assert!(!old.is_visible(), "a late word from the last layout");
     }
 
     #[test]
