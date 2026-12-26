@@ -3905,6 +3905,35 @@ fn a_key_for_the_game_does_not_arm_end_session() {
     );
 }
 
+/// The menu closed, by Escape or by the mouse on its Close button: the focus rests on the bar's
+/// Menu button, not on End session, and the keys that come next for the game end nothing.
+fn a_closed_menu_leaves_the_next_keys_nothing_to_end() {
+    use end_ring::{each, Kind, Session};
+    each(
+        "a_closed_menu_leaves_the_next_keys_nothing_to_end",
+        &["Escape", "the mouse"],
+        |&way| {
+            let mut session = Session::open(Kind::Desktop);
+            match way {
+                "Escape" => session.key("escape"),
+                _ => session.click_on(elements::HUD_CLOSE),
+            }
+            session.rest();
+            assert!(!session.menu_open(), "{way}: the menu is closed");
+            assert!(
+                session.has_the_focus(elements::HUD_MENU),
+                "{way}: the focus rests on the Menu button"
+            );
+            assert!(!session.end_has_the_focus());
+            for key in ["w", "space", "enter", "space"] {
+                session.key(key);
+                session.rest();
+                assert_eq!(session.ends(), 0, "{way}: {key} ends nothing");
+            }
+        },
+    );
+}
+
 /// The press that shows the ring is not its own second press: its repeats, marked by the platform
 /// or not, end nothing until that key is let go; another key let go does not count for it, and
 /// letting Space go ends nothing either. A window that was left with the key down does not wait.
@@ -4147,6 +4176,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_key_for_the_game_does_not_arm_end_session",
         a_key_for_the_game_does_not_arm_end_session,
+    ),
+    (
+        "a_closed_menu_leaves_the_next_keys_nothing_to_end",
+        a_closed_menu_leaves_the_next_keys_nothing_to_end,
     ),
     (
         "the_press_that_shows_the_ring_is_not_the_second_one",

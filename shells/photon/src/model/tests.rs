@@ -6072,14 +6072,14 @@ fn ui_prefs(
     }
 }
 
-/// The HUD closing to rest hands focus back: to the pill's End session on the desktop, to the
-/// picture on a TV (a remote's Select at rest must never end the session).
+/// The HUD closing to rest hands focus back: to the pill's Menu button on the desktop, to the
+/// picture on a TV. Never to End session: the next press at rest must not end the session.
 #[test]
 fn a_closing_hud_gives_focus_back_by_form() {
     use super::FocusTarget;
     let store = Store::new();
     for (form, rest) in [
-        (Form::Mac, crate::elements::HUD_EXIT),
+        (Form::Mac, crate::elements::HUD_MENU),
         (Form::Tv, crate::elements::SESSION_VIDEO),
     ] {
         let (mut rig, _runtime) = hud_rig_on(&store, form);

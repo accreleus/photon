@@ -509,13 +509,14 @@ pub fn summon(open: Option<Open>) -> Option<Open> {
     }
 }
 
-/// Where focus goes when the summoned HUD closes to rest. On the desktop the pill's End session,
-/// so Return or a pad's A still reaches it. Off the desktop the picture itself (which holds the
-/// session's keys, the remote's Menu and Play/Pause): a remote's Select or a controller's A is
-/// pressed without looking, and must never end a session from rest.
+/// Where focus goes when the summoned HUD closes to rest. Never to End session: the Space,
+/// Return or A that comes next is meant for the game, and must not end a session from rest.
+/// On the desktop the pill's Menu button, where such a press opens the menu again and harms
+/// nothing; a keyboard or a controller has its place there, one step from End session. Off the
+/// desktop the picture itself (which holds the session's keys, the remote's Menu and Play/Pause).
 pub fn rest_focus(form: crate::device::Form) -> &'static str {
     if form.is_desktop() {
-        elements::HUD_EXIT
+        elements::HUD_MENU
     } else {
         elements::SESSION_VIDEO
     }
