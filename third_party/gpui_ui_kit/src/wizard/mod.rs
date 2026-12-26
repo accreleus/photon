@@ -14,7 +14,6 @@ use crate::theme::ThemeExt;
 use crate::validation::{Validate, ValidationError};
 use gpui::prelude::{IntoElement, ParentElement, RenderOnce, Styled};
 use gpui::{App, Div, ElementId, FontWeight, InteractiveElement, SharedString, Window, div, px};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod types;
 mod wizard_header;
@@ -27,8 +26,6 @@ pub use wizard_header::WizardHeader;
 pub use wizard_navigation::WizardNavigation;
 pub use wizard_step::WizardStep;
 use wizard_step_indicator_density::WizardStepIndicatorDensity;
-
-static NEXT_WIZARD_ID: AtomicU64 = AtomicU64::new(0);
 
 /// A wizard component for multi-step workflows
 #[derive(gpui::IntoElement)]
@@ -124,12 +121,15 @@ impl Validate for Wizard {
 
 impl Wizard {
     /// Create a new wizard
+    ///
+    /// Photon delta 12: the element id is the place in the code that calls this, the same in
+    /// every frame, so what the toolkit keeps for the elements inside (a scroll position, a
+    /// hover, a press) is kept from one frame to the next. Several made by one line of code
+    /// (in a loop) share that id: give each its own with [`Self::id`].
+    #[track_caller]
     pub fn new() -> Self {
         Self {
-            id: ElementId::from(format!(
-                "wizard-{}",
-                NEXT_WIZARD_ID.fetch_add(1, Ordering::Relaxed)
-            )),
+            id: ElementId::CodeLocation(*std::panic::Location::caller()),
             steps: Vec::new(),
             step_statuses: Vec::new(),
             current_step: 0,
@@ -570,6 +570,7 @@ impl Wizard {
 }
 
 impl Default for Wizard {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -589,6 +590,15 @@ impl RenderOnce for Wizard {
 #[cfg(test)]
 mod tests {
     use super::{Validate, Wizard, WizardStep};
+
+    #[test]
+    fn a_wizard_has_the_same_id_each_time_its_line_makes_one() {
+        let made = |_| Wizard::new();
+        let (first, second) = (made(()), made(()));
+        assert_eq!(first.id, second.id, "one line of code, one id");
+        assert_ne!(first.id, Wizard::new().id, "another line, another id");
+        assert_eq!(Wizard::new().id("own").id, gpui::ElementId::from("own"));
+    }
 
     fn two_step_wizard() -> Wizard {
         Wizard::new().steps(vec![

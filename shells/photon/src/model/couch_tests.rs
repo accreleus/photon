@@ -312,6 +312,32 @@ fn couch_mode_types_the_sign_in_with_the_on_screen_keyboard() {
     assert!(!rig.model.keyboard_open());
 }
 
+/// The palette's field takes the focus on a touch device only where a key opened the palette
+/// (`view::touch_takes_focus`), never because a controller was there after some key long ago.
+#[test]
+fn closing_a_controllers_keyboard_on_the_palette_asks_a_touch_device_for_no_focus() {
+    use crate::model::keyboard::Input;
+    for (form, back) in [
+        (
+            Form::Mac,
+            Some(FocusTarget::Element(elements::PALETTE_SEARCH.to_owned())),
+        ),
+        (Form::Phone, None),
+        (Form::Pad, None),
+    ] {
+        for close in [Input::Close, Input::Back] {
+            let store = Store::new();
+            let mut rig = history_library_rig(&store, form);
+            rig.model.ui_input(UiInput::FocusSearch);
+            assert!(rig.model.keyboard_open(), "{form:?}");
+            assert_eq!(rig.model.take_focus(), Some(FocusTarget::Dialog));
+            rig.model.keyboard_input(close);
+            assert!(!rig.model.keyboard_open() && rig.model.palette_open());
+            assert_eq!(rig.model.take_focus(), back, "{form:?}, {close:?}");
+        }
+    }
+}
+
 /// B with nothing left to delete closes the keyboard; leaving Couch mode closes it too.
 #[test]
 fn b_on_an_empty_keyboard_closes_it_and_leaving_couch_mode_does() {

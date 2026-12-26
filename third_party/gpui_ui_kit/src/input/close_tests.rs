@@ -1,6 +1,6 @@
 //! A field that closes, in a window of gpui's test platform (nothing is drawn on a screen).
 
-use super::super::{EDIT_STATES, INPUT_ENTITIES, Input, InputEntity};
+use super::super::{EDIT_STATES, INPUT_ENTITIES, Input, InputEntity, secure_text_input};
 use super::{close_input_edit, continues};
 use gpui::prelude::*;
 use gpui::{
@@ -427,4 +427,57 @@ fn closing_overwrites_the_text_and_the_history() {
     // SAFETY: the state still owns the allocation, and closing wrote every byte of it.
     let bytes = unsafe { std::slice::from_raw_parts(text, capacity) };
     assert!(bytes.iter().all(|byte| *byte == 0));
+}
+
+/// The window's secure text input is a field that a frame draws: one that went away with the
+/// window's focus still on it is not it. `active`: in an active window, or in one that was
+/// deactivated first.
+fn the_flag_after_a_focused_secure_field_went_away(rig: &mut Rig<'_>, active: bool) -> bool {
+    let window = rig
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    rig.focus(|form| &form.secret);
+    assert!(secure_text_input(window));
+    if !active {
+        rig.cx.deactivate_window();
+        rig.draw();
+        assert!(secure_text_input(window), "a window only deactivated");
+    }
+
+    // The owner stops drawing the form; nothing else takes focus.
+    rig.show(false, |_, _, _| {});
+    rig.draw();
+    secure_text_input(window)
+}
+
+#[gpui::test]
+fn a_secure_field_that_is_not_drawn_is_not_the_secure_text_input(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    assert!(!the_flag_after_a_focused_secure_field_went_away(
+        &mut rig, true
+    ));
+}
+
+#[gpui::test]
+fn nor_is_it_in_a_window_that_is_not_active(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    assert!(!the_flag_after_a_focused_secure_field_went_away(
+        &mut rig, false
+    ));
+}
+
+/// Focus that leaves a secure field as the field goes is told to the flag in that frame.
+#[gpui::test]
+fn focus_that_leaves_a_secure_field_as_it_goes_clears_the_flag(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let window = rig
+        .cx
+        .update(|window, _| window.window_handle().window_id());
+    rig.focus(|form| &form.secret);
+    assert!(secure_text_input(window));
+
+    rig.show(false, |form, window, cx| {
+        form.elsewhere.clone().focus(window, cx)
+    });
+    assert!(!secure_text_input(window));
 }

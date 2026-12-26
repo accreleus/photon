@@ -30,8 +30,9 @@ use gpui::{
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+    SharedString, Size, SystemWindowTab, TextInputStateChange, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
+    WindowVisibility, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -697,6 +698,14 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
+    /// Photon delta 6 (`secure_input.rs`): whether the focused text input is a secure text
+    /// field; the hold on the system's secure event input, kept exactly while it is and this is
+    /// the key window of the active app; and what the view's text input context was last told
+    /// (`apply_secure_input_context`). Which text input has focus is the composition rule's to
+    /// know (`composition`, below).
+    secure_field_focused: bool,
+    secure_input: Option<crate::secure_input::WindowSecureInput>,
+    input_context: InputContextState,
     last_key_equivalent: Option<KeyDownEvent>,
     last_left_mouse_down_event: Option<Retained<Objc2Object>>,
     synthetic_drag_counter: usize,
@@ -733,7 +742,59 @@ struct MacWindowState {
     sheet_parent: Option<id>,
 }
 
+/// What a view's text input context was last told (Photon delta 6).
+#[derive(Default)]
+struct InputContextState {
+    /// Only Roman keyboard input sources are allowed.
+    restricted: bool,
+    /// The keyboard input source there was before it was restricted, and the one the system
+    /// selected in its place (`secure_input::input_source_to_restore`).
+    source_before: Option<String>,
+    source_forced: Option<String>,
+    /// The system had not yet selected a Roman source when `source_forced` was read: it is read
+    /// again a turn of the run loop later and at the first key (`settle_forced_input_source`).
+    forced_unsettled: bool,
+    /// The restriction was lifted and the input source there was before is still remembered:
+    /// it was asked for at once and the system had not selected it then; it is asked for
+    /// again when the window is key, where it is forgotten
+    /// (`secure_input::restores_input_source`, `forgets_input_source`).
+    restore_due: bool,
+}
+
 impl MacWindowState {
+    /// Photon delta 6: hold the system's secure event input exactly while the focused text
+    /// input is a secure text field and this is the key window of the active app. Returns
+    /// whether that changed.
+    fn sync_secure_input(&mut self) -> bool {
+        let wanted = crate::secure_input::wanted(
+            self.secure_field_focused,
+            unsafe { self.native_window.isKeyWindow() == YES },
+            unsafe { app_is_active() },
+        );
+        crate::secure_input::sync_window(&mut self.secure_input, wanted)
+    }
+
+    /// Photon delta 6: read again whether the installed input handler is a secure text
+    /// field's. With no handler installed for the moment, what was read last stands.
+    fn refresh_secure_field(&mut self) {
+        if self.input_handler.is_some() {
+            self.secure_field_focused =
+                crate::secure_input::secure_text_input(self.handle.window_id());
+        }
+    }
+
+    /// Photon delta 6: whether this window holds secure event input now.
+    fn holds_secure_input(&self) -> bool {
+        crate::secure_input::is_held(&self.secure_input)
+    }
+
+    /// Photon delta 6: whether the view's text input context still has to be told something
+    /// (`apply_secure_input_context`): a discard, or what it allows.
+    fn input_context_is_out_of_date(&self) -> bool {
+        self.composition.is_discarding()
+            || self.input_context.restricted != self.holds_secure_input()
+    }
+
     fn move_traffic_light(&mut self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() && !self.is_exiting_fullscreen {
@@ -1158,6 +1219,9 @@ impl MacWindow {
                 close_callback: None,
                 appearance_changed_callback: None,
                 input_handler: None,
+                secure_field_focused: false,
+                secure_input: None,
+                input_context: InputContextState::default(),
                 last_key_equivalent: None,
                 last_left_mouse_down_event: None,
                 synthetic_drag_counter: 0,
@@ -1435,6 +1499,9 @@ impl Drop for MacWindow {
             this.native_window.setDelegate_(nil);
         }
         this.input_handler.take();
+        // Photon delta 6: a window that is going holds no secure event input.
+        this.secure_field_focused = false;
+        this.secure_input.take();
         // A delivery task queued by `report_visibility` may still run after the
         // GPUI window is gone; without a callback it has nothing to notify.
         this.visibility_callback.take();
@@ -1738,22 +1805,33 @@ impl PlatformWindow for MacWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         let mut lock = self.0.as_ref().lock();
-        // Photon delta 5: GPUI installs the focused text input's handler after each frame.
         let focus = input_handler.focus_id();
         lock.input_handler = Some(input_handler);
-        if lock.composition.focus_is(focus) {
-            schedule_discard_marked_text(&self.0, &lock.foreground_executor);
+        // GPUI installs the focused text input's handler after each frame.
+        lock.refresh_secure_field();
+        let secure_changed = lock.sync_secure_input();
+        // What is left of a composition of the text input that had focus is not taken from
+        // here on, until the context has been told to discard it (`composition.rs`). A change
+        // of focus that leaves none behind tells the context nothing: the next key may begin
+        // the new text input's own composition before the context would hear it.
+        let composition_left = lock.composition.focus_is(focus);
+        if secure_changed || composition_left {
+            schedule_secure_input_context(&self.0, &lock.foreground_executor);
         }
     }
 
     /// Photon delta 5: a frame that ends with no text input focused installs no handler, and
     /// says so here.
-    fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        if !matches!(change, TextInputStateChange::FocusLost) {
+            return;
+        }
         let mut lock = self.0.as_ref().lock();
-        if matches!(change, gpui::TextInputStateChange::FocusLost)
-            && lock.composition.focus_is(None)
-        {
-            schedule_discard_marked_text(&self.0, &lock.foreground_executor);
+        lock.secure_field_focused = false;
+        let secure_changed = lock.sync_secure_input();
+        let composition_left = lock.composition.focus_is(None);
+        if secure_changed || composition_left {
+            schedule_secure_input_context(&self.0, &lock.foreground_executor);
         }
     }
 
@@ -2818,6 +2896,55 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
 
             drop(lock);
 
+            // Photon delta 6: a key may go to the system's text input before GPUI sees it
+            // (below), and then it has to go to the field that has focus now, not to the one
+            // the last frame was drawn for. An event that changes nothing has GPUI draw first
+            // if it is dirty, which installs the focused field's input handler. Then the hold
+            // on secure event input says what that field is, before the key is handled.
+            if key_down_event.keystroke.key_char.is_none()
+                || unsafe { is_ime_input_source_active() }
+            {
+                // The modifiers are the event's own (a keystroke leaves Shift out where the
+                // character already says it), so GPUI is told of no change; `function` is the
+                // keystroke's (`modifiers_before_key`).
+                let (modifiers, capslock) = unsafe {
+                    let flags: NSEventModifierFlags = msg_send![native_event, modifierFlags];
+                    (
+                        crate::secure_input::modifiers_before_key(
+                            crate::events::read_modifiers(native_event),
+                            key_down_event.keystroke.modifiers,
+                        ),
+                        Capslock {
+                            on: flags.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
+                        },
+                    )
+                };
+                run_callback(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                    modifiers,
+                    capslock,
+                }));
+            }
+            let (secure_field_focused, tell_context) = {
+                let mut lock = window_state.as_ref().lock();
+                lock.refresh_secure_field();
+                lock.sync_secure_input();
+                (
+                    lock.secure_field_focused,
+                    lock.input_context_is_out_of_date(),
+                )
+            };
+            // The context is told what the focused text input is before the key goes to it,
+            // not a turn of the run loop later: what a key composes right after the focus
+            // moved is composed under the rules of the field it is typed in.
+            if tell_context {
+                apply_secure_input_context(&window_state, false);
+            }
+            // Which source the system forced is read at a key, but not at the key whose own
+            // handling has just told the context: the system may not have switched yet.
+            if secure_field_focused && !tell_context {
+                settle_forced_input_source(&window_state, true);
+            }
+
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
                     .flatten()
@@ -2847,15 +2974,24 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
                 && !key_down_event.keystroke.modifiers.control
                 && !key_down_event.keystroke.modifiers.function
                 && !key_down_event.keystroke.modifiers.platform
+                // Photon delta 6: no input method composes in a secure text field.
+                && crate::secure_input::input_method_gets_key_first(secure_field_focused)
                 && unsafe { is_ime_input_source_active() }
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
                 })
                 .unwrap_or(false);
 
+            // Photon delta 7 (#380): a dead key carries no character either, but it is a key
+            // that types. It goes to GPUI first, as before, so that a shortcut on it keeps its
+            // turn, and to the text input after (below), which marks it and combines it with
+            // the next key.
+            let dead_key = key_down_event.keystroke.key_char.is_none()
+                && unsafe { crate::events::is_dead_key(native_event) };
             if is_composing
                 || is_ime_printable_key
                 || (key_down_event.keystroke.key_char.is_none()
+                    && !dead_key
                     && !key_down_event.keystroke.modifiers.control
                     && !key_down_event.keystroke.modifiers.function
                     && !key_down_event.keystroke.modifiers.platform)
@@ -3285,6 +3421,8 @@ fn report_display_change(window_state: &Arc<Mutex<MacWindowState>>) {
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
+    // Photon delta 6: only the key window holds secure event input.
+    sync_secure_input_of(&window_state);
     let lock = window_state.lock();
     let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
 
@@ -3310,9 +3448,10 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
     }
 
     let executor = lock.foreground_executor.clone();
-    // Photon delta 5: a discard that waited for the window to be key is due now.
-    if is_active && lock.composition.is_discarding() {
-        schedule_discard_marked_text(&window_state, &executor);
+    // Photon delta 5: a discard that waited for the window to be key is due now, and so is an
+    // input source to select again (Photon delta 6).
+    if is_active && (lock.composition.is_discarding() || lock.input_context.restore_due) {
+        schedule_secure_input_context(&window_state, &executor);
     }
     drop(lock);
 
@@ -3388,15 +3527,21 @@ extern "C" fn window_should_close(this: &Object, _: Sel, _: id) -> BOOL {
 
 extern "C" fn close_window(this: &Object, _: Sel) {
     unsafe {
+        let window_state = get_window_state(this);
         let (close_callback, simple_fullscreen_state) = {
-            let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
             lock.closed.store(true, Ordering::Release);
+            // Photon delta 6: a closed window holds no secure event input.
+            lock.secure_field_focused = false;
+            lock.secure_input.take();
             (
                 lock.close_callback.take(),
                 lock.simple_fullscreen_state.take(),
             )
         };
+        // And its text input context is as it was before a secure text field had focus, now:
+        // there is no later for a window that is closing.
+        apply_secure_input_context(&window_state, true);
 
         if simple_fullscreen_state.is_some() {
             pop_simple_fullscreen_presentation_options();
@@ -3668,48 +3813,9 @@ fn takes_composed_text(this: &Object, marking: bool) -> bool {
     let mut lock = window_state.lock();
     let (taken, discard) = lock.composition.text(marking, marked_in_field.is_some());
     if discard {
-        schedule_discard_marked_text(&window_state, &lock.foreground_executor);
+        schedule_secure_input_context(&window_state, &lock.foreground_executor);
     }
     taken
-}
-
-/// Photon delta 5: tell the view's input context to discard its marked text, a turn of the
-/// run loop later: outside the frame that is being drawn, and with no window lock held.
-///
-/// Text is taken again only after the input context has been told, so what it gives while
-/// it discards is not taken either. What ends that in each case: the window is key, and the
-/// context is told (or has none); the window has closed, and nothing is sent to it (the task
-/// holds the window's state, not its view, and `closed` is set before the view goes); the
-/// window is not key, where the system may not hear a discard: the task leaves it, and
-/// `window_did_change_key_status` schedules it again when the window is key, before which no
-/// key reaches the window. An app that quits first never runs the task.
-fn schedule_discard_marked_text(
-    window_state: &Arc<Mutex<MacWindowState>>,
-    executor: &ForegroundExecutor,
-) {
-    let window_state = window_state.clone();
-    executor
-        .spawn(async move {
-            let lock = window_state.lock();
-            let closed = lock.closed.load(Ordering::Acquire);
-            let (window, view) = (lock.native_window, lock.native_view.as_ptr());
-            drop(lock);
-            if !closed {
-                // SAFETY: the window is not closed, so it and its view are alive, and this
-                // runs on the main thread.
-                unsafe {
-                    if window.isKeyWindow() != YES {
-                        return;
-                    }
-                    let context: id = msg_send![view, inputContext];
-                    if context != nil {
-                        let _: () = msg_send![context, discardMarkedText];
-                    }
-                }
-            }
-            window_state.lock().composition.discarded();
-        })
-        .detach();
 }
 
 extern "C" fn attributed_substring_for_proposed_range(
@@ -3718,6 +3824,11 @@ extern "C" fn attributed_substring_for_proposed_range(
     range: NSRange,
     actual_range: *mut c_void,
 ) -> id {
+    // Photon delta 6: a secure text field's text is not given to the system's text input.
+    let window_state = unsafe { get_window_state(this) };
+    if !crate::secure_input::answers_text(window_state.lock().secure_field_focused) {
+        return nil;
+    }
     with_input_handler(this, |input_handler| {
         let range = range.to_range()?;
         if range.is_empty() {
@@ -4004,6 +4115,277 @@ fn send_file_drop_event(
 fn drag_event_position(window_state: &Mutex<MacWindowState>, dragging_info: id) -> Point<Pixels> {
     let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
     convert_mouse_position(drag_location, window_state.lock().content_size().height)
+}
+
+/// Photon delta 6: whether this is the active app.
+unsafe fn app_is_active() -> bool {
+    unsafe {
+        let app = NSApplication::sharedApplication(nil);
+        let active: BOOL = msg_send![app, isActive];
+        active == YES
+    }
+}
+
+/// Photon delta 6: check a window's hold on secure event input again, where its key status or
+/// the app's active status may have changed.
+fn sync_secure_input_of(window_state: &Arc<Mutex<MacWindowState>>) {
+    let mut lock = window_state.lock();
+    if lock.sync_secure_input() {
+        schedule_secure_input_context(window_state, &lock.foreground_executor);
+    }
+}
+
+/// Photon delta 6: every GPUI window's state.
+fn gpui_window_states() -> Vec<Arc<Mutex<MacWindowState>>> {
+    let mut states = Vec::new();
+    unsafe {
+        let app = NSApplication::sharedApplication(nil);
+        let windows: id = msg_send![app, windows];
+        let count: NSUInteger = msg_send![windows, count];
+        for i in 0..count {
+            let window: id = msg_send![windows, objectAtIndex: i];
+            if is_gpui_window(window) {
+                states.push(get_window_state(&*window));
+            }
+        }
+    }
+    states
+}
+
+/// Photon delta 6: the app became active or resigned it.
+pub(crate) fn sync_secure_input_in_all_windows() {
+    for window_state in gpui_window_states() {
+        // A window whose state is in use hears of it through its key status.
+        let Some(mut lock) = window_state.try_lock() else {
+            continue;
+        };
+        if lock.sync_secure_input() {
+            schedule_secure_input_context(&window_state, &lock.foreground_executor);
+        }
+    }
+}
+
+/// Photon delta 6: the app is quitting. No window holds secure event input any more, and each
+/// one's text input context is as it was before a secure text field had focus, now.
+pub(crate) fn release_secure_input_in_all_windows() {
+    for window_state in gpui_window_states() {
+        {
+            let Some(mut lock) = window_state.try_lock() else {
+                continue;
+            };
+            lock.secure_field_focused = false;
+            lock.secure_input.take();
+        }
+        apply_secure_input_context(&window_state, true);
+    }
+}
+
+/// Photon delta 6: tell the view's text input context, once the current frame or event is
+/// done, what the window's text input now is (`apply_secure_input_context`).
+fn schedule_secure_input_context(
+    window_state: &Arc<Mutex<MacWindowState>>,
+    executor: &ForegroundExecutor,
+) {
+    let window_state = window_state.clone();
+    executor
+        .spawn(async move { apply_secure_input_context(&window_state, false) })
+        .detach();
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSAllRomanInputSourcesLocaleIdentifier: id;
+}
+
+/// Photon delta 6: the keyboard input source the view's text input context has selected.
+unsafe fn selected_input_source(context: id) -> Option<String> {
+    unsafe {
+        let source: id = msg_send![context, selectedKeyboardInputSource];
+        (source != nil).then(|| source.to_str().to_string())
+    }
+}
+
+/// Photon delta 6: whether the selected keyboard input source can type ASCII (a Roman source,
+/// which a secure text field allows as it is).
+unsafe fn input_source_is_ascii_capable() -> bool {
+    unsafe {
+        let source = TISCopyCurrentKeyboardInputSource();
+        if source.is_null() {
+            return true;
+        }
+        let ascii = TISGetInputSourceProperty(
+            source,
+            kTISPropertyInputSourceIsASCIICapable as *const c_void,
+        );
+        let capable = !ascii.is_null() && CFBooleanGetValue(ascii as CFBooleanRef);
+        CFRelease(source as CFTypeRef);
+        capable
+    }
+}
+
+/// Photon delta 6: what the view's text input context is told about the focused text input.
+///
+/// - A composition belongs to the field it began in (`composition.rs`): when a composition was
+///   left behind by a change of the focused text input, when its text input ended its edit
+///   while it kept focus, or when what the context allows changes (a secure text field took
+///   the keyboard or gave it up), the context discards its marked text, and the text input's
+///   own mark is cleared with it. A change of focus that leaves no composition behind tells
+///   the context nothing. It is told in a key window only, where the system hears it; a
+///   window that is not key is told when it is key again (`window_did_change_key_status`).
+///   What the context gives of a composition left behind, until it has been told, is not
+///   taken (`takes_composed_text`).
+/// - While the window holds secure event input, the context allows only Roman keyboard input
+///   sources, as an `NSSecureTextField`'s does: no input method composes there. What a
+///   keyboard layout itself marks there, the field's handler takes and replaces with the
+///   letter.
+///   The keyboard input source there was before is selected again afterwards, unless the
+///   person chose another one meanwhile (`secure_input::input_source_to_restore`). It is
+///   asked for at once when the restriction is lifted, in a key window or not. It is
+///   forgotten when the system has selected it (it is read back), when nothing was to be
+///   asked for, and otherwise when it was asked for in a key window or as the window closes
+///   (`secure_input::restores_input_source`, `forgets_input_source`).
+///
+/// It compares what the context was told last with what holds now, so it may run late or
+/// twice. `closing`: the window is closing or the app quitting, so the context is put back as
+/// it was, whatever has focus.
+fn apply_secure_input_context(window_state: &Arc<Mutex<MacWindowState>>, closing: bool) {
+    let mut lock = window_state.lock();
+    if !closing && lock.closed.load(Ordering::Acquire) {
+        return;
+    }
+    let secure = !closing && lock.holds_secure_input();
+    let mut told = mem::take(&mut lock.input_context);
+    if told.restricted != secure {
+        lock.composition.restriction_changed();
+    }
+    // SAFETY: the window is not closed (or is only now closing), so it is alive, and this
+    // runs on the main thread.
+    let key = closing || unsafe { lock.native_window.isKeyWindow() == YES };
+    let discard = lock.composition.tells_now(key);
+    let view = lock.native_view.as_ptr();
+    let executor = lock.foreground_executor.clone();
+    drop(lock);
+
+    // SAFETY: as above, and the window's view is alive with it.
+    unsafe {
+        let context: id = msg_send![view, inputContext];
+        if discard {
+            if context != nil {
+                let _: () = msg_send![context, discardMarkedText];
+            }
+            // The text input clears its own mark with it, as the system asks of a client
+            // that sends this. Not in a window that is going.
+            if !closing {
+                with_input_handler(&*view, |input_handler| input_handler.unmark_text());
+            }
+        }
+        if context != nil {
+            if secure && !told.restricted {
+                let ascii_before = input_source_is_ascii_capable();
+                // A source that is still remembered stays the one there was before while the
+                // one the system forced is still selected. Any other one selected now is the
+                // person's own (`secure_input::keeps_remembered_source`).
+                let now = selected_input_source(context);
+                if !crate::secure_input::keeps_remembered_source(
+                    mem::take(&mut told.restore_due),
+                    told.source_forced.as_deref(),
+                    now.as_deref(),
+                ) {
+                    told.source_before = now;
+                }
+                let roman: id = msg_send![
+                    class!(NSArray),
+                    arrayWithObject: NSAllRomanInputSourcesLocaleIdentifier
+                ];
+                let _: () = msg_send![context, setAllowedInputSourceLocales: roman];
+                told.source_forced = selected_input_source(context);
+                told.forced_unsettled = !ascii_before && told.source_forced == told.source_before;
+                if told.forced_unsettled {
+                    // Read it again a turn of the run loop later, before the person can
+                    // have chosen another one.
+                    let window_state = window_state.clone();
+                    executor
+                        .spawn(async move { settle_forced_input_source(&window_state, false) })
+                        .detach();
+                }
+            } else if !secure && told.restricted {
+                let _: () = msg_send![context, setAllowedInputSourceLocales: nil];
+                told.restore_due = true;
+            }
+            if crate::secure_input::restores_input_source(told.restore_due, secure) {
+                let now = selected_input_source(context);
+                let asked = crate::secure_input::input_source_to_restore(
+                    told.source_before.as_deref(),
+                    told.source_forced.as_deref(),
+                    told.forced_unsettled,
+                    now.as_deref(),
+                );
+                if let Some(source) = asked {
+                    let _: () =
+                        msg_send![context, setSelectedKeyboardInputSource: ns_string(source)];
+                }
+                // Nothing was to be asked for, or the source read back is the one asked for:
+                // the person has their source, and nothing is remembered any longer.
+                let settled = asked
+                    .is_none_or(|source| selected_input_source(context).as_deref() == Some(source));
+                // The system has not been seen to select a Roman source yet and the one from
+                // before is still selected: it may still switch.
+                let switch_pending = told.forced_unsettled && now == told.source_before;
+                if crate::secure_input::forgets_input_source(key, settled, switch_pending) {
+                    told.source_before = None;
+                    told.source_forced = None;
+                    told.forced_unsettled = false;
+                    told.restore_due = false;
+                } else if told.forced_unsettled && !switch_pending {
+                    // Asked for once: the one that was selected then is the forced one, so
+                    // that a source the person chooses before the window is key is left alone.
+                    told.source_forced = now;
+                    told.forced_unsettled = false;
+                }
+            }
+            told.restricted = secure;
+        }
+    }
+    let mut lock = window_state.lock();
+    lock.input_context = told;
+    // Text is taken again only now that the context has been told.
+    if discard {
+        lock.composition.discarded();
+    }
+}
+
+/// Photon delta 6: the system may select a Roman source only after the context was told to
+/// allow no other. Read which one it selected: a turn of the run loop later, and at the first
+/// key in the secure text field (`at_key`) if it had not switched by then
+/// (`secure_input::forced_source_is_settled`).
+fn settle_forced_input_source(window_state: &Arc<Mutex<MacWindowState>>, at_key: bool) {
+    let lock = window_state.lock();
+    if !lock.input_context.forced_unsettled || lock.closed.load(Ordering::Acquire) {
+        return;
+    }
+    let view = lock.native_view.as_ptr();
+    drop(lock);
+    // SAFETY: the window is not closed, so its view is alive, and this runs on the main
+    // thread (a key event for this view, or a task of the main thread's executor).
+    let forced = unsafe {
+        let context: id = msg_send![view, inputContext];
+        if context == nil {
+            return;
+        }
+        selected_input_source(context)
+    };
+    let mut lock = window_state.lock();
+    let context = &mut lock.input_context;
+    if context.forced_unsettled
+        && crate::secure_input::forced_source_is_settled(
+            context.source_before.as_deref(),
+            forced.as_deref(),
+            at_key,
+        )
+    {
+        context.source_forced = forced;
+        context.forced_unsettled = false;
+    }
 }
 
 fn with_input_handler<F, R>(window: &Object, f: F) -> Option<R>

@@ -127,6 +127,25 @@ refuses "the same in a list that is not indented" "module gstreamer has a comman
     "sed 's/^    post-install:/    post-install:|    - sed -i s,a,b, gst.c/' $MANIFEST | tr '|' '\n' >new; mv new $MANIFEST"
 refuses "an install over the sources" "has a command that is not known" \
     "add_after '    build-commands:' '      - install -Dm644 a.rs /app/../run/build/gst-plugin-rtp/net/rtp/src/lib.rs'"
+# Photon's own module is known by its source, not by its name.
+rename="sed 's/^  - name: gst-plugin-rtp/  - name: photon/' $MANIFEST >new; mv new $MANIFEST"
+refuses "the same in another module called photon" "module photon has a command that is not known" \
+    "$rename; add_after '    build-commands:' '      - sed -i s/a/b/ net/rtp/src/lib.rs'"
+refuses "another module called photon" "that is not Photon's own is called photon" "$rename"
+source="$(sed -n '/^      - type: git/,/^        commit: /p' "$REPO_ROOT/$MANIFEST")"
+refuses "a recorded source moved into Photon's own module" "module photon has a command that is not known" \
+    "sed '/^      - type: git/,/^        commit: /d' $MANIFEST >new; mv new $MANIFEST
+    add_after '          - third_party/build' '$source'"
+# The same YAML in forms that the check does not read.
+refuses "a changing command in a module that is indented more" "a module that this check cannot read" \
+    "add_after '    build-commands:' '      - sed -i s/a/b/ net/rtp/src/lib.rs'
+    sed '/^  - name: gst-plugin-rtp/,/^        commit: /{s/^    /      /;s/^  - name/  -   name/;}' $MANIFEST >new
+    mv new $MANIFEST"
+refuses "a source in brackets on a line of its own" "a list of sources that this check cannot read" \
+    "add_after 'modules:' '  - name: more
+    buildsystem: simple
+    sources:
+      [{type: git, url: \"https://example.invalid/more.git\"}]'"
 refuses "meson downloads" "lets meson use other sources" \
     "sed 's/--wrap-mode=nodownload/--wrap-mode=default/' $MANIFEST >new; mv new $MANIFEST"
 refuses "meson downloads by a second option" "lets meson use other sources" \

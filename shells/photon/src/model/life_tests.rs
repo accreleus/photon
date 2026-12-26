@@ -934,6 +934,44 @@ fn backgrounding_a_playing_session_leaves_it_running_on_the_host() {
     assert!(card_kind(&rig).is_none(), "the detach showed a card");
 }
 
+/// A Play pressed while the last session is still ending waits for it to go. The app is left before
+/// that: the press is dropped, so no stream starts behind and none on the way back. The next
+/// press is one like any other.
+#[test]
+fn a_play_that_waits_is_dropped_when_the_app_is_left() {
+    let store = Store::new();
+    let (mut rig, runtime) = backgrounding_rig(&store);
+    rig.model.tick();
+    let route = rig.model.route();
+    assert!(rig.model.end_session());
+    runtime.publish(session_state(3, PlaybackPhase::Stopping));
+    rig.model.tick();
+    let press = |rig: &Rig| {
+        (rig.model.runtime_actions().unwrap().launch)(uuid::Uuid::from_u128(2));
+    };
+    press(&rig);
+    assert_eq!(launches(&runtime), 0, "it waits for the session to go");
+    assert!(rig.model.loader_up());
+
+    let before = rig.model.revision();
+    let _ = rig.model.entered_background();
+    assert_ne!(rig.model.revision(), before, "the loader goes at once");
+    runtime.publish(home_state(&NAMES));
+    for _ in 0..3 {
+        rig.model.tick();
+    }
+    assert_eq!(launches(&runtime), 0, "launched from behind");
+    rig.model.entering_foreground();
+    rig.model.tick();
+    assert_eq!(launches(&runtime), 0, "launched on the way back");
+    assert!(!rig.model.loader_up(), "no loader for a dropped press");
+    assert_eq!(rig.model.route(), route, "where it was pressed");
+
+    press(&rig);
+    rig.model.tick();
+    assert_eq!(launches(&runtime), 1);
+}
+
 /// Back within the grace: the session left running is resumed (core's `RejoinTo`: no second
 /// launch, and no fresh launch should it not land) under the loader, as Continue playing is.
 #[test]

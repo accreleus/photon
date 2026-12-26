@@ -81,6 +81,7 @@ To run Photon with your own build of any of these libraries, change its module i
 `install`. The app links them dynamically, so an ABI-compatible build needs no change to Photon.
 
 `scripts/release/check-flatpak-runtime.sh` checks that the manifest and the table name the same sources and
-that no command of the manifest changes them, and, given a build, that it holds exactly the libraries, plugins, programs and licence texts recorded. With
-`--same-as-macos` it checks that the macOS release lock names the same GStreamer and libnice versions. There is no SBOM for
-the Linux package.
+that no command of the modules built from them changes them, and, given a build, that it holds exactly the
+libraries, plugins, programs and licence texts recorded. It does not check the commands of Photon's own
+module, the one whose only source is this repository. With `--same-as-macos` it checks that the macOS
+release lock names the same GStreamer and libnice versions. There is no SBOM for the Linux package.

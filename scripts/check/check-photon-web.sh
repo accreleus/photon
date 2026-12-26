@@ -5,6 +5,7 @@
 #
 #   0. third_party/: every crate has PHOTON.md + LICENSE, and PHOTON.md names each changed file
 #      (first, so that no other failure hides it)
+#   0b. every character of the app's own text is in a font the build ships (check-web-glyphs.py)
 #   1. rustfmt --check
 #   2. clippy -D warnings for wasm32-unknown-unknown, threaded (the shipped build: atomics, so
 #      RUSTC_BOOTSTRAP=1 for the vendored wasm_thread's feature gate) with `fixtures`
@@ -25,6 +26,10 @@ CRATE="$REPO_ROOT/shells/photon-web"
 echo "==> [photon-web 0] third_party records and licences"
 python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 python3 -B "$REPO_ROOT/scripts/check/test_check_third_party_docs.py"
+
+echo "==> [photon-web 0b] every character the app draws is in a font this build ships"
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_web_glyphs.py")
+python3 -B "$REPO_ROOT/scripts/check/check-web-glyphs.py"
 
 echo "==> [photon-web 1] rustfmt"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" fmt -- --check)

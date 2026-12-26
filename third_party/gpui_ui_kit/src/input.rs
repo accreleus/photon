@@ -77,17 +77,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
     static FOCUS_HANDLES: RefCell<HashMap<ElementId, FocusHandle>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static EDIT_STATES: RefCell<HashMap<ElementId, Rc<RefCell<EditState>>>> = RefCell::new(HashMap::new());
-}
-thread_local! {
-    // Each field's left text edge as its last click took it, and the number of characters the
-    // field held then (`InputEntity::kept_text_origin`).
-    static TEXT_ORIGINS: RefCell<HashMap<ElementId, (f32, usize)>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static FOCUS_SUBS: RefCell<HashMap<ElementId, Subscription>> = RefCell::new(HashMap::new());
@@ -108,6 +104,9 @@ mod edit_state;
 pub mod edit_state;
 mod input_size;
 mod misc;
+mod platform_edit;
+mod secure;
+mod text_place;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
@@ -116,6 +115,8 @@ use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
 pub use misc::{clear_all_input_states, input_state_count, is_input_editing};
+pub use secure::{new_password_input, secure_text_input};
+use text_place::TextPlace;
 pub use types::{InputTheme, InputVariant};
 
 /// The current native text selection, expressed in Unicode scalar indices.
@@ -182,6 +183,7 @@ pub struct Input {
     disabled: bool,
     readonly: bool,
     password: bool,
+    new_password: bool,
     kind: InputKind,
     select_all_on_ctrl: bool,
     error: Option<SharedString>,
@@ -248,6 +250,7 @@ impl Input {
             disabled: false,
             readonly: false,
             password: false,
+            new_password: false,
             kind: InputKind::Text,
             select_all_on_ctrl: false,
             error: None,
@@ -342,8 +345,20 @@ impl Input {
 
     /// Mask the rendered value while preserving normal text editing and change
     /// callbacks. The native accessibility value is masked as well.
+    ///
+    /// Photon delta 9: this makes the field a secure text field. The `secure` module's
+    /// documentation says what that guarantees.
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
+        self
+    }
+
+    /// Photon delta 9: say that a [`Self::password`] field takes a password being chosen (a new
+    /// one, or its confirmation) and not one there already is. A platform backend passes it on
+    /// where the system tells the two apart (`secure::new_password_input`). It changes nothing
+    /// else, and nothing for a field that is not a password field.
+    pub fn new_password(mut self, new_password: bool) -> Self {
+        self.new_password = new_password;
         self
     }
 
@@ -480,6 +495,12 @@ impl Input {
         self
     }
 
+    /// Whether this is a secure text field that accepts input: what the `secure` module's flag
+    /// reports while the field has keyboard focus.
+    fn accepts_secure_input(&self) -> bool {
+        self.password && !self.disabled && !self.readonly
+    }
+
     /// Set an explicit ARIA label
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
@@ -509,6 +530,19 @@ impl InputEntity {
         // password must not be duplicated into a render/accessibility cache.
         *cache.borrow_mut() = Some((char_count, mask.clone()));
         mask
+    }
+
+    /// The value the field has for assistive technology: an ordinary field's own, and for a
+    /// secure text field a mask of the same length.
+    fn accessibility_value(
+        props: &Input,
+        mask: &RefCell<Option<(usize, SharedString)>>,
+    ) -> SharedString {
+        if props.password {
+            Self::cached_password_mask(mask, props.value.as_ref())
+        } else {
+            props.value.clone()
+        }
     }
 
     fn char_to_utf16(text: &str, char_idx: usize) -> usize {
@@ -552,6 +586,7 @@ impl InputEntity {
         let end = range.end.min(char_len).max(start);
         let (start_byte, end_byte) = Self::char_range_byte_offsets(&state.text, start, end);
 
+        state.make_room(text.len());
         state.text.replace_range(start_byte..end_byte, text);
         state.cursor = start + text.chars().count();
         state.clear_selection();
@@ -568,9 +603,42 @@ impl InputEntity {
     fn ensure_editing_state(&mut self) {
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            *state = EditState::new(self.props.value.as_ref());
+            *state = EditState::begin(self.props.value.as_ref(), self.props.password);
             state.clear_selection();
         }
+    }
+
+    /// The length of the text being edited, in UTF-16 units, as a platform counts it.
+    fn length_utf16(state: &EditState) -> usize {
+        state.text.encode_utf16().count()
+    }
+
+    /// The text of `range` (UTF-16) that a platform's text input may read: an ordinary field's
+    /// own text, and nothing of a secure text field's.
+    fn text_for_platform(
+        state: &EditState,
+        secure: bool,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+    ) -> Option<String> {
+        if secure {
+            return None;
+        }
+        let start = Self::utf16_to_char(&state.text, range.start);
+        let end = Self::utf16_to_char(&state.text, range.end);
+        let start_byte = state
+            .text
+            .char_indices()
+            .nth(start)
+            .map_or(state.text.len(), |(idx, _)| idx);
+        let end_byte = state
+            .text
+            .char_indices()
+            .nth(end)
+            .map_or(state.text.len(), |(idx, _)| idx);
+        *adjusted_range =
+            Some(Self::char_to_utf16(&state.text, start)..Self::char_to_utf16(&state.text, end));
+        Some(state.text[start_byte..end_byte].to_string())
     }
 
     /// Apply an assistive app's write (AccessKit `SetValue` / `ReplaceSelectedText`: macOS
@@ -603,6 +671,9 @@ impl InputEntity {
             let mut value = self.props.value.to_string();
             value.push_str(text);
             self.emit_text_change(&value, window, cx);
+            if self.props.password {
+                edit_state::wipe(&mut value);
+            }
         }
         window.refresh();
     }
@@ -636,7 +707,8 @@ impl InputEntity {
             return;
         }
 
-        let text = state.finish_edit();
+        let secure = state.is_secure();
+        let mut text = state.finish_edit();
         drop(state);
 
         if !self.props.multiline
@@ -645,19 +717,112 @@ impl InputEntity {
             handler(&text, window, cx);
         }
         if let Some(ref handler) = self.props.on_edit_end {
+            // The value is the owner's from here.
             handler(Some(text), window, cx);
+        } else if secure {
+            // Nobody took the text: it is overwritten. The emptied buffer goes back to the
+            // state for the next edit, unless a handler began one meanwhile.
+            edit_state::wipe(&mut text);
+            let mut state = self.edit_state.borrow_mut();
+            if !state.editing && state.text.capacity() == 0 {
+                state.text = text;
+            }
         }
         window.refresh();
     }
 
-    /// The left edge of the text as the last click in this field took it. It rests on how many
-    /// characters there were (a click behind them counts as their end; in an empty field it is
-    /// the click's own place), so there is none for a text of another length (#326).
-    fn kept_text_origin(&self, text_len: usize) -> Option<f32> {
-        TEXT_ORIGINS
-            .with(|origins| origins.borrow().get(&self.props.id).copied())
-            .filter(|(_, len)| *len == text_len)
-            .map(|(origin, _)| origin)
+    /// Where the text the field holds now was painted, if a record of that very text exists
+    /// (`text_place.rs`, issue #326). `text`: the edit's text. Nothing painted yet, or a text
+    /// that changed since the last paint, has none. A secure text field is painted as a
+    /// mask, and its record is of the mask.
+    fn text_place_of(&self, text: &str) -> Option<TextPlace> {
+        let painted = if self.props.password {
+            text_place::fingerprint(&Self::cached_password_mask(
+                &self.display_password_mask,
+                text,
+            ))
+        } else {
+            text_place::fingerprint(text)
+        };
+        self.text_place
+            .borrow()
+            .as_ref()
+            .filter(|place| place.is_of(painted, self.props.password))
+            .cloned()
+    }
+
+    /// Where the boundary `start` (in `char`s) of `text` was painted, when the record is of
+    /// another text that was the same up to there (`TextPlace::x_of_unmoved`). A platform
+    /// that marks text and asks where it is before the next frame is drawn asks this: what
+    /// stands before the marked text has not moved.
+    fn unmoved_start_of(&self, text: &str, start: usize) -> Option<f32> {
+        if start > text.chars().count() {
+            return None;
+        }
+        let before = if self.props.password {
+            text_place::fingerprint(&"•".repeat(start))
+        } else {
+            let byte = Self::char_range_byte_offsets(text, start, start).0;
+            text_place::fingerprint(&text[..byte])
+        };
+        self.text_place
+            .borrow()
+            .as_ref()?
+            .x_of_unmoved(start, before, self.props.password)
+    }
+
+    /// One piece of a single-line text as it is drawn, kept with the `char` index it begins
+    /// at, so that the paint can record where its character boundaries are.
+    fn drawn_piece(at: usize, text: SharedString, drawn: &mut Vec<DrawnPiece>) -> gpui::StyledText {
+        let styled = gpui::StyledText::new(text.clone());
+        drawn.push((at, text, styled.layout().clone()));
+        styled
+    }
+
+    /// Where the pieces of a single-line text were painted (`text_place.rs`): the x of every
+    /// boundary between whole characters, in the window. Called at paint, when the pieces
+    /// have been laid out and placed. `left`: where an empty text would begin. `text`: the
+    /// painted text's fingerprint.
+    fn painted_place(
+        left: f32,
+        drawn: &[DrawnPiece],
+        text: u64,
+        secure: bool,
+    ) -> Option<TextPlace> {
+        // No record of a very long text (`text_place::LONGEST_RECORDED`).
+        let chars: usize = drawn
+            .iter()
+            .map(|(_, piece, _)| piece.chars().count())
+            .sum();
+        if chars > text_place::LONGEST_RECORDED {
+            return None;
+        }
+        let mut boundaries: Vec<(usize, f32)> = Vec::new();
+        // What the painted text is before each boundary (its fingerprint): the pieces follow
+        // one another from the text's start. A secure text field's pieces are its mask.
+        let mut before: Vec<u64> = Vec::new();
+        let mut so_far = text_place::Fingerprints::default();
+        for (at, piece, layout) in drawn {
+            let mut chars = 0;
+            for (byte, character) in piece.grapheme_indices(true) {
+                let index = at + chars;
+                // Where two pieces meet (at the caret, at a selection's ends) the boundary is
+                // where the first piece ends.
+                if boundaries.last().is_none_or(|(last, _)| *last < index) {
+                    boundaries.push((index, layout.position_for_index(byte)?.x.into()));
+                    before.push(so_far.so_far());
+                }
+                so_far.push(character);
+                chars += character.chars().count();
+            }
+            boundaries.push((at + chars, layout.position_for_index(piece.len())?.x.into()));
+            before.push(so_far.so_far());
+        }
+        if boundaries.is_empty() {
+            boundaries.push((0, left));
+            before.push(text_place::fingerprint(""));
+        }
+        TextPlace::painted(boundaries, before, text, secure)
     }
 
     fn handle_mouse_down(
@@ -673,7 +838,7 @@ impl InputEntity {
 
         // Ensure editing state is initialised
         if !state.editing {
-            *state = EditState::new(self.props.value.as_ref());
+            *state = EditState::begin(self.props.value.as_ref(), self.props.password);
         }
 
         // Double-click: select all text
@@ -687,30 +852,13 @@ impl InputEntity {
             return;
         }
 
-        // Calculate cursor position from click.
-        let edit_text = state.text.clone();
+        // The caret goes to the character boundary that was painted nearest to the click
+        // (`text_place.rs`, #326). With no record of where this text is (nothing painted yet,
+        // or the text changed since the last paint) it goes to the end.
+        let mut edit_text = state.text.clone();
         let text_len = edit_text.chars().count();
-        let char_width = 8.0_f32;
         let click_x: f32 = event.position.x.into();
-        let id = self.props.id.clone();
-
-        let char_pos_f = click_x / char_width;
-        let origin = if self.props.password {
-            // A click in a password field goes to the end: a caret among the masked letters
-            // goes unnoticed. The drag that may follow selects from there (#326).
-            click_x - text_len as f32 * char_width
-        } else {
-            // The edge is kept from click to click within one edit only (#326).
-            self.kept_text_origin(text_len)
-                .filter(|_| state.clicked)
-                .unwrap_or_else(|| {
-                    let cp = char_pos_f.round().min(text_len as f32);
-                    (click_x - cp * char_width).max(0.0)
-                })
-        };
-        TEXT_ORIGINS.with(|o| {
-            o.borrow_mut().insert(id, (origin, text_len));
-        });
+        self.pressed_at = click_x;
 
         let char_pos = if self.props.multiline {
             self.multiline_layout.as_ref().map_or(text_len, |layout| {
@@ -720,9 +868,17 @@ impl InputEntity {
                     .min(edit_text.len());
                 edit_text[..byte].chars().count()
             })
+        } else if self.props.password {
+            // A click in a password field goes to the end: a caret among the masked letters
+            // goes unnoticed. The drag that may follow selects from there (#326).
+            text_len
         } else {
-            (((click_x - origin) / char_width).round() as usize).min(text_len)
+            self.text_place_of(&edit_text)
+                .map_or(text_len, |place| place.boundary_at(click_x))
         };
+        if self.props.password {
+            edit_state::wipe(&mut edit_text);
+        }
 
         let was_editing = state.editing;
         state.editing = true;
@@ -745,11 +901,9 @@ impl InputEntity {
     ) {
         let mut state = self.edit_state.borrow_mut();
         if state.is_dragging && state.editing {
-            let edit_text = state.text.clone();
+            let mut edit_text = state.text.clone();
             let text_len = edit_text.chars().count();
-            let char_width = 8.0_f32;
             let move_x: f32 = event.position.x.into();
-            let origin = self.kept_text_origin(text_len).unwrap_or(0.0);
             let char_pos = if self.props.multiline {
                 self.multiline_layout.as_ref().map_or(text_len, |layout| {
                     let byte = layout
@@ -759,8 +913,20 @@ impl InputEntity {
                     edit_text[..byte].chars().count()
                 })
             } else {
-                (((move_x - origin) / char_width).round() as usize).min(text_len)
+                // The boundary painted nearest to the pointer. In a password field, whose
+                // press went to the end wherever it was, the boundary as far from the end
+                // as the pointer has travelled since. With no record of this text the
+                // selection stays as it is (`text_place.rs`, #326).
+                let from_end = self.props.password.then_some(move_x - self.pressed_at);
+                self.text_place_of(&edit_text)
+                    .map_or(state.cursor, |place| match from_end {
+                        Some(moved) => place.boundary_from_end(moved),
+                        None => place.boundary_at(move_x),
+                    })
             };
+            if self.props.password {
+                edit_state::wipe(&mut edit_text);
+            }
             state.update_selection(char_pos);
             let selection = Self::selection_from_state(&state);
             drop(state);
@@ -1274,7 +1440,8 @@ impl InputEntity {
 
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            state.text = self.props.value.to_string();
+            state.set_secure(self.props.password);
+            state.load_text(self.props.value.as_ref());
             state.editing = true;
             state.cursor = state.text.chars().count();
             state.clear_selection();
@@ -1318,21 +1485,8 @@ impl EntityInputHandler for InputEntity {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let state = self.edit_state.borrow();
-        let start = Self::utf16_to_char(&state.text, range.start);
-        let end = Self::utf16_to_char(&state.text, range.end);
-        let start_byte = state
-            .text
-            .char_indices()
-            .nth(start)
-            .map_or(state.text.len(), |(idx, _)| idx);
-        let end_byte = state
-            .text
-            .char_indices()
-            .nth(end)
-            .map_or(state.text.len(), |(idx, _)| idx);
-        *adjusted_range =
-            Some(Self::char_to_utf16(&state.text, start)..Self::char_to_utf16(&state.text, end));
-        Some(state.text[start_byte..end_byte].to_string())
+        let secure = self.props.password || state.is_secure();
+        Self::text_for_platform(&state, secure, range, adjusted_range)
     }
 
     fn selected_text_range(
@@ -1355,6 +1509,21 @@ impl EntityInputHandler for InputEntity {
                 .selection_anchor
                 .is_some_and(|anchor| state.cursor < anchor),
         })
+    }
+
+    /// Photon delta 9: how long the text is. A position, which a secure text field answers too:
+    /// a backend that is given none of its characters still has to keep a native field of the
+    /// same length in step.
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if self.props.disabled || self.props.readonly {
+            return None;
+        }
+        self.ensure_editing_state();
+        Some(Self::length_utf16(&self.edit_state.borrow()))
     }
 
     fn marked_text_range(
@@ -1384,18 +1553,9 @@ impl EntityInputHandler for InputEntity {
 
         self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        // A plain replace commits any composition in flight. Photon delta 7 (#283): with no
-        // range it replaces the text being composed, as the platforms mean it, and only
-        // without such text the selection; so a composition is refined where it stands.
-        let marked = state.marked_range.take();
-        let range = range.map_or_else(
-            || marked.map_or_else(|| Self::current_selected_char_range(&state), |(a, b)| a..b),
-            |range| {
-                Self::utf16_to_char(&state.text, range.start)
-                    ..Self::utf16_to_char(&state.text, range.end)
-            },
-        );
-        Self::replace_char_range(&mut state, range, text);
+        // Photon delta 10 (`platform_edit.rs`): with no range, the text being composed is
+        // what is replaced, and otherwise the selection.
+        Self::replace_platform_text(&mut state, range, text);
         let selection = Self::selection_from_state(&state);
         self.emit_text_change(&state.text, window, cx);
         drop(state);
@@ -1415,26 +1575,16 @@ impl EntityInputHandler for InputEntity {
             return;
         }
 
-        self.replace_text_in_range(range, new_text, window, cx);
-        // Retain the composition range: the text just inserted, ending
-        // at the cursor replace_text_in_range left behind. Photon delta 7 (#283): exactly
-        // that text (not rounded to whole characters: a marked accent after a letter is
-        // replaced alone), no mark at all once the composition is emptied, and the
-        // selection that comes with it counted from the start of that text.
+        self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        let marked_end = state.cursor;
-        let marked_start = marked_end.saturating_sub(new_text.chars().count());
-        state.marked_range = (marked_start != marked_end).then_some((marked_start, marked_end));
-        if let Some(selected_range) = new_selected_range {
-            let within = |utf16| marked_start + Self::utf16_to_char(new_text, utf16);
-            let start = state.snap_to_grapheme(within(selected_range.start));
-            let end = state.snap_to_grapheme(within(selected_range.end));
-            state.selection_anchor = (start != end).then_some(start);
-            state.cursor = end;
-            let selection = Self::selection_from_state(&state);
-            drop(state);
-            self.emit_selection_change(selection, window, cx);
-        }
+        // Photon delta 10 (`platform_edit.rs`): the new text takes the place of what was
+        // being composed, and its selection is counted from its own start.
+        Self::mark_platform_text(&mut state, range, new_text, new_selected_range);
+        let selection = Self::selection_from_state(&state);
+        self.emit_text_change(&state.text, window, cx);
+        drop(state);
+        self.emit_selection_change(selection, window, cx);
+        window.refresh();
     }
 
     fn bounds_for_range(
@@ -1458,14 +1608,33 @@ impl EntityInputHandler for InputEntity {
                 gpui::size((finish.x - origin.x).max(px(1.5)), px(20.0)),
             ));
         }
-        let char_width = 8.0_f32;
+        // Where the range was painted (`text_place.rs`, #326). When the text has changed
+        // since the last paint (a platform marks text and asks before a frame is drawn), a
+        // caret's width where the range begins, if the text before it is as it was painted:
+        // that part has not moved. Failing that, a range that begins inside the marked text or
+        // at its end (one platform asks for the caret behind what it has just marked) is
+        // answered with where the marked text begins, if the text before that is as it was
+        // painted. Otherwise a caret's width at the field's corner.
+        let corner: f32 = element_bounds.origin.x.into();
+        let (left, right) = match self.text_place_of(&state.text) {
+            Some(place) => (place.x_of(start), place.x_of(end)),
+            None => {
+                let x = self
+                    .unmoved_start_of(&state.text, start)
+                    .or_else(|| {
+                        let (marked, end) = state.marked_range?;
+                        (marked <= start && start <= end)
+                            .then(|| self.unmoved_start_of(&state.text, marked))
+                            .flatten()
+                    })
+                    .unwrap_or(corner);
+                (x, x)
+            }
+        };
         Some(Bounds {
-            origin: gpui::point(
-                element_bounds.origin.x + px(start as f32 * char_width),
-                element_bounds.origin.y,
-            ),
+            origin: gpui::point(px(left.min(right)), element_bounds.origin.y),
             size: gpui::size(
-                px((end - start).max(1) as f32 * char_width),
+                px((right - left).abs().max(1.5)),
                 element_bounds.size.height,
             ),
         })
@@ -1487,13 +1656,36 @@ impl EntityInputHandler for InputEntity {
                 .min(state.text.len());
             return Some(state.text[..byte].encode_utf16().count());
         }
-        let char_width = 8.0_f32;
+        // The boundary painted nearest to the point (`text_place.rs`, #326); with no record
+        // of this text, its end.
         let x: f32 = point.x.into();
-        Some(((x / char_width).round().max(0.0) as usize).min(state.text.chars().count()))
+        let chars = self
+            .text_place_of(&state.text)
+            .map_or(state.text.chars().count(), |place| place.boundary_at(x));
+        Some(Self::char_to_utf16(&state.text, chars))
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         !self.props.disabled && !self.props.readonly
+    }
+
+    /// Photon delta 10 (`platform_edit.rs`): the platform moved the caret or the selection.
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.props.disabled || self.props.readonly {
+            return;
+        }
+        self.ensure_editing_state();
+        let mut state = self.edit_state.borrow_mut();
+        Self::select_platform_range(&mut state, range_utf16);
+        let selection = Self::selection_from_state(&state);
+        drop(state);
+        self.emit_selection_change(selection, window, cx);
+        window.refresh();
     }
 }
 
@@ -1560,6 +1752,17 @@ impl Element for InputElement {
                 });
             }
         });
+        // Photon delta 9: say whether the text input with keyboard focus in this window is a
+        // secure text field (`secure::secure_text_input`), in the same paint that installs its
+        // input handler.
+        let input = self.entity.read(cx);
+        secure::note_painted(
+            window.window_handle().window_id(),
+            &input.props.id,
+            self.focus_handle.is_focused(window),
+            input.props.accepts_secure_input(),
+            input.props.new_password,
+        );
         window.handle_input(
             &self.focus_handle,
             ElementInputHandler::new(bounds, self.entity.clone()),
@@ -1591,11 +1794,7 @@ impl Render for InputEntity {
         let native_label = effective_label.cloned().unwrap_or_default();
         let native_props = AriaProps::with_role(props.aria_role.unwrap_or(AriaRole::Textbox))
             .maybe_state(props.disabled, AriaState::Disabled)
-            .value_text(if props.password {
-                Self::cached_password_mask(&self.aria_password_mask, props.value.as_ref())
-            } else {
-                props.value.clone()
-            });
+            .value_text(Self::accessibility_value(props, &self.aria_password_mask));
         cx.register_accessible(AccessibilityNode {
             element_id: props.id.clone(),
             label: effective_label.cloned().unwrap_or_default(),
@@ -1630,8 +1829,14 @@ impl Render for InputEntity {
             None
         };
         let cursor_pos = state.cursor;
-        let edit_text: Option<SharedString> =
-            (editing && state.editing).then(|| state.text.clone().into());
+        // A secure text field's edit text is not copied to be drawn: only its mask is.
+        let edit_text: Option<SharedString> = (editing && state.editing).then(|| {
+            if props.password {
+                Self::cached_password_mask(&self.display_password_mask, &state.text)
+            } else {
+                state.text.clone().into()
+            }
+        });
         drop(state);
 
         let border_color = if has_error {
@@ -1771,6 +1976,15 @@ impl Render for InputEntity {
 
         // Build the text element with partial selection support
         let mut text_el = div().id(field_id).flex_1().flex().items_center();
+        // Photon delta 11 (`text_place.rs`, #326): the pieces of a single-line text as they
+        // are drawn, and what the drawn text is, for the record of where it is painted. A
+        // placeholder stands for no text.
+        let mut drawn: Vec<DrawnPiece> = Vec::new();
+        let painted_text = text_place::fingerprint(if !editing && props.value.is_empty() {
+            ""
+        } else {
+            display_text.as_ref()
+        });
 
         text_el = match props.size {
             InputSize::Xs => text_el.text_xs(),
@@ -1861,7 +2075,7 @@ impl Render for InputEntity {
                 };
 
                 if !before.is_empty() {
-                    text_el = text_el.child(before);
+                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
                 }
                 text_el = text_el.child(
                     div()
@@ -1872,7 +2086,7 @@ impl Render for InputEntity {
                         .bg(cursor_color),
                 );
                 if !after.is_empty() {
-                    text_el = text_el.child(after);
+                    text_el = text_el.child(Self::drawn_piece(cursor_pos, after, &mut drawn));
                 }
             } else {
                 let text = display_text.as_ref();
@@ -1883,17 +2097,46 @@ impl Render for InputEntity {
                 let after: SharedString = text[sel_end_byte..].into();
 
                 if !before.is_empty() {
-                    text_el = text_el.child(before);
+                    text_el = text_el.child(Self::drawn_piece(0, before, &mut drawn));
                 }
-                text_el = text_el.child(div().bg(selection_bg).child(selected));
+                text_el = text_el.child(
+                    div()
+                        .bg(selection_bg)
+                        .child(Self::drawn_piece(sel_start, selected, &mut drawn)),
+                );
                 if !after.is_empty() {
-                    text_el = text_el.child(after);
+                    text_el = text_el.child(Self::drawn_piece(sel_end, after, &mut drawn));
                 }
             }
         } else if props.value.is_empty() {
             text_el = text_el.text_color(placeholder_color).child(display_text);
         } else {
-            text_el = text_el.text_color(text_color).child(display_text);
+            text_el = text_el.text_color(text_color).child(Self::drawn_piece(
+                0,
+                display_text,
+                &mut drawn,
+            ));
+        }
+        if !props.multiline {
+            // Painted after the pieces are laid out and placed: where each character
+            // boundary is on screen now. It draws nothing and takes no room.
+            let place = self.text_place.clone();
+            let secure = props.password;
+            text_el = text_el.relative().child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, (), _, _| {
+                        *place.borrow_mut() = Self::painted_place(
+                            bounds.origin.x.into(),
+                            &drawn,
+                            painted_text,
+                            secure,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
         }
 
         input_wrapper = input_wrapper.child(text_el);
@@ -1915,6 +2158,7 @@ impl Render for InputEntity {
             }
             if !props.disabled && !props.readonly {
                 let entity = cx.entity().downgrade();
+                let password = props.password;
                 for (action, replace_all) in [
                     (gpui::AccessibleAction::SetValue, true),
                     (gpui::AccessibleAction::ReplaceSelectedText, false),
@@ -1924,12 +2168,15 @@ impl Render for InputEntity {
                         let Some(gpui::accesskit::ActionData::Value(text)) = data else {
                             return;
                         };
-                        let text = text.to_string();
+                        let mut text = text.to_string();
                         entity
                             .update(cx, |input, cx| {
                                 input.apply_accessibility_write(&text, replace_all, window, cx)
                             })
                             .ok();
+                        if password {
+                            edit_state::wipe(&mut text);
+                        }
                     });
                 }
             }
@@ -1945,9 +2192,17 @@ impl Render for InputEntity {
     }
 }
 
+/// A piece of a single-line text as it is drawn: the `char` index it begins at, its text, and
+/// the layout that draws it.
+type DrawnPiece = (usize, SharedString, gpui::TextLayout);
+
 /// Internal entity that renders an [`Input`] with stable identity across frames.
 pub struct InputEntity {
     multiline_layout: Option<gpui::TextLayout>,
+    /// Where the single-line text was last painted (`text_place.rs`, #326). Written at paint.
+    text_place: Rc<RefCell<Option<TextPlace>>>,
+    /// Where the pointer was pressed last, for a password field's drag (`handle_mouse_move`).
+    pressed_at: f32,
     props: Input,
     focus_handle: FocusHandle,
     edit_state: Rc<RefCell<EditState>>,
@@ -1985,6 +2240,8 @@ impl RenderOnce for Input {
             }
             let entity = cx.new(|_cx| InputEntity {
                 multiline_layout: None,
+                text_place: Rc::new(RefCell::new(None)),
+                pressed_at: 0.0,
                 props: Input::new(id.clone()),
                 focus_handle: focus_handle.clone(),
                 edit_state: edit_state.clone(),
@@ -2005,6 +2262,10 @@ impl RenderOnce for Input {
                 let focus_out_handle = focus_handle.clone();
                 let sub = window.on_focus_out(&focus_handle, cx, move |_event, window, cx| {
                     let still_focused = focus_out_handle.is_focused(window);
+                    // A window that is only deactivated keeps its focused field, and the flag.
+                    if !still_focused {
+                        secure::note_focus_out(window.window_handle().window_id(), &focus_out_id);
+                    }
                     if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
                             model.commit_edit(window, cx);
@@ -2025,9 +2286,11 @@ impl RenderOnce for Input {
             focus_handle.is_focused(window),
         );
         entity.update(cx, |model, _cx| {
-            edit_state
-                .borrow_mut()
-                .sync_external_value(&model.props.value, &self.value);
+            {
+                let mut state = edit_state.borrow_mut();
+                state.set_secure(self.password);
+                state.sync_external_value(&model.props.value, &self.value);
+            }
             model.props = self;
             // Keep the persistent focus handle/edit state in sync with any
             // explicit ones provided on the builder.
@@ -2052,3 +2315,14 @@ mod composing_tests;
 #[cfg(test)]
 #[path = "input/click_tests.rs"]
 mod click_tests;
+
+#[cfg(test)]
+#[path = "input/place_tests.rs"]
+mod place_tests;
+
+#[cfg(test)]
+#[path = "input/hover_tests.rs"]
+mod hover_tests;
+
+#[cfg(test)]
+mod window_tests;

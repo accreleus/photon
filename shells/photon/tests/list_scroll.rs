@@ -24,9 +24,9 @@ use gpui::{
 };
 use photon::device::Form;
 use photon::elements;
-use photon::model::account::account_layout;
+use photon::model::account::{account_layout, AccountLayout};
 use photon::model::touch::Posture;
-use photon::screens::{self, Actions, Chrome, Focus, Page, Palette, Ring, Screen, Ui};
+use photon::screens::{self, Actions, Chrome, Focus, Frame, Page, Palette, Ring, Screen, Ui};
 use photon::theme::Layout;
 
 struct View {
@@ -342,6 +342,19 @@ fn sections_rig((form, window): (Form, (f32, f32))) -> (Rig, ScrollHandle, Vec<S
     (rig, list, ids)
 }
 
+/// [`account_screen`] with the section `id` chosen, as a link from another page opens it.
+fn choose(screen: &mut Screen, id: &str) {
+    let Screen::Frame(frame) = screen else {
+        panic!("not a frame");
+    };
+    let Page::Account(account) = &mut frame.page else {
+        panic!("not Account");
+    };
+    for row in &mut account.sections {
+        row.selected = row.id == id;
+    }
+}
+
 /// Windows the section list outgrows: beside the card (a phone held sideways, a low window), and
 /// alone in a narrow window (a desktop's, a phone's that shares its screen).
 const LOW_FOR_SECTIONS: [(Form, (f32, f32)); 4] = [
@@ -406,6 +419,116 @@ fn a_ring_there_from_the_first_frame_is_shown() {
         let rig = rig_with(screen, Ring::on(last.clone()), low.0, low.1);
         let list = rig.focus.account_nav_scroll.clone();
         assert!(ring_in_view(&list, last), "{low:?}: {last} is shown");
+    }
+}
+
+/// The windows where the list stands beside the card, so that the chosen section is marked in it: a
+/// phone held sideways, a low window on a tablet and on a desktop.
+const LOW_BESIDE_THE_CARD: [(Form, (f32, f32)); 3] = [
+    (Form::Phone, (900.0, 412.0)),
+    (Form::Pad, (1120.0, 500.0)),
+    (Form::Mac, (1120.0, 420.0)),
+];
+
+/// Account opens on a section far down the list with the ring on none (a touch): its entry is in
+/// view, whole. The list is then the finger's, until another section is chosen.
+fn the_chosen_section_is_shown_and_the_finger_may_leave_it() {
+    for low in LOW_BESIDE_THE_CARD {
+        let (mut screen, ids) = account_screen(low.1);
+        let (first, last) = (&ids[0], ids.last().unwrap());
+        choose(&mut screen, last);
+        let mut rig = rig(screen, low.0, low.1);
+        let list = rig.focus.account_nav_scroll.clone();
+        assert!(
+            offset(&list) < 0.0 && ring_in_view(&list, last),
+            "{low:?}: open on {last}"
+        );
+
+        rig.scroll(&list, -10_000.0);
+        rig.draw();
+        assert_eq!(offset(&list), 0.0, "{low:?}: scrolled away, and left there");
+
+        let middle = &ids[ids.len() - 2];
+        choose(&mut rig.screen.borrow_mut(), middle);
+        rig.draw();
+        assert!(ring_in_view(&list, middle), "{low:?}: another choice");
+        choose(&mut rig.screen.borrow_mut(), first);
+        rig.draw();
+        assert!(ring_in_view(&list, first), "{low:?}: and back up");
+    }
+}
+
+/// What the list was scrolled for does not outlive the list: after a session that was drawn in
+/// between, and after the window was so narrow that the list stood alone, the chosen section is
+/// shown again, wherever the list was left.
+fn the_chosen_section_is_shown_again_after_the_list_was_gone() {
+    let low = LOW_BESIDE_THE_CARD[0];
+    let session = photon::fixtures::all()
+        .into_iter()
+        .map(|fixture| fixture.screen)
+        .find(Screen::is_session)
+        .expect("a session's fixture");
+    let (mut account, ids) = account_screen(low.1);
+    let last = ids.last().unwrap();
+    choose(&mut account, last);
+    let mut alone = account.clone();
+    if let Screen::Frame(Frame {
+        page: Page::Account(account),
+        ..
+    }) = &mut alone
+    {
+        account.layout = AccountLayout::List;
+    }
+    for (name, between) in [("a session", session), ("the list alone", alone)] {
+        let mut rig = rig(account.clone(), low.0, low.1);
+        let list = rig.focus.account_nav_scroll.clone();
+        assert!(ring_in_view(&list, last), "{name}: open on {last}");
+        rig.scroll(&list, -10_000.0);
+        *rig.screen.borrow_mut() = between;
+        rig.draw();
+        list.set_offset(point(px(0.0), px(0.0)));
+        *rig.screen.borrow_mut() = account.clone();
+        rig.draw();
+        assert!(ring_in_view(&list, last), "{name}: shown again");
+    }
+}
+
+/// The ring is on a section that the wheel has moved out of view, and Return chooses it: a card with
+/// nothing to focus leaves the ring there, and the list shows the row.
+fn choosing_the_row_with_the_ring_shows_it() {
+    for low in LOW_BESIDE_THE_CARD {
+        let (mut rig, list, ids) = sections_rig(low);
+        let last = ids.last().unwrap();
+        rig.ring_on(Some(last));
+        rig.scroll(&list, -10_000.0);
+        assert_eq!(offset(&list), 0.0, "{low:?}: scrolled away");
+        choose(&mut rig.screen.borrow_mut(), last);
+        rig.draw();
+        assert!(ring_in_view(&list, last), "{low:?}: chosen, and shown");
+    }
+}
+
+/// The ring goes from a row far down the list, as when a mouse is taken after the keys: the list
+/// stays where it is, whatever is chosen. A click that lands then is on the row it was aimed at.
+fn the_list_stays_when_the_ring_goes() {
+    for low in LOW_BESIDE_THE_CARD {
+        let (mut rig, list, ids) = sections_rig(low);
+        let last = ids.last().unwrap();
+        rig.ring_on(Some(last));
+        let there = offset(&list);
+        assert!(
+            there < 0.0 && ring_in_view(&list, last),
+            "{low:?}: scrolled"
+        );
+        rig.ring_on(None);
+        assert_eq!(offset(&list), there, "{low:?}: the ring is gone");
+        // The ring goes before the choice, and a choice made meanwhile is no reason to move later.
+        rig.ring_on(Some(last));
+        choose(&mut rig.screen.borrow_mut(), &ids[1]);
+        rig.draw();
+        assert_eq!(offset(&list), there, "{low:?}: chosen under the ring");
+        rig.ring_on(None);
+        assert_eq!(offset(&list), there, "{low:?}: and the ring is gone");
     }
 }
 
@@ -474,7 +597,69 @@ fn account_sections_that_fit_do_not_scroll() {
     }
 }
 
+/// The launch options beside each other in a window lower than they are, as on a large phone held
+/// sideways: every choice can be reached with the finger, and the lines between the columns go all the
+/// way down.
+fn every_launch_option_can_be_reached() {
+    let options = |form: Form, window: (f32, f32)| {
+        let screen = photon::fixtures::all()
+            .into_iter()
+            .find(|fixture| fixture.name == "options-default")
+            .expect("the launch options' fixture")
+            .screen;
+        let Screen::Frame(frame) = &screen else {
+            panic!("not a frame");
+        };
+        let Page::Game(game) = &frame.page else {
+            panic!("not a game page");
+        };
+        let columns = &game.options.as_ref().expect("the options are open").columns;
+        let last: Vec<String> = [&columns.codec, &columns.fps, &columns.resolution]
+            .into_iter()
+            .map(|rows| rows.last().expect("a row").id.clone())
+            .collect();
+        let rig = rig(screen, form, window);
+        let list = rig.focus.options_scroll.clone();
+        (rig, list, last)
+    };
+    for low in [
+        (Form::Phone, (914.0, 411.0)),
+        (Form::Phone, (956.0, 440.0)),
+        (Form::Phone, (852.0, 393.0)),
+        (Form::Phone, (411.0, 700.0)),
+        (Form::Mac, (1120.0, 420.0)),
+    ] {
+        let (mut rig, list, last) = options(low.0, low.1);
+        assert!(
+            f32::from(list.max_offset().y) > 20.0,
+            "{low:?}: room to scroll"
+        );
+        for id in last {
+            // As far down as it goes, or until the row shows (the figures may be under the rows).
+            for _ in 0..200 {
+                if in_view(&list, &id) {
+                    break;
+                }
+                rig.scroll(&list, 20.0);
+            }
+            assert!(in_view(&list, &id), "{low:?}: {id} can be reached");
+            rig.scroll(&list, -10_000.0);
+            assert_eq!(offset(&list), 0.0, "{low:?}: and back");
+        }
+    }
+    let (_, list, _) = options(Form::Mac, (1120.0, 900.0));
+    assert_eq!(
+        f32::from(list.max_offset().y),
+        0.0,
+        "nothing to scroll where they fit"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "every_launch_option_can_be_reached",
+        every_launch_option_can_be_reached,
+    ),
     (
         "every_account_section_can_be_reached",
         every_account_section_can_be_reached,
@@ -486,6 +671,22 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_ring_there_from_the_first_frame_is_shown",
         a_ring_there_from_the_first_frame_is_shown,
+    ),
+    (
+        "the_chosen_section_is_shown_and_the_finger_may_leave_it",
+        the_chosen_section_is_shown_and_the_finger_may_leave_it,
+    ),
+    (
+        "the_chosen_section_is_shown_again_after_the_list_was_gone",
+        the_chosen_section_is_shown_again_after_the_list_was_gone,
+    ),
+    (
+        "choosing_the_row_with_the_ring_shows_it",
+        choosing_the_row_with_the_ring_shows_it,
+    ),
+    (
+        "the_list_stays_when_the_ring_goes",
+        the_list_stays_when_the_ring_goes,
     ),
     (
         "a_lower_window_keeps_the_ring_in_view",

@@ -227,6 +227,7 @@ struct AndroidView {
     _appearance: Subscription,
     /// Escape (the system's Back) with nothing focused closes a visible palette.
     _palette_escape: Subscription,
+    _keys_without_focus: Subscription,
 }
 
 impl ModelView for AndroidView {
@@ -249,6 +250,7 @@ impl AndroidView {
         cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
         let focus = Focus::new(cx);
         let palette_escape = view::install_palette_escape(window, cx);
+        let keys_without_focus = view::install_keys_without_focus(window, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let active = window.is_window_active();
@@ -377,6 +379,7 @@ impl AndroidView {
             _activation: activation,
             _appearance: appearance,
             _palette_escape: palette_escape,
+            _keys_without_focus: keys_without_focus,
         }
     }
 
@@ -446,7 +449,7 @@ impl Render for AndroidView {
             window,
             cx,
         );
-        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        photon::theme::set_viewport(viewport, cx);
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         self.model.take_hud_request();
@@ -516,12 +519,11 @@ impl Render for AndroidView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        // Only a dialog's focus request: focusing a field would raise the software keyboard
-        // unasked (focus follows touch), as on iOS.
+        // As on iOS, no focus request that would raise the software keyboard unasked.
         if let Some(target) = self
             .model
             .take_focus()
-            .filter(|target| *target == photon::model::FocusTarget::Dialog)
+            .filter(|target| view::touch_takes_focus(target, window))
         {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));

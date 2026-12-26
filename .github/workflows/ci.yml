@@ -517,6 +517,9 @@ jobs:
         if: env.IS_ANDROID == 'true'
         with:
           key: ${{ matrix.target }}
+          workspaces: |
+            .
+            shells/photon
       # `ring` compiles C and assembly even for `cargo check`, so it needs the NDK's clang. The
       # runner image ships the NDK. API 21 is the lowest this NDK builds for, and `cargo-ndk`'s
       # default.
@@ -540,3 +543,8 @@ jobs:
         run: >
           cargo check --locked -p quasar-client-core --no-default-features
           --features http-client,artwork,webtransport --tests --target ${{ matrix.target }}
+      # The app itself, for one target: no other job or gate compiles `shells/photon/android`, so a
+      # change to the shared code can break it unseen.
+      - name: check the Android app
+        if: matrix.target == 'aarch64-linux-android'
+        run: scripts/check/check-photon-android.sh

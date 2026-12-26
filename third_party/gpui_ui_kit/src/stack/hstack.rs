@@ -10,13 +10,6 @@ use gpui::prelude::{
 use gpui::{AnyElement, App, Div, ElementId, Pixels, Window, div, px, relative};
 use gpui_design::DesignSystem;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static HSTACK_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-fn next_hstack_id() -> ElementId {
-    ElementId::Name(format!("hstack-{}", HSTACK_COUNTER.fetch_add(1, Ordering::Relaxed)).into())
-}
 
 /// A horizontal stack (row) layout
 ///
@@ -46,6 +39,12 @@ pub struct HStack {
 
 impl HStack {
     /// Create a new horizontal stack
+    ///
+    /// Photon delta 12: the element id is the place in the code that calls this, the same in
+    /// every frame, so what the toolkit keeps for the elements inside (a scroll position, a
+    /// hover, a press) is kept from one frame to the next. Several made by one line of code
+    /// (in a loop) share that id: give each its own with [`Self::id`].
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
@@ -65,7 +64,7 @@ impl HStack {
             max_width: None,
             max_height: None,
             design: None,
-            id: next_hstack_id(),
+            id: ElementId::CodeLocation(*std::panic::Location::caller()),
             scrollable_on_mobile: None,
         }
     }
@@ -321,6 +320,7 @@ impl HStack {
 }
 
 impl Default for HStack {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -356,6 +356,15 @@ impl RenderOnce for HStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_has_the_same_id_each_time_its_line_makes_one() {
+        let made = |_| HStack::new();
+        let (first, second) = (made(()), made(()));
+        assert_eq!(first.id, second.id, "one line of code, one id");
+        assert_ne!(first.id, HStack::new().id, "another line, another id");
+        assert_eq!(HStack::new().id("own").id, ElementId::from("own"));
+    }
 
     #[test]
     fn scrollable_on_mobile_defaults_to_none() {

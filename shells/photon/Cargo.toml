@@ -53,11 +53,26 @@ path = "tests/keyboard.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A click on a letter of a text field goes to that letter, with the Mac's real text system.
+[[test]]
+name = "caret_place"
+path = "tests/caret_place.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Click-to-capture, the release chord, Cmd-Q, and UI keys versus game keys, through the screens
 # and `game_input` (headless; one process per case like `keyboard`).
 [[test]]
 name = "touch"
 path = "tests/touch.rs"
+harness = false
+required-features = ["snapshots"]
+
+# A phone's or a tablet's form with the pointer resting on a field stops asking for frames
+# (headless; one process per case like `keyboard`, each with a time limit).
+[[test]]
+name = "hover_settles"
+path = "tests/hover_settles.rs"
 harness = false
 required-features = ["snapshots"]
 
@@ -99,6 +114,14 @@ required-features = ["snapshots"]
 [[test]]
 name = "list_scroll"
 path = "tests/list_scroll.rs"
+harness = false
+required-features = ["snapshots"]
+
+# The connection line of the detailed statistics: no room of its own in a 1120 x 700 window, and it ends
+# inside the HUD's width on every form, at every text size.
+[[test]]
+name = "stats_depth"
+path = "tests/stats_depth.rs"
 harness = false
 required-features = ["snapshots"]
 

@@ -219,6 +219,75 @@ pub const EDIT_ITEMS: &[(&str, Chord, gpui::OsAction)] = &[
 /// Key context of the launch loader and its failure card.
 const LOADER_CONTEXT: &str = "PhotonLoader";
 
+/// Where a key goes on `screen` when nothing has the focus.
+pub(crate) struct Keys {
+    /// The control that takes the focus for it.
+    pub control: SharedString,
+    /// The key contexts that control is in, outermost first.
+    contexts: &'static [&'static str],
+    /// Tab goes to that control.
+    pub tab: bool,
+}
+
+impl Keys {
+    /// None on a form, whose controls have the window's tab order.
+    pub(crate) fn of(screen: &Screen) -> Option<Self> {
+        use crate::model::hud::{HudTab, Level};
+        let on = |control: &str, contexts: &'static [&'static str], tab: bool| {
+            Some(Keys {
+                control: SharedString::from(control.to_owned()),
+                contexts,
+                tab,
+            })
+        };
+        // Not the session's chords, which have nothing to do there.
+        const LOADER: &[&str] = &[LOADER_CONTEXT];
+        match screen {
+            Screen::Frame(frame) => on(
+                elements::nav_item(frame.route.destination()),
+                &[FRAME_CONTEXT],
+                true,
+            ),
+            Screen::Session(session) => match (&session.failure, &session.loader, &session.hud) {
+                (Some(card), ..) => on(card.actions()[0].0, LOADER, true),
+                (None, Some(_), _) => on(elements::LOADER_CANCEL, LOADER, true),
+                // The menu: its first control, or the open section's. Not drawn during a swap.
+                (None, None, Some(hud))
+                    if hud.swap.is_none() && matches!(hud.level, Level::Bar | Level::Shelf) =>
+                {
+                    on(
+                        &elements::hud_tab(hud.tab.unwrap_or(HudTab::Games)),
+                        &[SESSION_CONTEXT, HUD_CONTEXT],
+                        true,
+                    )
+                }
+                // The picture, which holds the session's chords.
+                (None, None, _) => on(elements::SESSION_VIDEO, &[SESSION_CONTEXT], false),
+            },
+            Screen::Servers(_) | Screen::AddServer(_) | Screen::SignIn(_) => None,
+        }
+    }
+
+    /// Whether `keystroke` is bound there. A binding with no context (Quit, Couch mode) works whatever
+    /// has the focus, and is not counted.
+    pub(crate) fn bind(&self, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+        let contexts: Vec<_> = self
+            .contexts
+            .iter()
+            .map(|name| {
+                let mut context = gpui::KeyContext::default();
+                context.add(*name);
+                context
+            })
+            .collect();
+        let keymap = cx.key_bindings();
+        let (bindings, _) = keymap
+            .borrow()
+            .bindings_for_input(std::slice::from_ref(keystroke), &contexts);
+        bindings.iter().any(|binding| binding.predicate().is_some())
+    }
+}
+
 /// Register the app's key bindings for this platform ([`key_bindings`]). Call once at start-up.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings(Os::current()));
@@ -1838,11 +1907,10 @@ pub struct Focus {
     /// panel is closed.
     pub options_scroll: gpui::ScrollHandle,
     pub options_shown: Rc<std::cell::RefCell<Option<String>>>,
-    /// Account's section list (it scrolls where its eleven rows outgrow the window), and the row
-    /// it was last scrolled for, with the height the list had then: `None` while the ring is on
-    /// none of them or the list is not drawn.
+    /// Account's section list (it scrolls where its eleven rows outgrow the window), and the rows
+    /// it was last scrolled for: none while the list is not drawn.
     pub account_nav_scroll: gpui::ScrollHandle,
-    pub account_nav_shown: Rc<std::cell::RefCell<Option<(String, Pixels)>>>,
+    pub account_nav_shown: Rc<std::cell::RefCell<account_view::SectionsShown>>,
     /// An Account picker dialog's options (they scroll when they outgrow the dialog), and the
     /// option the ring was on when they were last drawn (its index).
     pub account_pick_scroll: gpui::ScrollHandle,
@@ -2423,19 +2491,63 @@ fn text_input(
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     kit::set_behind_keyboard(ui.keyboard.is_some());
     let drawn = render_screen(screen, ui, cx);
-    // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
-    match &ui.keyboard {
-        Some(keyboard) => div()
-            .size_full()
-            .relative()
-            .child(drawn)
-            .child(keyboard_view::keyboard(keyboard, ui, cx))
-            .into_any_element(),
-        None => drawn,
+    let touch = ui.chrome.tap_blurs;
+    if ui.keyboard.is_none() && !touch {
+        return drawn;
     }
+    div()
+        .size_full()
+        .relative()
+        .child(drawn)
+        // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
+        .children(
+            ui.keyboard
+                .as_ref()
+                .map(|keyboard| keyboard_view::keyboard(keyboard, ui, cx)),
+        )
+        .children(touch.then(touch_moves_no_focus))
+        .into_any_element()
+}
+
+/// Over every screen where focus follows touch, and last, so asked first. GPUI gives what a finger
+/// touches the focus at once, and the finger's click comes only when it lifts. What a screen draws for
+/// the focused control would come or move under the finger, for the click to land on: a tile's Play
+/// (#363), the name in the session's bar, a list that scrolls to its row. The click moves the focus.
+fn touch_moves_no_focus() -> impl IntoElement {
+    div()
+        .id("touch")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_pointer_down(|_, window, _| window.prevent_default())
+}
+
+/// Over a whole session where focus follows touch. What hides the focus ring there is a tap or a pointer that
+/// moves, as a finger's scroll does, and nothing else. After a tap no button keeps the focus, or the next
+/// Return would press what no longer looks chosen; the button that is tapped takes it after this. After a
+/// movement End session does not keep it. The others may: a mouse that shakes takes nobody's place away.
+/// Last, so nothing in front blocks it: the menu, its hint, the banners and the touch controls' switches
+/// keep a tap from what is behind them.
+fn hidden_ring_drops_focus() -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .capture_any_mouse_down(|_, window, cx| window.blur(cx))
+        .on_mouse_move(|_, window, cx| {
+            if Button::focus_handle_for(elements::HUD_EXIT, cx).is_focused(window) {
+                window.blur(cx);
+            }
+        })
 }
 
 fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
+    // The frame looks after it while it is drawn (`framed`).
+    if !matches!(screen, Screen::Frame(_)) {
+        ui.focus.account_nav_shown.take();
+    }
     let content = match screen {
         Screen::Servers(screen) => servers(screen, ui, cx),
         Screen::AddServer(screen) => add_server(screen, ui, cx),
@@ -2466,7 +2578,9 @@ fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     if in_session && (crate::platform::desktop_window() || !stage) {
         return session_keys(div(), in_session, ui)
             .size_full()
+            .relative()
             .child(div().size_full().child(content))
+            .children(ui.chrome.tap_blurs.then(hidden_ring_drops_focus))
             .into_any_element();
     }
     // The loader and the failure card are the game's stage, full window (§3.2): no title bar
@@ -2996,7 +3110,9 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .iter()
         .map(|server| {
             let id = server.id;
-            Card::new().content(
+            // One line makes every row's card, so each says which it is (the kit's cards
+            // take their id from the line that makes them).
+            Card::new().id(format!("servers.row.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -3043,7 +3159,8 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .iter()
         .map(|server| {
             let id = server.id;
-            Card::new().content(
+            // As the rows above: each card says which it is.
+            Card::new().id(format!("servers.set-aside.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -4247,7 +4364,7 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         ui.focus.palette_shown.replace(None);
     }
     if !matches!(&frame.page, Page::Account(account) if account.layout.shows_sections()) {
-        ui.focus.account_nav_shown.replace(None);
+        ui.focus.account_nav_shown.take();
     }
     let overlay = match (&frame.palette, &frame.page) {
         (Some(palette), _) => Some(library_view::palette(palette, ui, cx)),
@@ -4536,9 +4653,10 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         // Off the desktop the picture itself takes focus when nothing over it does (a TV's
         // remote has no pointer, and the HUD may be hidden at rest): the session's keys (the
         // remote's Menu and Play/Pause, `keys::session_menu_keys`) then reach its context.
-        .when(!crate::platform::desktop_window(), |region| {
-            region.track_focus(&Button::focus_handle_for(elements::SESSION_VIDEO, cx))
-        })
+        .when(
+            !crate::platform::desktop_window() || ui.chrome.tap_blurs,
+            |region| region.track_focus(&Button::focus_handle_for(elements::SESSION_VIDEO, cx)),
+        )
         .child(picture);
     // Before core has a session there is no picture to place (core's launch resets the surface,
     // and the shell attaches one after that).
@@ -4681,9 +4799,10 @@ fn safe_overlay(ui: &Ui) -> gpui::Div {
 /// How far in from each edge of the full-bleed region the session's overlays keep (window
 /// points, at the frame's layout): nothing in a desktop window; the TV form's overscan margins
 /// on a TV; elsewhere the safe area (`safe_area`). The model sizes the picture's room for the HUD
-/// by it (`AppModel::set_overlay_safe`); read after the frame's layout is set.
+/// by it (`AppModel::set_overlay_safe`); read after the frame's layout is set. A phone's or a pad's
+/// form in a desktop build is a test's, and keeps the safe area it was given.
 pub fn overlay_safe(form: Form, safe_area: Edges<Pixels>) -> Edges<Pixels> {
-    if crate::platform::desktop_window() {
+    if crate::platform::desktop_window() && !matches!(form, Form::Phone | Form::Pad) {
         Edges::default()
     } else if form == Form::Tv {
         // The whole overscan margin (80 / 60 pt on the TV canvas, §3.1): the chrome's safe area
@@ -4708,6 +4827,40 @@ mod tests {
 
     /// The add-server and sign-in fields carry the native roles password managers look for: a
     /// URL field, an email field and a secure field (`AXSecureTextField` on macOS).
+    /// Where a key goes with nothing focused is a control that the session's screen has: the loader's,
+    /// its card's, the open menu's, or the picture.
+    #[test]
+    fn a_sessions_keys_start_at_a_control_it_has() {
+        let mut seen = std::collections::BTreeSet::new();
+        for fixture in crate::fixtures::all() {
+            let screen = &fixture.screen;
+            let Screen::Session(session) = screen else {
+                continue;
+            };
+            let keys = Keys::of(screen).expect("a session has one");
+            assert!(
+                crate::elements::elements(screen)
+                    .iter()
+                    .any(|element| element.id == keys.control.as_ref()),
+                "{}: {} is not there",
+                fixture.name,
+                keys.control
+            );
+            let rest = keys.control == elements::SESSION_VIDEO;
+            assert_eq!(
+                keys.tab, !rest,
+                "{}: Tab is the game's at rest",
+                fixture.name
+            );
+            seen.insert((session.loader.is_some(), session.failure.is_some(), rest));
+        }
+        assert_eq!(
+            seen.len(),
+            4,
+            "a loader, a card, a menu and a rest: {seen:?}"
+        );
+    }
+
     #[test]
     fn form_fields_have_password_manager_roles() {
         let role = |id: &str| {

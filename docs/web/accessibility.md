@@ -1,10 +1,10 @@
 # /play and screen readers (#274): design note
 
 Status: design accepted 2026-12-25. Slice 1 (the press) comes with this note. The mirror (slice 2)
-waits for #285 and for the way we carry changes to gpui core, which #63 decides. Written from the
-source at `e55f74a6`; nothing here was run in a browser or with a screen reader, and what needs that
-is listed at the end. `core:` is gpui core, `sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`;
-`gpui_*` paths are in `third_party/`.
+waits only for the way we carry changes to gpui core, which #63 decides; #285, which it waited for
+too, is in. Written from the source at `e55f74a6`, before #285; nothing here was run in a browser or
+with a screen reader, and what needs that is listed at the end. `core:` is gpui core,
+`sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`; `gpui_*` paths are in `third_party/`.
 
 ## 1. Is the issue true? Yes, and the cause is one level lower than it says
 
@@ -159,8 +159,8 @@ Locally: tests 1 and 2; the rest in hosted CI (`play-web.yml` covers these paths
 bundle recorded in `docs/web/README.md` ("Bundle", develop `e8560d30`) is 2,341,142 bytes brotli of a
 2,621,440 budget, so about 280 KB were left then.
 
-**Order of merging.** After #285, which moves the text input's listeners to a shared parent: the
-mirror can sit inside it, and `events.rs` then needs no change for keys. #252 also edits `live.rs`;
+**Order of merging.** #285 is in: the text input's listeners are on a parent its elements share, so
+the mirror can sit inside it, and `events.rs` needs no change for keys. #252 also edits `live.rs`;
 the hook there is a few lines.
 
 **Left out:** headings and text, live regions, named text entry, a remembered choice, touch.

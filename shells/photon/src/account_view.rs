@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, AnyElement, App, FontWeight, SharedString};
+use gpui::{div, prelude::*, AnyElement, App, FontWeight, Pixels, SharedString};
 
 use super::kit::{
     self, At, DeviceRow, FieldTab, NoticeTone, Plain, RowDensity, Segment, ServerRow,
@@ -66,12 +66,14 @@ pub fn folded_halves(
 
 /// The section rows, one column.
 fn section_list(account: &Account, drill: bool, ui: &Ui, cx: &mut App) -> gpui::Div {
+    let ringed = account.sections.iter().any(|row| ui.ring.shows_on(&row.id));
     let mut nav = div().flex().flex_col().gap(len(tokens::S1));
     for row in &account.sections {
+        let chosen = row.selected && !drill;
         nav = nav.child(
-            section_row(&row.id, &row.label, row.selected && !drill, drill, ui, cx)
+            section_row(&row.id, &row.label, chosen, drill, ui, cx)
                 .relative()
-                .children(section_reveal(&row.id, ui)),
+                .children(section_reveal(&row.id, chosen, ringed, ui)),
         );
     }
     nav
@@ -100,8 +102,17 @@ fn section_ring_room() -> (f32, f32) {
     }
 }
 
-/// The section rows in their own scroll, the row with the focus ring brought into view
-/// ([`section_reveal`]).
+/// The section rows the list was last scrolled for, each with the height the list had then.
+#[derive(Debug, Default)]
+pub struct SectionsShown {
+    /// The one with the focus ring; `None` while the ring is on none of them.
+    ring: Option<(String, Pixels)>,
+    /// The one whose card is shown.
+    chosen: Option<(String, Pixels)>,
+}
+
+/// The section rows in their own scroll, the row with the focus ring or the chosen one brought into
+/// view ([`section_reveal`]).
 fn section_scroll(
     account: &Account,
     drill: bool,
@@ -109,7 +120,11 @@ fn section_scroll(
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     if !account.sections.iter().any(|row| ui.ring.shows_on(&row.id)) {
-        ui.focus.account_nav_shown.take();
+        ui.focus.account_nav_shown.borrow_mut().ring = None;
+    }
+    // No row is marked as chosen in a list that stands alone: beside the card again, it shows it.
+    if drill {
+        ui.focus.account_nav_shown.borrow_mut().chosen = None;
     }
     let (across, down) = section_ring_room();
     section_list(account, drill, ui, cx)
@@ -124,11 +139,15 @@ fn section_scroll(
         .py(len(down))
 }
 
-/// Brings the section row `id` into the list's view, with its ring, when the ring gets to it and
-/// when the list's height changes (a window resized, a phone turned). A ring that stays leaves the
-/// list to the wheel or the finger. Read once the list is laid out, so in the same frame.
-fn section_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
-    if !ui.ring.shows_on(id) {
+/// Brings the section row `id` into the list's view, with its ring, when the ring gets to it, and
+/// the `chosen` one when Account opens on it or the choice changes (#352); both also when the list's
+/// height changes (a window resized, a phone turned). A ring on another row (`ringed`) goes before the
+/// choice. While neither changes, the list is left to the wheel or the finger, also when the ring
+/// goes: that is a click or a touch beginning, and nothing may move under it. Read once the
+/// list is laid out, so in the same frame.
+fn section_reveal(id: &str, chosen: bool, ringed: bool, ui: &Ui) -> Option<impl IntoElement> {
+    let ring = ui.ring.shows_on(id);
+    if !ring && !chosen {
         return None;
     }
     let shown = Rc::clone(&ui.focus.account_nav_shown);
@@ -138,7 +157,19 @@ fn section_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
         move |row, window, _| {
             let view = scroll.bounds();
             let now = Some((id, view.size.height));
-            if shown.replace(now.clone()) == now {
+            let new = {
+                let shown = &mut *shown.borrow_mut();
+                let new_choice = chosen && shown.chosen != now;
+                if new_choice {
+                    shown.chosen.clone_from(&now);
+                }
+                let new_ring = ring && shown.ring != now;
+                if new_ring {
+                    shown.ring = now;
+                }
+                new_ring || (new_choice && (ring || !ringed))
+            };
+            if !new {
                 return;
             }
             let mut offset = scroll.offset();
@@ -664,6 +695,10 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
     )
     .label(field.label.clone())
     .password(field.secret.is_some())
+    .new_password(matches!(
+        field.id.as_str(),
+        crate::model::account::PASSWORD_NEW | crate::model::account::PASSWORD_CONFIRM
+    ))
     .enabled(field.enabled)
     .clear_on_escape(true)
     .escape_leaves_when_empty(cycle.is_some())

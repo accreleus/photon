@@ -1,11 +1,15 @@
 name: alpha-release
 
 # Photon pre-releases (the GPUI app, shells/photon): an ad-hoc-signed macOS .dmg (Apple Silicon)
-# and a Linux Flatpak bundle (x86_64), published as a GitHub pre-release.
+# and a Linux Flatpak bundle (x86_64), left as a draft GitHub pre-release. A person checks the draft
+# and then publishes it or throws it away (README.md, "Publishing an alpha").
 #
-#   push a tag v0.6.0-alpha.1      build both, then publish the pre-release (tag must equal
-#                                  core/Cargo.toml's version)
+#   push a tag v0.6.0-alpha.1      build both, then leave the draft pre-release (tag must
+#                                  equal core/Cargo.toml's version)
 #   run it from the Actions tab    build both and keep them as workflow artifacts; no release
+#
+# The draft is not public. The tag and the run are, and either way any signed-in GitHub user can
+# download the run's artifacts (photon-macos, photon-linux).
 #
 # This runs on the public repository (accreleus/photon). It needs no access to the private
 # protocol submodule: the generated API code is committed. Secret, in the `release` environment:
@@ -343,8 +347,8 @@ jobs:
             ${{ env.SOURCE_TAR }}
           if-no-files-found: error
 
-  publish:
-    name: publish the pre-release
+  draft:
+    name: draft the pre-release
     if: github.ref_type == 'tag'
     needs: [version, macos, linux]
     runs-on: ubuntu-latest
@@ -431,8 +435,17 @@ jobs:
           } > notes.md
           cat notes.md
 
-      - name: Create the pre-release
+      - name: Create the draft pre-release
         run: |
-          gh release create "$GITHUB_REF_NAME" --prerelease --verify-tag \
+          set -euo pipefail
+          # With --draft, gh does not look for a release that has this tag already, and an upload that
+          # fails leaves its draft behind. The list has the drafts too; if it cannot be read, stop.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | .id')"
+          if [[ -n "$existing" ]]; then
+            echo "::error::$GITHUB_REF_NAME has a release or a draft already. Throw a draft away first (README.md)."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
             --title "Photon $VERSION" --notes-file notes.md \
             dist/Photon-* dist/SHA256SUMS.txt

@@ -154,6 +154,15 @@ unsafe fn build_classes() {
                 sel!(applicationWillTerminate:),
                 will_terminate as extern "C" fn(&mut Object, Sel, id),
             );
+            // Photon delta 6: secure event input is held only while the app is active.
+            decl.add_method(
+                sel!(applicationDidBecomeActive:),
+                active_status_changed as extern "C" fn(&mut Object, Sel, id),
+            );
+            decl.add_method(
+                sel!(applicationDidResignActive:),
+                active_status_changed as extern "C" fn(&mut Object, Sel, id),
+            );
             decl.add_method(
                 sel!(handleGPUIMenuItem:),
                 handle_menu_item as extern "C" fn(&mut Object, Sel, id),
@@ -1436,6 +1445,14 @@ extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {
         callback();
         platform.0.lock().quit.get_or_insert(callback);
     }
+    // Photon delta 6: nothing of the login session's is kept past quitting.
+    crate::window::release_secure_input_in_all_windows();
+    crate::secure_input::release_at_exit();
+}
+
+/// Photon delta 6: the app became active or resigned it (`secure_input.rs`).
+extern "C" fn active_status_changed(_: &mut Object, _: Sel, _: id) {
+    crate::window::sync_secure_input_in_all_windows();
 }
 
 extern "C" fn on_keyboard_layout_change(this: &mut Object, _: Sel, _: id) {

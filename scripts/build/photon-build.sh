@@ -305,8 +305,12 @@ build_android() {
     : "${CARGO_INCREMENTAL:=0}"
     export CARGO_INCREMENTAL ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK"
     local gradle="$REPO_ROOT/shells/photon/android/gradle"
+    # A debug build of wgpu names its Vulkan objects, and the emulator's driver crashed in that call
+    # (vkSetDebugUtilsObjectNameEXT). A release build names none.
+    local unnamed='profile.dev.package."sotf-wgpu-types".debug-assertions=false'
     (cd "$REPO_ROOT/shells/photon" && cargo "+$TOOLCHAIN" ndk -t arm64-v8a -P "$ANDROID_API" \
-        -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features seed,fake-engine)
+        -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features seed,fake-engine \
+        --config "$unnamed")
     # The vendored UI crates' licence texts, an asset of the APK (app/build.gradle.kts).
     local licences="$REPO_ROOT/scripts/release/mobile_backend_licences.py"
     python3 "$licences" write android "$gradle/app/build/licences"
