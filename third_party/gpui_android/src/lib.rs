@@ -25,6 +25,8 @@ pub mod android;
 mod font_weight;
 #[cfg(any(target_os = "android", test))]
 pub mod lifecycle;
+#[cfg(any(target_os = "android", test))]
+mod reader_cursor;
 
 #[cfg(target_os = "android")]
 pub fn current_platform(headless: bool) -> std::rc::Rc<dyn gpui::Platform> {
