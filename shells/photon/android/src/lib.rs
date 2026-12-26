@@ -53,6 +53,7 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 mod seed;
 
 mod activity;
+mod back;
 mod keystore;
 mod links;
 mod taps;
@@ -342,7 +343,8 @@ fn game_input(cx: &mut Context<AndroidView>) -> Rc<platform::Input> {
 
 /// The one observer of an Escape that no control used: the system's Back or a keyboard's Escape, both
 /// Escape to GPUI. In a session it closes the session's menu a step, or opens it, as a remote's Menu
-/// does on tvOS; a keyboard's Escape gets here then only while the game does not have the keyboard.
+/// does on tvOS, and does nothing while the game is switched ([`back::step`]); a keyboard's Escape gets
+/// here then only while the game does not have the keyboard.
 /// `keys::session_menu_keys` binds none of this on Android, which it takes for Linux.
 /// Anywhere else it is one step back in the app, as `view::install_unclaimed_escape` does it, with
 /// the same guards. That one is not installed beside this: GPUI calls every observer, and one press
@@ -361,14 +363,8 @@ fn step_on_back(
         if !unclaimed || window.window_handle() != target {
             return;
         }
-        if !view.playing {
-            if !view.model.unclaimed_escape() {
-                return;
-            }
-        } else if !view.model.hud_escape() {
-            // Core's summon gives the keyboard, the mouse and the controllers back from the game.
-            input.summon_hud();
-            view.model.take_hud_request();
+        if !back::step(&mut view.model, || input.summon_hud()) {
+            return;
         }
         cx.notify();
         cx.stop_propagation();
@@ -400,8 +396,6 @@ struct AndroidView {
     keyboards: taps::Keyboards,
     /// Kept out of a session.
     input_method: taps::InputMethod,
-    /// The screen last drawn is a session's picture: past the loader, and with no failure card.
-    playing: bool,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
     /// The display kept awake while a stream plays (`photon::awake`).
@@ -578,7 +572,6 @@ impl AndroidView {
             safe_area: safe_area(),
             keyboards: taps::Keyboards::default(),
             input_method: taps::InputMethod::default(),
-            playing: false,
             drawn_map: Arc::default(),
             awake,
             #[cfg(feature = "seed")]
@@ -717,11 +710,6 @@ impl Render for AndroidView {
             left: points(safe.left),
         });
         let screen = Rc::new(self.model.screen());
-        self.playing = matches!(
-            screen.as_ref(),
-            Screen::Session(session)
-                if session.hud.is_some() && session.loader.is_none() && session.failure.is_none()
-        );
         if let Screen::Session(session) = screen.as_ref() {
             if session.room.frame.moving {
                 window.request_animation_frame();
