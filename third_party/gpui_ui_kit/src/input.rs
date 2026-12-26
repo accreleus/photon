@@ -784,10 +784,11 @@ impl InputEntity {
 
     /// Where the pieces of a single-line text were painted (`text_place.rs`): the x of every
     /// boundary between whole characters, in the window. Called at paint, when the pieces
-    /// have been laid out and placed. `left`: where an empty text would begin. `text`: the
-    /// painted text's fingerprint.
+    /// have been laid out and placed. `start`: where the text begins when no piece can say so,
+    /// because it is empty or the caret stands before its first letter (the piece then begins
+    /// behind the caret). `text`: the painted text's fingerprint.
     fn painted_place(
-        left: f32,
+        start: Option<f32>,
         drawn: &[DrawnPiece],
         text: u64,
         secure: bool,
@@ -804,6 +805,10 @@ impl InputEntity {
         // What the painted text is before each boundary (its fingerprint): the pieces follow
         // one another from the text's start. A secure text field's pieces are its mask.
         let mut before: Vec<u64> = Vec::new();
+        if let Some(start) = start {
+            boundaries.push((0, start));
+            before.push(text_place::fingerprint(""));
+        }
         let mut so_far = text_place::Fingerprints::default();
         for (at, piece, layout) in drawn {
             let mut chars = 0;
@@ -820,10 +825,6 @@ impl InputEntity {
             }
             boundaries.push((at + chars, layout.position_for_index(piece.len())?.x.into()));
             before.push(so_far.so_far());
-        }
-        if boundaries.is_empty() {
-            boundaries.push((0, left));
-            before.push(text_place::fingerprint(""));
         }
         TextPlace::painted(boundaries, before, text, secure)
     }
@@ -1511,10 +1512,16 @@ impl EntityInputHandler for InputEntity {
     fn selected_text_range(
         &mut self,
         _ignore_disabled_input: bool,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         if self.props.disabled || self.props.readonly {
+            return None;
+        }
+        // Photon delta 16: a question that was put off (`Line::settled`) may come when Enter or
+        // Escape has ended the edit and the focus has left. It begins no other one: losing the
+        // focus would commit that, and tell the owner a second end.
+        if !self.edit_state.borrow().editing && !self.focus_handle.is_focused(window) {
             return None;
         }
 
@@ -1660,12 +1667,15 @@ impl EntityInputHandler for InputEntity {
                 (x, x)
             }
         };
+        // Photon delta 16: as high as the line, not as the field with its frame.
+        let (top, height) = self
+            .line
+            .borrow()
+            .row()
+            .unwrap_or((element_bounds.origin.y, element_bounds.size.height));
         Some(Bounds {
-            origin: gpui::point(px(left.min(right)), element_bounds.origin.y),
-            size: gpui::size(
-                px((right - left).abs().max(1.5)),
-                element_bounds.size.height,
-            ),
+            origin: gpui::point(px(left.min(right)), top),
+            size: gpui::size(px((right - left).abs().max(1.5)), height),
         })
     }
 
@@ -1885,6 +1895,7 @@ impl Render for InputEntity {
         } else {
             (props.value.chars().count(), None)
         };
+        let marked = state.marked_range;
         // A secure text field's edit text is not copied to be drawn: only its mask is.
         let edit_text: Option<SharedString> =
             editing.then(|| match (state.editing, props.password) {
@@ -2200,6 +2211,7 @@ impl Render for InputEntity {
                 .child(Line {
                     pieces,
                     caret,
+                    marked,
                     state: Rc::clone(&self.line),
                     drawn,
                     text: painted_text,
@@ -2217,8 +2229,12 @@ impl Render for InputEntity {
                     |_, _, _| {},
                     move |bounds, (), _, _| {
                         *line.borrow_mut() = LineState::default();
-                        *place.borrow_mut() =
-                            Self::painted_place(bounds.origin.x.into(), &[], painted_text, secure);
+                        *place.borrow_mut() = Self::painted_place(
+                            Some(bounds.origin.x.into()),
+                            &[],
+                            painted_text,
+                            secure,
+                        );
                     },
                 )
                 .absolute()
@@ -2426,6 +2442,10 @@ mod hover_tests;
 #[cfg(test)]
 #[path = "input/scroll_tests.rs"]
 mod scroll_tests;
+
+#[cfg(test)]
+#[path = "input/caret_tests.rs"]
+mod caret_tests;
 
 #[cfg(test)]
 #[path = "input/focus_tests.rs"]

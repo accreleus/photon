@@ -21,21 +21,27 @@ use std::rc::Rc;
 const FIELD: &str = "scroll-test-field";
 const CARET: &str = "scroll-test-field-cursor";
 /// Sixty letters, about 500 px at the usual text size.
-const LONG: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX";
+pub(super) const LONG: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX";
 /// The field's width: about twenty letters.
-const NARROW: f32 = 200.0;
+pub(super) const NARROW: f32 = 200.0;
 /// A field `LONG` fits in at every text size here.
 const WIDE: f32 = 900.0;
 /// Places are rounded to whole pixels, a piece of text at a time.
 const PIXEL: f32 = 1.01;
 
 /// What the form shows and hears.
-struct Owner {
+pub(super) struct Owner {
     text: RefCell<String>,
     width: Cell<f32>,
     password: bool,
     /// Where the caret was said to be last.
     caret: Cell<usize>,
+    /// The field is on the page.
+    pub(super) shown: Cell<bool>,
+    /// What the owner was told at the end of an edit.
+    pub(super) ended: RefCell<Vec<String>>,
+    /// How many frames were drawn.
+    pub(super) frames: Cell<usize>,
 }
 
 struct Form {
@@ -45,7 +51,8 @@ struct Form {
 
 impl gpui::Render for Form {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (typed, moved) = (Rc::clone(&self.owner), Rc::clone(&self.owner));
+        self.owner.frames.set(self.owner.frames.get() + 1);
+        let [typed, moved, changed, ended] = [(); 4].map(|()| Rc::clone(&self.owner));
         div()
             .id("page")
             .w(px(1000.0))
@@ -57,10 +64,22 @@ impl gpui::Render for Form {
                     .ml(px(60.0))
                     .mt(px(100.0))
                     .w(px(self.owner.width.get()))
-                    .child(
+                    .children(self.owner.shown.get().then(|| {
                         Input::new(FIELD)
                             .password(self.owner.password)
                             .value(self.owner.text.borrow().clone())
+                            .on_change(move |text, _, _| {
+                                changed
+                                    .ended
+                                    .borrow_mut()
+                                    .push(format!("changed to {text}"));
+                            })
+                            .on_edit_end(move |text, _, _| {
+                                ended
+                                    .ended
+                                    .borrow_mut()
+                                    .push(format!("ended with {text:?}"));
+                            })
                             .on_text_change(move |new, _, _| {
                                 new.clone_into(&mut typed.text.borrow_mut());
                             })
@@ -71,31 +90,34 @@ impl gpui::Render for Form {
                                 } else {
                                     selection.end
                                 });
-                            }),
-                    ),
+                            })
+                    })),
             )
             .child(div().h(px(900.0)))
     }
 }
 
-struct Rig<'a> {
-    cx: &'a mut VisualTestContext,
-    owner: Rc<Owner>,
+pub(super) struct Rig<'a> {
+    pub(super) cx: &'a mut VisualTestContext,
+    pub(super) owner: Rc<Owner>,
     page: ScrollHandle,
     touches: u64,
 }
 
 impl<'a> Rig<'a> {
-    fn new(cx: &'a mut TestAppContext, text: &str, width: f32) -> Self {
+    pub(super) fn new(cx: &'a mut TestAppContext, text: &str, width: f32) -> Self {
         Self::with(cx, text, width, false)
     }
 
-    fn with(cx: &'a mut TestAppContext, text: &str, width: f32, password: bool) -> Self {
+    pub(super) fn with(cx: &'a mut TestAppContext, text: &str, width: f32, password: bool) -> Self {
         let owner = Rc::new(Owner {
             text: RefCell::new(text.to_owned()),
             width: Cell::new(width),
             password,
             caret: Cell::new(0),
+            shown: Cell::new(true),
+            ended: RefCell::default(),
+            frames: Cell::new(0),
         });
         let page = ScrollHandle::new();
         let form = Form {
@@ -114,7 +136,7 @@ impl<'a> Rig<'a> {
         rig
     }
 
-    fn draw(&mut self) {
+    pub(super) fn draw(&mut self) {
         self.cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -122,21 +144,21 @@ impl<'a> Rig<'a> {
         self.cx.run_until_parked();
     }
 
-    fn holds(&self) -> String {
+    pub(super) fn holds(&self) -> String {
         self.owner.text.borrow().clone()
     }
 
-    fn owner_sets(&mut self, text: &str) {
+    pub(super) fn owner_sets(&mut self, text: &str) {
         text.clone_into(&mut self.owner.text.borrow_mut());
         self.draw();
     }
 
-    fn width(&mut self, width: f32) {
+    pub(super) fn width(&mut self, width: f32) {
         self.owner.width.set(width);
         self.draw();
     }
 
-    fn entity(&self) -> gpui::Entity<InputEntity> {
+    pub(super) fn entity(&self) -> gpui::Entity<InputEntity> {
         INPUT_ENTITIES
             .with(|entities| {
                 entities
@@ -148,7 +170,7 @@ impl<'a> Rig<'a> {
     }
 
     /// Give the field the focus without a click, as Tab does.
-    fn focus(&mut self) {
+    pub(super) fn focus(&mut self) {
         let handle = FOCUS_HANDLES
             .with(|handles| {
                 handles
@@ -161,27 +183,27 @@ impl<'a> Rig<'a> {
         self.draw();
     }
 
-    fn blur(&mut self) {
+    pub(super) fn blur(&mut self) {
         self.cx.update(|window, cx| window.blur(cx));
         self.draw();
     }
 
-    fn key(&mut self, key: &str) {
+    pub(super) fn key(&mut self, key: &str) {
         self.cx.simulate_keystrokes(key);
         self.draw();
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(super) fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.draw();
     }
 
-    fn frame(&mut self) -> Bounds<Pixels> {
+    pub(super) fn frame(&mut self) -> Bounds<Pixels> {
         self.cx.debug_bounds(FIELD).expect("the field is drawn")
     }
 
     /// Where in the window text can be seen: the frame without its line and its padding.
-    fn room(&mut self) -> (f32, f32) {
+    pub(super) fn room(&mut self) -> (f32, f32) {
         let frame = self.frame();
         let rem = self.cx.update(|window, _| window.rem_size());
         let edge = f32::from(rem) * 0.75 + 1.0;
@@ -196,7 +218,7 @@ impl<'a> Rig<'a> {
     }
 
     /// Where the caret is drawn, its left and right side, seen or not.
-    fn caret(&mut self) -> (f32, f32) {
+    pub(super) fn caret(&mut self) -> (f32, f32) {
         let caret = self.cx.debug_bounds(CARET).expect("the caret is drawn");
         (caret.left().into(), caret.right().into())
     }
@@ -272,7 +294,7 @@ impl<'a> Rig<'a> {
         self.draw();
     }
 
-    fn click(&mut self, x: f32) {
+    pub(super) fn click(&mut self, x: f32) {
         self.press(x);
         self.release(x);
     }
@@ -327,7 +349,7 @@ impl<'a> Rig<'a> {
     }
 
     /// A finger moves the text by `x` and is lifted.
-    fn slides_by(&mut self, x: f32) {
+    pub(super) fn slides_by(&mut self, x: f32) {
         let at = self.frame().center();
         self.slides(TouchPhase::Started, at, x, 0.0);
         self.slides(TouchPhase::Ended, at, 0.0, 0.0);
@@ -348,7 +370,7 @@ impl<'a> Rig<'a> {
     }
 
     /// The page scrolled down a little: a movement that reaches it shows, whichever way it goes.
-    fn page_down(&mut self) {
+    pub(super) fn page_down(&mut self) {
         let at = self.frame().center();
         self.slides(TouchPhase::Started, at, 0.0, -40.0);
         self.slides(TouchPhase::Ended, at, 0.0, 0.0);
@@ -378,7 +400,7 @@ impl<'a> Rig<'a> {
     }
 }
 
-fn near(one: f32, other: f32) -> bool {
+pub(super) fn near(one: f32, other: f32) -> bool {
     (one - other).abs() <= PIXEL
 }
 

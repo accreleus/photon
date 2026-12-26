@@ -358,6 +358,43 @@ The licence files here:
    `tests/field_scroll.rs` with the app's fields and font, and the picture
    `frame-search-long-phone-w390-h844`, which shows the cut. Meant for upstream.
 
+16. **`Input`: the platform's text input is told when the caret's place changes (2026-12-27,
+   issue #449).** Linux (Wayland and X11) and Android do not ask where the caret is: the app has
+   to say that it moved, or the window with an input method's candidates stands in the wrong
+   place. gpui passes it on in `Window::invalidate_character_coordinates`, and nobody called
+   that. (On Android the place still does not arrive: the backend here fails on its way to the
+   system without a word, until the change of #317.) Now the line does (`Line::settled`,
+   `src/input/line.rs`), in the paint that settles its place, for the field with the focus and
+   only when one of these has changed since its last call:
+   - the text, the caret, or where the caret is in the window, seen or not (the line moves under
+     it, item 15);
+   - the text being composed: the platform asks for its start while there is one and for the
+     caret after. A composition that is taken as it stands changes neither text nor caret;
+   - the field's place or size in the window: its page scrolls, a dialog moves it.
+
+   A field that loses the focus, or goes away, forgets what it told, so it tells again when it is
+   back. The call puts one question off to the next frame, for which the window wakes up once;
+   nothing is drawn for it, and none follows from it. The question is for places only: a password
+   field answers it from its mask. By the time it is asked, Enter or Escape may have ended the
+   edit: a field that is not being edited and has not the focus answers `selected_text_range` with
+   nothing, and begins no edit for it.
+
+   With the caret before the first letter, item 11 recorded the text's start behind the caret,
+   1.5 px off: that letter's piece begins there. The caret says where the text starts then. A click
+   goes to the same letters as before.
+
+   `bounds_for_range` answers with the height of the line. It was the height of the whole field,
+   with its frame, and with its label and its error where the kit draws them. macOS, which asks
+   by itself, gets the same.
+
+   Not covered: a multi-line field tells nothing (Photon has none). On X11 upstream's backend takes
+   no new place while a composition runs, but for the one it asks for at each of its changes; so
+   the window stays where it is when the page scrolls under it. On Wayland that is so only for a
+   dead key that waits for its letter. Not tried with a real input method yet.
+
+   Tests: `src/input/caret_tests.rs` (new, registered in `src/input.rs`; it uses the form of
+   `src/input/scroll_tests.rs`).
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the

@@ -21,15 +21,37 @@ use web_time::Instant;
 pub(super) struct LineState {
     pub(super) scroll: LineScroll,
     slide: Slide,
-    /// The text's room in the window when it was last drawn, its left and right edge.
-    view: Option<(f32, f32)>,
+    /// The text's room in the window when it was last drawn.
+    view: Option<Bounds<Pixels>>,
+    /// What the platform's text input has heard of; `None` without the focus.
+    told: Option<Told>,
+}
+
+/// What decides where an input method's window belongs. When any of it changes, the platform is
+/// told to ask again (`Line::settled`, Photon delta 16, issue #449).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Told {
+    text: u64,
+    caret: usize,
+    /// The text being composed: its start is what the platform asks for then, and the caret else.
+    /// Taking it as it stands changes neither the text nor the caret.
+    marked: Option<(usize, usize)>,
+    /// Where the caret is in the window, seen or not: the line may have moved.
+    caret_x: Pixels,
+    view: Bounds<Pixels>,
 }
 
 impl LineState {
     /// `x` where it is in the text's room, and the nearer edge where it is beside it: what lies
     /// there cannot be seen.
     pub(super) fn in_view(&self, x: f32) -> f32 {
-        self.view.map_or(x, |(left, right)| x.min(right).max(left))
+        self.view
+            .map_or(x, |view| x.min(view.right().into()).max(view.left().into()))
+    }
+
+    /// The line's top and height in the window.
+    pub(super) fn row(&self) -> Option<(Pixels, Pixels)> {
+        self.view.map(|view| (view.top(), view.size.height))
     }
 
     /// Which boundary a drag that selects goes to with the pointer at `x`. In the text's room it
@@ -38,7 +60,9 @@ impl LineState {
     /// of the pointer. A pointer that stands still has to be told apart before this is asked
     /// (`InputEntity::handle_mouse_move`).
     pub(super) fn dragged_to(&self, place: &TextPlace, x: f32) -> usize {
-        match self.view {
+        let sides =
+            |view: Bounds<Pixels>| -> (f32, f32) { (view.left().into(), view.right().into()) };
+        match self.view.map(sides) {
             Some((left, _)) if x < left => place.last_before(left),
             Some((_, right)) if x > right => place.first_behind(right),
             _ => place.boundary_at(x),
@@ -62,6 +86,8 @@ pub(super) struct Line {
     pub(super) pieces: Vec<AnyElement>,
     /// The caret's place and its index in the text; `None` without the focus.
     pub(super) caret: Option<(CaretAt, usize)>,
+    /// The text being composed, as indices.
+    pub(super) marked: Option<(usize, usize)>,
     pub(super) state: Rc<RefCell<LineState>>,
     /// What the record of the letters' places is made from, and where it goes.
     pub(super) drawn: Vec<DrawnPiece>,
@@ -71,8 +97,14 @@ pub(super) struct Line {
 }
 
 impl Line {
-    /// The offset for this frame, from the pieces as they were laid out.
-    fn offset(&self, bounds: Bounds<Pixels>, ids: &[LayoutId], window: &mut Window) -> Pixels {
+    /// The offset for this frame, from the pieces as they were laid out, and where the caret is in
+    /// the window with it.
+    fn offset(
+        &self,
+        bounds: Bounds<Pixels>,
+        ids: &[LayoutId],
+        window: &mut Window,
+    ) -> (Pixels, Pixels) {
         let pieces: Vec<(f32, f32)> = ids
             .iter()
             .map(|id| {
@@ -97,22 +129,42 @@ impl Line {
             width: pieces.last().map_or(0.0, |last| last.1),
             room: bounds.size.width.into(),
         });
-        window.pixel_snap(px(offset))
+        let offset = window.pixel_snap(px(offset));
+        (offset, bounds.left() + px(caret_at.0) - offset)
     }
 
     /// The line is drawn and stands where it stays until the next frame: what is asked about
-    /// places from now on is answered from what is noted here.
-    fn settled(&self, bounds: Bounds<Pixels>) {
-        let left = bounds.left().into();
-        self.state.borrow_mut().view = Some((left, bounds.right().into()));
+    /// places from now on is answered from what is noted here. When the caret's place may be
+    /// another one than before, the platform is told to ask. It does so before the next frame,
+    /// for which the call makes the window wake up once; nothing is drawn for it.
+    fn settled(&self, bounds: Bounds<Pixels>, caret_x: Pixels, window: &Window) {
+        // A caret before the first letter is where the text begins, not the letter behind it.
+        let start = self
+            .caret
+            .filter(|(_, index)| *index == 0)
+            .map(|_| caret_x.into());
         *self.place.borrow_mut() =
-            InputEntity::painted_place(left, &self.drawn, self.text, self.secure);
+            InputEntity::painted_place(start, &self.drawn, self.text, self.secure);
+        let told = self.caret.map(|(_, caret)| Told {
+            text: self.text,
+            caret,
+            marked: self.marked,
+            caret_x,
+            view: bounds,
+        });
+        let mut state = self.state.borrow_mut();
+        state.view = Some(bounds);
+        let before = std::mem::replace(&mut state.told, told);
+        if told.is_some() && told != before {
+            window.invalidate_character_coordinates();
+        }
     }
 }
 
 impl Element for Line {
     type RequestLayoutState = Vec<LayoutId>;
-    type PrepaintState = ();
+    /// Where the caret is in the window.
+    type PrepaintState = Pixels;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -155,13 +207,14 @@ impl Element for Line {
         ids: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
-    ) {
-        let offset = self.offset(bounds, ids, window);
+    ) -> Pixels {
+        let (offset, caret_x) = self.offset(bounds, ids, window);
         window.with_element_offset(point(-offset, px(0.0)), |window| {
             for piece in &mut self.pieces {
                 piece.prepaint(window, cx);
             }
         });
+        caret_x
     }
 
     fn paint(
@@ -170,7 +223,7 @@ impl Element for Line {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _ids: &mut Self::RequestLayoutState,
-        (): &mut Self::PrepaintState,
+        caret_x: &mut Pixels,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -190,7 +243,7 @@ impl Element for Line {
                 piece.paint(window, cx);
             }
         });
-        self.settled(bounds);
+        self.settled(bounds, *caret_x, window);
     }
 }
 
