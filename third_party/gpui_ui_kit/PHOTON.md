@@ -241,9 +241,8 @@ The licence files here:
      square of its length, on every paint. A click on such a text goes to its end, a drag
      selects nothing by place, and an input method's window stands at the field's corner.
 
-   Not solved here: a click on text drawn from right to left is not supported; and a text
-   longer than its field still runs past the field's edge, as upstream (a single-line field
-   does not scroll its text). Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
+   Not solved here: a click on text drawn from right to left is not supported. A text longer
+   than its field is item 15's. Files: `src/input/text_place.rs` (the record and its tests, plain `std`),
    `src/input.rs`, `src/input/edit_state.rs`, `src/input/misc.rs`; tests in a test window:
    `src/input/place_tests.rs` (they find the letters on screen from the drawn caret, click on
    them with a mouse and a finger, and check the caret and the typed text; the test platform
@@ -313,6 +312,51 @@ The licence files here:
    - the placeholder's element carries a debug mark with the words it draws, for the tests.
 
    Tests: `src/input/focus_tests.rs` (new, registered in `src/input.rs`).
+
+15. **`Input`: a text longer than its field moves with its caret (2026-12-26, issue #429).**
+   Upstream, a single-line text is neither cut nor moved: the end of a long one and its caret run
+   out of the frame and over what stands beside it, and without the focus one with spaces wraps
+   and makes the field higher. Now the line is an element of its own (`src/input/line.rs`) that
+   moves its pieces by one offset and cuts them at the field's two sides. The letters, the caret
+   and the selection move together, and the record of where each letter is (item 11) is made
+   from what was drawn, so clicks, drags and what an input method asks follow without a second
+   sum. The rule for the offset is in `src/input/line_scroll.rs`:
+   - the caret shows after every change of the caret, the text or the width, and after every
+     press, every platform edit and every key the field takes, but for a copy; the line moves as
+     little as that takes;
+   - there is never empty room behind a text that is longer than the field;
+   - "select all" and a double click leave the line where it is;
+   - without the focus the text stands on one line, from its start.
+
+   A finger, a trackpad or a wheel that goes sideways over a text longer than its field moves it.
+   The first movement decides whose the gesture is, and the field keeps it to the end, also past
+   the text's end and off the field; one that goes up or down is the page's, and a field whose
+   text fits takes none. Each notch of a wheel is decided alone. The caret may be out of sight
+   then, until something above shows it. Where the start of a gesture is not told, there is no
+   end to wait for: after a rest of 100 ms the next movement is decided anew. That is so for a
+   trackpad in a browser, and on iOS for a finger that begins sideways: one that rests there and
+   then goes up or down scrolls the page.
+
+   With the mouse:
+   - a press on the frame's padding goes to the nearest letter in sight, not to one further out;
+   - a drag that selects goes on outside the frame, and ends where the button is let go. Beside
+     the text's room each movement of the pointer takes one letter more, and the line follows; a
+     pointer that stands still moves nothing, also where the system tells the same movement again
+     while the button is held, as the Mac's backend does every 16 ms. (Upstream hears a drag only
+     over the frame, and misses a button let go outside.) A password's drag still counts the way
+     from its press.
+
+   `bounds_for_range` answers a place that is out of sight with the edge it lies behind, also
+   when it is asked right after an edit and before the next frame (item 11), and
+   `character_index_for_point` a point beside the room with the nearest letter in sight. A text
+   that fits is drawn as before, with no cut at all. A placeholder is as it was: it may wrap. A
+   text longer than item 11 records moves too, and a click on it still goes to its end.
+
+   Files: `src/input/line.rs`, `src/input/line_scroll.rs` (the rules, with their tests) and
+   `src/input/scroll_tests.rs` (tests in a test window), all new; `src/input.rs`;
+   `src/input/text_place.rs` (`first_behind`, `last_before`). In the shell,
+   `tests/field_scroll.rs` with the app's fields and font, and the picture
+   `frame-search-long-phone-w390-h844`, which shows the cut. Meant for upstream.
 
 ## Dropping it
 
