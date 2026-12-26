@@ -65,8 +65,9 @@ pub(super) struct HudState {
     /// ([`AppModel::follow_hud`]).
     focus_asked: bool,
     /// This session took another's place with no screen between them, and has not been on screen
-    /// since (a loader may lie over it for a while): the resting focus is asked for on every form
-    /// once it is.
+    /// since: the resting focus is asked for on every form once it is. Kept from one refresh to
+    /// the next, because the change can fall behind a loader: a relaunch after a resume whose host
+    /// is gone has no id for a while, and the loader stays over it until the new session comes.
     replaced: bool,
 }
 
@@ -813,7 +814,8 @@ impl AppModel {
         let mut changed = false;
         if self.hud.session != session.id {
             // Another session in this one's place, with no screen between them. Kept until the
-            // new one is on screen: a loader may cover it on this refresh.
+            // new one is on screen: a loader may cover it on this refresh and on later ones (a
+            // relaunch behind the loader has no id for a while).
             let replaced = self.hud.session.is_some() || self.hud.replaced;
             self.reset_hud(session.id);
             self.hud.replaced = replaced;
