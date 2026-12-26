@@ -19,6 +19,8 @@
 #      library tests, and no OS API outside `src/platform/`)
 #   3. tests: `cargo test` (the app model, runtime, storage, exports), then `--features snapshots`
 #      (keyboard, touch, capture and library tests, which a plain run skips silently), then
+#      `check-photon-secure-fields.sh` (every unit test of the vendored kit and macOS backend, and
+#      what a secure text field guarantees), then
 #      `--features automation` (the automation driver's protocol, driver and socket tests), then
 #      `fake-quasar` (fixtures against the contract, every launch scenario through core), then
 #      `--features automation,fake-engine` (the offline stack end to end, headless), then
@@ -140,6 +142,7 @@ run "clippy (photon-e2e)" cargo_photon clippy --locked -p photon-e2e --all-targe
 run "portable (stub platform, macOS backend off)" bash "$REPO_ROOT/scripts/check/check-photon-portable.sh"
 run "tests" cargo_photon test --locked
 run "tests (snapshots: keyboard, touch, capture, library)" cargo_photon test --locked --features snapshots
+run "tests (vendored kit and macOS backend, secure fields)" bash "$REPO_ROOT/scripts/check/check-photon-secure-fields.sh"
 run "tests (automation: the driver)" cargo_photon test --locked --features automation
 run "tests (fake-quasar: fixtures, scenarios)" cargo_photon test --locked -p fake-quasar
 run "tests (automation, fake-engine: the offline stack)" cargo_photon test --locked --features automation,fake-engine

@@ -52,7 +52,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
 | `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with and without its debug features. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
-| `check-photon-secure-fields.sh` | Secure text fields: the unit tests of the vendored kit's input, the macOS backend's secure event input guard and the web backend's rules for its hidden text element. No window, no browser. |
+| `check-photon-secure-fields.sh` | Every unit test of the vendored kit and macOS backend, and what a secure text field guarantees: the web backend's rules for its hidden text element and the code that asks each rule. No window, no browser. Run by `check-photon-macos.sh`. |
 | `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-protocol-pin-history.py` | Against the base branch: every commit's gitlink matches `protocol.pin`, the pin only moves forward, and a move is marked (`test_check_protocol_pin_history.py` tests it). |
