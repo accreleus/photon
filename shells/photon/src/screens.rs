@@ -4825,8 +4825,6 @@ pub fn overlay_safe(form: Form, safe_area: Edges<Pixels>) -> Edges<Pixels> {
 mod tests {
     use super::*;
 
-    /// The add-server and sign-in fields carry the native roles password managers look for: a
-    /// URL field, an email field and a secure field (`AXSecureTextField` on macOS).
     /// Where a key goes with nothing focused is a control that the session's screen has: the loader's,
     /// its card's, the open menu's, or the picture.
     #[test]
@@ -4861,6 +4859,8 @@ mod tests {
         );
     }
 
+    /// The add-server and sign-in fields carry the native roles password managers look for: a
+    /// URL field, an email field and a secure field (`AXSecureTextField` on macOS).
     #[test]
     fn form_fields_have_password_manager_roles() {
         let role = |id: &str| {
