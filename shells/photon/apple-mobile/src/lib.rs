@@ -58,6 +58,7 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 
 #[cfg(feature = "seed")]
 mod seed;
+mod text_fields;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -127,33 +128,6 @@ pub struct PhotonDevice {
     pub idiom: u32,
 }
 
-/// The focused text field's keyboard, by number (the C side of [`photon_mobile_focused_field`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-enum Field {
-    None = 0,
-    /// The server address: the URL keyboard.
-    Url = 1,
-    /// Sign-in's e-mail: the e-mail keyboard.
-    Email = 2,
-    /// Any secure field: secure entry.
-    Secure = 3,
-    /// Any other field: the default keyboard.
-    Text = 4,
-}
-
-impl From<photon::elements::Keyboard> for Field {
-    fn from(keyboard: photon::elements::Keyboard) -> Self {
-        use photon::elements::Keyboard;
-        match keyboard {
-            Keyboard::Url => Field::Url,
-            Keyboard::Email => Field::Email,
-            Keyboard::Secure => Field::Secure,
-            Keyboard::Text => Field::Text,
-        }
-    }
-}
-
 /// Host requests, queued on the main thread and applied by the view's pump task.
 enum Command {
     Key(String),
@@ -194,9 +168,9 @@ thread_local! {
     static COMMANDS: RefCell<VecDeque<Command>> = const { RefCell::new(VecDeque::new()) };
     /// The view's pump, waiting for a command ([`next_commands`]); woken by [`queue`].
     static PUMP_WAKER: RefCell<Option<std::task::Waker>> = const { RefCell::new(None) };
-    /// The text field with focus as of the last frame: the host raises the software keyboard for
-    /// it (iOS).
-    static FOCUSED_FIELD: Cell<Field> = const { Cell::new(Field::None) };
+    /// Whether a text field had focus as of the last frame: the host raises the software keyboard
+    /// for it (iOS).
+    static TEXT_FIELD_FOCUSED: Cell<bool> = const { Cell::new(false) };
     /// As of the last frame: the TV's Back has nothing left to do in the app
     /// (`AppModel::back_leaves_app`), so the host gives the remote's Menu to the system.
     static BACK_LEAVES_APP: Cell<bool> = const { Cell::new(false) };
@@ -211,6 +185,20 @@ thread_local! {
     static SCENE: Scene = Scene::default();
     /// What termination runs (`QuitHandle::quit`), taken once.
     static QUIT: RefCell<Option<QuitHandle>> = const { RefCell::new(None) };
+}
+
+/// Log a panic, in every build, by where it happened. Its message is left out, since no log has text
+/// from a field.
+fn log_panics_by_place() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        std::panic::set_hook(Box::new(|panic| match panic.location() {
+            Some(at) => {
+                photon::log_line!("photon-mobile: a panic at {}:{}", at.file(), at.line());
+            }
+            None => photon::log_line!("photon-mobile: a panic"),
+        }));
+    });
 }
 
 fn queue(command: Command) {
@@ -355,6 +343,8 @@ struct MobileView {
     safe_area: Edges<Pixels>,
     tvos: bool,
     last_screen: Option<u8>,
+    /// The forms the text fields named to gpui-ios have been in.
+    forms: text_fields::Forms,
     /// The focus map of the screen last drawn: a controller's command carried out between frames
     /// waits for the frame that draws a changed screen (`view::apply_ui_commands`).
     drawn_map: Arc<FocusMap>,
@@ -560,6 +550,7 @@ impl MobileView {
             safe_area: start.safe_area,
             tvos: start.tvos,
             last_screen: None,
+            forms: Default::default(),
             drawn_map: Arc::default(),
             awake: KeepAwake::new(platform::WakeAssertion),
             #[cfg(feature = "seed")]
@@ -806,13 +797,11 @@ impl Render for MobileView {
         if let Some(handle) = handle {
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        // Any text field of the screen (the forms', library search, the palette, the Account
-        // page's), by the shared lookup the Edit menu uses, with the keyboard it asks for.
-        let field = view::focused_text_field(&screen, &self.focus, window, cx)
-            .and_then(|id| photon::elements::keyboard_for(&screen, &id))
-            .map_or(Field::None, Field::from);
-        FOCUSED_FIELD.with(|focused| focused.set(field));
-        screens::render(&screen, &ui, cx)
+        // With its focused text field named to gpui-ios: the native text input follows it.
+        let form_ends = self.model.form_ends();
+        let (drawn, text_field_focused) = self.forms.render(&screen, &ui, form_ends, window, cx);
+        TEXT_FIELD_FOCUSED.with(|focused| focused.set(text_field_focused));
+        drawn
     }
 }
 
@@ -839,9 +828,11 @@ fn dispatch_key(key: &str, window: &mut Window, cx: &mut gpui::App) {
         Ok(keystroke) => {
             let handled = window.dispatch_keystroke(keystroke, cx);
             let focused = window.focused(cx).is_some();
-            photon::log_line!("photon-mobile: key {key} handled={handled} focused={focused}");
+            // Which key is said only for one that moves or presses, never one that types or edits.
+            let name = photon::platform::keys::loggable(key);
+            photon::log_line!("photon-mobile: key {name} handled={handled} focused={focused}");
         }
-        Err(error) => photon::log_line!("photon-mobile: bad key {key}: {error}"),
+        Err(_) => photon::log_line!("photon-mobile: a key that does not parse"),
     }
 }
 
@@ -897,7 +888,11 @@ pub unsafe extern "C" fn photon_mobile_create(
     seed: *const c_char,
 ) -> *mut c_void {
     guarded("photon_mobile_create", std::ptr::null_mut(), || {
+        log_panics_by_place();
         platform::set_system(system);
+        // Secure text fields: the kit says when one has keyboard focus, and the native text input
+        // then keeps no text (the kit's `input/secure.rs` has the rule).
+        gpui_ios::set_secure_text_input_source(gpui_ui_kit::secure_text_input);
         let start = Start {
             tvos,
             safe_area: edges(safe_top, safe_left, safe_bottom, safe_right),
@@ -1047,14 +1042,13 @@ pub unsafe extern "C" fn photon_mobile_send_key(key: *const c_char) {
     })
 }
 
-/// The keyboard the text field with focus asks for, as of the last frame: 0 no field focused,
-/// 1 URL (the server address), 2 e-mail, 3 secure (any password field), 4 default (any other
-/// field). iOS raises the software keyboard while it is not 0 (toolkit issue 122), and a
-/// tap outside a field takes focus from it (`Chrome::tap_blurs`).
+/// Whether a text field has focus, as of the last frame. iOS raises the software keyboard while one
+/// does (toolkit issue 122), and a tap outside a field takes focus from it (`Chrome::tap_blurs`).
+/// The keyboard's traits, secure entry included, are gpui-ios's to set (`text_fields`).
 #[no_mangle]
-pub extern "C" fn photon_mobile_focused_field() -> i32 {
-    guarded("photon_mobile_focused_field", Field::None as i32, || {
-        FOCUSED_FIELD.with(Cell::get) as i32
+pub extern "C" fn photon_mobile_text_field_focused() -> bool {
+    guarded("photon_mobile_text_field_focused", false, || {
+        TEXT_FIELD_FOCUSED.with(Cell::get)
     })
 }
 
@@ -1221,6 +1215,8 @@ pub extern "C" fn photon_mobile_forget_dev_keychain() {
 pub extern "C" fn photon_mobile_entered_background(done: PhotonDone) {
     // A panic anywhere below drops `finish` as it unwinds, so `done` still runs once.
     guarded("photon_mobile_entered_background", (), || {
+        // No frame follows: the native text input keeps nothing meanwhile.
+        ios_ffi::gpui_ios_suspend_text_input();
         let finish = Finish(done);
         let Some((view, app)) = VIEW.with(|slot| slot.borrow().clone()) else {
             // No view to tell: still no frame in the background.
@@ -1317,6 +1313,8 @@ pub extern "C" fn photon_mobile_set_active(active: bool) {
             // need not end with `touchesCancelled`: drop its unapplied moves now, or the first
             // frame after the return would jump by them.
             ios_ffi::gpui_ios_discard_touch_scroll();
+            // Nor need a held Shift or Command be let go here.
+            ios_ffi::gpui_ios_forget_modifiers();
         }
         queue(Command::Foreground(active));
     })
@@ -1364,7 +1362,7 @@ pub unsafe extern "C" fn photon_mobile_destroy(context: *mut c_void) {
         // this model's runtime: `photon_mobile_terminate` has run by now, or never will for it.
         COMMANDS.with(|commands| commands.borrow_mut().clear());
         PUMP_WAKER.with(|slot| slot.borrow_mut().take());
-        FOCUSED_FIELD.with(|field| field.set(Field::None));
+        TEXT_FIELD_FOCUSED.with(|focused| focused.set(false));
         BACK_LEAVES_APP.with(|cell| cell.set(false));
         SESSION_ON_SCREEN.with(|cell| cell.set(false));
         QUIT.with(|slot| slot.borrow_mut().take());
