@@ -279,6 +279,24 @@ The licence files here:
    In the shell, `tests/hover_settles.rs` draws a phone's and a tablet's
    sign-in and add-server forms with the pointer resting on a field.
 
+13. **`Input`: a caret at the end stays at the end when the owner gives another value
+   (2026-12-26, issue #301).** A field that is being edited takes a value its owner changed
+   (`EditState::sync_external_value`, `src/input/edit_state.rs`). Upstream the caret keeps its
+   index, cut to the new length: a field cleared and then refilled had it at the start, and what
+   was typed next stood before the text. The dialog path is already fixed by item 6; this covers
+   a field refilled while it stays on screen, such as a text setting whose owner confirms another
+   value than the one typed.
+   - A caret at the end of the old text, an empty one included, goes to the end of the new one.
+     Any other caret keeps upstream's rule. That rule counts characters (`char`), so the place
+     can be inside what is drawn as one letter (between a letter and its combining accent).
+   - A drag that is running ends. The next move of the pointer would have put the caret at a
+     place chosen in the text that is gone.
+   - An owner that gives back the text the field holds already changes nothing, as before: not
+     the caret, the selection, the history or a composition.
+
+   Tests: `src/input/tests.rs`, `src/input/click_tests.rs`, `src/input/composing_tests.rs`,
+   `src/input/close_tests.rs`; in the shell, `tests/keyboard.rs`.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
