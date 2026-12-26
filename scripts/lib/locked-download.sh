@@ -16,12 +16,15 @@ locked_download() {
         if [[ ! -f "$file" ]]; then
             echo "==> $url" >&2
             mkdir -p "$folder"
-            curl -fL --retry 2 -C - "$url" -o "$file.part" >&2 || return 1
+            curl -fL --retry 2 -C - "$url" -o "$file.part" >&2 || {
+                echo "ERROR: no download; if it cannot go on with $file.part, delete that file" >&2
+                return 1
+            }
             mv "$file.part" "$file"
         fi
     fi
     if ! sha256_is "$file" "$sha"; then
-        echo "ERROR: $file is not the locked archive (SHA-256 $sha)" >&2
+        echo "ERROR: $file is not the locked archive (SHA-256 $sha); delete it to load it again" >&2
         return 1
     fi
     echo "$file"

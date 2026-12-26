@@ -10,6 +10,8 @@
 # lib/libssl.a, lib/libcrypto.a and build.json, which says what they were made from and with.
 # PHOTON_DOWNLOAD_CACHE names a folder that may already have the archive.
 #
+# <folder>/lib and <folder>/work are deleted first, so give it a folder of its own.
+#
 # To add a target, add a case below. It sets what differs between platforms and nothing else.
 set -euo pipefail
 
@@ -23,11 +25,17 @@ mkdir -p "$2"
 dest="$(cd "$2" && pwd)"
 command -v jq >/dev/null || { echo "build-openssl.sh: jq is not installed" >&2; exit 1; }
 
+# OpenSSL's Configure takes these from the environment, and build.json would not say so. A target may set
+# its own below.
+unset AR ARFLAGS AS ASFLAGS CC CFLAGS CPP CPPDEFINES CPPFLAGS CPPINCLUDES CROSS_COMPILE CROSS_SYSROOT CXX CXXFLAGS LD \
+    LDFLAGS LDLIBS MAKEFLAGS NM OBJCOPY OPENSSL_LOCAL_CONFIG_DIR RANLIB "${!__CNF_@}"
+
 # configure  OpenSSL's own name of the platform and processor
 # lowest     the lowest version of the system that the library runs on
 # flags      what tells the compiler that version, and anything else of the target's
 # tools      the folder with the compiler, first in PATH; empty for the one that is there
 # compiler   the name of the compiler, for build.json
+# toolkit    what the compiler comes with and its version, for build.json
 flags=()
 tools=""
 case "$target" in
@@ -39,9 +47,12 @@ case "$target" in
         ndk="$(setting ANDROID_NDK)"
         export ANDROID_NDK_ROOT="${ANDROID_NDK_HOME:-${ANDROID_HOME:-}/ndk/$ndk}"
         [[ -d "$ANDROID_NDK_ROOT" ]] || { echo "build-openssl.sh: no NDK $ndk in ANDROID_HOME" >&2; exit 1; }
+        found="$(sed -n 's/^Pkg\.Revision *= *//p' "$ANDROID_NDK_ROOT/source.properties")"
+        [[ "$found" == "$ndk" ]] || { echo "build-openssl.sh: $ANDROID_NDK_ROOT is NDK $found, wanted is $ndk" >&2; exit 1; }
         host=("$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/*/bin)
         tools="${host[0]}"
         compiler=clang
+        toolkit="NDK $found"
         ;;
     *)
         echo "build-openssl.sh: no target $target" >&2
@@ -79,7 +90,8 @@ cp libssl.a libcrypto.a "$dest/lib/"
 sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
 jq -n --arg version "$version" --arg source "$(jq -r .sha256 "$LOCK")" --argjson options "$(jq .options "$LOCK")" \
     --arg target "$target" --arg lowest "$lowest" --arg compiler "$("$compiler" --version | head -1)" \
+    --arg toolkit "$toolkit" \
     --arg ssl "$(sum libssl.a)" --arg crypto "$(sum libcrypto.a)" \
     '{version: $version, source_sha256: $source, options: $options, target: $target, lowest_system: $lowest,
-      compiler: $compiler, archives: {"libssl.a": $ssl, "libcrypto.a": $crypto}}' >"$dest/build.json"
+      compiler: $compiler, toolkit: $toolkit, archives: {"libssl.a": $ssl, "libcrypto.a": $crypto}}' >"$dest/build.json"
 echo "==> $dest: OpenSSL $version for $target, from version $lowest of the system on"

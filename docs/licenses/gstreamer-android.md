@@ -3,7 +3,7 @@
 No APK with GStreamer may be given out before `scripts/release/check-android-apk.py` has passed on that exact file.
 
 Photon's own source is MIT licensed. On Android its media engine uses GStreamer and what GStreamer needs, all of
-it in one shared library, `libgstreamer_android.so`, that holds nothing of Photon. Photon's library,
+it in one shared library, `libgstreamer_android.so`, that holds nothing of Photon but the few lines, generated, that register the plugins. Photon's library,
 `libphoton_android.so`, loads it and holds nothing of GStreamer, so a person can build the one again, changed,
 and leave the other as it is.
 
@@ -63,12 +63,12 @@ each file were read by a program, and those that stood out by a person.
   - a notice in the app that this source is available under the MPL, and where (section 3.6): `NOTICE.txt`;
   - the licence text: `libnice-COPYING.MPL`.
 - `libintl` is proxy-libintl, not GNU gettext.
+- GLib's `gcharset.c` says that it is partly taken from the gettext package; it is listed here under LGPL-2.1-or-later, the
+  licence that GLib gives it out under.
 
 Not established:
 
 - The generated Bison parser is not in the archive. That it was made with Bison 3.8.2 is from the build recipe.
-- GLib's `gcharset.c` says that it is partly taken from the gettext package. GLib gives it out under LGPL-2.1-or-later;
-  this could not be checked further.
 - Two objects have no debug information; they were judged by their package.
 - A header that was found by its name may be one too many.
 - The sources were read as released, before the changes below.
@@ -88,13 +88,13 @@ That last search is a second look and no proof by itself: a stripped library kee
 ### Code from other packages that comes in when a library is built
 
 Known so far: the Bison parser above, the scanner that Flex writes for the same grammar, and `drm_fourcc.h`, a header of the
-Linux kernel under the MIT licence, in GStreamer's video library. <!-- #374: the full table, as for the macOS app. -->
+Linux kernel under the MIT licence, in GStreamer's video library.
 
 ## Changes to the sources
 
 Photon changes none. GStreamer's makers apply patches before they build the binaries: to GLib 14, PCRE2 4, zlib 3,
 Opus 2, and libiconv and proxy-libintl 1 each. None is applied to GStreamer itself,
-libnice, libsrtp or Orc. The patches and the settings of each build are in the project's build recipes, cerbero, at the
+libnice, libsrtp, libffi or Orc. The patches and the settings of each build are in the project's build recipes, cerbero, at the
 commit that the lock names.
 
 ## Build it again and put it into the app
@@ -109,12 +109,13 @@ Not yet tried from start to finish by somebody who did not write it; #374 asks f
    scripts/build/link-gstreamer-android.py
    ```
 
-   The last two need `ANDROID_HOME`, the SDK's folder.
+   The last two need `ANDROID_HOME`, the SDK's folder. The machine needs `jq`, `perl`, `make`, `curl` and `python3`.
 2. To change a library, build it from its source with the recipes, put the `.a` file in its place under
    `build/android-deps/gstreamer/lib`, enter its new SHA-256 in `gstreamer-android-libraries.tsv`, and run
    `scripts/build/link-gstreamer-android.py --changed`, only that script: the first knows the original alone. For another
-   OpenSSL, change `openssl-lock.json` and run the last two. With `--changed` the script tells what differs from Photon's
-   lists and does not refuse it.
+   OpenSSL, change `openssl-lock.json` and run the last two. With `--changed` the script tells what the finished
+   library has that Photon's lists do not, and does not refuse it. An archive that is not in the list, or that nothing was
+   taken from, it refuses still.
 3. Put `build/android-deps/library/libgstreamer_android.so` into the APK as
    `lib/arm64-v8a/libgstreamer_android.so`, uncompressed (`zip -0`).
 4. Align and sign it with a key of your own, with the SDK's build tools, version 35 or newer:
@@ -123,14 +124,30 @@ Not yet tried from start to finish by somebody who did not write it; #374 asks f
 
 ## The check
 
-`scripts/release/check-android-apk.py <app.apk>` compares the finished APK with everything above and names each
-difference. It reads the plugins and the OpenSSL version from the finished library, and fails for any version but the locked
-one, which may not be below the lock's lowest. It cannot see the archives in a stripped library; for those it relies on
-the build record. **That record proves nothing by itself, so one job links, packages and checks, on its own output.** Single
-elements leave no name in the finished library either. The check looks for a text of the ones that are used and of the two
-plugins' others, one for each plugin, and does not compare all eleven; the link script registers the lock's list and nothing else. LGPL
-code in Photon's own library is told by a text that each library has and no other; proxy-libintl has none and is not seen.
-The tests, `scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
+`scripts/release/check-android-apk.py <app.apk>` compares the finished APK with everything above. **The build record proves
+nothing by itself, so one job links, packages and checks, on its own output.** The tests,
+`scripts/release/test_check_android_apk.py`, make a wrong APK for each case.
+
+What it reads from the finished files:
+
+- The plugins of the library, by the names that it exports, and the OpenSSL versions that it names: any but the locked one
+  fails, and the locked one may not be below the lock's lowest.
+- The licence texts, by the SHA-256 in the lock; Photon's own two, `NOTICE.txt` and `SOURCE-NOTICES.txt`, by the repository.
+- Code in Photon's own library that belongs in the other: under the LGPL by a text that each library has and no other, and a
+  second OpenSSL by its version or by a text of its errors.
+- Any other native library that lies in the APK as it is. A file that begins like a zip, gzip, xz, zstd or bzip2
+  file is refused, not opened.
+- What each library needs from the system and how it is aligned, the start functions that Android would call by themselves,
+  and words of GnuTLS and its libraries.
+
+What it cannot see:
+
+- The archives in a stripped library. For those it relies on the build record.
+- Single elements. It looks for a text of the ones that are used and of the two plugins' others, one for each plugin, and
+  takes the list of all eleven from the build record; the link script registers the lock's list and nothing else.
+- proxy-libintl in Photon's own library, for it has no text, and a second copy of the libraries under other licences there.
+- GStreamer's Java code under another name than its package's.
+- A native library in a file packed in another way, or inside another library.
 
 ## What is missing
 
