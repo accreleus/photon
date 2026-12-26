@@ -1,3 +1,4 @@
+use super::super::window::or_abort;
 use gpui::RequestFrameOptions;
 use objc::{
     class, msg_send,
@@ -5,7 +6,6 @@ use objc::{
     sel, sel_impl,
 };
 use std::ffi::c_void;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 
 #[link(name = "Metal", kind = "framework")]
@@ -26,20 +26,20 @@ pub(crate) fn request_frame_for_window(window: &super::super::window::IosWindow)
     let forced_frame = window.forced_frame_pending.replace(false);
     let callback = window.request_frame_callback.borrow_mut().take();
     if let Some(mut cb) = callback {
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        window.drawing.set(true);
+        or_abort(|| {
             cb(RequestFrameOptions {
                 force_render: text_dirty || forced_frame,
                 ..Default::default()
             });
-        }));
+        });
         let mut slot = window.request_frame_callback.borrow_mut();
         if slot.is_none() {
             *slot = Some(cb);
         }
         drop(slot);
-        if let Err(payload) = result {
-            panic::resume_unwind(payload);
-        }
+        window.drawing.set(false);
+        window.sync_text_input();
     } else {
         if text_dirty {
             crate::TEXT_INPUT_DIRTY.store(true, Ordering::Release);

@@ -11,8 +11,8 @@ use super::handle::handle_indirect_scroll;
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 use super::handle::handle_presses;
 use super::handle::handle_touches;
-use super::ios_window::IosWindow;
 use super::misc::dispatch_accessibility_element_action;
+use super::text_input_view;
 #[cfg(target_os = "ios")]
 use objc::runtime::NO;
 #[cfg(target_os = "ios")]
@@ -29,9 +29,15 @@ use std::io::Write;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct ObjcRange {
-    location: usize,
-    length: usize,
+pub(super) struct ObjcRange {
+    pub(super) location: usize,
+    pub(super) length: usize,
+}
+
+impl ObjcRange {
+    pub(super) fn range(self) -> std::ops::Range<usize> {
+        self.location..self.location.saturating_add(self.length)
+    }
 }
 
 unsafe impl Encode for ObjcRange {
@@ -78,8 +84,9 @@ pub(super) fn register_window_class() -> &'static Class {
 
         extern "C" fn send_event(this: &Object, _sel: Sel, event: *mut Object) {
             unsafe {
-            if !event.is_null() && input_diag_enabled() {
-                    let event_type: i64 = msg_send![event, type];
+            // Not for UIEventTypePresses (3): no line per key.
+            let event_type: i64 = if event.is_null() { 3 } else { msg_send![event, type] };
+            if event_type != 3 && input_diag_enabled() {
                     let event_subtype: i64 = msg_send![event, subtype];
                     let modifiers: usize = msg_send![event, modifierFlags];
                     let buttons: isize = msg_send![event, buttonMask];
@@ -241,8 +248,9 @@ pub(super) fn register_metal_view_class() -> &'static Class {
             }
 
             unsafe {
-                if input_diag_enabled() {
-                    let event_type: i64 = msg_send![event, type];
+                // Not for UIEventTypePresses (3): no line per key.
+                let event_type: i64 = msg_send![event, type];
+                if event_type != 3 && input_diag_enabled() {
                 let event_subtype: i64 = msg_send![event, subtype];
                 let modifiers: usize = msg_send![event, modifierFlags];
                 let buttons: isize = msg_send![event, buttonMask];
@@ -285,15 +293,7 @@ pub(super) fn register_metal_view_class() -> &'static Class {
                 return NO;
             }
 
-            unsafe {
-                if input_diag_enabled() {
-                    let press_type: i64 = msg_send![press, type];
-                input_diag_log(|| format!(
-                    "indirect_scroll delegate press type={press_type}"
-                ));
-                }
-                YES
-            }
+            YES
         }
 
         #[cfg(target_os = "ios")]
@@ -530,8 +530,8 @@ pub(super) fn register_accessibility_element_class() -> &'static Class {
 /// Register a small UITextView subclass used as GPUI's native text client.
 ///
 /// UITextView supplies the complete UITextInput protocol implementation needed
-/// by CJK and other composing IMEs. We override only the mutation callbacks to
-/// mirror committed and marked text into GPUI's PlatformInputHandler.
+/// by CJK and other composing IMEs. `text_input_view` overrides what changes its
+/// text, to give committed and marked text to GPUI's PlatformInputHandler.
 pub(super) fn register_text_input_view_class() -> &'static Class {
     TEXT_INPUT_VIEW_CLASS_REGISTERED.call_once(|| {
         let superclass = class!(UITextView);
@@ -539,64 +539,8 @@ pub(super) fn register_text_input_view_class() -> &'static Class {
 
         // Store the IosWindow pointer so callbacks can reach the Rust window.
         decl.add_ivar::<*mut std::ffi::c_void>(GPUI_WINDOW_IVAR);
-
-        // void insertText:(NSString *)text
-        extern "C" fn insert_text(this: &Object, _sel: Sel, text: *mut Object) {
-            unsafe {
-                let _: () = msg_send![super(this, class!(UITextView)), insertText: text];
-                let window_ptr: *mut std::ffi::c_void = *this.get_ivar(GPUI_WINDOW_IVAR);
-                if window_ptr.is_null() || text.is_null() {
-                    return;
-                }
-                let window = &*(window_ptr as *const IosWindow);
-                window.handle_text_input(text);
-            }
-        }
-
-        // void deleteBackward
-        extern "C" fn delete_backward(this: &Object, _sel: Sel) {
-            unsafe {
-                let _: () = msg_send![super(this, class!(UITextView)), deleteBackward];
-                let window_ptr: *mut std::ffi::c_void = *this.get_ivar(GPUI_WINDOW_IVAR);
-                if window_ptr.is_null() {
-                    return;
-                }
-                let window = &*(window_ptr as *const IosWindow);
-                window.handle_delete_backward();
-            }
-        }
-
-        extern "C" fn set_marked_text(
-            this: &Object,
-            _sel: Sel,
-            text: *mut Object,
-            selected_range: ObjcRange,
-        ) {
-            unsafe {
-                let _: () = msg_send![
-                    super(this, class!(UITextView)),
-                    setMarkedText: text
-                    selectedRange: selected_range
-                ];
-                let window_ptr: *mut std::ffi::c_void = *this.get_ivar(GPUI_WINDOW_IVAR);
-                if window_ptr.is_null() || text.is_null() {
-                    return;
-                }
-                let window = &*(window_ptr as *const IosWindow);
-                window.handle_marked_text(text, selected_range.location, selected_range.length);
-            }
-        }
-
-        extern "C" fn unmark_text(this: &Object, _sel: Sel) {
-            unsafe {
-                let _: () = msg_send![super(this, class!(UITextView)), unmarkText];
-                let window_ptr: *mut std::ffi::c_void = *this.get_ivar(GPUI_WINDOW_IVAR);
-                if !window_ptr.is_null() {
-                    let window = &*(window_ptr as *const IosWindow);
-                    window.handle_unmark_text();
-                }
-            }
-        }
+        // What it does with text: `text_input_view`.
+        text_input_view::add_methods(&mut decl);
 
         // canBecomeFirstResponder must return YES
         extern "C" fn can_become_first_responder(_this: &Object, _sel: Sel) -> BOOL {
@@ -645,19 +589,6 @@ pub(super) fn register_text_input_view_class() -> &'static Class {
         }
 
         unsafe {
-            decl.add_method(
-                sel!(insertText:),
-                insert_text as extern "C" fn(&Object, Sel, *mut Object),
-            );
-            decl.add_method(
-                sel!(deleteBackward),
-                delete_backward as extern "C" fn(&Object, Sel),
-            );
-            decl.add_method(
-                sel!(setMarkedText:selectedRange:),
-                set_marked_text as extern "C" fn(&Object, Sel, *mut Object, ObjcRange),
-            );
-            decl.add_method(sel!(unmarkText), unmark_text as extern "C" fn(&Object, Sel));
             decl.add_method(
                 sel!(canBecomeFirstResponder),
                 can_become_first_responder as extern "C" fn(&Object, Sel) -> BOOL,

@@ -16,7 +16,7 @@
 //! The host only pumps frames (`CADisplayLink`), forwards resizes, and
 //! reports focus/hover through the C entry points in `ffi/foreign_parent.rs`.
 
-use super::ios_window::IosWindow;
+use super::ios_window::{IosWindow, or_abort};
 use super::register::{register_metal_view_class, register_text_input_view_class};
 use crate::momentum::{MomentumScroller, ScrollCoalescer, VelocityTracker};
 use crate::platform_view::NativePlatformViewHost;
@@ -238,6 +238,7 @@ impl IosWindow {
                 msg_send![text_input_view, initWithFrame: text_input_frame];
             let _: () = msg_send![text_input_view, setAlpha: 0.01_f64];
             let _: () = msg_send![text_input_view, setUserInteractionEnabled: YES];
+            super::text_input_view::configure(text_input_view);
             let _: () = msg_send![view, addSubview: text_input_view];
 
             let window = Self {
@@ -245,6 +246,9 @@ impl IosWindow {
                 view_controller: std::ptr::null_mut(),
                 view,
                 text_input_view,
+                text_session: crate::text_field::TextSession::new(handle.window_id()),
+                accepts_text: Cell::new(false),
+                drawing: Cell::new(false),
                 bounds: Cell::new(Bounds {
                     origin: Default::default(),
                     size: size(px(info.width), px(info.height)),
@@ -383,7 +387,7 @@ impl IosWindow {
 
         let cb = self.resize_callback.borrow_mut().take();
         if let Some(mut cb) = cb {
-            cb(new_size, scale);
+            or_abort(|| cb(new_size, scale));
             let mut slot = self.resize_callback.borrow_mut();
             if slot.is_none() {
                 *slot = Some(cb);
@@ -395,6 +399,10 @@ impl IosWindow {
     pub(crate) fn set_active_foreign(&self, is_active: bool) {
         let was_active = self.foreign.is_active();
         self.foreign.update_active(is_active);
+        if !is_active {
+            // Their release may not be heard.
+            self.modifiers.set(gpui::Modifiers::default());
+        }
         if is_active && !was_active {
             self.focus_hardware_keyboard_view();
         }
