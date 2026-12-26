@@ -51,6 +51,9 @@
 #[cfg(all(feature = "seed", not(debug_assertions)))]
 compile_error!("the `seed` feature (fixture capabilities) is for debug builds only");
 
+#[cfg(all(feature = "gstreamer", feature = "fake-engine"))]
+compile_error!("`fake-engine` plays every session, so `gstreamer` does nothing beside it");
+
 /// iOS's and tvOS's seeds: they name nothing of a platform, so both hosts run the one file.
 #[cfg(feature = "seed")]
 #[path = "../../apple-mobile/src/seed.rs"]
@@ -58,6 +61,8 @@ mod seed;
 
 mod activity;
 mod back;
+#[cfg(feature = "gstreamer")]
+mod decoders;
 mod keystore;
 mod links;
 mod taps;
@@ -208,6 +213,16 @@ fn name_directories(app: &AndroidApp) {
             let cache = files.parent().unwrap_or(Path::new("/")).join("cache");
             let no_backup = activity::no_backup_directory();
             platform::set_directories(&files, &cache, no_backup.as_deref());
+            #[cfg(feature = "gstreamer")]
+            quasar_client_core::media_gstreamer::android::prepare(
+                quasar_client_core::media_gstreamer::android::Setup {
+                    files,
+                    cache,
+                    decoders: decoders::listed,
+                    // An emulator may have no other. A release build never counts them.
+                    software_allowed: cfg!(debug_assertions) && is_emulator(),
+                },
+            );
         }
         None => photon::log_line!("photon-android: the activity named no files directory"),
     }
@@ -238,6 +253,15 @@ fn system_property(name: &CStr) -> String {
         .and_then(|length| value.get(..length))
         .map(|value| String::from_utf8_lossy(value).into_owned())
         .unwrap_or_default()
+}
+
+/// Whether this is Google's emulator, by the name of its hardware (`Build.HARDWARE`).
+#[cfg(feature = "gstreamer")]
+fn is_emulator() -> bool {
+    matches!(
+        system_property(c"ro.hardware").as_str(),
+        "ranchu" | "goldfish"
+    )
 }
 
 /// What this device is, for the capability report and the screens' words. The window is the whole

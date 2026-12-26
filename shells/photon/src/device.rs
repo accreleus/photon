@@ -28,6 +28,9 @@ pub enum Decoders {
     /// core's GStreamer engine with hardware decoders the machine is asked about (Linux: VA-API
     /// or NVDEC): the report carries what the probe decoded (`Capabilities::linux_gstreamer`).
     Hardware(HardwareProbe),
+    /// core's GStreamer engine with the device's own decoders (Android: MediaCodec): the report
+    /// carries what each has decoded (`Capabilities::android_mediacodec`).
+    MediaCodec(MediaCodecReport),
     /// No media engine is linked (iOS and tvOS without `media-gstreamer-apple-mobile`): nothing is
     /// decodable (`Capabilities::without_decoders`).
     Nothing,
@@ -87,6 +90,33 @@ impl PartialEq for HardwareProbe {
 
 impl Eq for HardwareProbe {}
 
+/// Builds Android's report. It decodes a fixture with each decoder that is a candidate, so it runs
+/// only where the report is built (the worker). Functions, since core has Android's rules on Android
+/// alone.
+#[derive(Clone, Copy)]
+pub struct MediaCodecReport {
+    /// Asks what is open first.
+    pub first: fn(DeviceFacts, Measurements) -> Capabilities,
+    /// Between two sessions, every few seconds: asks only now and then, and says what is known at once
+    /// otherwise (`media_gstreamer::android::decode_support_again`).
+    pub again: fn(DeviceFacts, Measurements) -> Capabilities,
+}
+
+impl std::fmt::Debug for MediaCodecReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MediaCodecReport")
+    }
+}
+
+/// A build has one, so any two are the same decoders.
+impl PartialEq for MediaCodecReport {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for MediaCodecReport {}
+
 impl Decoders {
     /// The report for `facts`, with what the worker `measured`. No controllers: they are out of
     /// scope for this shell so far.
@@ -101,6 +131,9 @@ impl Decoders {
                 (probe.0)(HardwareProbe::MAX_CLAIMED_HEIGHT),
             )
             .with_render_path("gstreamer+nvcodec-or-va+wl_subsurface-dmabuf");
+        }
+        if let Decoders::MediaCodec(report) = self {
+            return (report.first)(facts, measured);
         }
         // The browser page reports this on the device row its shared token is bound to, so the
         // server plans its launches from what this page plays: a web client's report, not the
@@ -125,10 +158,30 @@ impl Decoders {
             Vec::new(),
         );
         match self {
-            // Hardware and Browser returned their own reports above.
-            Decoders::VideoToolbox | Decoders::Hardware(_) | Decoders::Browser(_) => report,
+            // Hardware, MediaCodec and Browser returned their own reports above.
+            Decoders::VideoToolbox
+            | Decoders::Hardware(_)
+            | Decoders::MediaCodec(_)
+            | Decoders::Browser(_) => report,
             Decoders::Nothing => report.without_decoders(),
         }
+    }
+
+    /// The report again, if this device turns out to decode something else than `last` claims; `None`
+    /// if not. The network is measured only for a report that is to be sent. On the worker, for asking
+    /// the decoders may take as long as in [`Self::report`]. Only Android's answer can change in a
+    /// process: the others say `None` and do nothing.
+    pub fn changed_report(
+        self,
+        facts: &DeviceFacts,
+        last: &Capabilities,
+        measure: impl FnOnce() -> Measurements,
+    ) -> Option<Capabilities> {
+        let Decoders::MediaCodec(report) = self else {
+            return None;
+        };
+        let known = (report.again)(facts.clone(), Measurements::unmeasured());
+        (!known.decodes_like(last)).then(|| (report.again)(facts.clone(), measure()))
     }
 
     /// The codecs these decoders are known to decode without asking the engine, for core's
@@ -144,7 +197,7 @@ impl Decoders {
             Decoders::VideoToolbox => CodecMap::videotoolbox_floor(),
             // H.264 is the floor a hardware engine is offered on (the protocol's baseline); what
             // else decodes is the probe's answer, in the report.
-            Decoders::Hardware(_) => CodecMap {
+            Decoders::Hardware(_) | Decoders::MediaCodec(_) => CodecMap {
                 h264: true,
                 hevc: false,
                 av1: false,
@@ -454,9 +507,16 @@ mod tests {
                 max_height,
             }
         }
+        fn report(facts: DeviceFacts, measured: Measurements) -> Capabilities {
+            Decoders::Hardware(HardwareProbe(probe)).report(facts, measured)
+        }
         for decoders in [
             Decoders::VideoToolbox,
             Decoders::Hardware(HardwareProbe(probe)),
+            Decoders::MediaCodec(MediaCodecReport {
+                first: report,
+                again: report,
+            }),
             Decoders::Nothing,
             Decoders::Browser(BrowserCodecs::default()),
         ] {
@@ -476,6 +536,46 @@ mod tests {
                 "{decoders:?}: more HEVC than known"
             );
         }
+    }
+
+    /// Whatever its last report said: nothing is probed or measured.
+    #[test]
+    fn only_android_ever_builds_its_report_again() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static PROBES: AtomicU32 = AtomicU32::new(0);
+        fn probe(max_height: u32) -> HardwareDecode {
+            PROBES.fetch_add(1, Ordering::SeqCst);
+            HardwareDecode {
+                h264: true,
+                hevc: true,
+                av1: false,
+                max_height,
+            }
+        }
+        let facts = DeviceFacts {
+            client_name: "test".into(),
+            os: OsInfo {
+                name: "Linux".into(),
+                version: "6".into(),
+                arch: "x86_64".into(),
+            },
+            display: None,
+        };
+        let hardware = Decoders::Hardware(HardwareProbe(probe));
+        let last = hardware
+            .report(facts.clone(), Measurements::unmeasured())
+            .without_decoders();
+        assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+        for decoders in [
+            hardware,
+            Decoders::VideoToolbox,
+            Decoders::Nothing,
+            Decoders::Browser(BrowserCodecs::default()),
+        ] {
+            let measure = || -> Measurements { panic!("{decoders:?} measured") };
+            assert_eq!(decoders.changed_report(&facts, &last, measure), None);
+        }
+        assert_eq!(PROBES.load(Ordering::SeqCst), 1);
     }
 
     /// macOS keeps the words the screens always had; no other device is called a Mac.

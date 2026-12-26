@@ -361,7 +361,9 @@ impl AppModel {
         use crate::device::Decoders;
         match self.device.decoders() {
             Decoders::Browser(_) | Decoders::Nothing => None,
-            Decoders::VideoToolbox | Decoders::Hardware(_) => Some(self.tcp_relays),
+            Decoders::VideoToolbox | Decoders::Hardware(_) | Decoders::MediaCodec(_) => {
+                Some(self.tcp_relays)
+            }
         }
     }
 

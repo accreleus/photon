@@ -278,6 +278,11 @@ test-hold-rebuild = ["quasar-client-core/test-hold-rebuild"]
 # exists). Without it core is `NoMediaEngine` there and the library offers no Launch. macOS always
 # links the engine, so this changes nothing on macOS.
 media-gstreamer-apple-mobile = ["quasar-client-core/gstreamer-macos"]
+# Android: link core's GStreamer engine (`gstreamer-android`) over one shared
+# `libgstreamer_android.so`, which the build has to be told the place of
+# (`scripts/build/photon-build.sh android --gstreamer <library>`). Opt-in: without it core is
+# `NoMediaEngine` there. On any other target it compiles nothing.
+media-gstreamer-android = ["quasar-client-core/gstreamer-android"]
 # tvOS with the engine: register Photon's patched `applemedia` (scripts/build/
 # build-gstreamer-patched-tvos.sh) instead of the framework's stock plugin, which holds 16 HEVC
 # frames. `apple-mobile/build.sh` turns it on only when the patched archive exists.

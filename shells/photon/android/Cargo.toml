@@ -31,9 +31,13 @@ print_stdout = "warn"
 # `scripts/build/photon-build.sh android` turns it on for its debug build, and a build without
 # debug assertions refuses it, so none of it can ship.
 seed = ["photon/fixtures"]
+# Core's GStreamer engine, with MediaCodec on the video surface (ADR-0008 §2). The library it links,
+# `libgstreamer_android.so`, is named by the build (`photon-build.sh android --gstreamer`). Not with
+# `fake-engine`, which plays every session itself.
+gstreamer = ["photon/media-gstreamer-android"]
 # Debug builds only (`photon` refuses it otherwise): every player is built with core's fake engine,
 # so a Launch goes loader -> session with synthetic frame metrics and no network (with the `launch`
-# seed). Android has no other engine yet (ADR-0008 §2).
+# seed).
 # With it comes the video-surface probe (`src/video_probe.rs`, the `photon.video_probe` launch extra),
 # which needs the NDK's MediaCodec.
 fake-engine = ["photon/fake-engine", "dep:ndk"]
