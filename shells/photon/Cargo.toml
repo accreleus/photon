@@ -53,6 +53,13 @@ path = "tests/keyboard.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A click on a letter of a text field goes to that letter, with the Mac's real text system.
+[[test]]
+name = "caret_place"
+path = "tests/caret_place.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Click-to-capture, the release chord, Cmd-Q, and UI keys versus game keys, through the screens
 # and `game_input` (headless; one process per case like `keyboard`).
 [[test]]
