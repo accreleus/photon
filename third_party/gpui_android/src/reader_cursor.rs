@@ -24,7 +24,7 @@ const PRESSES: [i32; 4] = [
 /// Where the reader's cursor is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Cursor {
-    /// There is no reader.
+    /// No reader that is known of.
     #[default]
     Off,
     /// Not in the app: not yet, or on the system's own bars, say; or its element is gone.
