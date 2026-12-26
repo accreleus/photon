@@ -68,6 +68,14 @@ path = "tests/touch.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A phone's or a tablet's form with the pointer resting on a field stops asking for frames
+# (headless; one process per case like `keyboard`, each with a time limit).
+[[test]]
+name = "hover_settles"
+path = "tests/hover_settles.rs"
+harness = false
+required-features = ["snapshots"]
+
 # The library's Launch: drawn and focused only when the build can play.
 [[test]]
 name = "frame_keys"
