@@ -882,7 +882,6 @@ fn process_input_events(app: &AndroidApp) {
                             let unicode_char = typed_character(typed);
                             let accent = dead_accent(typed);
 
-                            let repeat = key_event.repeat_count() > 0;
                             let key_event = crate::android::AndroidKeyEvent {
                                 device,
                                 key_code: key_code as i32,
@@ -1126,6 +1125,9 @@ fn apply_activity_event(
 
 fn apply_app_change(change: AppChange) {
     log::info!("app: {change:?}");
+    if change == AppChange::Deactivated {
+        crate::TEXT_INPUT.lock().keys_left();
+    }
     if let Some(platform) = PLATFORM.get() {
         match change {
             AppChange::Shown => {
