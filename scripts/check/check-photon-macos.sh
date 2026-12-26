@@ -23,8 +23,9 @@
 #      `fake-quasar` (fixtures against the contract, every launch scenario through core), then
 #      `--features automation,fake-engine` (the offline stack end to end, headless), then
 #      `photon-e2e` (plans, timings, the scrubber, the bundle validator, always-stop), then
-#      core's `artwork` cache (clippy and tests: the feature only this shell turns on, so the root
-#      workspace's default-features gate never builds it)
+#      core with every feature the shell links on a Mac (clippy and tests: the HTTP client, the
+#      artwork cache, WebTransport and the GStreamer engine; the root workspace's gate, `cargo test
+#      --workspace`, builds core without them)
 #   4. snapshots: every screen rendered offscreen into a temporary directory, dark (`<name>.png`)
 #      and light (`<name>-light.png`, `--all-light`; session surfaces dark in both, which the
 #      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
@@ -127,6 +128,7 @@ fi
 run "the media runtime is the release lock's" check_gstreamer_lock
 run "GStreamer lock self-test" bash "$REPO_ROOT/scripts/check/test-gstreamer-lock.sh"
 run "GStreamer installer self-test" bash "$REPO_ROOT/scripts/check/test-install-locked-gstreamer.sh"
+run "test filter self-test" bash "$REPO_ROOT/scripts/check/test-some-tests.sh"
 run "third_party records" python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
@@ -142,8 +144,11 @@ run "tests (automation: the driver)" cargo_photon test --locked --features autom
 run "tests (fake-quasar: fixtures, scenarios)" cargo_photon test --locked -p fake-quasar
 run "tests (automation, fake-engine: the offline stack)" cargo_photon test --locked --features automation,fake-engine
 run "tests (photon-e2e: plans, timings, scrub, bundle, always-stop)" cargo_photon test --locked -p photon-e2e
-run "clippy (core artwork)" cargo_root clippy --locked -p quasar-client-core --features artwork --all-targets -- -D warnings
-run "tests (core artwork cache)" cargo_root test --locked -p quasar-client-core --features artwork --lib artwork::
+# `artwork` brings `http-client`, and `webtransport-agent` (the scripted server that the tests talk to)
+# brings `webtransport`. No name filter: a test behind one of these features cannot be missed.
+CORE_FEATURES=artwork,webtransport-agent,gstreamer-macos,test-hold-rebuild
+run "clippy (core: HTTP client, artwork, WebTransport, engine)" cargo_root clippy --locked -p quasar-client-core --features "$CORE_FEATURES" --all-targets -- -D warnings
+run "tests (core: HTTP client, artwork, WebTransport, engine)" cargo_root test --locked -p quasar-client-core --features "$CORE_FEATURES"
 
 check_snapshots() {
     local out count listed bad=0 png dims
@@ -272,6 +277,8 @@ check_shell_scripts() {
         scripts/build/install-locked-gstreamer.sh \
         scripts/check/test-gstreamer-lock.sh scripts/lib/gstreamer-lock.sh \
         scripts/check/test-install-locked-gstreamer.sh \
+        scripts/check/check-photon-secure-fields.sh \
+        scripts/check/test-some-tests.sh scripts/lib/some-tests.sh \
         scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
         scripts/dev/photon-snapshots-regen.sh)
 }

@@ -32,6 +32,8 @@ export CARGO_INCREMENTAL
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
 TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
+# shellcheck source=scripts/lib/some-tests.sh
+source "$REPO_ROOT/scripts/lib/some-tests.sh"
 
 # The test binary Cargo built for the library target `$1`, from its JSON messages on stdin.
 test_binary() {
@@ -66,7 +68,7 @@ messages="$(cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" test --locked "${packages[@]}
 kit="$(test_binary gpui_ui_kit <<<"$messages")"
 [[ -x "$kit" ]] || { echo "check-photon-secure-fields: no gpui_ui_kit test binary" >&2; exit 1; }
 echo "==> [secure fields 1] the kit's input"
-"$kit" input::
+some_tests "$kit" input::
 # The field's focus-out listener is what tells the flag that focus left: the tests of the flag
 # itself would pass without the call.
 grep -Fq "secure::note_focus_out(" "$REPO_ROOT/third_party/gpui_ui_kit/src/input.rs" || {
@@ -78,12 +80,12 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     backend="$(test_binary gpui_macos <<<"$messages")"
     [[ -x "$backend" ]] || { echo "check-photon-secure-fields: no gpui_macos test binary" >&2; exit 1; }
     echo "==> [secure fields 2] the macOS backend's secure event input guard"
-    "$backend" secure_input::
+    some_tests "$backend" secure_input::
     echo "==> [secure fields 2] the macOS backend's rule for a composition and its input context"
-    "$backend" composition::
+    some_tests "$backend" composition::
     echo "==> [secure fields 2] the macOS backend's reading of a key from the installed layouts"
-    "$backend" key_text::
-    "$backend" events::typing_modifier_tests::
+    some_tests "$backend" key_text::
+    some_tests "$backend" events::typing_modifier_tests::
     # The key handler asks which key is a dead one: without the question a dead key would go
     # to the text input before GPUI, and the tests of the reading would still pass.
     grep -Fq "crate::events::is_dead_key(native_event)" \
@@ -140,7 +142,7 @@ out="$REPO_ROOT/shells/photon-web/target/secure-mirror"
 mkdir -p "$out"
 rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
     "$REPO_ROOT/third_party/gpui_web/src/secure_mirror.rs" -o "$out/secure_mirror_tests"
-"$out/secure_mirror_tests"
+some_tests "$out/secure_mirror_tests"
 # The browser's code asks these rules where it decides: a call removed there would still pass
 # the tests of the rules themselves.
 asks() {
