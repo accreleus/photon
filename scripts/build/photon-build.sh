@@ -9,7 +9,7 @@
 #   scripts/build/photon-build.sh linux [--install] [--bundle]    the Flatpak (Wayland)
 #   scripts/build/photon-build.sh tvos  [--simulator] [--release] Apple TV: build, install, launch
 #   scripts/build/photon-build.sh ios   [--simulator] [--release] iPhone/iPad: build, install, launch
-#   scripts/build/photon-build.sh android [--no-install | --fake-quasar | --video-probe[=codec]]   Android emulator: debug APK, install, launch
+#   scripts/build/photon-build.sh android [--no-install | --fake-quasar | --video-probe[=codec]] [--gstreamer LIBRARY]   Android emulator: debug APK, install, launch
 #
 # A thin front door over the scripts that do the work (each documents itself):
 #   macos  scripts/build/photon-macos-app.sh. The default is a development bundle, which takes
@@ -22,7 +22,7 @@
 #   ios    (--install), after fetching the pinned GStreamer framework and, for tvOS, building
 #          Photon's patched decoder plugin. --simulator builds for the simulator instead.
 #   android  shells/photon/android, a debug APK with the fixture seeds and core's fake engine
-#          (Android has no media engine yet, ADR-0008), signed with the machine's debug key,
+#          (or its real one: --gstreamer), signed with the machine's debug key,
 #          installed on the running emulator and launched. --no-install stops at the APK.
 #          PHOTON_ANDROID_SERIAL picks one of several emulators, PHOTON_ANDROID_SEED launches
 #          into a seed (library, launch, … : android/README.md). --fake-quasar launches it to be
@@ -31,6 +31,9 @@
 #          play, and prints the address to type. It does not start fake-quasar.
 #          --video-probe launches into the video-surface probe instead of the app: moving bars, or
 #          with =codec a decoded clip (android/tests/walk-video-surface.md).
+#          --gstreamer builds core's real media engine in place of the fake one, over the
+#          libgstreamer_android.so named, which goes into the APK as it is. Such an APK is for this
+#          machine alone until the licence check has passed on it (#374).
 #
 # Run `doctor` first: it prints the command for everything missing.
 set -euo pipefail
@@ -278,7 +281,7 @@ build_mobile() {
 }
 
 build_android() {
-    local install=1 fake=0 probe="" serial="${PHOTON_ANDROID_SERIAL:-}" seed="${PHOTON_ANDROID_SEED:-}"
+    local install=1 fake=0 probe="" gstreamer="" serial="${PHOTON_ANDROID_SERIAL:-}" seed="${PHOTON_ANDROID_SEED:-}"
     # scripts/dev/fake-catalogue.sh's default port.
     local port="${PHOTON_FAKE_QUASAR_PORT:-47443}"
     while [[ $# -gt 0 ]]; do
@@ -287,6 +290,11 @@ build_android() {
             --fake-quasar) fake=1 ;;
             --video-probe) probe=1 ;;
             --video-probe=codec) probe=codec ;;
+            --gstreamer)
+                [[ $# -ge 2 ]] || usage
+                gstreamer="$2"
+                shift
+                ;;
             *) usage ;;
         esac
         shift
@@ -294,6 +302,21 @@ build_android() {
     if [[ -n "$probe" && ( "$install" == 0 || "$fake" == 1 ) ]]; then
         echo "photon-build.sh: --video-probe launches the probe, not the app; drop --no-install" >&2
         echo "  and --fake-quasar" >&2
+        exit 2
+    fi
+    if [[ -n "$gstreamer" && ( -n "$probe" || "$fake" == 1 ) ]]; then
+        echo "photon-build.sh: --video-probe and --fake-quasar need the fake engine, which a build" >&2
+        echo "  with --gstreamer does not have" >&2
+        exit 2
+    fi
+    if [[ -n "$gstreamer" && ! ( -f "$gstreamer" && "${gstreamer##*/}" == libgstreamer_android.so ) ]]; then
+        echo "photon-build.sh: --gstreamer names no libgstreamer_android.so: $gstreamer" >&2
+        exit 2
+    fi
+    local packaged="$REPO_ROOT/shells/photon/android/gradle/app/build/rust/jniLibs/arm64-v8a/libgstreamer_android.so"
+    if [[ -n "$gstreamer" && "$gstreamer" -ef "$packaged" ]]; then
+        echo "photon-build.sh: --gstreamer names the copy an earlier build left for the APK, which this" >&2
+        echo "  build replaces; name the library that was built: $gstreamer" >&2
         exit 2
     fi
     if [[ "$fake" == 1 && ( "$install" == 0 || -n "$seed" ) ]]; then
@@ -334,15 +357,37 @@ build_android() {
     # A debug build of wgpu names its Vulkan objects, and the emulator's driver crashed in that call
     # (vkSetDebugUtilsObjectNameEXT). A release build names none.
     local unnamed='profile.dev.package."sotf-wgpu-types".debug-assertions=false'
+    local features=seed,fake-engine
+    # None from an earlier build in an APK without the engine.
+    rm -f "$packaged"
+    if [[ -n "$gstreamer" ]]; then
+        features=seed,gstreamer
+        gstreamer="$(cd "$(dirname "$gstreamer")" && pwd)/libgstreamer_android.so"
+        # shellcheck source=scripts/lib/android-gstreamer-env.sh
+        . "$REPO_ROOT/scripts/lib/android-gstreamer-env.sh"
+        android_gstreamer_env "$(dirname "$gstreamer")"
+    fi
     (cd "$REPO_ROOT/shells/photon" && cargo "+$TOOLCHAIN" ndk -t arm64-v8a -P "$ANDROID_API" \
-        -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features seed,fake-engine \
+        -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features "$features" \
         --config "$unnamed")
+    if [[ -n "$gstreamer" ]]; then
+        cp "$gstreamer" "$packaged"
+    fi
     # The vendored UI crates' licence texts, an asset of the APK (app/build.gradle.kts).
     local licences="$REPO_ROOT/scripts/release/mobile_backend_licences.py"
     python3 "$licences" write android "$gradle/app/build/licences"
     (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
     local apk="$REPO_ROOT/$ANDROID_APK"
     python3 "$licences" check android "$apk"
+    if [[ -n "$gstreamer" ]]; then
+        # The licence check compares it with the library that was built (#374).
+        unzip -p "$apk" lib/arm64-v8a/libgstreamer_android.so | cmp - "$gstreamer" || {
+            echo "photon-build.sh: the APK's libgstreamer_android.so is not the one named" >&2
+            exit 1
+        }
+        echo "==> WARNING: this APK has GStreamer in it. It must not leave this machine before the" >&2
+        echo "    licence check has passed on this very file (#374)" >&2
+    fi
     echo "==> built: $apk ($(du -h "$apk" | cut -f1 | tr -d ' '))"
     [[ "$install" == 1 ]] || return 0
     local adb=("$ANDROID_HOME/platform-tools/adb" -s "$serial") extras=()
