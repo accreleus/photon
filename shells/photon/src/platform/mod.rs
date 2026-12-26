@@ -135,10 +135,8 @@ mod android_keys;
 #[cfg(any(photon_android, test))]
 mod android_pads;
 
-/// Android's video surface without Android, tested on every target: where the view goes, and the
-/// target an engine gets the surface from.
-#[cfg(any(photon_android, test))]
-mod android_surface;
+/// Where Android's video view goes, without Android, tested on every target. The target an engine
+/// gets the surface from is core's (`media_candidate::android_target`).
 #[cfg(any(photon_android, test))]
 mod android_video;
 

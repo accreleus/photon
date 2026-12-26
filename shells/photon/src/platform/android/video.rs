@@ -21,12 +21,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use quasar_client_core::media_candidate::NativeSurface;
+pub use quasar_client_core::media_candidate::{AndroidSurfaceTarget, HeldWindow, Lease};
 use quasar_client_core::timing::{Duration, Instant};
 
 use crate::model::{Rect, VideoSurface};
 use crate::wake::Wake;
 
-pub use super::super::android_surface::{AndroidSurfaceTarget, HeldWindow, Lease};
 pub use super::super::android_video::PxBox;
 use super::super::android_video::{Pacer, Placement};
 

@@ -17,6 +17,12 @@ pub const NATIVE_SURFACE_ABI_VERSION: u32 = 1;
 pub mod wayland_target;
 pub use wayland_target::{SurfaceBox, TargetGuard, WaylandSurfaceTarget};
 
+/// The Android shell's video surface (`NativeSurfaceKind::AndroidSurface`): what its handle names.
+#[cfg(any(target_os = "android", test))]
+pub mod android_target;
+#[cfg(any(target_os = "android", test))]
+pub use android_target::{AndroidSurfaceTarget, HeldWindow, Lease};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u32)]
 #[serde(rename_all = "snake_case")]
