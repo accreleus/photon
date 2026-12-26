@@ -125,6 +125,13 @@ path = "tests/stats_depth.rs"
 harness = false
 required-features = ["snapshots"]
 
+# The setup forms in a window lower than they are (a phone held sideways): every control in reach.
+[[test]]
+name = "setup_scroll"
+path = "tests/setup_scroll.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Every fixture screen drawn offscreen: the element ids drawn are the ids `elements()` lists.
 [[test]]
 name = "element_ids"
