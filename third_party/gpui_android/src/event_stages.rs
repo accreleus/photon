@@ -10,11 +10,47 @@
 //! the loop's complexity testable: every branch below has a unit test.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Frame-pump cadence used when momentum scrolling or a fling animation needs
 /// continuous frames. Mirrors `android::jni::FRAME_POLL_INTERVAL`.
 pub const FRAME_POLL_INTERVAL: Duration = Duration::from_millis(8);
+
+/// Device pixels per logical pixel, shared by everything that has to turn one into
+/// the other. It changes while the window is open ("Display size"), so a clone is
+/// kept, never the number.
+#[derive(Clone, Debug)]
+pub struct Scale(Arc<AtomicU32>);
+
+impl Scale {
+    pub fn new(scale: f32) -> Self {
+        Scale(Arc::new(AtomicU32::new(scale.to_bits())))
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Sets it for every clone. Whether it changed.
+    pub fn set(&self, scale: f32) -> bool {
+        self.0.swap(scale.to_bits(), Ordering::Relaxed) != scale.to_bits()
+    }
+
+    /// A place in the window, in logical pixels.
+    pub fn logical(&self, x: f32, y: f32) -> (f32, f32) {
+        let scale = self.get();
+        (x / scale, y / scale)
+    }
+
+    /// The text cursor in the window's own pixels, as Android's views count: x, top and
+    /// bottom.
+    pub fn cursor(&self, x: f32, y: f32, height: f32) -> (f32, f32, f32) {
+        let scale = self.get();
+        (x * scale, y * scale, (y + height) * scale)
+    }
+}
 
 /// One-shot frame demand registered by GPUI's `schedule_frame`.
 ///
@@ -99,6 +135,14 @@ pub fn recovery_backoff(attempts: u32) -> Duration {
     Duration::from_millis(50u64 << attempts.clamp(1, 7)).min(Duration::from_secs(5))
 }
 
+/// Whether a frame's scene is left undrawn. An opaque window skips an empty one,
+/// which would only flash. In a transparent window an empty scene is a picture of
+/// its own, the surface behind and no UI over it (a video with its controls
+/// hidden), and skipping it would leave the last UI on top for good.
+pub fn skips_scene(empty: bool, transparent: bool) -> bool {
+    empty && !transparent
+}
+
 /// `url` as a log may show it: its scheme and host. A deep link's path and
 /// query name what the person opens, and may carry a token.
 pub fn url_for_log(url: &str) -> String {
@@ -168,7 +212,7 @@ impl ThermalLevel {
 /// Decide whether the loop should pump a GPUI frame this iteration.
 ///
 /// All conditions must hold: the window is initialised (`init_done`) and the
-/// app is foregrounded (`active`), and at least one wake source fired:
+/// app is on screen (`shown`, with or without the focus), and at least one wake source fired:
 /// `force_frame` (first frame after poll), `event_woke` (an OS event arrived),
 /// `main_wake` (a main-thread task was dispatched), or `needs_pump`
 /// (momentum scroll / fling animation in progress, or a pending
@@ -178,13 +222,13 @@ impl ThermalLevel {
 #[allow(clippy::fn_params_excessive_bools)]
 pub fn should_pump_frame(
     init_done: bool,
-    active: bool,
+    shown: bool,
     force_frame: bool,
     event_woke: bool,
     main_wake: bool,
     needs_pump: bool,
 ) -> bool {
-    init_done && active && (force_frame || event_woke || main_wake || needs_pump)
+    init_done && shown && (force_frame || event_woke || main_wake || needs_pump)
 }
 
 /// Motion-event kind, independent of the NDK input types.
@@ -267,6 +311,20 @@ pub fn decode_motion_slot(kind: MotionKind, pointer_index: usize, slot: usize) -
     }
 }
 
+/// `MotionEvent.FLAG_CANCELED`: Android 13's word, on one finger's lift, that
+/// the contact was never meant (a palm, a system gesture).
+pub const MOTION_FLAG_CANCELED: u32 = 0x20;
+
+/// `action` as the contact ends: a lift Android calls cancelled is a cancel,
+/// or it would tap what the palm rested on.
+pub fn lifted_or_cancelled(action: u32, flags: u32) -> u32 {
+    if action == TOUCH_ACTION_UP && flags & MOTION_FLAG_CANCELED != 0 {
+        TOUCH_ACTION_CANCEL
+    } else {
+        action
+    }
+}
+
 /// Key-event direction, independent of the NDK input types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyDirection {
@@ -318,6 +376,14 @@ mod tests {
     }
 
     #[test]
+    fn only_an_opaque_window_skips_an_empty_scene() {
+        assert!(skips_scene(true, false));
+        assert!(!skips_scene(true, true), "the last UI stays on the video");
+        assert!(!skips_scene(false, false));
+        assert!(!skips_scene(false, true));
+    }
+
+    #[test]
     fn a_logged_url_is_its_scheme_and_host() {
         for (url, shown) in [
             ("photon://launch/7f3e?server=abc", "photon://launch/…"),
@@ -334,6 +400,18 @@ mod tests {
         ] {
             assert_eq!(url_for_log(url), shown);
         }
+    }
+
+    /// What was handed a clone when the window opened follows a later change.
+    #[test]
+    fn a_scale_is_the_present_one_for_everyone_who_has_it() {
+        let window = Scale::new(2.0);
+        let touches = window.clone();
+        assert_eq!(touches.logical(300.0, 600.0), (150.0, 300.0));
+        assert!(!window.set(2.0));
+        assert!(window.set(3.0));
+        assert_eq!(touches.logical(300.0, 600.0), (100.0, 200.0));
+        assert_eq!(touches.cursor(100.0, 200.0, 20.0), (300.0, 600.0, 660.0));
     }
 
     #[test]
@@ -464,6 +542,18 @@ mod tests {
         assert_eq!(decode_motion_slot(MotionKind::PointerUp, 2, 0), None);
         // Hover/scroll/button actions are skipped.
         assert_eq!(decode_motion_slot(MotionKind::Other, 0, 0), None);
+    }
+
+    #[test]
+    fn a_cancelled_lift_is_a_cancel() {
+        assert_eq!(
+            lifted_or_cancelled(TOUCH_ACTION_UP, 0x20),
+            TOUCH_ACTION_CANCEL
+        );
+        assert_eq!(lifted_or_cancelled(TOUCH_ACTION_UP, 0x1), TOUCH_ACTION_UP);
+        for action in [TOUCH_ACTION_DOWN, TOUCH_ACTION_MOVE, TOUCH_ACTION_CANCEL] {
+            assert_eq!(lifted_or_cancelled(action, 0x20), action);
+        }
     }
 
     #[test]

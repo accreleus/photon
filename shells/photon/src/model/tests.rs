@@ -6307,14 +6307,14 @@ fn ui_prefs(
     }
 }
 
-/// The HUD closing to rest hands focus back: to the pill's End session on the desktop, to the
-/// picture on a TV (a remote's Select at rest must never end the session).
+/// The HUD closing to rest hands focus back: to the pill's Menu button on the desktop, to the
+/// picture on a TV. Never to End session: the next press at rest must not end the session.
 #[test]
 fn a_closing_hud_gives_focus_back_by_form() {
     use super::FocusTarget;
     let store = Store::new();
     for (form, rest) in [
-        (Form::Mac, crate::elements::HUD_EXIT),
+        (Form::Mac, crate::elements::HUD_MENU),
         (Form::Tv, crate::elements::SESSION_VIDEO),
     ] {
         let (mut rig, _runtime) = hud_rig_on(&store, form);
@@ -6337,6 +6337,80 @@ fn a_closing_hud_gives_focus_back_by_form() {
             );
         }
     }
+}
+
+/// A section that closes back to the bar asks for its own button, on every form: what had the
+/// focus inside it is drawn no longer, and a key would go nowhere from there. By Escape's step
+/// back and by a press on the section's button.
+#[test]
+fn a_section_closing_to_the_bar_asks_for_its_own_button() {
+    use super::hud::HudTab;
+    use super::FocusTarget;
+    let store = Store::new();
+    let stats = crate::elements::hud_tab(HudTab::Stats);
+    for form in [Form::Mac, Form::Pad, Form::Tv] {
+        for way in ["Escape", "its button"] {
+            let (mut rig, _runtime) = hud_rig_on(&store, form);
+            rig.model.hud_summon().expect("summoned");
+            rig.model.activate(&stats).expect("the section opens");
+            let _ = rig.model.take_focus();
+            match way {
+                "Escape" => assert!(rig.model.hud_escape(), "{form:?}: a step back"),
+                _ => rig.model.activate(&stats).expect("the section closes"),
+            }
+            assert_eq!(hud_of(&rig).level.name(), "bar", "{form:?}, {way}");
+            assert_eq!(
+                rig.model.take_focus(),
+                Some(FocusTarget::Element(stats.clone())),
+                "{form:?}, {way}"
+            );
+        }
+    }
+}
+
+/// Another session in this one's place, with no screen between them: the resting focus is asked
+/// for on the desktop too, where the old session's End session stays drawn and would stay chosen.
+/// (Under a loader: `loading_tests`.)
+#[test]
+fn a_session_in_anothers_place_asks_for_the_resting_focus() {
+    use super::FocusTarget;
+    let rest = Some(FocusTarget::Element(crate::elements::HUD_MENU.to_owned()));
+    let (first, other) = (uuid::Uuid::from_u128(0x5e54), uuid::Uuid::from_u128(0x5e55));
+    // A session the server has named, on the desktop, with nothing asked of the focus.
+    let named = |store: &Store| {
+        let (mut rig, runtime) = hud_rig_on(store, Form::Mac);
+        let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+        state.session.as_mut().expect("a session").id = Some(first);
+        runtime.publish(state);
+        rig.model.tick();
+        let _ = rig.model.take_focus();
+        (rig, runtime)
+    };
+
+    let store = Store::new();
+    let (mut rig, runtime) = named(&store);
+    rig.model.hud_summon().expect("summoned");
+    let _ = rig.model.take_focus();
+    let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+    state.session.as_mut().expect("a session").id = Some(other);
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(rig.model.take_focus(), rest, "the new session, at once");
+
+    // A session that goes away altogether leaves nothing for the next one, which starts.
+    let store = Store::new();
+    let (mut rig, runtime) = named(&store);
+    let playing = Arc::unwrap_or_clone(runtime.snapshot().state);
+    let mut none = playing.clone();
+    none.session = None;
+    runtime.publish(none);
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    let mut next = playing;
+    next.session.as_mut().expect("a session").id = Some(other);
+    runtime.publish(next);
+    rig.model.tick();
+    assert_ne!(rig.model.take_focus(), rest, "a session that starts");
 }
 
 /// A refused dock change shows at once, then goes back to core's confirmed value and says so.

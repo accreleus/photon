@@ -4,7 +4,8 @@
 //!
 //! The lock is the system's own on an open file (`flock` on Unix), so it goes with the process
 //! however that ends. The file stays; the holder writes its process id there once it can be given
-//! a request. Only the macOS host uses it: no other platform takes a launch from outside yet.
+//! a request. Only the macOS host uses it. Android takes `photon://` links too, but the system gives
+//! them to the one activity of the one process (`singleTask`), so two never start.
 
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};

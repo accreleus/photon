@@ -1126,6 +1126,48 @@ fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
     (rig, runtime)
 }
 
+/// Another session in this one's place behind the loader, on the desktop: a session that was
+/// resumed is launched again when its host turns out to be gone, and until a host is found that
+/// relaunch has no id. The loader stays over it, so its menu is not on screen on the refresh that
+/// sees the change, and the resting focus is asked for when the new session's menu shows.
+#[test]
+fn a_session_in_anothers_place_behind_the_loader_asks_for_the_resting_focus_when_it_shows() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig_on(&store, home_state(&NAMES), Form::Mac);
+    let starting = LaunchProgress {
+        launch: 1,
+        ..LaunchProgress::default()
+    };
+    rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(2, PlaybackPhase::Starting, starting.clone()));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some(), "the loader is up");
+    let rest = crate::model::hud::rest_focus(rig.model.form());
+    // The relaunch after a stale resume, waiting for a host: the same game, no id yet.
+    let mut waiting = loading_state(2, PlaybackPhase::Launching, starting.clone());
+    waiting.session.as_mut().expect("a session").id = None;
+    runtime.publish(waiting);
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some(), "the loader stays");
+    let _ = rig.model.take_focus();
+    // A host is found: the new session, with its own id.
+    let mut other = loading_state(2, PlaybackPhase::Starting, starting);
+    other.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0x5e56));
+    runtime.publish(other);
+    rig.model.tick();
+    assert!(
+        matches!(rig.model.screen(), Screen::Session(session) if session.loader.is_none()),
+        "the new session's menu is on screen"
+    );
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(rest.to_owned())),
+        "the resting focus for the new session"
+    );
+}
+
 /// A sign-out leaves no failure card behind: none drawn, none to go back from.
 #[test]
 fn a_sign_out_leaves_no_card_behind() {
@@ -1979,4 +2021,90 @@ fn a_sign_in_the_server_ends_lets_go_of_nothing_until_the_next_sign_in() {
         rig.model.loading.launches.card().is_none(),
         "the next sign-in starts with no card"
     );
+}
+
+/// An Escape that no control used cancels the launch on the loader, before and after core's first
+/// publish for it, and comes back to the page it was pressed on.
+#[test]
+fn an_unclaimed_escape_cancels_the_launch_on_the_loader() {
+    for published in [false, true] {
+        let store = Store::new();
+        let (mut rig, runtime) = if published {
+            launched(&store)
+        } else {
+            let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+            rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+            rig.model.activate(elements::GAME_LAUNCH).unwrap();
+            (rig, runtime)
+        };
+        assert!(loader_on(&rig).is_some(), "published: {published}");
+        assert!(rig.model.unclaimed_escape(), "published: {published}");
+        assert_eq!(runtime.launch_cancels.get(), 1, "published: {published}");
+        assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+        assert_eq!(
+            rig.model.route(),
+            Route::Game(uuid::Uuid::from_u128(2)),
+            "one step: the page stays"
+        );
+        assert!(!rig.model.pad_focus_visible(), "no controller, no ring");
+    }
+}
+
+/// On a failure card it is Back to game, once the card takes a press: an Escape meant for the game
+/// does not dismiss the card that has just replaced it.
+#[test]
+fn an_unclaimed_escape_goes_back_from_a_failure_card_once_it_is_armed() {
+    use crate::model::lifecycle::CARD_ARM_MS;
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    let mut failed = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    failed.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
+    runtime.publish(failed);
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    assert!(!rig.model.unclaimed_escape(), "too soon");
+    assert!(rig.model.failure_held(), "the card stays");
+    rig.clock.advance(Duration::from_millis(CARD_ARM_MS));
+    assert!(rig.model.unclaimed_escape());
+    rig.model.tick();
+    assert!(!rig.model.failure_held());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+}
+
+/// In a session it does nothing, with the HUD at rest or open: the game keeps running and the HUD
+/// keeps its level. What Escape means there is the game's or the host's.
+#[test]
+fn an_unclaimed_escape_does_nothing_in_a_session() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    for (phase, progress) in [
+        (PlaybackPhase::Launching, LaunchProgress::default()),
+        (PlaybackPhase::Playing, all_signals()),
+    ] {
+        runtime.publish(loading_state(2, phase, progress));
+        rig.model.tick();
+    }
+    let hud = |rig: &Rig| match rig.model.screen() {
+        Screen::Session(session) => session.hud.map(|hud| hud.level),
+        other => panic!("not the session: {other:?}"),
+    };
+    let stops = count_dispatched(&runtime, "Stop");
+    let at_rest = hud(&rig).expect("the loader handed off");
+    // During the handoff's fade, and after it.
+    assert!(!rig.model.unclaimed_escape());
+    rig.clock
+        .advance(Duration::from_millis(super::super::loading::HANDOFF_MS));
+    rig.model.tick();
+    assert!(!rig.model.unclaimed_escape());
+    assert_eq!(hud(&rig), Some(at_rest));
+
+    rig.model.hud_summon().unwrap();
+    let open = hud(&rig);
+    assert_ne!(open, Some(at_rest));
+    assert!(!rig.model.unclaimed_escape());
+    assert_eq!(hud(&rig), open, "the HUD is not this rule's to close");
+    assert_eq!(count_dispatched(&runtime, "Stop"), stops);
+    assert_eq!(runtime.launch_cancels.get(), 0);
 }

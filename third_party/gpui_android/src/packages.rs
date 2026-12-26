@@ -14,40 +14,60 @@ pub mod deeplink {
     //! Inbound deep-link dispatch (`gpui://…` intents).
     //!
     //! Register with [`set_deep_link_handler`]; the JNI bridge calls
-    //! [`notify_deep_link`] for every non-empty URL the activity receives.
+    //! [`notify_deep_link`] for every non-empty URL the activity receives. The
+    //! one that starts the app arrives before the app can have registered: it
+    //! waits for the handler.
 
     use std::sync::Mutex;
 
     type DeepLinkHandler = Box<dyn Fn(String) + Send + Sync + 'static>;
 
-    static HANDLER: Mutex<Option<DeepLinkHandler>> = Mutex::new(None);
+    struct State {
+        handler: Option<DeepLinkHandler>,
+        /// The first URL to arrive with no handler registered. One only: any
+        /// app can send them.
+        waiting: Option<String>,
+    }
 
-    /// Register the deep-link handler, replacing any previous one.
+    static STATE: Mutex<State> = Mutex::new(State {
+        handler: None,
+        waiting: None,
+    });
+
+    /// Register the deep-link handler, replacing any previous one, and give it
+    /// the URL that arrived before there was one.
     pub fn set_deep_link_handler(handler: DeepLinkHandler) {
-        *HANDLER.lock().unwrap() = Some(handler);
+        let mut state = STATE.lock().unwrap();
+        if let Some(url) = state.waiting.take() {
+            handler(url);
+        }
+        state.handler = Some(handler);
     }
 
     /// Remove the deep-link handler, if any.
     pub fn clear_deep_link_handler() {
-        *HANDLER.lock().unwrap() = None;
+        STATE.lock().unwrap().handler = None;
     }
 
     /// Whether a deep-link handler is currently registered.
     pub fn has_deep_link_handler() -> bool {
-        HANDLER.lock().unwrap().is_some()
+        STATE.lock().unwrap().handler.is_some()
     }
 
     /// Deliver an inbound deep-link URL to the registered handler.
     ///
     /// Empty URLs are ignored (the JNI bridge already filters them, this is a
-    /// second layer of defence). With no handler registered the URL is logged
-    /// at debug level and dropped.
+    /// second layer of defence). With no handler registered the first URL waits
+    /// for one; any other is logged at debug level and dropped.
     pub fn notify_deep_link(url: &str) {
         if url.is_empty() {
             return;
         }
-        if let Some(handler) = HANDLER.lock().unwrap().as_ref() {
+        let mut state = STATE.lock().unwrap();
+        if let Some(handler) = state.handler.as_ref() {
             handler(url.to_string());
+        } else if state.waiting.is_none() {
+            state.waiting = Some(url.to_string());
         } else {
             log::debug!(
                 "deeplink: no handler registered, dropping {}",
@@ -61,8 +81,12 @@ pub mod deeplink {
         use super::*;
         use std::sync::{Arc, Mutex as StdMutex};
 
+        /// The state is the process's: one test at a time.
+        static ONE_AT_A_TIME: StdMutex<()> = StdMutex::new(());
+
         #[test]
         fn handler_receives_non_empty_urls_and_empty_is_ignored() {
+            let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             let seen: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
             let seen_clone = Arc::clone(&seen);
             set_deep_link_handler(Box::new(move |url| {
@@ -79,13 +103,31 @@ pub mod deeplink {
 
             clear_deep_link_handler();
             assert!(!has_deep_link_handler());
-            // No handler: must not panic, must not deliver.
-            notify_deep_link("gpui://dropped");
+            // No handler: must not panic, must not deliver to the old one.
+            notify_deep_link("gpui://waits");
             assert_eq!(seen.lock().unwrap().len(), 1);
+            STATE.lock().unwrap().waiting = None;
+        }
+
+        /// The link that starts the app arrives before `android_main` registers.
+        #[test]
+        fn the_first_url_waits_for_a_handler_and_is_delivered_once() {
+            let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            clear_deep_link_handler();
+            notify_deep_link("gpui://first");
+            notify_deep_link("gpui://second");
+            let seen: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+            for _ in 0..2 {
+                let seen = Arc::clone(&seen);
+                set_deep_link_handler(Box::new(move |url| seen.lock().unwrap().push(url)));
+            }
+            assert_eq!(*seen.lock().unwrap(), vec!["gpui://first".to_string()]);
+            clear_deep_link_handler();
         }
 
         #[test]
         fn registering_replaces_the_previous_handler() {
+            let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             set_deep_link_handler(Box::new(|_| {}));
             let seen: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
             let seen_clone = Arc::clone(&seen);

@@ -715,7 +715,17 @@ fn hud_with_banner(
         ui: Ui,
     }
     impl Render for Session {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // The ring is on what has the focus, in every frame, as after a key: End session takes
+            // a key only where the frame before showed that (`screens::seen_ring`).
+            self.ui.ring = photon::screens::Ring {
+                focused: photon::elements::elements(&self.screen)
+                    .into_iter()
+                    .map(|element| SharedString::from(element.id))
+                    .find(|id| Button::focus_handle_for(id.clone(), cx).is_focused(window)),
+                visible: true,
+                ..photon::screens::Ring::none()
+            };
             photon::screens::render(&self.screen, &self.ui, cx)
         }
     }

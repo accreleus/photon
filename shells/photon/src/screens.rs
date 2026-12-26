@@ -57,6 +57,8 @@ mod library_view;
 mod loader_view;
 #[path = "play_view.rs"]
 mod play_view;
+#[path = "seen_ring.rs"]
+pub mod seen_ring;
 #[path = "setup_view.rs"]
 mod setup_view;
 #[path = "touch_view.rs"]
@@ -1949,6 +1951,9 @@ pub struct Focus {
     pub hud_games_shown: Rc<std::cell::Cell<Option<usize>>>,
     /// The setup forms' scroll (they scroll where the window is lower than the form).
     pub setup_scroll: SetupScroll,
+    /// What the frames showed of the focus ring on End session: a key or a controller's button
+    /// presses it only where the person saw the ring on it ([`seen_ring`]).
+    pub end_ring: seen_ring::SeenRing,
 }
 
 fn rail_scroll_for(
@@ -2010,6 +2015,7 @@ impl Focus {
             hud_games: gpui::ScrollHandle::new(),
             hud_games_shown: Rc::default(),
             setup_scroll: SetupScroll::default(),
+            end_ring: seen_ring::SeenRing::default(),
         }
     }
 }
@@ -2222,6 +2228,11 @@ pub struct Ring {
     pub focused: Option<SharedString>,
     /// Whether the ring shows at all.
     pub visible: bool,
+    /// The window is not the active one: its keys go elsewhere, and a key that was down when it
+    /// left is let go unheard.
+    pub inactive: bool,
+    /// End session has the focus, whether this frame draws the button or not.
+    pub end_focused: bool,
     /// Increase Contrast or Reduce Transparency is on: the beam is 3 pt with no bloom.
     pub contrast: bool,
     /// The appearance the beam is drawn for (its lightness differs per theme).
@@ -2242,6 +2253,8 @@ impl Ring {
         Ring {
             focused: Some(id.into()),
             visible: true,
+            inactive: false,
+            end_focused: false,
             contrast: false,
             appearance: crate::design::Appearance::Dark,
             strip_faded: false,
@@ -2492,6 +2505,16 @@ fn button_row(
 /// session leaves its video region unpainted.
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     kit::set_behind_keyboard(ui.keyboard.is_some());
+    // Every frame of every screen says what it draws of the ring on End session, so that nothing
+    // one session or one way into its menu showed is left for another (`seen_ring`).
+    ui.focus.end_ring.drawn(
+        ui.ring.visible,
+        ui.ring.shows_on(elements::HUD_EXIT),
+        ui.ring.end_focused,
+    );
+    if ui.ring.inactive {
+        ui.focus.end_ring.window_left();
+    }
     let drawn = render_screen(screen, ui, cx);
     let touch = ui.chrome.tap_blurs;
     if ui.keyboard.is_none() && !touch {

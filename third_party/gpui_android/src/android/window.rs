@@ -34,6 +34,8 @@
 
 #![allow(unsafe_code)]
 
+use crate::event_stages::Scale;
+use crate::lifecycle::FirstFrame;
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui::{
@@ -44,7 +46,6 @@ use gpui::{
 };
 use gpui_foreign_parent::sync::SyncResizeDebounce;
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
-use jni::objects::{Global, JObject};
 use parking_lot::Mutex;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, HasDisplayHandle, HasWindowHandle,
@@ -56,13 +57,17 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, LazyLock, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
 use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
 use crate::lifecycle::{active_state_changed, restore_taken_value};
 use crate::momentum::{MomentumScroller, VelocityTracker};
+use crate::text_input::{
+    self, AfterFrame, Drawing, FieldEdit, FieldState, ImeEvent, Key, Target, TextInput, Word,
+    field_edits,
+};
 
 /// Lightweight, owned window handle for wgpu surface creation.
 /// Stores the raw ANativeWindow pointer and implements the traits
@@ -196,13 +201,13 @@ fn load_set_frame_rate_with_change_strategy() -> Option<SetFrameRateWithChangeSt
 /// Request 120 Hz refresh rate from the native window when the platform exposes the API.
 ///
 /// The NDK entry points are resolved with `dlsym` so this library still loads
-/// on pre-API-30/31 devices where the symbols do not exist.
+/// on pre-API-30/31 devices where the symbols do not exist; whether they are
+/// there is the only version check needed.
 fn request_high_frame_rate(window: &NativeWindow) {
-    let api_level = unsafe { ndk_sys::android_get_device_api_level() };
     let native_window = window.ptr().as_ptr();
 
-    let status = if api_level >= 31 {
-        load_set_frame_rate_with_change_strategy().map(|set_frame_rate| unsafe {
+    let status = if let Some(set_frame_rate) = load_set_frame_rate_with_change_strategy() {
+        Some(unsafe {
             set_frame_rate(
                 native_window,
                 HIGH_FRAME_RATE,
@@ -210,7 +215,7 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 ONLY_IF_SEAMLESS,
             )
         })
-    } else if api_level >= 30 {
+    } else {
         load_set_frame_rate().map(|set_frame_rate| unsafe {
             set_frame_rate(
                 native_window,
@@ -218,14 +223,12 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 DEFAULT_FRAME_RATE_COMPATIBILITY,
             )
         })
-    } else {
-        None
     };
 
     match status {
         Some(0) => log::info!("Requested 120 Hz frame rate"),
         Some(status) => log::warn!("ANativeWindow_setFrameRate* failed with status {status}"),
-        None => log::debug!("Skipping high frame rate request on API {api_level}"),
+        None => log::debug!("Skipping high frame rate request: this Android has no such call"),
     }
 }
 
@@ -236,6 +239,7 @@ pub type RequestFrameCallback = Box<dyn FnMut() + Send + 'static>;
 
 /// Called when a touch event arrives.
 pub type TouchCallback = Box<dyn FnMut(TouchPoint) + Send + 'static>;
+pub type MouseCallback = Box<dyn FnMut(super::AndroidMouseEvent) + Send + 'static>;
 
 const ANDROID_MAX_TOUCHES: usize = 8;
 const ANDROID_PINCH_MIN_DISTANCE: f32 = 1.0;
@@ -442,13 +446,13 @@ struct WindowState {
     /// Cached display geometry.
     width: i32,
     height: i32,
-    scale_factor: f32,
+    scale_factor: Scale,
 
     /// Safe area insets in physical (device) pixels.
     ///
-    /// Updated from `AndroidApp::content_rect()` during `InitWindow` and
-    /// `WindowResized`.  The top inset accounts for the status bar / notch,
-    /// and the bottom inset accounts for the navigation bar / gesture area.
+    /// What the activity's `WindowInsets` cover (`crate::insets`), taken over
+    /// during `InitWindow` and `WindowResized`: the bars, the cutout, the home
+    /// gesture's strip and the software keyboard.
     safe_area_insets: SafeAreaInsets,
 
     /// Last IME anchor sent to Java. Avoid repeated JNI work for unchanged carets.
@@ -466,6 +470,7 @@ struct WindowState {
     // ── callbacks ─────────────────────────────────────────────────────────
     request_frame_callback: Option<RequestFrameCallback>,
     touch_callback: Option<TouchCallback>,
+    mouse_callback: Option<MouseCallback>,
     key_callback: Option<KeyCallback>,
     resize_callback: Option<ResizeCallback>,
     close_callback: Option<CloseCallback>,
@@ -525,9 +530,13 @@ pub struct AndroidWindow {
     /// and dirtying refreshes). Part of the event loop's wake decision so
     /// a one-shot animation cannot stall in an indefinite poll.
     scheduled_frame: crate::event_stages::ScheduledFrame,
+    /// What the last frame left to do for the input method.
+    after_frame: Arc<Mutex<Option<AfterFrame>>>,
     /// The next frame must build every view again: a new surface emptied the
     /// sprite atlas that cached views' paint refers to.
     render_all: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the present surface has a frame on it.
+    first_frame: Mutex<FirstFrame>,
     /// Latest Android thermal status (PowerManager), set from the JNI
     /// thermal callback; the event loop slows the frame pump as it rises.
     thermal_status: std::sync::atomic::AtomicU32,
@@ -590,7 +599,7 @@ impl AndroidWindow {
             recovery: None,
             width,
             height,
-            scale_factor,
+            scale_factor: Scale::new(scale_factor),
             safe_area_insets: SafeAreaInsets::default(),
             last_ime_bounds: None,
             appearance: WindowAppearance::Light,
@@ -598,6 +607,7 @@ impl AndroidWindow {
             transparent,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -612,7 +622,9 @@ impl AndroidWindow {
             direct_contact_claims: Arc::new(Mutex::new(HashSet::new())),
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
+            after_frame: Arc::default(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            first_frame: Mutex::default(),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         }))
     }
@@ -629,7 +641,7 @@ impl AndroidWindow {
             recovery: None,
             width,
             height,
-            scale_factor,
+            scale_factor: Scale::new(scale_factor),
             safe_area_insets: SafeAreaInsets::default(),
             last_ime_bounds: None,
             appearance: WindowAppearance::Light,
@@ -637,6 +649,7 @@ impl AndroidWindow {
             transparent: false,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -651,7 +664,9 @@ impl AndroidWindow {
             direct_contact_claims: Arc::new(Mutex::new(HashSet::new())),
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
+            after_frame: Arc::default(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            first_frame: Mutex::default(),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         })
     }
@@ -696,9 +711,6 @@ impl AndroidWindow {
         state.native_window = Some(native_window);
         state.width = width;
         state.height = height;
-        state.is_active = true;
-        self.active
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.recover_parked(&mut state);
         // The first frame on this surface, or the next attempt at having one.
         self.render_all
@@ -730,6 +742,8 @@ impl AndroidWindow {
                     gpui::DevicePixels(state.width),
                     gpui::DevicePixels(state.height),
                 ));
+                // `set_transparent` does not reach a parked renderer.
+                renderer.update_transparency(state.transparent);
                 state.renderer = Some(renderer);
                 state.recovery = None;
                 log::info!(
@@ -776,10 +790,6 @@ impl AndroidWindow {
         // Release our reference on the native window.
         state.native_window = None;
 
-        state.is_active = false;
-        self.active
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-
         // NOTE: We intentionally do NOT fire the close callback here.
         // On Android, term_window means the surface is being destroyed
         // (e.g. the app is going to the background), but the logical
@@ -817,7 +827,7 @@ impl AndroidWindow {
             state.width = new_w;
             state.height = new_h;
             state.last_ime_bounds = None;
-            let scale = state.scale_factor;
+            let scale = state.scale_factor.get();
 
             // update_drawable_size calls device.poll(Wait), so remove the
             // renderer and release WindowState before invoking it.
@@ -876,7 +886,7 @@ impl AndroidWindow {
             let mut state = self.state.lock();
             state.width = width;
             state.height = height;
-            state.scale_factor = scale;
+            state.scale_factor.set(scale);
             state.last_ime_bounds = None;
             state.resize_callback.take()
         };
@@ -961,12 +971,15 @@ impl AndroidWindow {
     ///   and the next frame callback produces an empty scene.
     /// - Intermittently during fast scrolling if the layout pass
     ///   hasn't produced new content yet.
+    ///
+    /// A transparent window draws an empty scene: what it shows is the video
+    /// surface behind it, with no UI over it (`event_stages::skips_scene`).
     pub fn draw(&self, scene: &gpui::Scene) {
         // Skip only truly empty scenes. Text and images are emitted as sprite
         // primitives, not quads, so checking `scene.quads` alone can drop
         // valid text-only frames during scroll or cache refresh and produce
         // the flicker we were trying to avoid.
-        if Self::scene_is_empty(scene) {
+        if crate::event_stages::skips_scene(Self::scene_is_empty(scene), self.is_transparent()) {
             log::trace!("AndroidWindow::draw — skipping empty scene");
             return;
         }
@@ -991,7 +1004,18 @@ impl AndroidWindow {
         };
         if let Some(renderer) = restore.renderer.as_mut() {
             renderer.draw(scene);
+            self.first_frame.lock().drew();
         }
+    }
+
+    /// The window is on a new surface, which the activity calls `number`.
+    pub fn expect_first_frame(&self, number: i32) {
+        self.first_frame.lock().surface(number);
+    }
+
+    /// The surface whose first frame was drawn since this was last asked, if one was.
+    pub fn take_first_frame(&self) -> Option<i32> {
+        self.first_frame.lock().take()
     }
 
     /// Invoke the `request_frame_callback` if one is registered.
@@ -1012,6 +1036,18 @@ impl AndroidWindow {
         }
         let momentum = self.momentum.lock();
         momentum.has_pending_scroll || momentum.scroller.is_active()
+    }
+
+    /// Drops the scroll not delivered yet and stops a fling. The window lost the
+    /// input focus, so the gesture is over, and its time went on: the first frame
+    /// after a return would jump by it. A pending event is still delivered, with
+    /// its phase and no distance.
+    pub fn discard_scroll(&self) {
+        let mut momentum = self.momentum.lock();
+        momentum.pending_scroll_dx = 0.0;
+        momentum.pending_scroll_dy = 0.0;
+        momentum.velocity_tracker.reset();
+        momentum.scroller.cancel();
     }
 
     /// Record the latest Android thermal status (PowerManager).
@@ -1065,6 +1101,22 @@ impl AndroidWindow {
 
     // ── input event delivery ──────────────────────────────────────────────────
 
+    /// Hand on what the input method typed, before an event: it may act on the
+    /// field, or take its focus. Draws frames for that, if anything waits and the
+    /// event loop would draw one now.
+    pub fn deliver_text(&self) {
+        let waiting = crate::TEXT_INPUT.lock().waiting();
+        text_input::before_event(waiting, || {
+            if !super::jni::may_draw() {
+                return None;
+            }
+            crate::TEXT_INPUT_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+            *self.after_frame.lock() = None;
+            self.request_frame();
+            self.after_frame.lock().take()
+        });
+    }
+
     /// Deliver a touch point to the registered touch callback.
     ///
     /// The callback is taken out of the lock before invocation (same pattern
@@ -1098,6 +1150,19 @@ impl AndroidWindow {
                 point.id,
                 point.action,
             );
+        }
+    }
+
+    /// Deliver one step of a mouse to the registered mouse callback, taken out
+    /// of the lock while it runs, as `handle_touch` does.
+    pub fn handle_mouse(&self, event: super::AndroidMouseEvent) {
+        let cb = self.state.lock().mouse_callback.take();
+        if let Some(mut cb) = cb {
+            cb(event);
+            let mut state = self.state.lock();
+            if state.mouse_callback.is_none() {
+                state.mouse_callback = Some(cb);
+            }
         }
     }
 
@@ -1152,7 +1217,9 @@ impl AndroidWindow {
 
     /// Update the active (foreground/background) status of the window.
     ///
-    /// Called by `on_window_focus_changed` in `jni.rs`.
+    /// The callback hears every change. Only the event loop in `jni.rs` says so,
+    /// from the activity's state: a surface that comes or goes does not, or the
+    /// change that follows it would be none and nobody would be told.
     pub fn set_active(&self, active: bool) {
         if active_state_changed(&self.active, active) {
             log::info!("AndroidWindow::set_active({}) — changed", active);
@@ -1180,7 +1247,14 @@ impl AndroidWindow {
 
     // ── transparency ──────────────────────────────────────────────────────────
 
-    /// Enable or disable transparent compositing.
+    /// Whether the window lets what is behind it show through.
+    pub fn is_transparent(&self) -> bool {
+        self.state.lock().transparent
+    }
+
+    /// Enable or disable transparent compositing: whether a frame starts from
+    /// transparent or from opaque black. The window's own format has an alpha
+    /// channel either way (`GpuiActivity.onCreate`).
     pub fn set_transparent(&self, transparent: bool) {
         let mut state = self.state.lock();
         if state.transparent == transparent {
@@ -1207,8 +1281,8 @@ impl AndroidWindow {
     pub fn logical_size(&self) -> Size<Pixels> {
         let state = self.state.lock();
         Size {
-            width: Pixels(state.width as f32 / state.scale_factor),
-            height: Pixels(state.height as f32 / state.scale_factor),
+            width: Pixels(state.width as f32 / state.scale_factor.get()),
+            height: Pixels(state.height as f32 / state.scale_factor.get()),
         }
     }
 
@@ -1225,7 +1299,12 @@ impl AndroidWindow {
 
     /// Display scale factor (device pixels per logical pixel).
     pub fn scale_factor(&self) -> f32 {
-        self.state.lock().scale_factor
+        self.state.lock().scale_factor.get()
+    }
+
+    /// The same, for what outlives a change of it.
+    fn scale(&self) -> Scale {
+        self.state.lock().scale_factor.clone()
     }
 
     /// Returns the current safe area insets in physical (device) pixels.
@@ -1236,7 +1315,44 @@ impl AndroidWindow {
     /// Returns the current safe area insets in logical pixels.
     pub fn safe_area_insets_logical(&self) -> SafeAreaInsets {
         let state = self.state.lock();
-        state.safe_area_insets.to_logical(state.scale_factor)
+        state.safe_area_insets.to_logical(state.scale_factor.get())
+    }
+
+    /// The display's density changed with no new size of the surface: GPUI lays
+    /// out again, in as many points as the window now has.
+    pub fn set_scale_factor(&self, scale: f32) {
+        let (size, callback) = {
+            let mut state = self.state.lock();
+            if !state.scale_factor.set(scale) {
+                return;
+            }
+            state.last_ime_bounds = None;
+            let size = Size {
+                width: DevicePixels(state.width),
+                height: DevicePixels(state.height),
+            };
+            (size, state.resize_callback.take())
+        };
+        // Outside the lock, as in `handle_resize`.
+        if let Some(mut callback) = callback {
+            callback(size, scale);
+            let mut state = self.state.lock();
+            if state.resize_callback.is_none() {
+                state.resize_callback = Some(callback);
+            }
+        }
+    }
+
+    /// Set the safe area insets, in physical pixels.
+    pub fn set_safe_area(&self, sides: crate::insets::Sides) {
+        let insets = SafeAreaInsets {
+            top: sides.top as f32,
+            bottom: sides.bottom as f32,
+            left: sides.left as f32,
+            right: sides.right as f32,
+        };
+        log::info!("safe area, physical px: {insets:?}");
+        self.state.lock().safe_area_insets = insets;
     }
 
     /// Update the safe area insets from the content rect provided by the system.
@@ -1316,6 +1432,14 @@ impl AndroidWindow {
         F: FnMut(TouchPoint) + Send + 'static,
     {
         self.state.lock().touch_callback = Some(Box::new(cb));
+    }
+
+    /// Register a callback invoked for each step of a mouse.
+    pub fn on_mouse<F>(&self, cb: F)
+    where
+        F: FnMut(super::AndroidMouseEvent) + Send + 'static,
+    {
+        self.state.lock().mouse_callback = Some(Box::new(cb));
     }
 
     /// Register a callback invoked for each key event.
@@ -1435,6 +1559,7 @@ pub struct AndroidPlatformWindow {
     window: Arc<AndroidWindow>,
     display: Option<Rc<dyn PlatformDisplay>>,
     input_handler: Arc<Mutex<MainThreadInputHandler>>,
+    drawing: Arc<Drawing>,
     title: String,
     /// Shared momentum scrolling state — used by both the touch callback
     /// (to start/cancel flings) and the frame callback (to pump inertia).
@@ -1444,22 +1569,172 @@ pub struct AndroidPlatformWindow {
     /// replaced when `on_input` is called.
     momentum_input_cb:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
-    /// Java objects retained after the first successful IME anchor update.
-    ime_jni_cache: Mutex<Option<ImeJniCache>>,
-}
-
-struct ImeJniCache {
-    input_method_manager: Global<JObject<'static>>,
-    decor_view: Global<JObject<'static>>,
 }
 
 struct MainThreadInputHandler(Option<PlatformInputHandler>);
 
 // SAFETY: AndroidWindow invokes request-frame callbacks only on the native
-// GPUI main thread. Other threads can enqueue plain ImeEvent values but never
+// GPUI main thread. Other threads can queue plain edits in TEXT_INPUT but never
 // access this handler. This wrapper exists solely because AndroidWindow's
 // callback registry uses a Send bound for all callbacks.
 unsafe impl Send for MainThreadInputHandler {}
+
+type HandlerSlot = Arc<Mutex<MainThreadInputHandler>>;
+
+/// The window as `text_input::frame` needs it. Only on GPUI's thread.
+struct TextTarget<'a> {
+    slot: &'a HandlerSlot,
+    dispatch: &'a mut dyn FnMut(gpui::PlatformInput),
+}
+
+impl TextTarget<'_> {
+    /// Out of its slot while `f` runs, as elsewhere in GPUI: an edit may come
+    /// back to the window for it.
+    fn with_handler<R>(&self, f: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {
+        let mut handler = self.slot.lock().0.take()?;
+        let result = f(&mut handler);
+        let mut slot = self.slot.lock();
+        if slot.0.is_none() {
+            slot.0 = Some(handler);
+        }
+        Some(result)
+    }
+}
+
+impl Target for TextTarget<'_> {
+    type Field = Option<gpui::FocusId>;
+
+    fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<Self::Field>) -> R) -> R {
+        f(&mut crate::TEXT_INPUT.lock())
+    }
+
+    fn shows_field(&mut self) -> bool {
+        self.slot.lock().0.is_some()
+    }
+
+    fn field(&mut self) -> Option<(Self::Field, FieldState)> {
+        self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
+    }
+
+    fn edit(&mut self, event: ImeEvent, word: Word) -> Word {
+        self.with_handler(|handler| {
+            let selection = handler
+                .selected_text_range(true)
+                .map(|selection| selection.range);
+            let mut text_at =
+                |range: std::ops::Range<usize>| handler.text_for_range(range, &mut None);
+            let (edits, word) = field_edits(event, word, selection, &mut text_at);
+            for edit in edits {
+                apply_field_edit(handler, edit);
+            }
+            word
+        })
+        .unwrap_or_default()
+    }
+
+    fn dispatch(&mut self, key: Key) -> Option<String> {
+        dispatch_key(key, self.dispatch)
+    }
+
+    fn join(&mut self, accent: u32, character: u32) -> u32 {
+        super::jni::join_accent(accent, character)
+    }
+}
+
+fn field_state(handler: &mut PlatformInputHandler) -> FieldState {
+    use std::hash::BuildHasher as _;
+    // With a key of this process's own: the text may be a password's.
+    static HASHER: LazyLock<std::hash::RandomState> = LazyLock::new(Default::default);
+    FieldState::read(
+        handler,
+        |handler| {
+            handler
+                .selected_text_range(true)
+                .map(|selection| selection.range)
+        },
+        |handler| {
+            let text = handler.text_for_range(0..usize::MAX, &mut None);
+            HASHER.hash_one(text.as_deref().unwrap_or_default())
+        },
+    )
+}
+
+/// Returns the keystroke's name.
+fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) -> Option<String> {
+    use crate::android::keyboard::android_key_to_keystroke;
+
+    let unicode = key.unicode;
+
+    // On KeyDown, dispatch text through the global callback so
+    // custom TextInput components (PENDING_TEXT) receive it.
+    if key.down {
+        match key.code {
+            67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
+            21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
+            22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
+            122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
+            123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
+            _ => char::from_u32(unicode)
+                .filter(|character| *character != '\0')
+                .is_some_and(|character| crate::dispatch_text_input(&character.to_string())),
+        };
+    }
+
+    // None: a modifier alone, or a key without a name.
+    let keystroke = android_key_to_keystroke(key)?;
+    let name = keystroke.key.clone();
+    dispatch(if key.down {
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: key.repeat,
+            prefer_character_input: key.character().is_some(),
+        })
+    } else {
+        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+    });
+    Some(name)
+}
+
+fn apply_field_edit(handler: &mut PlatformInputHandler, edit: FieldEdit) {
+    match edit {
+        FieldEdit::Replace(range, text) => {
+            handler.replace_text_in_range(range, &text);
+            handler.unmark_text();
+        }
+        // No selection of its own: the field leaves the cursor after the text.
+        FieldEdit::Compose(range, text) => {
+            handler.replace_and_mark_text_in_range(range, &text, None);
+        }
+        FieldEdit::Unmark => handler.unmark_text(),
+        FieldEdit::Select(range) => select_in_field(handler, range),
+    }
+}
+
+/// Select `range`. A field has no call for that, but an edit leaves a selection:
+/// one that puts back the text that is there.
+fn select_in_field(handler: &mut PlatformInputHandler, range: std::ops::Range<usize>) {
+    if range.is_empty() {
+        handler.replace_text_in_range(Some(range), "");
+        return;
+    }
+    let mut adjusted = None;
+    let Some(text) = handler.text_for_range(range.clone(), &mut adjusted) else {
+        return;
+    };
+    let range = adjusted.unwrap_or(range);
+    // Fields differ in what the new selection counts from: the start of the
+    // field's text, or of the text put in.
+    for selected in [range.clone(), 0..range.len()] {
+        handler.replace_and_mark_text_in_range(Some(range.clone()), &text, Some(selected));
+        handler.unmark_text();
+        if handler
+            .selected_text_range(true)
+            .is_some_and(|selection| selection.range == range)
+        {
+            return;
+        }
+    }
+}
 
 /// The GPUI main (event-loop) thread, pinned by the first confined
 /// callback construction (all `PlatformWindow::on_*` registrations run
@@ -1556,10 +1831,10 @@ impl AndroidPlatformWindow {
             window,
             display,
             input_handler: Arc::new(Mutex::new(MainThreadInputHandler(None))),
+            drawing: Arc::default(),
             title: String::new(),
             momentum,
             momentum_input_cb: Arc::new(Mutex::new(noop_input_cb)),
-            ime_jni_cache: Mutex::new(None),
         }
     }
 
@@ -1602,8 +1877,8 @@ impl HasDisplayHandle for AndroidPlatformWindow {
 impl PlatformWindow for AndroidPlatformWindow {
     fn bounds(&self) -> gpui::Bounds<gpui::Pixels> {
         let state = self.window.state.lock();
-        let w = state.width as f32 / state.scale_factor;
-        let h = state.height as f32 / state.scale_factor;
+        let w = state.width as f32 / state.scale_factor.get();
+        let h = state.height as f32 / state.scale_factor.get();
         gpui::Bounds {
             origin: gpui::point(gpui::px(0.0), gpui::px(0.0)),
             size: gpui::size(gpui::px(w), gpui::px(h)),
@@ -1664,10 +1939,11 @@ impl PlatformWindow for AndroidPlatformWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.input_handler.lock().0 = Some(input_handler);
-        crate::android::jni::reset_ime_shadow();
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        // The first thing GPUI does in a frame it draws.
+        self.drawing.begins();
         self.input_handler.lock().0.take()
     }
 
@@ -1710,7 +1986,11 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        if self.window.is_transparent() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
     }
 
     fn set_title(&mut self, title: &str) {
@@ -1719,8 +1999,10 @@ impl PlatformWindow for AndroidPlatformWindow {
         log::debug!("AndroidPlatformWindow::set_title({title})");
     }
 
-    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {
-        // Could toggle transparency on the renderer, but for now no-op.
+    fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
+        // There is no blur to ask for: anything but opaque is transparent.
+        self.window
+            .set_transparent(background != WindowBackgroundAppearance::Opaque);
     }
 
     fn minimize(&self) {
@@ -1758,41 +2040,11 @@ impl PlatformWindow for AndroidPlatformWindow {
         // on the struct so on_request_frame can capture it.
         let input_cb = Arc::clone(&self.momentum_input_cb);
         let input_handler = Arc::clone(&self.input_handler);
+        let drawing = Arc::clone(&self.drawing);
+        let after_frame = Arc::clone(&self.window.after_frame);
         let render_all = Arc::clone(&self.window.render_all);
 
         self.window.on_request_frame(move || {
-            {
-                let events = crate::drain_ime_events();
-                if !events.is_empty()
-                    && let Some(handler) = input_handler.lock().0.as_mut()
-                {
-                    for event in events {
-                        match event {
-                            crate::ImeEvent::Commit(text) => {
-                                handler.replace_text_in_range(None, &text);
-                                handler.unmark_text();
-                            }
-                            crate::ImeEvent::SetComposing(text) => {
-                                let selected = text.encode_utf16().count();
-                                handler.replace_and_mark_text_in_range(
-                                    None,
-                                    &text,
-                                    Some(selected..selected),
-                                );
-                            }
-                            crate::ImeEvent::FinishComposing => handler.unmark_text(),
-                            crate::ImeEvent::DeleteSurrounding { before, after } => {
-                                if let Some(selection) = handler.selected_text_range(true) {
-                                    let start = selection.range.start.saturating_sub(before);
-                                    let end = selection.range.end.saturating_add(after);
-                                    handler.replace_text_in_range(Some(start..end), "");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // ── Drain coalesced touch-scroll deltas ──────────────────
             // The touch callback accumulates scroll deltas into
             // MomentumState rather than emitting ScrollWheel events
@@ -1902,13 +2154,29 @@ impl PlatformWindow for AndroidPlatformWindow {
 
             let render_all = render_all.swap(false, std::sync::atomic::Ordering::Relaxed);
 
-            let mut cb = send_callback.lock();
-            cb(RequestFrameOptions {
-                require_presentation: true,
-                force_render: text_dirty || render_all,
-                signal_at: None,
-                signal_source: gpui::FrameRequestSource::LocalSchedule,
+            let mut dispatch = |input| {
+                let _ = (*input_cb.lock())(input);
+            };
+            let mut text = TextTarget {
+                slot: &input_handler,
+                dispatch: &mut dispatch,
+            };
+            let after = text_input::frame(&mut text, &drawing, |_| {
+                let mut cb = send_callback.lock();
+                cb(RequestFrameOptions {
+                    require_presentation: true,
+                    force_render: text_dirty || render_all,
+                    signal_at: None,
+                    signal_source: gpui::FrameRequestSource::LocalSchedule,
+                });
             });
+            *after_frame.lock() = Some(after);
+            if after.restart {
+                crate::android::jni::restart_text_input();
+            }
+            if after.again {
+                crate::android::jni::wake_for_text();
+            }
         });
     }
 
@@ -1940,14 +2208,13 @@ impl PlatformWindow for AndroidPlatformWindow {
         // The threshold is in logical pixels (~8 px ≈ ~3 mm at 160 dpi).
         {
             let cb = Arc::clone(&input_cb);
-            let scale_factor = self.window.scale_factor();
+            let scale = self.window.scale();
             let momentum = Arc::clone(&self.momentum);
             let touch_state = Mutex::new(AndroidTouchState::default());
             let claimed_contacts = Arc::clone(&self.window.direct_contact_claims);
 
             self.window.on_touch(move |touch| {
-                let logical_x = touch.x / scale_factor;
-                let logical_y = touch.y / scale_factor;
+                let (logical_x, logical_y) = scale.logical(touch.x, touch.y);
                 let modifiers = gpui::Modifiers::default();
                 let position = gpui::point(gpui::px(logical_x), gpui::px(logical_y));
 
@@ -1967,8 +2234,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     let contact_was_claimed = claimed_contacts.lock().contains(&touch.id);
                     if phase == gpui::PointerPhase::Move && contact_was_claimed {
                         for sample in &touch.history {
-                            let sample_x = sample.x / scale_factor;
-                            let sample_y = sample.y / scale_factor;
+                            let (sample_x, sample_y) = scale.logical(sample.x, sample.y);
                             let _ = cb.lock()(gpui::PlatformInput::Pointer(gpui::PointerEvent {
                                 phase: gpui::PointerPhase::Move,
                                 device,
@@ -2243,58 +2509,47 @@ impl PlatformWindow for AndroidPlatformWindow {
             });
         }
 
+        // ── Mouse → PlatformInput ────────────────────────────────────────
+        {
+            let cb = Arc::clone(&input_cb);
+            let scale = self.window.scale();
+            self.window.on_mouse(move |event| {
+                if let Some(input) = mouse_input(event, &scale) {
+                    let _ = cb.lock()(input);
+                }
+            });
+        }
+
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
+            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_key_event(move |key_event| {
-                use crate::android::keyboard::{
-                    AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP, android_key_to_keystroke,
+                use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP};
+
+                let down = match key_event.action {
+                    AKEY_EVENT_ACTION_DOWN => true,
+                    AKEY_EVENT_ACTION_UP => false,
+                    _ => return, // ACTION_MULTIPLE or unknown
                 };
-
-                // On KeyDown, dispatch text through the global callback so
-                // custom TextInput components (PENDING_TEXT) receive it.
-                if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    match key_event.key_code {
-                        67 => crate::dispatch_text_input("\x08"), // KEYCODE_DEL (backspace)
-                        21 => crate::dispatch_text_input("\x1b[D"), // DPAD_LEFT
-                        22 => crate::dispatch_text_input("\x1b[C"), // DPAD_RIGHT
-                        122 => crate::dispatch_text_input("\x1b[H"), // MOVE_HOME
-                        123 => crate::dispatch_text_input("\x1b[F"), // MOVE_END
-                        _ => {
-                            if key_event.unicode_char != 0 {
-                                if let Some(c) = char::from_u32(key_event.unicode_char) {
-                                    let s = c.to_string();
-                                    crate::dispatch_text_input(&s);
-                                }
-                            }
-                            false
-                        }
-                    };
-                }
-
-                let keystroke = match android_key_to_keystroke(
-                    key_event.key_code,
-                    key_event.meta_state,
-                    key_event.unicode_char,
-                ) {
-                    Some(ks) => ks,
-                    None => return, // Modifier-only or unmapped key
+                let key = Key {
+                    device: key_event.device,
+                    code: key_event.key_code,
+                    down,
+                    repeat: key_event.repeat,
+                    meta: key_event.meta_state,
+                    unicode: key_event.unicode_char,
+                    accent: key_event.accent,
+                    plain: key_event.plain_char,
                 };
-
-                let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
-                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke,
-                        is_held: false,
-                        prefer_character_input: key_event.unicode_char != 0,
-                    })
-                } else if key_event.action == AKEY_EVENT_ACTION_UP {
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
-                } else {
-                    return; // ACTION_MULTIPLE or unknown
+                let mut dispatch = |input| {
+                    let _ = (*cb.lock())(input);
                 };
-
-                let mut guard = cb.lock();
-                let _ = guard(event);
+                let mut text = TextTarget {
+                    slot: &input_handler,
+                    dispatch: &mut dispatch,
+                };
+                text_input::deliver_key(&mut text, key);
             });
         }
     }
@@ -2398,240 +2653,82 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn update_ime_position(&self, bounds: gpui::Bounds<gpui::Pixels>) {
-        // Update the IME candidate window position via JNI.
-        // Calls InputMethodManager.updateCursorAnchorInfo() with a
-        // CursorAnchorInfo built from the given bounds.
-        // Requires API level 21+ (Lollipop).
-
-        use crate::android::jni as jni_helpers;
-        use jni::objects::JValue;
-
         let x: f32 = bounds.origin.x.into();
         let y: f32 = bounds.origin.y.into();
         let h: f32 = bounds.size.height.into();
-        let ime_bounds = (x, y, h);
-        // Coalesce: identical carets skip the JNI round-trip entirely (the
-        // predicate is unit-tested in `crate::event_stages`).
-        if !crate::event_stages::ime_anchor_changed(
-            self.window.state.lock().last_ime_bounds,
-            x,
-            y,
-            h,
-        ) {
-            return;
-        }
-
-        if self.ime_jni_cache.lock().is_some() {
-            let updated = jni_helpers::with_env(|env| {
-                let cache = self.ime_jni_cache.lock();
-                let cache = cache
-                    .as_ref()
-                    .ok_or_else(|| "IME JNI cache was cleared".to_string())?;
-                update_cursor_anchor_info(
-                    env,
-                    cache.input_method_manager.as_obj(),
-                    cache.decor_view.as_obj(),
-                    x,
-                    y,
-                    h,
-                )
-            });
-            if updated.is_ok() {
-                self.window.state.lock().last_ime_bounds = Some(ime_bounds);
-            } else {
-                // The Activity/view may have been recreated; resolve fresh
-                // objects on the next update rather than retaining stale refs.
-                self.ime_jni_cache.lock().take();
+        let scale = {
+            let mut state = self.window.state.lock();
+            // Coalesce: identical carets skip the JNI round-trip entirely (the
+            // predicate is unit-tested in `crate::event_stages`).
+            if !crate::event_stages::ime_anchor_changed(state.last_ime_bounds, x, y, h) {
+                return;
             }
-            return;
-        }
-
-        let updated = jni_helpers::with_env(|env| {
-            let activity = jni_helpers::activity(env)?;
-
-            // 1. Get InputMethodManager
-            let service_name = env.new_string("input_method").map_err(|e| e.to_string())?;
-            let imm = env
-                .call_method(
-                    &activity,
-                    jni::jni_str!("getSystemService"),
-                    jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                    &[JValue::Object(&service_name)],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if imm.is_null() {
-                return Err("getSystemService returned null".to_string());
-            }
-
-            // 2. Build CursorAnchorInfo
-            let builder = env
-                .new_object(
-                    jni::jni_str!("android/view/inputmethod/CursorAnchorInfo$Builder"),
-                    jni::jni_sig!("()V"),
-                    &[],
-                )
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-
-            let _ = env.call_method(
-                &builder,
-                jni::jni_str!("setInsertionMarkerLocation"),
-                jni::jni_sig!("(FFFFI)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
-                &[
-                    JValue::Float(x),
-                    JValue::Float(y),
-                    JValue::Float(y + h * 0.8),
-                    JValue::Float(y + h),
-                    JValue::Int(0),
-                ],
-            );
-            env.exception_clear();
-
-            let anchor_info = env
-                .call_method(
-                    &builder,
-                    jni::jni_str!("build"),
-                    jni::jni_sig!("()Landroid/view/inputmethod/CursorAnchorInfo;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if anchor_info.is_null() {
-                return Err("CursorAnchorInfo.build() returned null".to_string());
-            }
-
-            // 3. Get decor view: activity.getWindow().getDecorView()
-            let window = env
-                .call_method(
-                    &activity,
-                    jni::jni_str!("getWindow"),
-                    jni::jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if window.is_null() {
-                return Err("getWindow() returned null".to_string());
-            }
-
-            let decor_view = env
-                .call_method(
-                    &window,
-                    jni::jni_str!("getDecorView"),
-                    jni::jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )
-                .and_then(|v| v.l())
-                .map_err(|e| {
-                    env.exception_clear();
-                    e.to_string()
-                })?;
-            if decor_view.is_null() {
-                return Err("getDecorView() returned null".to_string());
-            }
-
-            // 4. imm.updateCursorAnchorInfo(view, info)
-            let update = env.call_method(
-                &imm,
-                jni::jni_str!("updateCursorAnchorInfo"),
-                jni::jni_sig!("(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V"),
-                &[JValue::Object(&decor_view), JValue::Object(&anchor_info)],
-            );
-            if let Err(error) = update {
-                env.exception_clear();
-                return Err(error.to_string());
-            }
-
-            if let (Ok(input_method_manager), Ok(decor_view)) =
-                (env.new_global_ref(&imm), env.new_global_ref(&decor_view))
-            {
-                *self.ime_jni_cache.lock() = Some(ImeJniCache {
-                    input_method_manager,
-                    decor_view,
-                });
-            }
-
-            log::trace!("update_ime_position: x={:.0} y={:.0} h={:.0}", x, y, h);
-
-            Ok(())
-        });
-        if updated.is_ok() {
-            self.window.state.lock().last_ime_bounds = Some(ime_bounds);
-        }
+            state.last_ime_bounds = Some((x, y, h));
+            state.scale_factor.clone()
+        };
+        let (x, top, bottom) = scale.cursor(x, y, h);
+        crate::android::jni::set_cursor(x, top, bottom);
     }
 }
 
-fn update_cursor_anchor_info(
-    env: &mut jni::Env<'_>,
-    input_method_manager: &jni::objects::JObject<'_>,
-    decor_view: &jni::objects::JObject<'_>,
-    x: f32,
-    y: f32,
-    height: f32,
-) -> std::result::Result<(), String> {
-    use jni::objects::JValue;
+/// Lines GPUI scrolls for one notch of a wheel, as its other platforms do.
+const LINES_PER_NOTCH: f32 = 3.0;
 
-    let builder = env
-        .new_object(
-            jni::jni_str!("android/view/inputmethod/CursorAnchorInfo$Builder"),
-            jni::jni_sig!("()V"),
-            &[],
-        )
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-
-    let _ = env.call_method(
-        &builder,
-        jni::jni_str!("setInsertionMarkerLocation"),
-        jni::jni_sig!("(FFFFI)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
-        &[
-            JValue::Float(x),
-            JValue::Float(y),
-            JValue::Float(y + height * 0.8),
-            JValue::Float(y + height),
-            JValue::Int(0),
-        ],
-    );
-    env.exception_clear();
-
-    let anchor_info = env
-        .call_method(
-            &builder,
-            jni::jni_str!("build"),
-            jni::jni_sig!("()Landroid/view/inputmethod/CursorAnchorInfo;"),
-            &[],
-        )
-        .and_then(|value| value.l())
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-    if anchor_info.is_null() {
-        return Err("CursorAnchorInfo.build() returned null".to_string());
-    }
-
-    let _ = env.call_method(
-        input_method_manager,
-        jni::jni_str!("updateCursorAnchorInfo"),
-        jni::jni_sig!("(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V"),
-        &[JValue::Object(decor_view), JValue::Object(&anchor_info)],
-    );
-    env.exception_clear();
-    Ok(())
+/// One step of a mouse as GPUI's event. `None` for what GPUI has none for: relative motion, and
+/// the side buttons, which Android also sends as the Back and Forward keys.
+fn mouse_input(event: super::AndroidMouseEvent, scale: &Scale) -> Option<gpui::PlatformInput> {
+    use crate::raw_input::MouseStep;
+    let (x, y) = scale.logical(event.position.0, event.position.1);
+    let position = gpui::point(gpui::px(x), gpui::px(y));
+    let modifiers = super::keyboard::android_meta_to_modifiers(event.meta_state);
+    let gpui_button = |button: u32| match button {
+        1 => Some(gpui::MouseButton::Left),
+        2 => Some(gpui::MouseButton::Right),
+        4 => Some(gpui::MouseButton::Middle),
+        _ => None,
+    };
+    Some(match event.step {
+        MouseStep::MovedTo { .. } => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: [1, 2, 4]
+                .into_iter()
+                .find(|button| event.buttons & button != 0)
+                .and_then(gpui_button),
+            modifiers,
+        }),
+        MouseStep::Button { button, pressed } => {
+            let button = gpui_button(button)?;
+            if pressed {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                })
+            }
+        }
+        // GPUI's deltas move the content: up and left are positive.
+        MouseStep::Scrolled { right, up } => {
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(
+                    -right * LINES_PER_NOTCH,
+                    up * LINES_PER_NOTCH,
+                )),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+            })
+        }
+        MouseStep::MovedBy { .. } => return None,
+    })
 }
 
 // ── Fallback atlas ────────────────────────────────────────────────────────────
@@ -2879,10 +2976,14 @@ mod tests {
         });
 
         w.handle_key_event(AndroidKeyEvent {
+            device: -1,
             key_code: 29, // KEYCODE_A
             action: 0,
+            repeat: false,
             meta_state: 0,
             unicode_char: b'a' as u32,
+            accent: 0,
+            plain_char: b'a' as u32,
         });
 
         let events = received.lock();
@@ -2962,9 +3063,9 @@ mod tests {
     }
 
     #[test]
-    fn gpu_info_none_for_headless() {
+    fn gpu_specs_none_for_headless() {
         let w = AndroidWindow::headless(1080, 1920, 2.0);
-        assert!(w.gpu_info().is_none());
+        assert!(w.gpu_specs().is_none());
     }
 
     #[test]
