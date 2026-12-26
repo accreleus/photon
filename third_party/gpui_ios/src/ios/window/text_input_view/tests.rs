@@ -11,8 +11,8 @@ use crate::text_field::{
 use gpui::{FocusId, WindowId};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 macro_rules! on_main_thread {
     ($($check:ident),+ $(,)?) => {
@@ -61,7 +61,8 @@ static RUN_CHECKS: extern "C" fn() = {
 };
 
 fn report(name: &str) {
-    let outcomes = OUTCOMES.lock().unwrap();
+    // Another check's report panics with this lock held: that is no failure of this one.
+    let outcomes = OUTCOMES.lock().unwrap_or_else(PoisonError::into_inner);
     let (_, failure) = outcomes
         .iter()
         .find(|(ran, _)| *ran == name)
@@ -263,6 +264,8 @@ fn every_way_of_writing_leaves_a_secure_view_empty() {
         location: 0,
         length: 0,
     };
+    // `accessibilityValue` proves little here: with no app in this process a plain text view gives
+    // none either. `UITests/TextFieldTests.swift` asks for it in the app.
     let empty = |way: &str| {
         assert_eq!(view.stored(), "", "{way}");
         for query in [sel!(text), sel!(attributedText), sel!(accessibilityValue)] {
@@ -319,7 +322,14 @@ fn an_ordinary_field_starts_empty_and_keeps_only_its_own_text() {
     view.focus(Some(("first", SEARCH)));
     view.insert("one");
     assert_eq!(view.stored(), "one");
-    assert_eq!(view.says(sel!(accessibilityValue)).as_deref(), Some("one"));
+    assert_eq!(view.says(sel!(text)).as_deref(), Some("one"));
+    // As a plain text view answers.
+    let plain = unsafe {
+        let plain: *mut Object = autoreleased(msg_send![class!(UITextView), new]);
+        let _: () = msg_send![plain, setText: ns_string("one")];
+        characters(msg_send![plain, accessibilityValue])
+    };
+    assert_eq!(view.says(sel!(accessibilityValue)), plain);
     view.focus(Some(("second", SEARCH)));
     assert_eq!(view.stored(), "");
     view.insert("two");
