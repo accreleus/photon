@@ -1158,6 +1158,10 @@ mod tests {
         });
     }
 
+    /// "At once", on a machine that may be busy (#432): half of the 2 s for which the server holds
+    /// the request, so a call that waits for the worker is still told apart.
+    const AT_ONCE: Duration = Duration::from_secs(1);
+
     /// "Change server" and quit begin shutdown on the UI thread while the worker may be blocked
     /// in a request. That call must return at once, not wait for the request or the teardown.
     #[test]
@@ -1170,7 +1174,7 @@ mod tests {
         let started = Instant::now();
         runtime.begin_shutdown();
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < AT_ONCE,
             "begin_shutdown blocked for {:?}",
             started.elapsed()
         );
@@ -1246,7 +1250,11 @@ mod tests {
         until_seen(&seen, "GET /v1/me");
         let started = Instant::now();
         drop(runtime);
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(
+            started.elapsed() < AT_ONCE,
+            "dropping the runtime blocked for {:?}",
+            started.elapsed()
+        );
     }
 
     // --- storage on the worker -----------------------------------------------------------------
