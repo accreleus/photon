@@ -83,8 +83,8 @@ for call in "composition.tells_now(" "composition.restriction_changed()" \
     }
 done
 # The key's own handling tells the context before the key goes to it.
-grep -A1 -F "if tell_context {" "$mac_window" |
-    grep -Fq "apply_secure_input_context(&window_state, false);" || {
+grep -Fq "apply_secure_input_context(&window_state, false);" \
+    < <(grep -A1 -F "if tell_context {" "$mac_window") || {
     echo "check-photon-secure-fields: window.rs does not tell the context before a key" >&2
     exit 1
 }
@@ -130,14 +130,14 @@ asks ime_mirror.rs "self.as_blur_left_it.set(self.window_is_away())"
 asks ime_mirror.rs "!window_is_here(document_has_focus, page_shown, self.is_focused())"
 # The backend's own focus call puts the password element in step: no `focus` event of the
 # window is heard for it.
-grep -A12 -F "pub(crate) fn focus_ime_mirror" "$REPO_ROOT/third_party/gpui_web/src/events.rs" |
-    grep -Fq "self.schedule_ime_mirror_sync();" || {
+grep -Fq "self.schedule_ime_mirror_sync();" \
+    < <(grep -A12 -F "pub(crate) fn focus_ime_mirror" "$REPO_ROOT/third_party/gpui_web/src/events.rs") || {
     echo "check-photon-secure-fields: gpui_web's focus_ime_mirror schedules no sync" >&2
     exit 1
 }
 # An edit in the element is read with what the rule says of the element at that moment.
-grep -A3 -F "let edit = element_edit(" "$REPO_ROOT/third_party/gpui_web/src/events.rs" |
-    grep -Fq "this.ime_mirror.is_as_blur_left_it(event.is_trusted())" || {
+grep -Fq "this.ime_mirror.is_as_blur_left_it(event.is_trusted())" \
+    < <(grep -A3 -F "let edit = element_edit(" "$REPO_ROOT/third_party/gpui_web/src/events.rs") || {
     echo "check-photon-secure-fields: gpui_web's events.rs does not ask is_as_blur_left_it" >&2
     exit 1
 }
