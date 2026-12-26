@@ -747,8 +747,28 @@ impl InputEntity {
         self.text_place
             .borrow()
             .as_ref()
-            .filter(|place| place.is_of(painted))
+            .filter(|place| place.is_of(painted, self.props.password))
             .cloned()
+    }
+
+    /// Where the boundary `start` (in `char`s) of `text` was painted, when the record is of
+    /// another text that was the same up to there (`TextPlace::x_of_unmoved`). A platform
+    /// that marks text and asks where it is before the next frame is drawn asks this: what
+    /// stands before the marked text has not moved.
+    fn unmoved_start_of(&self, text: &str, start: usize) -> Option<f32> {
+        if start > text.chars().count() {
+            return None;
+        }
+        let before = if self.props.password {
+            text_place::fingerprint(&"•".repeat(start))
+        } else {
+            let byte = Self::char_range_byte_offsets(text, start, start).0;
+            text_place::fingerprint(&text[..byte])
+        };
+        self.text_place
+            .borrow()
+            .as_ref()?
+            .x_of_unmoved(start, before, self.props.password)
     }
 
     /// One piece of a single-line text as it is drawn, kept with the `char` index it begins
@@ -763,8 +783,25 @@ impl InputEntity {
     /// boundary between whole characters, in the window. Called at paint, when the pieces
     /// have been laid out and placed. `left`: where an empty text would begin. `text`: the
     /// painted text's fingerprint.
-    fn painted_place(left: f32, drawn: &[DrawnPiece], text: u64) -> Option<TextPlace> {
+    fn painted_place(
+        left: f32,
+        drawn: &[DrawnPiece],
+        text: u64,
+        secure: bool,
+    ) -> Option<TextPlace> {
+        // No record of a very long text (`text_place::LONGEST_RECORDED`).
+        let chars: usize = drawn
+            .iter()
+            .map(|(_, piece, _)| piece.chars().count())
+            .sum();
+        if chars > text_place::LONGEST_RECORDED {
+            return None;
+        }
         let mut boundaries: Vec<(usize, f32)> = Vec::new();
+        // What the painted text is before each boundary (its fingerprint): the pieces follow
+        // one another from the text's start. A secure text field's pieces are its mask.
+        let mut before: Vec<u64> = Vec::new();
+        let mut so_far = text_place::Fingerprints::default();
         for (at, piece, layout) in drawn {
             let mut chars = 0;
             for (byte, character) in piece.grapheme_indices(true) {
@@ -773,15 +810,19 @@ impl InputEntity {
                 // where the first piece ends.
                 if boundaries.last().is_none_or(|(last, _)| *last < index) {
                     boundaries.push((index, layout.position_for_index(byte)?.x.into()));
+                    before.push(so_far.so_far());
                 }
+                so_far.push(character);
                 chars += character.chars().count();
             }
             boundaries.push((at + chars, layout.position_for_index(piece.len())?.x.into()));
+            before.push(so_far.so_far());
         }
         if boundaries.is_empty() {
             boundaries.push((0, left));
+            before.push(text_place::fingerprint(""));
         }
-        TextPlace::new(boundaries, text)
+        TextPlace::painted(boundaries, before, text, secure)
     }
 
     fn handle_mouse_down(
@@ -1567,14 +1608,29 @@ impl EntityInputHandler for InputEntity {
                 gpui::size((finish.x - origin.x).max(px(1.5)), px(20.0)),
             ));
         }
-        // Where the range was painted (`text_place.rs`, #326). With no record of this text,
-        // a caret's width at the field's corner.
+        // Where the range was painted (`text_place.rs`, #326). When the text has changed
+        // since the last paint (a platform marks text and asks before a frame is drawn), a
+        // caret's width where the range begins, if the text before it is as it was painted:
+        // that part has not moved. Failing that, a range that begins inside the marked text or
+        // at its end (one platform asks for the caret behind what it has just marked) is
+        // answered with where the marked text begins, if the text before that is as it was
+        // painted. Otherwise a caret's width at the field's corner.
         let corner: f32 = element_bounds.origin.x.into();
-        let (left, right) = self
-            .text_place_of(&state.text)
-            .map_or((corner, corner), |place| {
-                (place.x_of(start), place.x_of(end))
-            });
+        let (left, right) = match self.text_place_of(&state.text) {
+            Some(place) => (place.x_of(start), place.x_of(end)),
+            None => {
+                let x = self
+                    .unmoved_start_of(&state.text, start)
+                    .or_else(|| {
+                        let (marked, end) = state.marked_range?;
+                        (marked <= start && start <= end)
+                            .then(|| self.unmoved_start_of(&state.text, marked))
+                            .flatten()
+                    })
+                    .unwrap_or(corner);
+                (x, x)
+            }
+        };
         Some(Bounds {
             origin: gpui::point(px(left.min(right)), element_bounds.origin.y),
             size: gpui::size(
@@ -2065,12 +2121,17 @@ impl Render for InputEntity {
             // Painted after the pieces are laid out and placed: where each character
             // boundary is on screen now. It draws nothing and takes no room.
             let place = self.text_place.clone();
+            let secure = props.password;
             text_el = text_el.relative().child(
                 gpui::canvas(
                     |_, _, _| {},
                     move |bounds, (), _, _| {
-                        *place.borrow_mut() =
-                            Self::painted_place(bounds.origin.x.into(), &drawn, painted_text);
+                        *place.borrow_mut() = Self::painted_place(
+                            bounds.origin.x.into(),
+                            &drawn,
+                            painted_text,
+                            secure,
+                        );
                     },
                 )
                 .absolute()
@@ -2131,11 +2192,11 @@ impl Render for InputEntity {
     }
 }
 
-/// Internal entity that renders an [`Input`] with stable identity across frames.
 /// A piece of a single-line text as it is drawn: the `char` index it begins at, its text, and
 /// the layout that draws it.
 type DrawnPiece = (usize, SharedString, gpui::TextLayout);
 
+/// Internal entity that renders an [`Input`] with stable identity across frames.
 pub struct InputEntity {
     multiline_layout: Option<gpui::TextLayout>,
     /// Where the single-line text was last painted (`text_place.rs`, #326). Written at paint.

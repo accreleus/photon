@@ -131,5 +131,15 @@ mod tests {
     fn input_state_count_counts_both_maps() {
         clear_all_input_states();
         assert_eq!(input_state_count(), (0, 0));
+        // One field's edit state, and no focus handle: the second number alone counts it.
+        EDIT_STATES.with(|states| {
+            states.borrow_mut().insert(
+                ElementId::Name(SharedString::from("test-count")),
+                Rc::new(RefCell::new(super::super::EditState::new("x"))),
+            );
+        });
+        assert_eq!(input_state_count(), (0, 1));
+        clear_all_input_states();
+        assert_eq!(input_state_count(), (0, 0));
     }
 }
