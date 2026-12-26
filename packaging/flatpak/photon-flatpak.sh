@@ -6,7 +6,10 @@
 #   photon-flatpak.sh run [ARGS...]    preflight the sandbox's decoders, then run the app
 #   photon-flatpak.sh bundle           write a single-file photon.flatpak
 #   photon-flatpak.sh preflight        only the decoder check
+#   photon-flatpak.sh runtime          prove the sandbox loads only the bundled GStreamer and libnice
+#   photon-flatpak.sh size             the build's installed size, with and without the bundled media
 #   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
+#   photon-flatpak.sh sources DIR      download the bundled media's source, checked against its pins
 #
 # State, build tree, repo and bundle live outside the repository, under
 # $PHOTON_FLATPAK_DIR (default ~/.cache/photon-flatpak). Needs, for this user:
@@ -21,7 +24,7 @@ DIR=${PHOTON_FLATPAK_DIR:-$HOME/.cache/photon-flatpak}
 REMOTE=photon-local
 
 usage() {
-  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -45,18 +48,16 @@ install_app() {
 
 # What the sandbox can decode with: the hardware decoders core may choose, and the transport.
 preflight() {
+  # shellcheck disable=SC2016 # expanded in the sandbox
   flatpak run --user --command=sh "$APP_ID" -c '
     missing=0
+    echo "GStreamer:      $(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")"
     for element in webrtcbin nicesrc dtlssrtpdec sctpdec opusdec pulsesink; do
       gst-inspect-1.0 --exists "$element" || { echo "MISSING: $element"; missing=1; }
     done
     va=$(gst-inspect-1.0 va 2>/dev/null | sed -n "s/^ *\(va[A-Za-z0-9]*\(h264\|h265\|av1\)dec\):.*/\1/p")
-    nv=$(gst-inspect-1.0 nvcodec 2>/dev/null | sed -n "s/^ *\(nv\(h264\|h265\|av1\)dec\):.*/\1/p")
     for element in $va; do
       echo "VA decoder:     $element ($(gst-inspect-1.0 "$element" | sed -n "s/.*Default: \"\(\/dev\/dri\/[^\"]*\)\".*/\1/p" | head -1))"
-    done
-    for element in $nv; do
-      echo "NVIDIA decoder: $element (not used by the Wayland video surface: nvcodec cannot export dmabufs)"
     done
     if gst-inspect-1.0 --exists vah264dec; then
       echo "OK: hardware H.264 decode for the Wayland video surface: vah264dec"
@@ -67,6 +68,90 @@ preflight() {
     fi
     exit $missing
   '
+}
+
+# The bundled GStreamer is the only one in play: the app and every plugin resolve GStreamer and libnice
+# to /app, every element's plugin is under /app, and the runtime's plugin directory is really there to
+# be ignored (else this proves nothing). Needs an installed build, no display and no GPU.
+runtime() {
+  local table="$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv" want want_nice
+  want=$(awk -F '\t' '$1 == "gstreamer" { print $2 }' "$table")
+  want_nice=$(awk -F '\t' '$1 == "libnice" { print $2 }' "$table")
+  # shellcheck disable=SC2016 # expanded in the sandbox
+  flatpak run --user --env=WANT="$want" --env=WANT_NICE="$want_nice" --command=sh "$APP_ID" -c '
+    bad=0
+    have=$(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")
+    echo "GStreamer: $have"
+    [ "$have" = "$WANT" ] || { echo "ERROR: GStreamer is $have, the package bundles $WANT"; bad=1; }
+    env | grep "^GST_" | sort
+    [ -x "$GST_PLUGIN_SCANNER_1_0" ] || { echo "ERROR: no plugin scanner at $GST_PLUGIN_SCANNER_1_0"; bad=1; }
+    for file in /app/lib/gstreamer-1.0/*.so; do
+      echo "plugin: ${file##*/} $(gst-inspect-1.0 "$file" | sed -n "s/^  *Version  *//p" | head -1)"
+    done
+
+    loader=$(ls /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 2>/dev/null | head -1)
+    for file in /app/bin/photon /app/lib/gstreamer-1.0/*.so; do
+      deps=$("$loader" --list "$file") || { echo "ERROR: $file does not load"; bad=1; continue; }
+      if echo "$deps" | grep "not found"; then echo "ERROR: $file misses a library"; bad=1; fi
+      outside=$(echo "$deps" | grep -E "lib(gst[a-z]*|gstreamer|nice)[-.]" | grep -v " /app/lib/" || true)
+      [ -z "$outside" ] || { echo "ERROR: $file takes from outside /app: $outside"; bad=1; }
+    done
+
+    # Named and printed, because libnice is half of the point: the file the nice plugin and GStreamer'"'"'s
+    # WebRTC library take it from, and the plugin'"'"'s own version.
+    for file in /app/lib/gstreamer-1.0/libgstnice.so /app/lib/libgstwebrtcnice-1.0.so.0; do
+      nice=$("$loader" --list "$file" | sed -n "s/^.*libnice\.so[^ ]* => \([^ ]*\) .*/\1/p")
+      echo "libnice for ${file##*/}: ${nice:-none} -> $(readlink -f "${nice:-/nonexistent}")"
+      case "$nice" in
+        /app/lib/*) ;;
+        *) echo "ERROR: ${file##*/} does not take libnice from /app"; bad=1 ;;
+      esac
+    done
+    have=$(gst-inspect-1.0 nice | sed -n "s/^  *Version  *//p" | head -1)
+    echo "nice plugin: $have"
+    [ "$have" = "$WANT_NICE" ] || { echo "ERROR: the nice plugin is $have, the package bundles $WANT_NICE"; bad=1; }
+
+    elements=$(gst-inspect-1.0 | sed -n "s/^[^ :]*:  *\([A-Za-z0-9_-]*\): .*/\1/p" | sort -u)
+    [ -n "$elements" ] || { echo "ERROR: no GStreamer elements"; bad=1; }
+    for element in $elements; do
+      file=$(gst-inspect-1.0 "$element" 2>/dev/null | sed -n "s/^  *Filename  *//p" | head -1)
+      case "$file" in
+        /app/*|"(null)"|"") ;;
+        *) echo "ERROR: $element is from $file"; bad=1 ;;
+      esac
+    done
+    for element in webrtcbin nicesrc dtlssrtpdec srtpdec sctpdec rtpbin rtpulpfecdec rtph264depay h264parse \
+      rtph265depay h265parse rtpav1depay av1parse rtpopusdepay opusdec opusenc audioconvert audioresample \
+      pulsesink pulsesrc videotestsrc videoconvert svtav1enc appsink; do
+      gst-inspect-1.0 --exists "$element" || { echo "ERROR: missing element $element"; bad=1; }
+    done
+    others=$(find /usr/lib /usr/lib64 -name "libgstcoreelements.so" 2>/dev/null | head -1)
+    if [ -z "$others" ]; then
+      echo "ERROR: found no plugin directory of the runtime, so this does not show that it is ignored"
+      bad=1
+    fi
+    [ $bad = 1 ] || echo "elements: $(echo "$elements" | wc -l), all from /app; ignored: the runtime'"'"'s in ${others%/*}"
+    exit $bad
+  '
+}
+
+# Installed bytes, and how many of them are the bundled GStreamer and libnice. Without them the package
+# is what it was when it used the runtime's. Debug symbols are a separate, optional extension.
+size() {
+  local files="$DIR/build/files" all media
+  [[ -d "$files" ]] || { echo "photon-flatpak: no build yet; run '$0 build'" >&2; exit 1; }
+  bytes() { find "$@" -path "$files/lib/debug" -prune -o -type f -printf '%s\n' | awk '{ n += $1 } END { print n + 0 }'; }
+  all=$(bytes "$files")
+  media=$(bytes "$files"/lib/libgst* "$files"/lib/libnice* "$files/lib/gstreamer-1.0" \
+    "$files/libexec/gstreamer-1.0" "$files/bin/gst-inspect-1.0" \
+    "$files/share/licenses/$APP_ID/gstreamer")
+  awk -v all="$all" -v media="$media" 'BEGIN {
+    printf "installed size:       %.1f MB\n", all / 1e6
+    printf "bundled media:        %.1f MB\n", media / 1e6
+    printf "without bundled media %.1f MB\n", (all - media) / 1e6 }'
+  if [[ -f "$DIR/bundle/photon.flatpak" ]]; then
+    awk -v n="$(stat -c %s "$DIR/bundle/photon.flatpak")" 'BEGIN { printf "download (bundle):    %.1f MB\n", n / 1e6 }'
+  fi
 }
 
 run_app() {
@@ -95,16 +180,64 @@ notices() {
   mkdir -p "$out"
   bash "$root/scripts/release/third-party-notices.sh" "$out/THIRD-PARTY-NOTICES.txt"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
+  # The bundled GStreamer and libnice: the record, and the notices of the crates in the Rust plugin,
+  # from the source archive the manifest builds.
+  cp "$root"/docs/licenses/gstreamer-linux.md "$root"/docs/licenses/gstreamer-linux-runtime.tsv "$out/"
+  local source
+  source=$(mktemp -d)
+  sources "$source" gst-plugin-rtp
+  mkdir "$source/tree"
+  tar -xzf "$source"/*.tar.gz -C "$source/tree" --strip-components=1
+  bash "$root/scripts/release/third-party-notices.sh" --gst-plugin-rtp "$source/tree" \
+    "$out/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+  rm -rf "$source"
   ls "$out"
+}
+
+# The source of the bundled media, one file for each row of the licence table, into DIR: what a release
+# attaches. An archive must have the table's SHA-256; a git source is fetched by the table's commit, which
+# is its checksum, and packed here. With a package name, only that row.
+sources() {
+  local dir="$1" only="${2:-}" package url pin file have tree tag n=0
+  mkdir -p "$dir"
+  while IFS=$'\t' read -r package _ _ url pin || [[ -n "$package" ]]; do
+    [[ -n "$package" && "$package" != \#* ]] || continue
+    [[ -z "$only" || "$package" == "$only" ]] || continue
+    if [[ "$url" == *.git#* ]]; then
+      tag="${url#*#}"
+      file="$dir/$(basename "${url%%#*}" .git)-$tag.tar.gz"
+      tree="$dir/.git-source"
+      git init -q "$tree"
+      git -C "$tree" fetch -q --depth=1 "${url%%#*}" "$pin" \
+        || { echo "photon-flatpak: ${url%%#*} does not give the pinned commit $pin" >&2; exit 1; }
+      git -C "$tree" archive --prefix="$package-source/" -o "$file" "$pin"
+      rm -rf "$tree"
+    else
+      file="$dir/$(basename "$url")"
+      curl -fsSL --retry 3 -o "$file" "$url" \
+        || { echo "photon-flatpak: could not download $url" >&2; exit 1; }
+      have=$(shasum -a 256 "$file" | cut -d ' ' -f 1)
+      if [[ "$have" != "$pin" ]]; then
+        echo "photon-flatpak: $url is not the archive that is pinned: SHA-256 $have, expected $pin" >&2
+        exit 1
+      fi
+    fi
+    echo "photon-flatpak: $package: $(basename "$file") matches $pin"
+    n=$((n + 1))
+  done <"$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv"
+  [[ "$n" -gt 0 ]] || { echo "photon-flatpak: no source '$only' in the licence table" >&2; exit 1; }
 }
 
 case "${1:-}" in
   build) build ;;
   notices) notices ;;
+  sources) [[ -n "${2:-}" ]] || usage 2; sources "$2" ;;
   install) install_app ;;
   run) shift; run_app "$@" ;;
   bundle) bundle ;;
   preflight) preflight ;;
+  runtime) runtime ;;
+  size) size ;;
   -h | --help | help) usage ;;
   *) usage 2 ;;
 esac

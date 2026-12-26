@@ -386,7 +386,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
     app.on_action(move |_: &Zoom, cx| on_window(cx, &|window, _| window.zoom_window()));
     app.on_action(move |_: &ShowShortcuts, cx| {
         on_window(cx, &|window, cx| {
-            let sheet = photon::screens::shortcut_sheet();
+            let sheet = photon::screens::shortcut_sheet(true);
             drop(window.prompt(
                 gpui::PromptLevel::Info,
                 "Keyboard shortcuts",
@@ -565,7 +565,7 @@ impl Render for PhotonView {
             pilot.stage_art(self.model.stage_art_shown());
         }
         view::report_art_paints(self, window, cx);
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         let ui = Ui {
             actions: view::actions(&self.model, &screen, cx),
             focus: self.focus.clone(),

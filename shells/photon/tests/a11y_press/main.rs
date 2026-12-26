@@ -29,7 +29,9 @@ use gpui::{
 use gpui_macos::metal_renderer::MetalHeadlessRenderer;
 use gpui_ui_kit::Button;
 use photon::elements;
+use photon::fixtures;
 use photon::model::account::AUDIO_OUTPUT;
+use photon::model::keyboard::Input;
 use photon::model::library::PaletteCommand;
 use photon::model::nav::Route;
 use photon::model::AppModel;
@@ -234,6 +236,7 @@ fn one_press_is_one_press_whatever_the_pointer_does() {
     for pointer in [
         PointerPolicy::Click,
         PointerPolicy::ClickStopPropagation,
+        PointerPolicy::HoverClickStopPropagation,
         PointerPolicy::MouseDownStopPropagation,
         PointerPolicy::None,
     ] {
@@ -376,6 +379,68 @@ fn a_press_behind_an_account_dialog_changes_nothing() {
     });
 }
 
+/// The on-screen keyboard covers the screen, the strip too: a press behind it does no more than a
+/// mouse click there, which is nothing. Closed again, the same press goes where it says.
+fn a_press_behind_the_on_screen_keyboard_changes_nothing() {
+    let live = Live::new();
+    live.model(|model| {
+        model.navigate(Route::Search);
+        model
+            .pad_activate(elements::LIBRARY_SEARCH)
+            .expect("a controller's press on the field");
+    });
+    assert!(live.model(|model| model.keyboard_open()));
+    for by in [Rig::press as fn(&Rig, &str), Rig::click] {
+        for id in [elements::NAV_LIBRARY, elements::FRAME_ACCOUNT] {
+            by(&live.rig, id);
+            assert_eq!(live.route(), Route::Search, "the route, after {id}");
+            assert!(live.model(|model| model.keyboard_open()), "after {id}");
+            assert!(!live.model(|model| model.account_menu_open()), "{id}");
+            assert!(!live.rig.has_focus(id), "the focus stays off {id}");
+        }
+    }
+    live.model(|model| model.keyboard_input(Input::Close));
+    live.rig.press(elements::NAV_LIBRARY);
+    assert_eq!(live.route(), Route::Library, "the keyboard is closed");
+}
+
+/// "Remember password" on the sign-in form, the toolkit's own control: changes counted, without
+/// the on-screen keyboard over the form or with it.
+fn remember_changes(keyboard: bool) -> u32 {
+    let changes = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&changes);
+    let rig = rig(move |app| {
+        let mut actions = Actions::inert();
+        actions.remember_changed = Rc::new(move |_, _, _| counted.set(counted.get() + 1));
+        let name = "sign-in-keyboard";
+        let screen: Screen = fixtures::all()
+            .into_iter()
+            .find(|fixture| fixture.name == name)
+            .expect("the fixture")
+            .screen;
+        let ui = Ui {
+            actions,
+            focus: Focus::new(app),
+            chrome: Chrome::macos(),
+            form: photon::device::Form::Mac,
+            ring: photon::screens::Ring::none(),
+            art: Default::default(),
+            keyboard: fixtures::keyboard(name).filter(|_| keyboard),
+        };
+        Box::new(move |_, cx| screens::render(&screen, &ui, cx))
+    });
+    rig.press(elements::SIGN_IN_REMEMBER);
+    changes.get()
+}
+
+fn remember_password_is_not_pressed_behind_the_keyboard() {
+    assert_eq!(remember_changes(true), 0);
+}
+
+fn remember_password_is_pressed_without_the_keyboard() {
+    assert_eq!(remember_changes(false), 1);
+}
+
 fn with_nothing_modal_the_strip_goes_where_it_says() {
     let live = Live::new();
     for by in [Rig::press as fn(&Rig, &str), Rig::click] {
@@ -401,6 +466,18 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_press_behind_an_account_dialog_changes_nothing",
         a_press_behind_an_account_dialog_changes_nothing,
+    ),
+    (
+        "a_press_behind_the_on_screen_keyboard_changes_nothing",
+        a_press_behind_the_on_screen_keyboard_changes_nothing,
+    ),
+    (
+        "remember_password_is_not_pressed_behind_the_keyboard",
+        remember_password_is_not_pressed_behind_the_keyboard,
+    ),
+    (
+        "remember_password_is_pressed_without_the_keyboard",
+        remember_password_is_pressed_without_the_keyboard,
     ),
     (
         "with_nothing_modal_the_strip_goes_where_it_says",

@@ -199,6 +199,8 @@ const DIALOG_CONTEXT: &str = "PhotonDialog";
 const TEXT_CONTEXT: &str = "PhotonText";
 /// Key context of the open ⌘K palette.
 const PALETTE_CONTEXT: &str = "PhotonPalette";
+/// Where Left and Right move focus in the frame: outside its text fields.
+const ACROSS_CONTEXT: &str = "PhotonFrame && !PhotonText && !PhotonPalette";
 /// Key context of Couch mode's on-screen keyboard (modal over any screen).
 const KEYBOARD_CONTEXT: &str = "PhotonKeyboard";
 /// The Edit menu's bindings' context: no element carries it (`bind_keys`).
@@ -289,8 +291,10 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
         bound(chord(Chord::FindGames), FindGames, Some(FRAME_CONTEXT)),
         bound(key("up"), FocusUp, Some(FRAME_CONTEXT)),
         bound(key("down"), FocusDown, Some(FRAME_CONTEXT)),
-        bound(key("left"), FocusLeft, Some("PhotonFrame && !PhotonText")),
-        bound(key("right"), FocusRight, Some("PhotonFrame && !PhotonText")),
+        // Not in a text field, where they move the caret: the search page's and Account's have
+        // `PhotonText`, and in the palette only its field takes focus.
+        bound(key("left"), FocusLeft, Some(ACROSS_CONTEXT)),
+        bound(key("right"), FocusRight, Some(ACROSS_CONTEXT)),
         // A text field: Escape clears it (rather than going back); a dialog's, once empty, passes
         // it on to the frame's back (`kit::Field::escape_leaves_when_empty`).
         bound(key("escape"), ClearSearch, Some(TEXT_CONTEXT)),
@@ -680,7 +684,7 @@ pub const NO_FRAME_SIGNED_OUT: &str = "sign in first";
 /// Help > Keyboard Shortcuts: every chord the app binds on `os`, as the menus show it (keys,
 /// what it does). A row whose chords `os` does not bind is left out. `tests` hold it against the
 /// bindings.
-pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
+pub fn shortcut_sheet_rows(os: Os, home_couch: bool) -> Vec<(String, &'static str)> {
     use Chord::*;
     let rows: [(&[Chord], &'static str); 15] = [
         (
@@ -695,7 +699,11 @@ pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
         (&[Fullscreen], "Enter or leave full screen"),
         (
             &[Couch],
-            "Couch mode: the TV layout for a controller (also a controller's Home)",
+            if home_couch {
+                "Couch mode: the TV layout for a controller (also a controller's Home)"
+            } else {
+                "Couch mode: the TV layout for a controller"
+            },
         ),
         (&[HudSummon], "In a session: the session menu (HUD)"),
         (
@@ -723,13 +731,14 @@ pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
 }
 
 /// [`shortcut_sheet_rows`] for this platform as the sheet's text, one shortcut a line.
-pub fn shortcut_sheet() -> String {
-    shortcut_sheet_for(Os::current())
+/// `home_couch`: a controller's Home turns Couch mode on (`GameInput::home_enters_couch`).
+pub fn shortcut_sheet(home_couch: bool) -> String {
+    shortcut_sheet_for(Os::current(), home_couch)
 }
 
 /// [`shortcut_sheet_rows`] for `os` as the sheet's text.
-pub fn shortcut_sheet_for(os: Os) -> String {
-    shortcut_sheet_rows(os)
+pub fn shortcut_sheet_for(os: Os, home_couch: bool) -> String {
+    shortcut_sheet_rows(os, home_couch)
         .iter()
         .map(|(keys, does)| format!("{keys}  {does}"))
         .collect::<Vec<_>>()
@@ -1255,6 +1264,13 @@ pub enum AddStep {
         /// A launch asked for from outside waits for this server (`model::outside`).
         held_launch: bool,
     },
+    /// Photon was started for a game on a saved server other than the one used last: which of the
+    /// two opens is the person's to say (`model::outside`).
+    OtherServer {
+        name: String,
+        /// The server used last, when there is one.
+        last: Option<String>,
+    },
     /// The certificate review, as a modal dialog over the (inert) entry screen.
     Review(Offer),
     LanWarning {
@@ -1625,6 +1641,9 @@ impl ToastPanel {
 /// sign-in no game is named.
 pub const HELD_LAUNCH: &str = "Starting a game when your library loads.";
 
+/// The button that opens the server a launch names in place of the one used last.
+pub const SWITCH_SERVER: &str = "Switch server";
+
 /// The title of the alert shown when a sign-in is not being kept (no device key).
 pub const NOT_REMEMBERED_TITLE: &str = "This sign-in will not be remembered";
 
@@ -1815,18 +1834,25 @@ pub struct Focus {
     /// A game page (it scrolls down) and its "More like this" rail (it scrolls across).
     pub game_scroll: gpui::ScrollHandle,
     pub game_related_scroll: gpui::ScrollHandle,
-    /// Account's section list on the TV layout, where its eleven rows outgrow the screen: it
-    /// scrolls, keeping the focused row in view.
+    /// The launch options' columns, and the row they were last scrolled for: `None` while the
+    /// panel is closed.
+    pub options_scroll: gpui::ScrollHandle,
+    pub options_shown: Rc<std::cell::RefCell<Option<String>>>,
+    /// Account's section list (it scrolls where its eleven rows outgrow the window), and the row
+    /// it was last scrolled for, with the height the list had then: `None` while the ring is on
+    /// none of them or the list is not drawn.
     pub account_nav_scroll: gpui::ScrollHandle,
+    pub account_nav_shown: Rc<std::cell::RefCell<Option<(String, Pixels)>>>,
     /// An Account picker dialog's options (they scroll when they outgrow the dialog), and the
     /// option the ring was on when they were last drawn (its index).
     pub account_pick_scroll: gpui::ScrollHandle,
     pub account_pick_shown: Rc<std::cell::Cell<Option<usize>>>,
     /// The ⌘K palette's results (they scroll inside the panel when they outgrow the window), and
     /// what they were last scrolled for (its query and its moves): `None` while the palette is
-    /// closed, so a fresh opening starts at the top.
+    /// closed, so a fresh opening starts at the top. Shared: every frame is drawn from a copy of
+    /// this struct, and what one frame scrolled for has to reach the next (#338).
     pub palette_scroll: gpui::ScrollHandle,
-    pub palette_shown: std::cell::RefCell<Option<(String, u64)>>,
+    pub palette_shown: Rc<std::cell::RefCell<Option<(String, u64)>>>,
     /// The HUD's shelf (it scrolls down when its content is deeper than its share), the anchor
     /// on its focused control, and whether a key or pad move asked for that control to be brought
     /// into view (council round 2; a hover or a click never scrolls it).
@@ -1888,11 +1914,14 @@ impl Focus {
             home_rails: std::cell::RefCell::new(std::collections::HashMap::new()),
             game_scroll: gpui::ScrollHandle::new(),
             game_related_scroll: gpui::ScrollHandle::new(),
+            options_scroll: gpui::ScrollHandle::new(),
+            options_shown: Rc::default(),
             account_nav_scroll: gpui::ScrollHandle::new(),
+            account_nav_shown: Rc::default(),
             account_pick_scroll: gpui::ScrollHandle::new(),
             account_pick_shown: Rc::default(),
             palette_scroll: gpui::ScrollHandle::new(),
-            palette_shown: std::cell::RefCell::new(None),
+            palette_shown: Rc::default(),
             hud_scroll: hud_scroll.clone(),
             hud_anchor: gpui::ScrollAnchor::for_handle(hud_scroll),
             hud_reveal: Rc::default(),
@@ -2316,6 +2345,14 @@ pub fn initial_focus(screen: &Screen, ui: &Ui, cx: &mut App) -> Option<FocusHand
             step: AddStep::LanWarning { .. },
             ..
         }) => Some(Button::focus_handle_for(elements::LAN_ACCEPT, cx)),
+        // The answer that changes nothing.
+        Screen::AddServer(AddServer {
+            step: AddStep::OtherServer { .. },
+            ..
+        }) => Some(Button::focus_handle_for(
+            elements::ADD_SERVER_CANCEL_LAUNCH,
+            cx,
+        )),
         Screen::AddServer(_) => None,
         Screen::SignIn(_) => Some(ui.focus.email.clone()),
         // The library's first Launch, as before the frame; otherwise the lit nav item. A remote's
@@ -2384,6 +2421,7 @@ fn text_input(
 /// The window: the title bar, then the screen. The area below the bar is opaque except where the
 /// session leaves its video region unpainted.
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
+    kit::set_behind_keyboard(ui.keyboard.is_some());
     let drawn = render_screen(screen, ui, cx);
     // Couch mode's on-screen keyboard is drawn over whatever screen holds its field.
     match &ui.keyboard {
@@ -2606,6 +2644,7 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
             ),
         )
         .into_any_element(),
+        AddStep::OtherServer { name, last } => other_server(name, last.as_deref(), ui, cx),
         AddStep::Review(offer) => div()
             .size_full()
             .relative()
@@ -2656,6 +2695,48 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
         )
         .into_any_element(),
     }
+}
+
+/// Which server opens for a launch asked for from outside: the one it names, or the one used last.
+fn other_server(name: &str, last: Option<&str>, ui: &Ui, cx: &mut App) -> AnyElement {
+    let asked = match last {
+        Some(last) => {
+            format!("A link or another launcher asked for a game on {name}. You last used {last}.")
+        }
+        None => format!("A link or another launcher asked for a game on {name}."),
+    };
+    let targets = vec![
+        Button::focus_handle_for(elements::ADD_SERVER_SWITCH, cx),
+        Button::focus_handle_for(elements::ADD_SERVER_CANCEL_LAUNCH, cx),
+    ];
+    let body = panel(
+        stack()
+            .child(theme::type_role(
+                theme::TypeRole::PanelHeading,
+                "Switch server?",
+            ))
+            .child(text(asked))
+            .child(small(format!(
+                "If you switch, Photon opens {name} now and the next time it starts."
+            )))
+            .child(
+                row()
+                    .child(kit::button(
+                        kit::Plain::new(elements::ADD_SERVER_SWITCH),
+                        SWITCH_SERVER,
+                        Tone::Primary,
+                        ui,
+                        cx,
+                    ))
+                    .child(kit::action_button(
+                        ActionId::LaunchCancel,
+                        kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
+                        ui,
+                        cx,
+                    )),
+            ),
+    );
+    centered(ui, arrow_cycle(ui, targets, body, false)).into_any_element()
 }
 
 /// The ADR-0003 acknowledgement wording, core's string.
@@ -3189,11 +3270,18 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
             ))
             .child({
                 let changed = Rc::clone(&actions.remember_changed);
+                // The toolkit's own control, which answers a screen reader's press itself: not
+                // behind the on-screen keyboard, as `kit::pressable`.
+                let behind_keyboard = ui.keyboard.is_some();
                 Checkbox::new(elements::SIGN_IN_REMEMBER)
                     .focus_handle(ui.focus.remember.clone())
                     .checked(screen.remember_password)
                     .label(format!("Remember password on {}", ui.form.noun()))
-                    .on_change(move |checked, window, cx| changed(checked, window, cx))
+                    .on_change(move |checked, window, cx| {
+                        if !behind_keyboard {
+                            changed(checked, window, cx);
+                        }
+                    })
             })
             .children(screen.problems.iter().enumerate().map(|(index, message)| {
                 problem(format!("sign-in-problem-{index}"), message.clone())
@@ -4046,6 +4134,11 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         // strip comes last, so its stops get a tab group that sorts before the page's.
         .tab_index(STRIP_TAB_GROUP)
         .tab_group()
+        // A press on the strip is the strip's: what Home or a game's page has scrolled under it
+        // never starts a click. Not `block_mouse_except_scroll`: the strip prepaints first, so its
+        // hitbox is under the page's and would block nothing. It paints last, so its listeners run
+        // first.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
     };
     let mut notices: Vec<AnyElement> = Vec::new();
     notices.extend(frame.not_remembered.clone().map(|message| {
@@ -4152,6 +4245,9 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
     let toggle_palette = Rc::clone(&actions.palette);
     if frame.palette.is_none() {
         ui.focus.palette_shown.replace(None);
+    }
+    if !matches!(&frame.page, Page::Account(account) if account.layout.shows_sections()) {
+        ui.focus.account_nav_shown.replace(None);
     }
     let overlay = match (&frame.palette, &frame.page) {
         (Some(palette), _) => Some(library_view::palette(palette, ui, cx)),
@@ -4264,12 +4360,19 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
 /// where the strip's destinations sit, on the strip's own surface fading into the page.
 fn faded_strip(frame: &Frame, ui: &Ui) -> AnyElement {
     let (left, _) = page_inset(ui);
+    let pointer_used = Rc::clone(&ui.actions.pointer_used);
     div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .h(strip_height(ui))
+        // The strip under it is drawn as nothing: a mouse in Couch mode does not press it there.
+        .block_mouse_except_scroll()
+        // The frame's root does not hear a press here: the ring a controller left goes, as anywhere.
+        .when(ui.ring.visible, |strip| {
+            strip.capture_any_mouse_down(move |_, window, cx| pointer_used(window, cx))
+        })
         .pt(ui.chrome.safe_area.top)
         .pl(left)
         .flex()
@@ -5157,7 +5260,7 @@ mod tests {
     #[test]
     fn the_shortcut_sheet_lists_every_bound_chord() {
         for os in Os::ALL {
-            let sheet = shortcut_sheet_for(os);
+            let sheet = shortcut_sheet_for(os, true);
             let tokens: Vec<&str> = sheet.split_whitespace().collect();
             for (keys, action) in chords_on(os) {
                 let shown = keys::label_keys(&keys, os);
@@ -5168,11 +5271,22 @@ mod tests {
             }
         }
         // The Mac's sheet is the one it showed before the platform layer.
-        assert!(shortcut_sheet_for(Os::MacOs).starts_with(
+        assert!(shortcut_sheet_for(Os::MacOs, true).starts_with(
             "⌘1 ⌘2 ⌘3 ⌘4  Home, Library, Search, Account\n⌘K  Open or close the palette"
         ));
-        assert!(shortcut_sheet_for(Os::MacOs).contains("\n⌘H ⌥⌘H  Hide Photon, hide others\n"));
-        assert!(shortcut_sheet_for(Os::Linux).contains("\nF11  Enter or leave full screen\n"));
+        assert!(
+            shortcut_sheet_for(Os::MacOs, true).contains("\n⌘H ⌥⌘H  Hide Photon, hide others\n")
+        );
+        assert!(shortcut_sheet_for(Os::Linux, true).contains("\nF11  Enter or leave full screen\n"));
+        // A controller's Home is named only where it turns Couch mode on.
+        for os in Os::ALL {
+            let without = shortcut_sheet_for(os, false);
+            assert!(!without.contains("Home)"), "{os:?}: {without}");
+            assert_eq!(
+                shortcut_sheet_for(os, true).replace(" (also a controller's Home)", ""),
+                without
+            );
+        }
     }
 
     /// Stream > Continue Playing is listed, enabled, only while the page offers it (U9), and a

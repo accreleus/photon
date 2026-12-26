@@ -56,7 +56,7 @@ XCF="${GSTREAMER_XCFRAMEWORK:-$REPO_ROOT/build/tvos-deps/GStreamer.xcframework}"
 [[ -d "$XCF" ]] || fail "$XCF is missing; run scripts/build/fetch-tvos-gstreamer.sh first"
 
 GST_VERSION="$APPLEMEDIA_GST_VERSION"
-GLIB_VERSION="2.86.3"
+GLIB_VERSION="2.82.4" # the framework's, from cerbero's glib.recipe at the same tag
 TARBALL="gst-plugins-bad-$GST_VERSION.tar.xz"
 TARBALL_URL="https://gstreamer.freedesktop.org/src/gst-plugins-bad/$TARBALL"
 EXPORTED_SYMBOL="gst_plugin_photonapplemedia_register"

@@ -218,6 +218,8 @@ struct FakeInput {
     polls: Cell<usize>,
     /// The pads the UI reads (`read_ui_pads`); `None`: this platform reads none for the UI.
     ui_pads: RefCell<Option<Vec<quasar_client_core::input::GamepadSnapshot>>>,
+    /// A controller's Home turns Couch mode on (`home_enters_couch`; tests clear it).
+    pub(super) home_couch: Cell<bool>,
     /// Keyboard and mouse go to the game (tests set it).
     captured: Cell<bool>,
     /// The capture chord's modifiers were held (tests set it; taken once).
@@ -261,6 +263,9 @@ impl GameInput for FakeInput {
     }
     fn reads_ui_pads(&self) -> bool {
         self.ui_pads.borrow().is_some()
+    }
+    fn home_enters_couch(&self) -> bool {
+        self.home_couch.get()
     }
     fn set_pads_to_ui(&self, on: bool) {
         self.log.borrow_mut().push(format!("input.pads_to_ui {on}"));
@@ -427,6 +432,8 @@ struct ScriptedRuntime {
     presents: RefCell<Vec<&'static str>>,
     /// Refuse this many `set_present_pacing(true)` calls before accepting one.
     refuse_pacing: Cell<usize>,
+    /// Actions that start a session, sent so far.
+    starts_sent: Cell<u64>,
 }
 
 impl ScriptedRuntime {
@@ -455,13 +462,27 @@ impl ScriptedRuntime {
         true
     }
 
+    /// The worker publishes `state`, with everything it was sent done.
     fn publish(&self, state: PlayerState) {
+        self.publish_meanwhile(state);
+        self.published.borrow_mut().starts_finished = self.starts_sent.get();
+    }
+
+    /// The worker publishes `state` (a heartbeat, another action's outcome) before it has run any
+    /// session start sent since the last [`Self::publish`].
+    fn publish_meanwhile(&self, state: PlayerState) {
         let mut published = self.published.borrow_mut();
         if *published.state != state {
             published.changes += 1;
         }
         published.state = Arc::new(state);
         published.publishes += 1;
+    }
+
+    /// The worker publishes `state` with the first `finished` session starts done, more being sent.
+    fn publish_finished(&self, state: PlayerState, finished: u64) {
+        self.publish_meanwhile(state);
+        self.published.borrow_mut().starts_finished = finished;
     }
 
     fn sign_in_state(&self) {
@@ -477,7 +498,12 @@ impl Runtime for ScriptedRuntime {
         self.published.borrow().clone()
     }
     fn dispatch(&self, action: PlayerAction) {
+        self.starts_sent
+            .set(self.starts_sent.get() + u64::from(action.starts_session()));
         self.dispatched.borrow_mut().push(format!("{action:?}"));
+    }
+    fn starts_sent(&self) -> u64 {
+        self.starts_sent.get()
     }
     fn with_player(&self, job: WorkerJob) {
         self.jobs.borrow_mut().push_back(job);
@@ -605,6 +631,7 @@ impl RuntimeFactory for ScriptedRuntimes {
                 state: Arc::new(PlayerState::default()),
                 publishes: 0,
                 changes: 0,
+                starts_finished: 0,
                 at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
                 advertised: None,
@@ -620,6 +647,7 @@ impl RuntimeFactory for ScriptedRuntimes {
             launch_cancels: Cell::new(0),
             presents: RefCell::default(),
             refuse_pacing: Cell::new(0),
+            starts_sent: Cell::new(0),
         });
         self.made.borrow_mut().push(Rc::clone(&runtime));
         Ok(runtime)
@@ -894,6 +922,7 @@ impl Rig {
             interval: Cell::new(None),
             polls: Cell::new(0),
             ui_pads: RefCell::new(None),
+            home_couch: Cell::new(true),
             captured: Cell::new(false),
             hint_recall: Cell::new(false),
             physical: Cell::new(0),
@@ -2085,6 +2114,7 @@ fn playing() -> PlayerState {
         state_detail: None,
         reconnect_attempt: 0,
         next_attempt_at_ms: None,
+        recovery: Default::default(),
         microphone: false,
         stream_health: quasar_client_core::stream_health::StreamHealth::default(),
         background_media_active: false,
@@ -2377,6 +2407,12 @@ impl HttpTransport for ServerControl {
             _ => {}
         }
         self.inner.execute(request)
+    }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
     }
 }
 
@@ -2681,7 +2717,6 @@ fn the_fixture_control_plane_signs_in_and_loads_the_library() {
 
 /// A library loaded with one app, on a rig built `playing_with` these.
 fn library_on(engine: bool, decoders: Decoders) -> (Rig, crate::screens::Library) {
-    use quasar_client_core::player::{LibraryItem, LibraryItemKind, LibraryState};
     let store = Store::new();
     let mut rig = Rig::playing_with(
         &store,
@@ -2690,6 +2725,12 @@ fn library_on(engine: bool, decoders: Decoders) -> (Rig, crate::screens::Library
         decoders,
     );
     rig.add(A);
+    library_in(rig)
+}
+
+/// `rig`, signed in to its first server, on a library of one game.
+fn library_in(mut rig: Rig) -> (Rig, crate::screens::Library) {
+    use quasar_client_core::player::{LibraryItem, LibraryItemKind, LibraryState};
     let runtime = rig.runtime(0);
     let mut state = signed_in();
     state.library = LibraryState::Ready {
@@ -2764,6 +2805,34 @@ fn launch_is_offered_only_by_a_build_that_can_play() {
         .borrow()
         .iter()
         .any(|action| action.starts_with("Launch")));
+}
+
+/// Whether Play is offered is asked for each server, not once at start: the device may claim
+/// different decoders for the server it then connects to.
+#[test]
+fn launch_follows_what_the_device_decodes_for_each_server() {
+    for (at_start, for_the_server) in [
+        (Decoders::VideoToolbox, Decoders::Nothing),
+        (Decoders::Nothing, Decoders::VideoToolbox),
+    ] {
+        let store = Store::new();
+        let reviewer = TableReviewer::default().offering(A, 1);
+        let mut rig = Rig::playing_with(&store, reviewer, true, at_start);
+        rig.device.decoders.set(for_the_server);
+        rig.add(A);
+        let (rig, library) = library_in(rig);
+        let can_play = for_the_server == Decoders::VideoToolbox;
+        assert_eq!(library.can_launch, can_play);
+        let actions = rig.model.runtime_actions().expect("a runtime");
+        (actions.launch)(uuid::Uuid::from_u128(7));
+        let launched = rig
+            .runtime(0)
+            .dispatched
+            .borrow()
+            .iter()
+            .any(|action| action.starts_with("Launch"));
+        assert_eq!(launched, can_play);
+    }
 }
 
 // --- the signed-in frame -------------------------------------------------------------------------
@@ -3150,6 +3219,12 @@ impl quasar_client_core::control::HttpTransport for ArtServer {
             )
             .expect("encode");
         Ok(quasar_client_core::control::HttpResponse::new(200, bytes))
+    }
+    fn exchange(
+        &self,
+        request: quasar_client_core::control::HttpRequest,
+    ) -> quasar_client_core::control::exchange::Exchange {
+        quasar_client_core::control::exchange::Exchange::from_executed(self.execute(request))
     }
 }
 
@@ -4790,11 +4865,20 @@ fn home_retries_a_library_that_failed() {
 
 /// A rig that can play, signed in, with `state` published.
 fn playing_home_rig(store: &Store, state: PlayerState) -> (Rig, Rc<ScriptedRuntime>) {
-    let mut rig = Rig::playing_with(
+    playing_home_rig_on(store, state, Form::Phone)
+}
+
+fn playing_home_rig_on(
+    store: &Store,
+    state: PlayerState,
+    form: Form,
+) -> (Rig, Rc<ScriptedRuntime>) {
+    let mut rig = Rig::assembled(
         store,
         TableReviewer::default().offering(A, 1),
-        true,
-        Decoders::VideoToolbox,
+        form,
+        TEST_LIFECYCLE,
+        (true, Decoders::VideoToolbox),
     );
     rig.add(A);
     rig.runtime(0).sign_in_state();
@@ -5958,6 +6042,9 @@ mod pad_tests;
 #[path = "couch_tests.rs"]
 mod couch_tests;
 
+#[path = "sign_in_form_tests.rs"]
+mod sign_in_form_tests;
+
 #[path = "touch_model_tests.rs"]
 mod touch_model_tests;
 
@@ -6350,6 +6437,9 @@ fn a_controller_drives_the_summoned_hud() {
 #[path = "life_tests.rs"]
 mod life_tests;
 
+#[path = "address_tests.rs"]
+mod address_tests;
+
 #[path = "session_presentation_pin_tests.rs"]
 mod session_presentation_pin_tests;
 
@@ -6373,6 +6463,9 @@ mod pr5_pin_tests;
 
 #[path = "outside_tests.rs"]
 mod outside_tests;
+
+#[path = "launch_followup_166_pin_tests.rs"]
+mod launch_followup_166_pin_tests;
 
 #[path = "account_tests.rs"]
 mod account_tests;

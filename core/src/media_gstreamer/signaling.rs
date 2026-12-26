@@ -207,6 +207,9 @@ pub(super) struct OfferApplier {
     pub(super) signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     pub(super) driver: Arc<Mutex<SignalingDriver>>,
     pub(super) fatal_tx: mpsc::UnboundedSender<FatalReason>,
+    /// The video codecs this client offered to decode for the session: every offer is cut down
+    /// to them before it is applied, or refused.
+    pub(super) advertised: crate::advertised_codecs::AdvertisedCodecs,
     pub(super) telemetry: Option<CandidateTelemetry>,
     pub(super) abs_capture_time_ext_id: Arc<AtomicU32>,
     pub(super) remote_description_set: Arc<AtomicBool>,
@@ -344,6 +347,12 @@ fn configure_receive_extensions(webrtc: &gst::Element, offer: &gst_sdp::SDPMessa
     }
 }
 
+/// Read an offer as the media stack does.
+fn parse_offer(peer: PeerConnectionId, sdp: &str) -> anyhow::Result<gst_sdp::SDPMessage> {
+    gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
+        .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", peer.as_str()))
+}
+
 impl OfferApplier {
     /// Where the microphone branch gets its capture source: the platform's, or under a test probe
     /// that asks for it, a test tone.
@@ -371,10 +380,53 @@ impl OfferApplier {
         }
     }
 
+    /// End this exchange before it starts: the offer goes unanswered, the refusal is the peer's
+    /// failure, and the claim is released, since no exchange will complete to release it.
+    fn refuse(
+        &self,
+        refused: &crate::advertised_codecs::OfferRefused,
+        epoch: u64,
+    ) -> anyhow::Result<()> {
+        crate::log_line!(
+            "photon-gstreamer: {} offer refused (epoch {epoch}): {refused}",
+            self.peer.as_str()
+        );
+        let _ = self
+            .fatal_tx
+            .send(FatalReason::OfferRefused(refused.to_string()));
+        self.finish();
+        Ok(())
+    }
+
     /// Start one offer/answer exchange. The caller has already claimed `offer_in_flight`.
     pub(super) fn apply(&self, sdp: &str, epoch: u64) -> anyhow::Result<()> {
-        let parsed = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
-            .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", self.peer.as_str()))?;
+        // Before the peer connection sees the offer, and so for the first offer and every later
+        // one alike: it is cut down to the codecs this client offered to decode, so the answer
+        // names no other and no payload type of another codec is ever mapped. An offer that
+        // names none of them is not applied at all.
+        let offered = parse_offer(self.peer, sdp)?.as_text()?;
+        let restricted = match crate::advertised_codecs::restrict_offer(&offered, self.advertised) {
+            Ok(restricted) => restricted,
+            Err(refused) => return self.refuse(&refused, epoch),
+        };
+        if !restricted.withheld.is_empty() {
+            crate::log_line!(
+                "photon-gstreamer: {} offer: not answering {} (not offered by this client)",
+                self.peer.as_str(),
+                restricted.withheld.join(", ")
+            );
+        }
+        // The engine reads the text that was checked: from here on it is the offer. It must also
+        // read back as written, so that what the peer connection holds is what was checked.
+        let sdp = restricted.sdp.as_ref();
+        let parsed = parse_offer(self.peer, sdp)?;
+        if parsed.as_text()? != sdp {
+            let media = self.peer.as_str();
+            return self.refuse(
+                &crate::advertised_codecs::OfferRefused::unreadable(media),
+                epoch,
+            );
+        }
         if self.peer == PeerConnectionId::Video {
             let negotiated = abs_capture_time_ext_id(sdp).unwrap_or(ABS_CAPTURE_TIME_EXT_ABSENT);
             self.abs_capture_time_ext_id
@@ -902,17 +954,58 @@ pub(super) struct MediaHeard {
 }
 
 impl MediaHeard {
-    /// One tick's reading: tell `recovery` if anything arrived since the last one.
-    pub(super) fn observe(&mut self, packets: Option<u64>, pongs: u64, recovery: &RecoveryState) {
+    /// One tick's reading: tell `recovery` if anything arrived since the last one, and return
+    /// whether it did (what the engine reports to policy as `MetricName::VideoPeerHeard`).
+    pub(super) fn observe(
+        &mut self,
+        packets: Option<u64>,
+        pongs: u64,
+        recovery: &RecoveryState,
+    ) -> bool {
         let packets_moved = packets.is_some_and(|now| now > 0 && self.packets != Some(now));
         let pongs_moved = pongs != self.pongs;
         if packets.is_some() {
             self.packets = packets;
         }
         self.pongs = pongs;
-        if packets_moved || pongs_moved {
+        let heard = packets_moved || pongs_moved;
+        if heard {
             recovery.media_heard();
         }
+        heard
+    }
+
+    /// One tick's reading, reported to policy when it may be: [`Self::observe`], and a
+    /// `MetricName::VideoPeerHeard` sample for a heard tick once the input channel has answered
+    /// ([`Self::reportable`]). Policy's `Playing` stall clock reads it: it cannot time decoded
+    /// frames, which a static screen does not send.
+    pub(super) fn observe_and_report(
+        &mut self,
+        packets: Option<u64>,
+        pongs: u64,
+        recovery: &RecoveryState,
+        telemetry: Option<&CandidateTelemetry>,
+    ) -> bool {
+        let heard = self.observe(packets, pongs, recovery);
+        if heard && self.reportable() {
+            if let Some(telemetry) = telemetry {
+                telemetry.metric(
+                    MetricName::VideoPeerHeard,
+                    crate::media_candidate::MeasurementSource::CandidateInternal,
+                    1.0,
+                );
+            }
+        }
+        heard
+    }
+
+    /// Whether a heard reading may be reported to policy as `MetricName::VideoPeerHeard`: only
+    /// once the input channel has answered. Policy takes the report to mean that silence says
+    /// something, and until a pong has been seen it does not: on a host that answers no ping a
+    /// static screen is silent (no RTP, no pong) and healthy. The same proof the silence watch
+    /// and [`Self::may_end_recovery`] ask for.
+    pub(super) fn reportable(&self) -> bool {
+        self.pongs > 0
     }
 
     /// Whether this tick may end a recovery in new peer connections (#64): a recovery is in
@@ -2031,7 +2124,7 @@ mod tests {
                 Arc::new(SilentObserver),
                 Some(telemetry),
                 config,
-                &[],
+                &SessionTerms::default(),
             )
             .unwrap(),
             PeerConnectionId::Audio => PeerPipeline::audio(
@@ -2040,7 +2133,7 @@ mod tests {
                 Arc::new(SilentObserver),
                 Some(telemetry),
                 config,
-                &[],
+                &SessionTerms::default(),
             )
             .unwrap(),
         };
@@ -2898,20 +2991,24 @@ mod tests {
             recovery_fixture(crate::media_candidate::CandidateConfig::default());
         pipeline.recovery.host_ice_lost_after = Duration::from_secs(1);
         let mut heard = MediaHeard::default();
-        heard.observe(Some(500), 10, &pipeline.recovery);
+        assert!(heard.observe(Some(500), 10, &pipeline.recovery));
         heard_ago(&pipeline, Duration::from_secs(30));
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
 
-        // RTP still, a pong arrived: heard.
-        heard.observe(Some(500), 11, &pipeline.recovery);
+        // RTP still, a pong arrived: heard. The reading is also what the engine reports to
+        // policy (`MetricName::VideoPeerHeard`), so a static screen keeps being reported.
+        assert!(heard.observe(Some(500), 11, &pipeline.recovery));
         assert!(!pipeline.recovery.ice_failed.load(Ordering::SeqCst));
         assert!(!pipeline.end_recovery_if_host_ice_lost());
 
-        // Neither moves: not heard.
+        // Neither moves: not heard, and nothing reported.
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         heard_ago(&pipeline, Duration::from_secs(30));
-        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(!heard.observe(Some(500), 11, &pipeline.recovery));
         assert!(pipeline.recovery.host_ice_lost());
+        // RTP alone moving is heard too.
+        assert!(heard.observe(Some(501), 11, &pipeline.recovery));
+        assert!(heard.reportable(), "pongs were seen");
         assert!(
             heard.may_end_recovery(&pipeline.recovery),
             "pongs were seen"
@@ -2925,10 +3022,64 @@ mod tests {
         let (pipeline, _signal_rx, _output) =
             recovery_fixture(crate::media_candidate::CandidateConfig::default());
         let mut heard = MediaHeard::default();
-        heard.observe(Some(500), 0, &pipeline.recovery);
+        assert!(heard.observe(Some(500), 0, &pipeline.recovery), "RTP moved");
         assert!(!heard.may_end_recovery(&pipeline.recovery));
+        // Nor is it reported to policy as the peer heard: with no pong ever seen, a static
+        // screen on this host would go silent and arm a stall clock over a healthy picture.
+        assert!(!heard.reportable());
         pipeline.recovery.active.store(true, Ordering::SeqCst);
         assert!(heard.may_end_recovery(&pipeline.recovery));
+    }
+
+    /// #213 review: what the engine reports to policy as the video peer heard. Nothing before
+    /// the input channel has answered once, however much RTP moves; then one sample for every
+    /// tick on which RTP or a pong moved, and none for a tick on which neither did.
+    #[test]
+    fn the_video_peer_is_reported_heard_only_once_a_pong_was_seen_and_only_when_heard() {
+        let (pipeline, _signal_rx, output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        let telemetry = CandidateTelemetry {
+            output: output.clone(),
+            runtime: CandidateRuntime {
+                surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                clock: Arc::new(FixedClock),
+                config: crate::media_candidate::CandidateConfig::default(),
+            },
+            observed: Arc::new(ObservedTotals::default()),
+            discarded: Arc::new(AtomicU64::new(0)),
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
+        };
+        let reported = || {
+            output
+                .lock()
+                .unwrap()
+                .metrics
+                .iter()
+                .filter(|sample| sample.name == MetricName::VideoPeerHeard)
+                .count()
+        };
+        let mut heard = MediaHeard::default();
+        // RTP moves, no pong yet: heard, and not reported.
+        assert!(heard.observe_and_report(Some(500), 0, &pipeline.recovery, Some(&telemetry)));
+        assert!(heard.observe_and_report(Some(900), 0, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 0, "reported before the input channel answered");
+        // The first pong: reported from here on.
+        assert!(heard.observe_and_report(Some(900), 1, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 1);
+        // A static screen: no RTP, pongs keep coming.
+        assert!(heard.observe_and_report(Some(900), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 2);
+        // RTP alone, now that a pong was seen.
+        assert!(heard.observe_and_report(Some(901), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 3);
+        // Neither moves: not heard, nothing reported.
+        assert!(!heard.observe_and_report(Some(901), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 3);
+        // No telemetry (a run that has none): heard all the same.
+        assert!(heard.observe_and_report(Some(902), 2, &pipeline.recovery, None));
+        assert_eq!(reported(), 3);
     }
 
     /// #64 review: once the engine decided on new peer connections, media heard before the

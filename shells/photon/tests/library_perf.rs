@@ -174,6 +174,7 @@ impl SyntheticRuntime {
                 state: Arc::new(state),
                 publishes: 1,
                 changes: 1,
+                starts_finished: 0,
                 at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
                 advertised: None,
@@ -196,6 +197,9 @@ impl Runtime for SyntheticRuntime {
         self.published.borrow().clone()
     }
     fn dispatch(&self, _: PlayerAction) {}
+    fn starts_sent(&self) -> u64 {
+        0
+    }
     fn with_player(&self, _: WorkerJob) {}
     fn report_capabilities(&self, _: DeviceFacts, _: Decoders) {}
     fn last_transport_failure(&self) -> Option<TransportFailure> {
@@ -348,6 +352,7 @@ fn catalogue_2000_state(with_held_session: bool) -> PlayerState {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             microphone: false,
             stream_health: Default::default(),
             background_media_active: false,

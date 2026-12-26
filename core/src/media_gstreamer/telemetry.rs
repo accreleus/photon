@@ -68,6 +68,7 @@ pub(super) fn is_run_progress(event: &CandidateEvent) -> bool {
             | CandidateEvent::Recovered { .. }
             | CandidateEvent::Reattached
             | CandidateEvent::SwapContinuous
+            | CandidateEvent::IcePathObserved { .. }
     )
 }
 
@@ -83,6 +84,8 @@ fn event_name(event: &CandidateEvent) -> &'static str {
         CandidateEvent::Recovered { .. } => "Recovered",
         CandidateEvent::Reattached => "Reattached",
         CandidateEvent::SwapContinuous => "SwapContinuous",
+        CandidateEvent::IcePathObserved { .. } => "IcePathObserved",
+        CandidateEvent::AttachServed { .. } => "AttachServed",
         _ => "event",
     }
 }
@@ -189,6 +192,11 @@ impl CandidateTelemetry {
             self.retired.store(true, Ordering::SeqCst);
             self.replaced.store(true, Ordering::SeqCst);
             output.events.retain(|event| !is_run_progress(event));
+            // `VideoPeerHeard` is a claim about the peer connection policy holds now: the
+            // replaced run's, still queued, would say the replacement was heard before it was.
+            output
+                .metrics
+                .retain(|sample| sample.name != MetricName::VideoPeerHeard);
             for event in output.events.iter_mut() {
                 if self.fenced(event) {
                     *event = replaced_run_diagnostic(event);
@@ -270,6 +278,13 @@ impl CandidateTelemetry {
         source: crate::media_candidate::MeasurementSource,
         value: f64,
     ) {
+        // A finished run's peer is not the one policy holds: it is never reported heard. (Its
+        // other samples stay in the evidence; policy takes none of them as proof about the
+        // replacement before the replacement's `FirstFrame`.) Checked under the output lock,
+        // which `retire` holds as it sets the flag.
+        if name == MetricName::VideoPeerHeard && self.retired.load(Ordering::SeqCst) {
+            return;
+        }
         // The product shell does not consume bake-off output. Keep its long-running session
         // bounded while retaining ample raw samples for a harness run between drains.
         if output.metrics.len() == CANDIDATE_METRIC_BUFFER_CAPACITY {
@@ -686,6 +701,7 @@ pub(super) struct IceCandidateInfo {
     pub(super) port: Option<u64>,
     pub(super) candidate_type: Option<String>,
     pub(super) protocol: Option<String>,
+    pub(super) priority: Option<u64>,
 }
 
 /// The active/nominated ICE candidate pair parsed from one `webrtcbin` `get-stats` snapshot.
@@ -804,6 +820,7 @@ fn parse_candidate_info(entry: &gst::Structure) -> IceCandidateInfo {
         port: uint_field(entry, "port"),
         candidate_type: string_or_nick(entry, "candidate-type"),
         protocol: string_or_nick(entry, "protocol"),
+        priority: uint_field(entry, "priority"),
     }
 }
 
@@ -967,6 +984,79 @@ pub(super) fn parse_selected_ice_pair(stats: &gst::StructureRef) -> IcePairLooku
     }
 }
 
+/// The sections of a `get-stats` structure and their field names, without a single value: enough
+/// to see what a parser missed. A value may be a relay's URL.
+pub(super) fn stats_shape(stats: &gst::StructureRef) -> String {
+    stats
+        .iter()
+        .map(|(name, value)| match value.get::<gst::Structure>() {
+            Ok(entry) => format!(
+                "{name}{{{}}}",
+                entry
+                    .fields()
+                    .map(|field| field.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Err(_) => name.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_relay(candidate: &IceCandidateInfo) -> bool {
+    candidate
+        .candidate_type
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("relay"))
+}
+
+/// The transport a local relay candidate reaches its relay over, by the type preference in its
+/// priority (RFC 8445, 5.1.2.1). libnice gives a relay over UDP 30 and any other 20
+/// (`agent/candidate.c:333` and `:335`, the same in 0.1.23 and 0.1.24). `None` for any other
+/// value.
+///
+/// The statistics' `relay-protocol` cannot say. GStreamer fills it from the `turn-server` property
+/// alone (`gst-libs/gst/webrtc/nice/nice.c:1222` in 1.28.6, `:1223` in 1.28.10), and this client
+/// adds its relays with `add-turn-server` (`configure_ice_servers`).
+fn relay_transport(candidate: &IceCandidateInfo) -> Option<crate::relay::RelayTransport> {
+    match candidate.priority? >> 24 {
+        30 => Some(crate::relay::RelayTransport::Udp),
+        20 => Some(crate::relay::RelayTransport::Tcp),
+        _ => None,
+    }
+}
+
+/// The kind of path the selected pair is, or `None` until both ends of one are known.
+pub(super) fn selected_ice_path(lookup: &IcePairLookup) -> Option<crate::relay::IcePath> {
+    use crate::relay::IcePath;
+    let IcePairLookup::Selected(pair) = lookup else {
+        return None;
+    };
+    let (local, remote) = (pair.local.as_ref()?, pair.remote.as_ref()?);
+    local
+        .candidate_type
+        .as_ref()
+        .and(remote.candidate_type.as_ref())?;
+    Some(if is_relay(local) {
+        IcePath::Relay(relay_transport(local))
+    } else if is_relay(remote) {
+        IcePath::HostRelay
+    } else {
+        IcePath::Direct
+    })
+}
+
+/// Take in the path a statistics poll read. `true` when it is not the last one, and so news: the
+/// polls come every second.
+pub(super) fn is_new_path(
+    last: &Mutex<Option<crate::relay::IcePath>>,
+    path: crate::relay::IcePath,
+) -> bool {
+    last.lock()
+        .is_ok_and(|mut last| last.replace(path) != Some(path))
+}
+
 fn format_endpoint(candidate: &IceCandidateInfo) -> String {
     match (&candidate.address, candidate.port) {
         (Some(addr), Some(port)) if addr.contains(':') => format!("[{addr}]:{port}"),
@@ -1005,8 +1095,16 @@ pub(super) fn format_selected_ice_pair(
     peer: PeerConnectionId,
     pair: &SelectedIcePair,
     ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+    relays: crate::relay::RelaySummary,
 ) -> String {
     let local = match (&pair.local, &pair.local_id) {
+        (Some(info), _) if is_relay(info) => {
+            format!(
+                "{} {}",
+                format_endpoint(info),
+                relays.label(relay_transport(info))
+            )
+        }
         (Some(info), _) => format!(
             "{} {}/{}",
             format_endpoint(info),
@@ -1086,6 +1184,8 @@ pub(super) enum IcePairLogTrigger {
 /// per distinct summary rather than staying silent or spamming every tick.
 #[derive(Debug)]
 pub(super) struct IcePairLogState {
+    /// What this client configured, for a relay whose transport the statistics do not tell.
+    pub(super) relays: crate::relay::RelaySummary,
     ice_state: gst_webrtc::WebRTCICEConnectionState,
     awaiting_connected_pair: bool,
     last_pair: Option<SelectedIcePair>,
@@ -1097,6 +1197,7 @@ pub(super) struct IcePairLogState {
 impl Default for IcePairLogState {
     fn default() -> Self {
         Self {
+            relays: crate::relay::RelaySummary::default(),
             ice_state: gst_webrtc::WebRTCICEConnectionState::New,
             awaiting_connected_pair: false,
             last_pair: None,
@@ -1108,6 +1209,13 @@ impl Default for IcePairLogState {
 }
 
 impl IcePairLogState {
+    pub(super) fn for_relays(relays: crate::relay::RelaySummary) -> Self {
+        Self {
+            relays,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn note_ice_state(&mut self, state: gst_webrtc::WebRTCICEConnectionState) {
         self.ice_state = state;
         self.awaiting_connected_pair = is_ice_connected(state);
@@ -1144,7 +1252,7 @@ impl IcePairLogState {
                 self.last_unidentified_summary = None;
                 self.last_unidentified_ice_state = None;
                 if should_log {
-                    let line = format_selected_ice_pair(peer, &pair, Some(ice_state));
+                    let line = format_selected_ice_pair(peer, &pair, Some(ice_state), self.relays);
                     self.last_pair = Some(pair);
                     self.last_pair_ice_state = Some(ice_state);
                     Some(line)
@@ -1335,6 +1443,18 @@ mod tests {
             access_units: decoded,
             decoded,
         })
+    }
+
+    /// Policy's `Playing` stall clock and its frame deadline are backstops behind this engine's
+    /// own silence rung: this engine speaks first (its `RecoveryAttempt` leaves `Playing` and
+    /// holds the deadline), so neither may be as short as the rung. Asked for sooner, restarts
+    /// ran during a drop libnice would have ridden out (see `VIDEO_SILENT_RESTART_AFTER`).
+    #[test]
+    fn policys_stall_bounds_are_longer_than_the_engines_silence_rung() {
+        use crate::player::stall_watch::{PLAYING_STALL_AFTER_MS, RECOVERY_FRAME_DEADLINE_MS};
+        let rung = u64::try_from(VIDEO_SILENT_RESTART_AFTER.as_millis()).unwrap();
+        assert!(PLAYING_STALL_AFTER_MS > rung);
+        assert!(RECOVERY_FRAME_DEADLINE_MS > rung);
     }
 
     /// #49, review note on #50: a sender that ignores keyframe requests gets the next rung. After
@@ -1923,6 +2043,125 @@ mod tests {
 
     // --- ICE candidate-pair debug logging (`QUASAR_MEDIA_DEBUG`) ---------------------------
 
+    /// A path is told once, and again only when it changes: to another kind, or to a relay reached
+    /// another way.
+    #[test]
+    fn a_path_is_told_when_it_changes() {
+        use crate::relay::{IcePath, RelayTransport};
+        let udp = IcePath::Relay(Some(RelayTransport::Udp));
+        let tcp = IcePath::Relay(Some(RelayTransport::Tcp));
+        let last = Mutex::new(None);
+        let told: Vec<bool> = [udp, udp, tcp, tcp, IcePath::Direct, udp]
+            .into_iter()
+            .map(|path| is_new_path(&last, path))
+            .collect();
+        assert_eq!(told, [true, false, true, false, true, true]);
+    }
+
+    /// The kind of path comes from the candidates' types, and a relay's transport from its
+    /// candidate's priority. `relay-protocol` and the URL change neither.
+    #[test]
+    fn a_relay_is_named_by_its_candidates_priority() {
+        use crate::relay::{IcePath, RelaySummary, RelayTransport};
+        initialize_gstreamer().unwrap();
+        // As libnice composes them: type preference, local preference, component.
+        let priority = |preference: u32| (preference << 24) | (0x0101 << 8) | 255;
+        let stats_with = |local: &str, remote: &str, preference: u32| {
+            let candidate = |id: &str, kind: gst_webrtc::WebRTCStatsType, of: &str| {
+                gst::Structure::builder(id)
+                    .field("type", kind)
+                    .field("id", id)
+                    .field("address", "192.0.2.1")
+                    .field("port", 5_u32)
+                    .field("candidate-type", of)
+                    .field("protocol", "udp")
+                    .field("priority", priority(preference))
+                    .field("relay-protocol", "tls")
+                    .field("url", "turns:relay-user:s3cret@h.example")
+                    .build()
+            };
+            gst::Structure::builder("application/x-webrtc-stats")
+                .field(
+                    "l",
+                    candidate("l", gst_webrtc::WebRTCStatsType::LocalCandidate, local),
+                )
+                .field(
+                    "r",
+                    candidate("r", gst_webrtc::WebRTCStatsType::RemoteCandidate, remote),
+                )
+                .field(
+                    "p",
+                    gst::Structure::builder("p")
+                        .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+                        .field("id", "p")
+                        .field("local-candidate-id", "l")
+                        .field("remote-candidate-id", "r")
+                        .build(),
+                )
+                .build()
+        };
+        // A preference that names no transport.
+        let stats = |local: &str, remote: &str| stats_with(local, remote, 25);
+        for (local, remote, path) in [
+            ("host", "host", IcePath::Direct),
+            ("srflx", "prflx", IcePath::Direct),
+            ("relay", "host", IcePath::Relay(None)),
+            ("relay", "relay", IcePath::Relay(None)),
+            ("host", "relay", IcePath::HostRelay),
+        ] {
+            assert_eq!(
+                selected_ice_path(&parse_selected_ice_pair(&stats(local, remote))),
+                Some(path),
+                "{local} to {remote}"
+            );
+        }
+        for (preference, over) in [
+            (30, Some(RelayTransport::Udp)),
+            (20, Some(RelayTransport::Tcp)),
+            // Half of either: a candidate that is itself TCP.
+            (15, None),
+            (10, None),
+            (0, None),
+        ] {
+            assert_eq!(
+                selected_ice_path(&parse_selected_ice_pair(&stats_with(
+                    "relay", "host", preference
+                ))),
+                Some(IcePath::Relay(over)),
+                "{preference}"
+            );
+        }
+        let shape = stats_shape(&stats("relay", "host"));
+        assert!(shape.contains("l{type,id,address,"), "{shape}");
+        assert!(
+            !shape.contains("s3cret") && !shape.contains("192.0.2.1"),
+            "{shape}"
+        );
+        let none = gst::Structure::new_empty("application/x-webrtc-stats");
+        assert_eq!(selected_ice_path(&parse_selected_ice_pair(&none)), None);
+
+        const TCP: &str = "relay (TCP, not TLS-protected; media remains encrypted)";
+        for (preference, name) in [(30, "relay (UDP)"), (20, TCP), (25, TCP)] {
+            let mut tracker = IcePairLogState::for_relays(RelaySummary {
+                udp: 1,
+                tcp: 1,
+                ..Default::default()
+            });
+            let line = tracker
+                .decide(
+                    PeerConnectionId::Video,
+                    IcePairLogTrigger::IceStateChange,
+                    Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+                    parse_selected_ice_pair(&stats_with("relay", "host", preference)),
+                )
+                .unwrap();
+            assert!(line.contains(name), "{preference}: {line}");
+            for absent in ["tls ", "relay-user", "s3cret"] {
+                assert!(!line.contains(absent), "{absent}: {line}");
+            }
+        }
+    }
+
     /// Real GStreamer 1.24–1.28 `webrtcbin` `get-stats` shape: `transport-stats_*` points
     /// `selected-candidate-pair-id` at `ice-candidate-pair_*`, which carries only
     /// `local-candidate-id` and `remote-candidate-id` (no `nominated`/`selected`/`state` fields),
@@ -1982,6 +2221,7 @@ mod tests {
                 PeerConnectionId::Video,
                 &selected,
                 Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+                Default::default(),
             ),
             "photon-gstreamer: video ice pair local=192.0.2.1:54321 host/udp remote=198.51.100.7:41234 host state=connected"
         );
@@ -2062,8 +2302,16 @@ mod tests {
                 PeerConnectionId::Audio,
                 &selected,
                 Some(gst_webrtc::WebRTCICEConnectionState::Completed),
+                crate::relay::RelaySummary {
+                    udp: 1,
+                    ..Default::default()
+                },
             ),
-            "photon-gstreamer: audio ice pair local=203.0.113.5:60000 relay/udp remote=198.51.100.20:3478 srflx state=succeeded"
+            "photon-gstreamer: audio ice pair local=203.0.113.5:60000 relay (UDP) remote=198.51.100.20:3478 srflx state=succeeded"
+        );
+        assert_eq!(
+            selected_ice_path(&IcePairLookup::Selected(selected)),
+            Some(crate::relay::IcePath::Relay(None))
         );
     }
 
@@ -2095,7 +2343,7 @@ mod tests {
             panic!("expected partial selected pair");
         };
         assert_eq!(
-            format_selected_ice_pair(PeerConnectionId::Video, &selected, None),
+            format_selected_ice_pair(PeerConnectionId::Video, &selected, None, Default::default()),
             "photon-gstreamer: video ice pair local=[2001:db8::1]:51000 host/? remote=unresolved(remote-missing) ? state=unknown"
         );
     }
@@ -2189,12 +2437,14 @@ mod tests {
                 port: Some(local_port),
                 candidate_type: Some("host".to_owned()),
                 protocol: Some("udp".to_owned()),
+                priority: None,
             }),
             remote: Some(IceCandidateInfo {
                 address: Some("198.51.100.7".to_owned()),
                 port: Some(remote_port),
                 candidate_type: Some("host".to_owned()),
                 protocol: Some("udp".to_owned()),
+                priority: None,
             }),
             state: None,
         }

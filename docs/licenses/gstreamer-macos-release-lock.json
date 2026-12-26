@@ -7,19 +7,19 @@
     "version": "26.3",
     "build": "17C529"
   },
-  "homebrew_core_commit": "955f09a8c479c1931c698d6bc56a83850b435a8d",
+  "homebrew_core_commit": "86573f75e6564a2829df50bf49185330447a81dc",
   "bottles": {
     "gstreamer": {
-      "version": "1.28.6",
-      "revision": 1,
+      "version": "1.28.10",
+      "revision": 2,
       "tag": "arm64_tahoe",
-      "sha256": "9566840a1ba62042c90aabe0c1347b441be54a0d35016f0991329b32dc573b08"
+      "sha256": "f673bbab49e50915b5e73b6312ce163aa197116eb094b222a4cb3a174ef3a62b"
     },
     "libnice-gstreamer": {
-      "version": "0.1.23",
+      "version": "0.1.24",
       "revision": 0,
       "tag": "arm64_tahoe",
-      "sha256": "8c35c126361bae664d0cedd53e2df6115a1303cf2566b9a28a3486b2159731f5"
+      "sha256": "4534e775b787529c00fc1f4954c4cb2cd0162e90bd0c687302580d65f5d3ece5"
     }
   },
   "patched_plugins": {
@@ -28,9 +28,9 @@
       "built_by": "scripts/build/build-gstreamer-patched-macos.sh",
       "source": {
         "package": "gst-plugins-bad",
-        "version": "1.28.6",
-        "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.6.tar.xz",
-        "sha256": "6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3"
+        "version": "1.28.10",
+        "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz",
+        "sha256": "d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae"
       },
       "patches": [
         {
@@ -63,7 +63,7 @@
           "upstream_candidate": true
         }
       ],
-      "links_against": "the pinned Homebrew gstreamer 1.28.6 libraries, libgstcodecparsers included"
+      "links_against": "the pinned Homebrew gstreamer 1.28.10 libraries, libgstcodecparsers included"
     }
   }
 }

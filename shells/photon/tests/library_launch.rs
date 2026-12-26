@@ -3,7 +3,8 @@
 //! remote starts on the first tile either way: through the real screens on gpui's headless
 //! context, at an iPhone's size. It also pins the press policy of the tile's own sites: ⌘Return
 //! is Play, not Open (`EnterPolicy::PlainOnly`), and a click on the heart or the cover's Play
-//! does not open the tile (`PointerPolicy::ClickStopPropagation`).
+//! does not open the tile (`PointerPolicy::ClickStopPropagation`). An empty heart takes a press
+//! only where it can be seen (#324).
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
 //! `tests/touch.rs` does and for the same reasons.
@@ -68,6 +69,13 @@ fn rig(can_launch: bool) -> Rig {
 
 /// [`rig`] on `form`: on the Mac's (a pointer hovers) every tile draws its Play.
 fn rig_on(can_launch: bool, form: photon::device::Form) -> Rig {
+    // Touch draws a tile's Play only on the focused tile (no hover to reveal it): the first tile
+    // holds the focus, as the remote starts there.
+    rig_with(can_launch, form, photon::screens::Ring::on(first_tile()))
+}
+
+/// [`rig_on`] with the focus ring where `ring` says.
+fn rig_with(can_launch: bool, form: photon::device::Form, ring: photon::screens::Ring) -> Rig {
     gpui_ui_kit::input::clear_all_input_states();
     let platform = gpui_macos::MacPlatform::new(true);
     let text_system = platform.text_system();
@@ -118,11 +126,7 @@ fn rig_on(can_launch: bool, form: photon::device::Form) -> Rig {
                     fold: Default::default(),
                 },
                 form,
-                // Touch draws a tile's Play only on the focused tile (no hover to reveal it): the
-                // first tile holds the focus, as the remote starts there.
-                ring: photon::screens::Ring::on(photon::elements::app_open(
-                    photon::fixtures::fake_id(2),
-                )),
+                ring,
                 art: Default::default(),
                 keyboard: None,
             };
@@ -203,6 +207,14 @@ impl Rig {
     /// A click as a Mac sends one: a move to the point, then down and up (as [`Self::tap`]).
     fn click(&mut self, x: f32, y: f32) {
         self.tap(x, y);
+    }
+
+    /// A finger's tap as the browser's host sends one: the press said to be a finger's, then a
+    /// click made of it.
+    fn finger(&mut self, x: f32, y: f32) {
+        photon::screens::kit::press_by_finger(true);
+        self.tap(x, y);
+        photon::screens::kit::press_by_finger(false);
     }
 
     fn focus(&mut self, id: gpui::SharedString) {
@@ -336,7 +348,108 @@ fn a_click_on_the_heart_or_play_does_not_open_the_tile() {
     assert!(plays > 0, "the sweep never found Play");
 }
 
+/// A finger cannot hover, so the Play disc of a tile that has no focus is not on screen for it: its
+/// tap there opens the game's page (#186), as anywhere on the cover. The pointer's click plays.
+fn a_fingers_tap_on_an_unseen_play_opens_the_tile() {
+    let mut rig = rig_on(true, photon::device::Form::Desktop);
+    let id = photon::fixtures::fake_items()[0].id;
+    let (tile, play) = (
+        photon::elements::app_open(id),
+        photon::elements::app_launch(id),
+    );
+    assert_ne!(tile, first_tile().to_string(), "a tile without the ring");
+    // The disc is centred on the cover (`tile-play-at`).
+    let bounds = photon::theme::placed(&tile).expect("the tile was drawn");
+    let (x, y) = (f32::from(bounds.center().x), f32::from(bounds.center().y));
+    rig.finger(x, y);
+    assert_eq!(rig.take_activated(), [tile]);
+    rig.click(x, y);
+    assert_eq!(rig.take_activated(), [play]);
+}
+
+/// What taps in the top right corner of game `n`'s cover press, where its heart goes.
+fn corner_presses(rig: &mut Rig, n: u128) -> std::collections::BTreeSet<String> {
+    let open = photon::elements::app_open(photon::fixtures::fake_id(n));
+    let bounds = photon::theme::placed(&open).expect("the tile was drawn");
+    let (right, top) = (f32::from(bounds.right()), f32::from(bounds.origin.y));
+    rig.take_activated();
+    for down in 1..=10 {
+        for across in 1..=10 {
+            rig.tap(right - 6.0 * across as f32, top + 6.0 * down as f32);
+        }
+    }
+    rig.take_activated().into_iter().collect()
+}
+
+/// #324: an empty heart takes presses only where it can be seen. On touch with no focus a tap in
+/// a cover's corner opens the game; a favourite's heart always shows, so it can be tapped; the
+/// focused tile (a keyboard, a pad, a remote) and every tile under a hovering pointer have theirs.
+fn an_empty_heart_is_pressed_only_where_it_shows() {
+    use photon::device::Form;
+    use photon::elements::{app_favourite, app_open};
+    use photon::fixtures::{fake_id, fake_items};
+    use photon::screens::Ring;
+    let (plain, liked) = (2, 1);
+    for (n, favourite) in [(plain, false), (liked, true)] {
+        let item = fake_items().into_iter().find(|item| item.id == fake_id(n));
+        assert_eq!(item.map(|item| item.favourite), Some(favourite), "game {n}");
+    }
+    let ring = || Ring::on(app_open(fake_id(plain)));
+    let elsewhere = || Ring::on(app_open(fake_id(liked)));
+    for (form, ring, shown) in [
+        (Form::Phone, Ring::none(), false),
+        (Form::Pad, Ring::none(), false),
+        (Form::Phone, elsewhere(), false),
+        (Form::Pad, elsewhere(), false),
+        (Form::Phone, ring(), true),
+        (Form::Pad, ring(), true),
+        (Form::Mac, Ring::none(), true),
+    ] {
+        let at = format!("{form:?}, focused {:?}", ring.focused);
+        let mut rig = rig_with(true, form, ring);
+        let pressed = corner_presses(&mut rig, plain);
+        assert_eq!(
+            pressed.contains(&app_favourite(fake_id(plain))),
+            shown,
+            "{at}: the empty heart"
+        );
+        assert!(
+            pressed.contains(&app_open(fake_id(plain))),
+            "{at}: the cover round it opens the game"
+        );
+        assert!(
+            corner_presses(&mut rig, liked).contains(&app_favourite(fake_id(liked))),
+            "{at}: a favourite's heart"
+        );
+    }
+}
+
+/// `F` on the focused tile toggles its favourite on touch too: the key does not need the heart.
+fn f_on_a_tile_toggles_its_favourite_on_touch() {
+    let mut rig = rig(true);
+    rig.focus(first_tile());
+    rig.press("f");
+    assert_eq!(
+        rig.take_activated(),
+        [photon::elements::app_favourite(photon::fixtures::fake_id(
+            2
+        ))]
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_fingers_tap_on_an_unseen_play_opens_the_tile",
+        a_fingers_tap_on_an_unseen_play_opens_the_tile,
+    ),
+    (
+        "an_empty_heart_is_pressed_only_where_it_shows",
+        an_empty_heart_is_pressed_only_where_it_shows,
+    ),
+    (
+        "f_on_a_tile_toggles_its_favourite_on_touch",
+        f_on_a_tile_toggles_its_favourite_on_touch,
+    ),
     (
         "command_return_on_a_tile_plays_and_does_not_open_it",
         command_return_on_a_tile_plays_and_does_not_open_it,

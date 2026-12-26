@@ -30,6 +30,9 @@ enum Framing {
     Length,
     /// No `Content-Length`: the body runs until the server closes the connection.
     Close,
+    /// `Content-Length` promises more than `body` has, and the connection closes after it: the
+    /// answer is lost inside its body.
+    Cut,
     /// No `Content-Length`, and `body` is written again and again until a write fails (the
     /// client went away) or `limit` bytes are out, whichever comes first. `written` counts the
     /// bytes whose `write_all` succeeded, so a test can assert on how much the client pulled.
@@ -221,6 +224,9 @@ fn serve_one(stream: &mut impl ReadWrite, handler: &Handler, log: &Mutex<Vec<Str
     if matches!(reply.framing, Framing::Length) {
         response.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
     }
+    if matches!(reply.framing, Framing::Cut) {
+        response.push_str(&format!("Content-Length: {}\r\n", reply.body.len() + 100));
+    }
     for (name, value) in &reply.headers {
         response.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -228,7 +234,7 @@ fn serve_one(stream: &mut impl ReadWrite, handler: &Handler, log: &Mutex<Vec<Str
     let _ = stream.write_all(response.as_bytes());
     if method != "HEAD" {
         match &reply.framing {
-            Framing::Length | Framing::Close => {
+            Framing::Length | Framing::Close | Framing::Cut => {
                 let _ = stream.write_all(&reply.body);
             }
             Framing::Endless { limit, written } => {
@@ -822,6 +828,266 @@ fn a_server_the_roots_trust_is_added_without_an_offer_or_the_offer_request() {
     assert_eq!(review.offer, None);
     assert_eq!(review.base_url, server.https_url());
     assert_eq!(server.seen(), ["HEAD /health"]);
+}
+
+// --- what an exchange says ----------------------------------------------------------------
+
+use crate::control::exchange::Answered;
+
+fn post(path: &str) -> HttpRequest {
+    HttpRequest {
+        method: HttpMethod::Post,
+        path: path.into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: Some(serde_json::json!({ "app_id": "x" })),
+    }
+}
+
+fn insecure(port: u16) -> ControlTransport {
+    ControlTransport::new(
+        &format!("http://127.0.0.1:{port}"),
+        &TrustPolicy {
+            pin: ServerPin::None,
+            allow_insecure_http: true,
+        },
+    )
+    .unwrap()
+}
+
+fn answered(exchange: Exchange) -> Answered {
+    match exchange {
+        Exchange::Answered(answered) => answered,
+        Exchange::Unanswered(silent) => panic!("an answer arrived: {silent:?}"),
+    }
+}
+
+/// (whether it can have been sent, why nobody answered).
+fn unanswered(exchange: Exchange) -> (Sent, SilenceCause) {
+    match exchange {
+        Exchange::Unanswered(silent) => {
+            assert!(!silent.message.is_empty());
+            (silent.sent, silent.cause)
+        }
+        Exchange::Answered(answered) => panic!("nobody answered: {answered:?}"),
+    }
+}
+
+/// ADR-0007 C1, C4: the connection failing inside the body leaves an answer, with its status and
+/// its headers, whatever the status. `execute` goes on calling it a transport failure.
+#[test]
+fn a_status_with_a_lost_body_is_an_answer() {
+    for status in [200, 201, 404, 503] {
+        let identity = Identity::new("photon.test");
+        let server = Server::https(
+            &identity,
+            Arc::new(move |_, _| Reply {
+                status,
+                headers: vec![
+                    ("Date".into(), "Tue, 02 Jun 2026 12:00:00 GMT".into()),
+                    ("Retry-After".into(), "7".into()),
+                ],
+                body: b"{\"session\":{\"id\":".to_vec(),
+                framing: Framing::Cut,
+            }),
+        );
+        let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
+        // An older failure is over once a status line arrives.
+        let _ = transport.record(TransportFailure::Unreachable("before".into()));
+        let answer = answered(transport.exchange(get("/v1/sessions/x")));
+        assert_eq!(answer.response.status, status);
+        assert!(answer.body_lost.is_some());
+        assert_eq!(answer.response.body, b"", "half a body is no body");
+        assert_eq!(answer.response.retry_after_secs(), Some(7));
+        assert_eq!(answer.response.date_unix_ms(), Some(1_780_401_600_000));
+        assert_eq!(transport.last_failure(), None, "the server did answer");
+
+        assert!(matches!(
+            transport.execute(get("/v1/sessions/x")),
+            Err(ApiError::Transport(_))
+        ));
+        assert!(transport.last_failure().is_some());
+    }
+}
+
+/// A body past the cap is a lost body too: the status had arrived.
+#[test]
+fn a_body_past_the_cap_is_an_answer() {
+    let identity = Identity::new("photon.test");
+    let (handler, _) = endless(256 * 1024, 4 * MAX_CONTROL_RESPONSE_BYTES);
+    let server = Server::https(&identity, handler);
+    let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
+    let answer = answered(transport.exchange(get("/v1/apps")));
+    assert_eq!(answer.response.status, 200);
+    assert!(answer.body_lost.unwrap().contains("larger"));
+}
+
+/// A whole answer is one, an error status included.
+#[test]
+fn an_exchange_carries_the_answer_execute_would() {
+    let server = Server::http(Arc::new(|_, _| Reply {
+        status: 409,
+        headers: vec![("Date".into(), "Tue, 02 Jun 2026 12:00:00 GMT".into())],
+        body: b"{}".to_vec(),
+        framing: Framing::Length,
+    }));
+    let transport = insecure(server.port);
+    let answer = answered(transport.exchange(post("/v1/sessions")));
+    assert_eq!(answer.body_lost, None);
+    assert_eq!(
+        answer.response,
+        transport.execute(post("/v1/sessions")).unwrap()
+    );
+}
+
+/// C2, C6: a certificate or a pin that is refused stays that, and the request never left.
+#[test]
+fn a_refused_certificate_is_a_silence_that_says_so() {
+    let identity = Identity::new("photon.test");
+    let server = Server::https(&identity, answer_ok());
+    let wrong_pin = TrustPolicy {
+        pin: ServerPin::Leaf {
+            sha256: Identity::new("other.test").sha256(),
+        },
+        allow_insecure_http: false,
+    };
+    for trust in [TrustPolicy::system_roots_only(), wrong_pin] {
+        let transport = ControlTransport::new(&server.https_url(), &trust).unwrap();
+        assert_eq!(
+            unanswered(transport.exchange(post("/v1/sessions"))),
+            (Sent::No, SilenceCause::Certificate),
+            "{trust:?}"
+        );
+        assert!(transport.last_failure().unwrap().is_certificate());
+    }
+    assert!(server.seen().is_empty());
+}
+
+/// A request that cannot be built never left either.
+#[test]
+fn a_request_that_cannot_be_built_was_not_sent() {
+    let server = Server::http(answer_ok());
+    let mut request = post("/v1/sessions");
+    request.headers.push(("X-Bad".into(), "a\nb".into()));
+    assert_eq!(
+        unanswered(insecure(server.port).exchange(request)),
+        (Sent::No, SilenceCause::Unreachable)
+    );
+    assert!(server.seen().is_empty());
+}
+
+/// Nothing listens, or nothing speaks TLS there: the request never left.
+#[test]
+fn a_connection_that_never_came_up_was_not_sent() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    assert_eq!(
+        unanswered(insecure(port).exchange(post("/v1/sessions"))),
+        (Sent::No, SilenceCause::Unreachable)
+    );
+    let identity = Identity::new("photon.test");
+    let dropping = Server::start_dropping(Some(identity.server_config()), answer_ok(), usize::MAX);
+    let transport = ControlTransport::new(&dropping.https_url(), &pinned(&identity)).unwrap();
+    assert_eq!(
+        unanswered(transport.exchange(post("/v1/sessions"))),
+        (Sent::No, SilenceCause::Unreachable)
+    );
+}
+
+/// The request was written and the connection closed, or nothing came back in time: it may have
+/// made a session, so it is never "not sent".
+#[test]
+fn a_request_that_was_written_may_have_been_received() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut chunk = [0_u8; 4096];
+            let _ = stream.read(&mut chunk); // the whole request, then a close with no answer
+        }
+    });
+    assert_eq!(
+        unanswered(insecure(port).exchange(post("/v1/sessions"))),
+        (Sent::Maybe, SilenceCause::Unreachable)
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            keep.lock().unwrap().push(stream);
+        }
+    });
+    let hung = insecure(port);
+    hung.set_request_limit(Some(Duration::from_millis(300)));
+    assert_eq!(
+        unanswered(hung.exchange(post("/v1/sessions"))),
+        (Sent::Maybe, SilenceCause::Timeout)
+    );
+}
+
+/// The first server had the request and answered with a redirect; only the second connection
+/// failed. The request was sent.
+#[test]
+fn a_connection_lost_behind_a_redirect_was_sent() {
+    let identity = Identity::new("photon.test");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = identity.server_config();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(listener); // the redirect's own connection finds nobody
+        let connection = rustls::ServerConnection::new(config).unwrap();
+        let mut stream = rustls::StreamOwned::new(connection, stream);
+        let handler: Handler = Arc::new(|_, _| Reply::redirect("/elsewhere".into()));
+        serve_one(&mut stream, &handler, &Mutex::new(Vec::new()));
+        stream.conn.send_close_notify();
+        let _ = stream.flush();
+    });
+    let transport =
+        ControlTransport::new(&format!("https://127.0.0.1:{port}"), &pinned(&identity)).unwrap();
+    assert_eq!(
+        unanswered(transport.exchange(post("/v1/sessions"))),
+        (Sent::Maybe, SilenceCause::Unreachable)
+    );
+}
+
+/// The bytes on the socket are the same whichever way a request is asked.
+#[test]
+fn an_exchange_and_an_execute_put_the_same_bytes_on_the_wire() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&heard);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut bytes = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !bytes.ends_with(b"{\"app_id\":\"x\"}") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                }
+            }
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8(bytes).expect("a text request"));
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}");
+        }
+    });
+    let transport = insecure(port);
+    transport.execute(post("/v1/sessions")).unwrap();
+    answered(transport.exchange(post("/v1/sessions")));
+    let heard = heard.lock().unwrap().clone();
+    let expected = format!(
+        "POST /v1/sessions HTTP/1.1\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\
+         accept: */*\r\nhost: 127.0.0.1:{port}\r\n\r\n{{\"app_id\":\"x\"}}"
+    );
+    assert_eq!(heard, [expected.clone(), expected]);
 }
 
 // --- a bound on each request ------------------------------------------------------------

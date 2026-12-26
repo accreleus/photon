@@ -73,6 +73,68 @@ The licence files here:
    offered as the primary selection (never a password field's). Other platforms are unchanged.
    Photon also turns on the existing `select_all_on_ctrl` where Ctrl is the primary modifier.
 
+6. **`Input`: a text field no longer keeps its content after it closes (2026-12-25).** A
+   field's edit is kept by element id so that it outlives the frames it is drawn in; it did
+   not end when the field went away while it had focus, so the field drawn next under the
+   same id showed it. Now (`src/input/close.rs`, new, with the rule in its header):
+   - any field's edit ends when focus leaves it, whether or not it is still drawn. The
+     focus-out handler finds the entity that draws the field now by its id (it held the
+     first entity only, so a field drawn again never committed on focus-out); a field that
+     is gone has nobody to commit to, and its edit ends;
+   - a secure field's edit ends as soon as no frame draws it (`Drop for InputEntity`), with
+     or without focus, in an active window or not;
+   - a field that comes back continues an edit only if it is an ordinary field that kept
+     focus all the while and whose owner still gives the value it gave when last drawn (a
+     field scrolled out of a list and back in, as before). What is remembered between the
+     two is whether the field is secure and a fingerprint of the owner's value, no text;
+   - an owner may end a field's edit itself (`input::close_input_edit`, new and public): a
+     form that took its field's value and gave none back within one frame has not been seen
+     to change it. Photon's view calls it for a form's secure fields when the form ends;
+   - ending an edit this way overwrites its text and its history where they are
+     (`EditState::close`, with `wipe`).
+
+   Files: `src/input/close.rs` (new), `src/input/close_tests.rs` (new: the rule, and a form
+   in a window of gpui's test platform that goes away and comes back), `src/input.rs` (the
+   module; `Input::render` notes each draw and whether the entity is new; the focus-out
+   handler), `src/input/edit_state.rs` (`wipe`, `EditState::close`). The tests need
+   `gpui/test-support`: `cargo test -p photon -p gpui-ui-kit --features photon/snapshots
+   --lib input::close` from `shells/photon`.
+
+7. **`Input`: a composition is refined in place (2026-12-25, issue #283).** GPUI's input
+   handler protocol is AppKit's `NSTextInputClient`: a replacement with no range is for the
+   text being composed when there is some, and only otherwise for the selection. The field
+   used the selection always, so each update of a composition was inserted beside the last
+   one (`k`, `か`, `かな` gave `kかかな`; a dead key left its accent beside the letter). Now
+   `replace_text_in_range` (`src/input.rs`) replaces the marked text when it is given no
+   range, and an edit that does not come from the composition ends the marking
+   (`EditState::begin_text_edit`), so no later replacement goes to where marked text used
+   to be. `replace_and_mark_text_in_range` marks exactly the text it was given (it rounded
+   to whole characters, so a marked accent took its letter with it), leaves no mark when
+   that text is empty (a cancelled dead key), and counts the selection that comes with it
+   from the start of that text. Tests: `src/input/composing_tests.rs`, the calls as a Mac
+   and a browser make them.
+
+8. **`Input`: a click uses no outdated guess of the text's place, and no typed letter is lost
+   to an empty selection (2026-12-26, issues #326 and #341).** A
+   single-line field takes a letter as 8 px wide and works out the text's left edge from a
+   click and the number of letters. That edge was kept for good, so one taken from the empty
+   field, from another text or in an earlier edit could send a click behind the text to its
+   start or middle. Now (`src/input.rs`, `src/input/edit_state.rs`):
+   - in a password field every click puts the caret at the end, and a drag selects from there;
+   - in an ordinary field the edge is used only within the edit it was taken in
+     (`EditState::clicked`) and while the text is as long (`kept_text_origin`);
+   - an edit of the text ends a drag, and a selection with nothing in it ends with the edit
+     too (`EditState::begin_text_edit`). A press leaves such a selection, and so do "select
+     all" and a double click in an empty field; it grew over what was typed or pasted next, and
+     the letter after that replaced it. A selection with letters in it is replaced as before.
+
+   Still a guess: a first click in an ordinary field whose text reaches further right than
+   8 px a letter from the window's edge, a click in the middle of a text, and, while an
+   unchanged text is being edited, a second click further left than the one before, also when
+   it is behind the text. Measuring the drawn text is the rest of #326. Multi-line fields use
+   the laid-out text, as before. Tests: `src/input/click_tests.rs`; the tests in
+   `src/input/misc.rs` store the edge with the edit it was taken in.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the

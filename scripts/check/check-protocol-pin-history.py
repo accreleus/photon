@@ -56,6 +56,9 @@ KNOWN_INCOHERENT = {
     # Moved the gitlink by accident and was restored by the next commit (82a732fe). Both reached
     # integration/0.6.9 before this check existed, and that history is not rewritten (#291).
     "c20f6458a1c052d782e9ceb2b8a8cc3ec1096e4e",
+    # Meant to change only a comment in ci.yml, and moved the gitlink by accident. Undone by the next
+    # commit, a96781f7ac7a2a346d3b52c5108f2ef30f116f77; both are on integration/0.6.9.
+    "4261ed8fa955d011e7dc34b8f2e56e8c6f944f37",
 }
 
 

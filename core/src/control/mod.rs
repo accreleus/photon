@@ -50,6 +50,7 @@
 pub mod account;
 mod certificate;
 mod error;
+pub mod exchange;
 mod model;
 
 pub use certificate::{
@@ -198,6 +199,13 @@ impl HttpResponse {
         self.header("Retry-After")?.trim().parse().ok()
     }
 
+    /// The `Date` header, the server's clock when it answered, in Unix ms. `None` when it is
+    /// absent or not a date after 1970 in the one form a server may send (RFC 9110 §5.6.7).
+    pub fn date_unix_ms(&self) -> Option<u64> {
+        let date = chrono::DateTime::parse_from_rfc2822(self.header("Date")?.trim()).ok()?;
+        u64::try_from(date.timestamp_millis()).ok()
+    }
+
     /// Parse the body as JSON, or `None` when the body is empty.
     fn json(&self) -> Result<Option<Value>, ApiError> {
         if self.body.is_empty() {
@@ -223,6 +231,16 @@ pub trait HttpTransport {
     /// `Err` (the [`Client`] maps statuses to typed errors itself).
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError>;
 
+    /// Execute one request and say everything the transport knows about how it ended: an answer
+    /// whose body was lost is still an answer, and a request with no answer says why, and whether
+    /// it can have reached the server (ADR-0007 C1 to C4). The request on the wire is
+    /// [`Self::execute`]'s.
+    ///
+    /// Required, so that no transport can forget it: one built on `execute` alone would report a
+    /// lost body as silence and a refused certificate as an unreachable server. A test double
+    /// that has no more to tell says so with [`exchange::Exchange::from_executed`].
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange;
+
     /// Bound the requests this transport makes from now on to `limit`, or lift the bound with
     /// `None` (the transport's own timeout applies again). For a caller on a deadline (an app
     /// leaving the foreground, releasing its session) that cannot wait out the transport's
@@ -235,6 +253,9 @@ pub trait HttpTransport {
 impl<T: HttpTransport + ?Sized> HttpTransport for &T {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
+    }
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
+        (**self).exchange(request)
     }
     fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
@@ -249,6 +270,9 @@ impl<T: HttpTransport + ?Sized> HttpTransport for &T {
 impl<T: HttpTransport + ?Sized> HttpTransport for std::sync::Arc<T> {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
+    }
+    fn exchange(&self, request: HttpRequest) -> exchange::Exchange {
+        (**self).exchange(request)
     }
     fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
@@ -441,6 +465,11 @@ pub struct Client<T: HttpTransport> {
     /// Whether the base URL may carry a password ([`CredentialTransport`]). Required at
     /// construction, so there is no client that has not been told.
     credential_transport: CredentialTransport,
+    /// [`crate::player::LaunchPolicy::server_driven_wait`], as the player told it.
+    server_driven_wait: bool,
+    /// What [`Client::launch_idempotency`] answers. Shared state only because [`Client::me`]
+    /// takes `&self`.
+    launch_idempotency: std::sync::atomic::AtomicBool,
     /// Stats samples this client dropped before sending (over the request byte bound, or not
     /// serializable); a diagnostics counter, read with [`Client::stats_samples_dropped`].
     stats_samples_dropped: std::sync::atomic::AtomicU64,
@@ -472,6 +501,8 @@ impl<T: HttpTransport> Client<T> {
             access_token: None,
             token_expires_at: None,
             credential_transport,
+            server_driven_wait: false,
+            launch_idempotency: std::sync::atomic::AtomicBool::new(false),
             stats_samples_dropped: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -481,9 +512,40 @@ impl<T: HttpTransport> Client<T> {
         self.transport.set_request_limit(limit);
     }
 
+    /// Take the player's gate ([`crate::player::LaunchPolicy::server_driven_wait`]).
+    pub fn set_server_driven_wait(&mut self, on: bool) {
+        self.server_driven_wait = on;
+    }
+
+    /// The player's gate, off until [`Self::set_server_driven_wait`] says otherwise.
+    pub fn server_driven_wait(&self) -> bool {
+        self.server_driven_wait
+    }
+
+    /// Whether this server honours an `Idempotency-Key` on `POST /v1/sessions` (amendment 120):
+    /// `true` only once `GET /v1/me` has advertised `launch_idempotency_v1` under the token held
+    /// now. Every change of token or of server address takes it back to "no", so one server's
+    /// yes never makes a second `POST` to another one look safe.
+    pub fn launch_idempotency(&self) -> bool {
+        self.launch_idempotency
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Hold this token, or none, and forget what was learned under the last one.
+    fn hold_token(
+        &mut self,
+        access_token: Option<String>,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        self.access_token = access_token;
+        self.token_expires_at = expires_at;
+        *self.launch_idempotency.get_mut() = false;
+    }
+
     /// Replace the credential decision, when the shell's stored server address changes under a
     /// live client.
     pub fn set_credential_transport(&mut self, credential_transport: CredentialTransport) {
+        *self.launch_idempotency.get_mut() = false;
         self.credential_transport = credential_transport;
     }
 
@@ -505,8 +567,7 @@ impl<T: HttpTransport> Client<T> {
         token: impl Into<String>,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
-        self.access_token = Some(token.into());
-        self.token_expires_at = expires_at;
+        self.hold_token(Some(token.into()), expires_at);
     }
 
     /// The current bearer token, if [`Client::login`] has succeeded.
@@ -539,8 +600,7 @@ impl<T: HttpTransport> Client<T> {
         access_token: impl Into<String>,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
-        self.access_token = Some(access_token.into());
-        self.token_expires_at = expires_at;
+        self.hold_token(Some(access_token.into()), expires_at);
     }
 
     /// Drop the stored token locally, without calling the server.
@@ -548,8 +608,7 @@ impl<T: HttpTransport> Client<T> {
     /// This is for a token the server has already rejected: [`Client::logout`] revokes a *live*
     /// token, and calling it with a credential known to be dead can only fail again.
     pub fn forget_token(&mut self) {
-        self.access_token = None;
-        self.token_expires_at = None;
+        self.hold_token(None, None);
     }
 
     /// `POST /v1/auth/login`. On success the returned [`LoginResponse`]'s token is stored and used
@@ -567,8 +626,7 @@ impl<T: HttpTransport> Client<T> {
         let resp = self.send(HttpMethod::Post, "/v1/auth/login", false, Some(body))?;
         self.reject_plaintext_refusal("/v1/auth/login", &resp)?;
         let session: LoginResponse = self.decode(resp, &[200])?;
-        self.access_token = Some(session.access_token.clone());
-        self.token_expires_at = session.expires_at;
+        self.hold_token(Some(session.access_token.clone()), session.expires_at);
         Ok(session)
     }
 
@@ -577,16 +635,24 @@ impl<T: HttpTransport> Client<T> {
     pub fn logout(&mut self) -> Result<(), ApiError> {
         let resp = self.send(HttpMethod::Post, "/v1/auth/logout", true, None)?;
         self.ok_status(&resp, &[200, 204])?;
-        self.access_token = None;
-        self.token_expires_at = None;
+        self.hold_token(None, None);
         Ok(())
     }
 
     /// `GET /v1/me` — the current user. The body wraps the user in a `user` envelope
-    /// (`control-api.md`), so the field is unwrapped before decoding.
+    /// (`control-api.md`), so the field is unwrapped before decoding. Also reads the capability
+    /// beside it ([`Client::launch_idempotency`]).
     pub fn me(&self) -> Result<User, ApiError> {
         let resp = self.send(HttpMethod::Get, "/v1/me", true, None)?;
-        self.decode_field(resp, &[200], "user")
+        let honoured = resp
+            .json()
+            .ok()
+            .flatten()
+            .is_some_and(|body| body["launch_idempotency_v1"] == Value::Bool(true));
+        let user = self.decode_field(resp, &[200], "user")?;
+        self.launch_idempotency
+            .store(honoured, std::sync::atomic::Ordering::Relaxed);
+        Ok(user)
     }
 
     /// `GET /v1/me/profiles` — stream-profile eligibility + recommendation for the caller's device
@@ -632,8 +698,7 @@ impl<T: HttpTransport> Client<T> {
         }
         self.ok_status(&resp, &[204])?;
         // Every active token (including the bearer used for this call) is now revoked server-side.
-        self.access_token = None;
-        self.token_expires_at = None;
+        self.hold_token(None, None);
         Ok(PasswordChangeOutcome {
             needs_relogin: true,
         })
@@ -1055,7 +1120,55 @@ impl<T: HttpTransport> Client<T> {
         first_error.map_or(Ok(()), Err)
     }
 
+    // --- a launch's requests, as exchanges (ADR-0007 C1 to C4) -----------------------
+    //
+    // The same requests as `launch`, `get_session`, `list_sessions` and `mint_signaling`, with
+    // everything the transport knows about the answer. `crate::control_answer` says what each
+    // answer means. The one error is local and nothing was sent: there is no token to send.
+
+    /// `POST /v1/sessions` with this body, as it is: every repeat of one launch sends the same.
+    pub fn exchange_launch(&self, body: &Value) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Post, "/v1/sessions", Some(body.clone()))
+    }
+
+    /// `GET /v1/sessions/{id}`.
+    pub fn exchange_session(&self, id: Uuid) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Get, &format!("/v1/sessions/{id}"), None)
+    }
+
+    /// `GET /v1/sessions`, the first page with the server's defaults: the newest sessions.
+    pub fn exchange_sessions(&self) -> Result<exchange::Exchange, ApiError> {
+        self.exchange(HttpMethod::Get, "/v1/sessions", None)
+    }
+
+    /// `POST /v1/sessions/{id}/signaling-token` or `…/transport-token`.
+    pub fn exchange_mint(
+        &self,
+        id: Uuid,
+        route: crate::launch_wait::TokenKind,
+    ) -> Result<exchange::Exchange, ApiError> {
+        let route = match route {
+            crate::launch_wait::TokenKind::Signaling => "signaling-token",
+            crate::launch_wait::TokenKind::Transport => "transport-token",
+        };
+        self.exchange(
+            HttpMethod::Post,
+            &format!("/v1/sessions/{id}/{route}"),
+            None,
+        )
+    }
+
     // --- internals ---------------------------------------------------------------
+
+    fn exchange(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<exchange::Exchange, ApiError> {
+        let request = self.request(method, path, true, body)?;
+        Ok(self.transport.exchange(request))
+    }
 
     /// Build and execute a request, attaching auth + JSON headers as needed.
     fn send(
@@ -1065,6 +1178,18 @@ impl<T: HttpTransport> Client<T> {
         auth: bool,
         body: Option<Value>,
     ) -> Result<HttpResponse, ApiError> {
+        let request = self.request(method, path, auth, body)?;
+        self.transport.execute(request)
+    }
+
+    /// Build a request, attaching auth + JSON headers as needed.
+    fn request(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        auth: bool,
+        body: Option<Value>,
+    ) -> Result<HttpRequest, ApiError> {
         // Amendment 50, enforced before a body exists: a password must never be put on the wire
         // over plain HTTP, so the refusal is local rather than waiting for the server's 403.
         if is_credential_path(path) && !self.credential_transport.permits_credentials() {
@@ -1093,13 +1218,12 @@ impl<T: HttpTransport> Client<T> {
                 ));
             }
         }
-        let request = HttpRequest {
+        Ok(HttpRequest {
             method,
             path: path.to_string(),
             headers,
             body,
-        };
-        self.transport.execute(request)
+        })
     }
 
     /// Decode a success response body into `D`, mapping non-success statuses to [`ApiError`].
@@ -1246,6 +1370,12 @@ mod tests {
             }
             Ok(r.remove(0))
         }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
+        }
     }
 
     fn ok(status: u16, json: Value) -> HttpResponse {
@@ -1314,6 +1444,94 @@ mod tests {
             "created_at": "2026-06-01T00:00:00Z", "started_at": "2026-06-01T00:00:01Z",
             "ended_at": null
         })
+    }
+
+    fn me_resp(capability: Option<Value>) -> HttpResponse {
+        let mut body = serde_json::json!({
+            "user": { "id": USER_ID, "email": "a@b.com", "username": "ada", "role": "user" }
+        });
+        if let Some(value) = capability {
+            body["launch_idempotency_v1"] = value;
+        }
+        ok(200, body)
+    }
+
+    /// Amendment 120: no until it is read, and only a plain `true` is yes. A failed read
+    /// teaches nothing either way.
+    #[test]
+    fn launch_idempotency_is_no_until_me_says_yes() {
+        let reads = [
+            (Some(serde_json::json!(true)), true),
+            (Some(serde_json::json!(false)), false),
+            (None, false),
+            (Some(serde_json::json!("true")), false),
+            (Some(serde_json::json!(1)), false),
+            (Some(Value::Null), false),
+        ];
+        for (served, honoured) in reads {
+            let mock = MockTransport::new(vec![
+                me_resp(served.clone()),
+                err(503, "x"),
+                HttpResponse::new(200, b"{\"launch_idempotency_v1\":true}".to_vec()),
+            ]);
+            let mut client = Client::new(mock, ClientConfig::new(), https());
+            client.restore_token("t", None);
+            assert!(!client.launch_idempotency(), "not read yet");
+            client.me().unwrap();
+            assert_eq!(client.launch_idempotency(), honoured, "{served:?}");
+            client.me().unwrap_err();
+            assert_eq!(client.launch_idempotency(), honoured, "a 503 says nothing");
+            client.me().unwrap_err();
+            assert_eq!(client.launch_idempotency(), honoured, "nor does no user");
+        }
+        // The latest answer wins: a server that was rolled back no longer honours the key.
+        let mock = MockTransport::new(vec![me_resp(Some(true.into())), me_resp(None)]);
+        let mut client = Client::new(mock, ClientConfig::new(), https());
+        client.restore_token("t", None);
+        client.me().unwrap();
+        assert!(client.launch_idempotency());
+        client.me().unwrap();
+        assert!(!client.launch_idempotency());
+    }
+
+    /// It must not survive a sign-out, another account, or another server.
+    #[test]
+    fn launch_idempotency_is_forgotten_with_the_token_and_the_server() {
+        type Step = fn(&mut Client<MockTransport>);
+        let steps: [(&str, Vec<HttpResponse>, Step); 7] = [
+            ("sign out", vec![HttpResponse::new(204, vec![])], |c| {
+                c.logout().unwrap();
+            }),
+            ("a dead token", vec![], |c| c.forget_token()),
+            ("another token", vec![], |c| c.restore_token("t2", None)),
+            ("an adopted token", vec![], |c| {
+                c.adopt_access_token("t2", None);
+            }),
+            ("a sign-in", vec![login_resp()], |c| {
+                c.login("a@b.com", "pw").unwrap();
+            }),
+            (
+                "a new password",
+                vec![HttpResponse::new(204, vec![])],
+                |c| {
+                    c.change_password("a", "b").unwrap();
+                },
+            ),
+            ("another server", vec![], |c| {
+                c.set_credential_transport(https());
+            }),
+        ];
+        for (name, answers, step) in steps {
+            let mut responses = vec![me_resp(Some(true.into()))];
+            responses.extend(answers);
+            let mut client =
+                Client::new(MockTransport::new(responses), ClientConfig::new(), https());
+            client.restore_token("t", None);
+            client.me().unwrap();
+            assert!(client.launch_idempotency(), "{name}: read");
+            step(&mut client);
+            assert!(!client.launch_idempotency(), "{name}: still a yes");
+        }
     }
 
     #[test]
@@ -2113,6 +2331,54 @@ mod tests {
             format!("/v1/sessions/{SESSION_ID}/signaling-token")
         );
         assert!(request.body.is_none());
+    }
+
+    /// #213: every released control plane answers the signaling-token mint for an ended session
+    /// with `409 conflict`, not the contract's `409 session_not_reconnectable`. The player's
+    /// control plane reads any `409` from that route as the session having ended, and from no
+    /// other route: a launch's `409 conflict` stays an ordinary refusal.
+    #[test]
+    fn the_players_mint_reads_any_409_as_the_session_ended_and_a_launch_does_not() {
+        use crate::player::{CancellationToken, ControlFailure, ControlPlane, LaunchIntent};
+
+        for code in ["conflict", "session_not_reconnectable", "anything"] {
+            let mut client = authed_client(vec![err(409, code)]);
+            assert_eq!(
+                ControlPlane::mint_signaling(&mut client, SESSION_ID.parse().unwrap()),
+                Err(ControlFailure::SessionNotReconnectable),
+                "{code}"
+            );
+            assert_eq!(
+                client.transport.last().path,
+                format!("/v1/sessions/{SESSION_ID}/signaling-token")
+            );
+        }
+        let mut client = authed_client(vec![err(404, "not_found")]);
+        assert_eq!(
+            ControlPlane::mint_signaling(&mut client, SESSION_ID.parse().unwrap()),
+            Err(ControlFailure::SessionGone)
+        );
+
+        let mut client = authed_client(vec![err(409, "conflict")]);
+        let intent = LaunchIntent {
+            manual_dimensions: None,
+            codec: None,
+            app_id: APP_ID.parse().unwrap(),
+            profile_id: None,
+            microphone: false,
+            pyrowave: false,
+        };
+        let refused = ControlPlane::launch(&mut client, &intent, &CancellationToken::new());
+        assert!(
+            matches!(
+                refused,
+                Err(ControlFailure::Other {
+                    retryable: false,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]

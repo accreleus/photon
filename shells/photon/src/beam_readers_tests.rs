@@ -88,6 +88,26 @@ pub(super) fn code_only(source: &str) -> Vec<u8> {
                 .map_or(s.len(), |n| i + 2 + n + 2);
             blank(&mut out, i, end);
             i = end;
+        } else if (i == 0 || !ident(s[i - 1]))
+            && (s[i] == b'r' || (matches!(s[i], b'b' | b'c') && s.get(i + 1) == Some(&b'r')))
+        {
+            let r = i + usize::from(s[i] != b'r');
+            let hashes = s[r + 1..].iter().take_while(|&&c| c == b'#').count();
+            let q = r + 1 + hashes;
+            if s.get(q) == Some(&b'"') {
+                let mut j = q + 1;
+                while j < s.len()
+                    && !(s[j] == b'"'
+                        && j + 1 + hashes <= s.len()
+                        && s[j + 1..j + 1 + hashes].iter().all(|&c| c == b'#'))
+                {
+                    j += 1;
+                }
+                blank(&mut out, q + 1, j.min(s.len()));
+                i = (j + 1 + hashes).min(s.len());
+            } else {
+                i += 1;
+            }
         } else if s[i] == b'"' {
             let mut j = i + 1;
             while j < s.len() && s[j] != b'"' {

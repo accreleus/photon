@@ -634,7 +634,7 @@ fn capture(
             reduce_transparency: fixtures::reduce_transparency(fixture.name),
         }))
     });
-    cx.update(|app| app.set_global(crate::theme::Viewport(wide / layout.scale)));
+    cx.update(|app| crate::theme::set_viewport(size(px(wide), px(tall)), app));
     let session = screen.is_session() || couch;
     // The open shelf's content depth, as the first draw measures it.
     let shelf: std::rc::Rc<std::cell::Cell<Option<f64>>> = Default::default();
@@ -719,6 +719,10 @@ fn capture(
     }
     if let Some(target) = target {
         cx.update_window(any, |_, window, app| window.focus(&target, app))?;
+        // A list scrolls to the row focused in it on the frame after (`game_view::option_reveal`).
+        cx.update_window(any, |_, window, app| {
+            let _ = window.draw(app);
+        })?;
     }
     // The pointer over an element: its hover styles show on the next draw.
     if let Some((x, y)) = fixtures::hover(fixture.name) {

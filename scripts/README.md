@@ -27,8 +27,9 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
-| `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for GStreamer 1.28.6. |
+| `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
+| `install-locked-gstreamer.sh` | Installs exactly the Homebrew media runtime of the release lock. Lists what it would replace; `--yes` does it, and leaves a clone of `homebrew/core` at the lock's commit (its header says how to go back). |
 | `stage-gstreamer-macos.sh` | Copies the GStreamer runtime into a `Photon.app`. Used by `photon-macos-app.sh`. |
 
 **`dev/`: local development**
@@ -44,7 +45,10 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 
 | Script | What it does |
 | --- | --- |
-| `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. |
+| `check-photon-macos.sh` | The macOS gate: fmt, clippy, tests with and without `snapshots`, offscreen snapshots, a dev `Photon.app`. Fails when any package of the installed media runtime is not the release lock's (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, loudly). |
+| `test-gstreamer-lock.sh` | Self-test of that version check. Builds nothing. |
+| `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
+| `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-protocol-pin-history.py` | Against the base branch: every commit's gitlink matches `protocol.pin`, the pin only moves forward, and a move is marked (`test_check_protocol_pin_history.py` tests it). |
@@ -63,6 +67,7 @@ first).
 and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
+`test-gstreamer-sbom-licences.sh` tests `generate-gstreamer-sbom.sh`'s licence-file finder.
 
 `mobile_backend_licences.py` puts the licence texts of the vendored UI crates into the iOS, tvOS and
 Android builds and fails a build without them (`test_mobile_backend_licences.py` tests it).
@@ -72,4 +77,4 @@ notices do not name it (`docs/release-checklist.md`; `test_check_desktop_notice.
 
 **`lib/`: sourced by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock).

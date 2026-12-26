@@ -800,7 +800,11 @@ impl MediaCandidate for FakeEngine {
             }
             // This fake issues no restarts of its own, so there is nothing to hold.
             CandidateCommand::HoldIceRestarts { .. } => {}
+            // This fake has no peer connections to replace: every re-attach keeps what it has.
             CandidateCommand::Reattach { .. } => {
+                self.events.push_back(CandidateEvent::AttachServed {
+                    new_peer_connections: false,
+                });
                 self.events.push_back(CandidateEvent::Reattached);
             }
             CandidateCommand::SourceSwapped { .. } => {
@@ -894,6 +898,8 @@ mod tests {
             },
             reattach: false,
             webtransport: None,
+            advertised_codecs: Default::default(),
+            udp_relays_only: false,
         }
     }
 

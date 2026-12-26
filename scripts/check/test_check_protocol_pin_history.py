@@ -245,8 +245,14 @@ class CheckProtocolPinHistoryTest(unittest.TestCase):
         self.fx.remote_branch("main", "HEAD")
         self.assert_exit(2, env={"GITHUB_EVENT_NAME": "pull_request"}, contains="not guessed")
 
-    def test_the_only_known_exception_is_the_recorded_commit(self) -> None:
-        self.assertEqual(mod.KNOWN_INCOHERENT, {"c20f6458a1c052d782e9ceb2b8a8cc3ec1096e4e"})
+    def test_the_only_known_exceptions_are_the_two_recorded_commits(self) -> None:
+        self.assertEqual(
+            mod.KNOWN_INCOHERENT,
+            {
+                "c20f6458a1c052d782e9ceb2b8a8cc3ec1096e4e",
+                "4261ed8fa955d011e7dc34b8f2e56e8c6f944f37",
+            },
+        )
 
     def test_known_exception_passes_alone_and_hides_no_other_commit(self) -> None:
         self.fx.commit("docs: known accident", gitlink=self.fx.old)

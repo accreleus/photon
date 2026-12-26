@@ -323,6 +323,29 @@ impl AppModel {
         self.save_local_prefs();
     }
 
+    /// "Use relays over TCP" as Account shows it: `None` in the browser, which makes the
+    /// connection itself, and in a build that plays nothing. Whether the media runtime uses such
+    /// relays (`relay::TcpRelays`) is known only once it has started, which showing a page must not
+    /// make it do, so the setting's help says what it needs.
+    pub(super) fn tcp_relays_setting(&self) -> Option<bool> {
+        use crate::device::Decoders;
+        match self.device.decoders() {
+            Decoders::Browser(_) | Decoders::Nothing => None,
+            Decoders::VideoToolbox | Decoders::Hardware(_) => Some(self.tcp_relays),
+        }
+    }
+
+    /// Flip Account > Stream quality's "Use relays over TCP": kept on this device, and told to
+    /// core at once for the next session.
+    pub(super) fn toggle_tcp_relays(&mut self) {
+        self.tcp_relays = !self.tcp_relays;
+        self.edits += 1;
+        self.save_local_prefs();
+        if let Some(runtime) = self.runtime() {
+            runtime.dispatch(PlayerAction::SetTcpRelays(self.tcp_relays));
+        }
+    }
+
     /// Where the window's full screen is headed: a toggle asked this frame, else the change owed
     /// or in flight, else where the view last said it is.
     pub fn fullscreen_heading(&self) -> bool {
@@ -885,6 +908,7 @@ impl AppModel {
             pads_to_ui: old.pads_to_ui,
             ..HudState::default()
         };
+        self.live.forget_pill();
         self.sync_hud_pads();
     }
 
@@ -980,6 +1004,7 @@ impl AppModel {
             stats_details_open: self.hud.stats_details_open,
             cards: hud::stat_cards(&readout, &self.hud.history),
             rows: hud::stat_rows(&readout),
+            connection: quasar_client_core::session_view::connection::lines(&state.connection),
             verdict: state
                 .account
                 .session_verdict

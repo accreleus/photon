@@ -26,7 +26,7 @@ mod tests;
 
 use quasar_client_core::timing::Instant;
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 
 pub use driver::{Driver, Outgoing, PilotHost, WindowInfo};
@@ -35,19 +35,6 @@ pub use server::{Connection, Incoming, Listener, SocketFile};
 
 use crate::model::AppModel;
 use crate::screens::Screen;
-
-/// The socket path given with `--automation`, if any.
-pub fn socket_arg(mut args: impl Iterator<Item = String>) -> Option<PathBuf> {
-    while let Some(arg) = args.next() {
-        if arg == "--automation" {
-            return args.next().map(PathBuf::from);
-        }
-        if let Some(path) = arg.strip_prefix("--automation=") {
-            return Some(PathBuf::from(path));
-        }
-    }
-    None
-}
 
 /// The driver and the connections. Main thread only.
 pub struct Pilot {

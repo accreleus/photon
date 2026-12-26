@@ -112,6 +112,12 @@ impl AppModel {
         self.form() == crate::device::Form::Tv
     }
 
+    /// A controller's Home turns Couch mode on here: not in a browser. The screens' words about it
+    /// follow (Account > Appearance).
+    pub(super) fn home_enters_couch(&self) -> bool {
+        self.live.input.home_enters_couch()
+    }
+
     /// Couch mode can be entered here: on a desktop only. An Apple TV is the TV form already,
     /// and an iPhone or an iPad has no TV layout to take (its switch is not drawn, and its
     /// controller's Home button and the chord do nothing).
@@ -203,7 +209,9 @@ impl AppModel {
         }
         match couch::guide(&self.couch, self.frame_showing(), self.device_is_tv()) {
             Guide::Enter => {
-                self.set_couch(true);
+                if self.home_enters_couch() {
+                    self.set_couch(true);
+                }
             }
             Guide::GoHome => {
                 self.couch_prompt = false;

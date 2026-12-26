@@ -136,13 +136,13 @@ fn all_signals_launch(launch: u64) -> LaunchProgress {
     }
 }
 
-// --- 1. `launch_answered` publish gate ----------------------------------------------------------
+// --- 1. `launch_answered` waits for its own action -----------------------------------------------
 
-/// A refusal or problem already published at (or before) the press (`publishes <= since`) is not
-/// treated as this launch's answer, either before or after `tick()` absorbs the press. The very
-/// first publish after the press (`publishes == since + 1`) answers it, right at the boundary.
+/// A refusal or problem on record at the press is not treated as this launch's answer, either
+/// before or after `tick()` absorbs the press. The first publish with the launch's own action
+/// finished answers it.
 #[test]
-fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_after_press() {
+fn launch_answered_blocks_pre_press_and_answers_once_its_action_has_finished() {
     let mut pre_press_refusal = home_state(&NAMES);
     pre_press_refusal.problem = Some(no_host_problem("earlier refusal"));
 
@@ -151,7 +151,7 @@ fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_af
     let (mut rig, runtime) = playing_home_rig(&store, pre_press_refusal.clone());
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
 
-    // At `publishes == since`, before `tick()` (`ending_now` via `asked`).
+    // Before `tick()` (`ending_now` via the unabsorbed press).
     assert!(rig.model.loader_up(), "pre-press problem must not answer");
     assert_eq!(
         loader_on(&rig).map(|v| v.title),
@@ -159,24 +159,21 @@ fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_af
     );
     assert_eq!(toast_on(&rig), None);
 
-    // Still at `publishes == since`, after `tick()` absorbs into `following`.
+    // After `tick()` absorbs into `following`.
     rig.model.tick();
-    assert!(
-        rig.model.loader_up(),
-        "absorbing at publishes == since must keep the loader up"
-    );
+    assert!(rig.model.loader_up(), "absorbing must keep the loader up");
     assert_eq!(
         loader_on(&rig).map(|v| v.title),
         Some("Starting Orbital Garden".to_owned())
     );
     assert_eq!(toast_on(&rig), None);
 
-    // Exact boundary: first publish after the press (`publishes == since + 1`) answers it.
+    // Its action has finished.
     let mut after_press_refusal = home_state(&NAMES);
     after_press_refusal.problem = Some(no_host_problem("no host available"));
     runtime.publish(after_press_refusal.clone());
 
-    let panel = toast_on(&rig).expect("first publish after press answers before tick");
+    let panel = toast_on(&rig).expect("its answer shows before tick");
     assert_eq!(panel.toast.variant, ToastVariant::Danger);
     assert_eq!(panel.toast.title, "Launch failed");
     assert_eq!(panel.toast.detail.as_deref(), Some("no host available"));
@@ -188,7 +185,7 @@ fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_af
     assert_eq!(held.toast.title, "Launch failed");
     assert_eq!(held.toast.detail.as_deref(), Some("no host available"));
 
-    // Subcase B: un-absorbed (`asked`) path across the exact boundary without an intervening tick.
+    // Subcase B: un-absorbed path without an intervening tick.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, pre_press_refusal);
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -196,12 +193,12 @@ fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_af
     assert!(loader_on(&rig).is_some());
 
     runtime.publish(after_press_refusal);
-    assert!(!rig.model.loader_up(), "answered at since + 1 before tick");
-    let panel = toast_on(&rig).expect("unrefreshed press answered at exact boundary");
+    assert!(!rig.model.loader_up(), "answered before tick");
+    let panel = toast_on(&rig).expect("unrefreshed press answered");
     assert_eq!(panel.toast.title, "Launch failed");
     assert_eq!(panel.toast.detail.as_deref(), Some("no host available"));
 
-    // Subcase C: Continue playing (`resume_with`) also respects the publish gate.
+    // Subcase C: Continue playing (`resume_with`) waits for its own action too.
     let store = Store::new();
     let mut resume_pre_press = home_state(&NAMES);
     resume_pre_press.resumable_sessions = vec![live_record(SESSION, 3, Some(1_000))];
@@ -235,7 +232,7 @@ fn launch_answered_publish_gate_blocks_pre_press_and_answers_on_first_publish_af
 /// - a refusal published while that stale session remains on record answers the launch and shows
 ///   the refusal toast (even when the stale session belonged to another app), both before and
 ///   after `tick()`;
-/// - re-publishing that same stale session with no problem does not falsely end the launch.
+/// - re-publishing that same stale session before the launch has run does not end it.
 #[test]
 fn stale_session_at_press_answers_on_refusal_and_ignores_stale_republish() {
     let stale_other_app = loading_state(
@@ -297,8 +294,8 @@ fn stale_session_at_press_answers_on_refusal_and_ignores_stale_republish() {
     assert_refusal_toast(&frame.toast.expect("refusal toast from unrefreshed press"));
     assert_eq!(frame.problem, None);
 
-    // Subcase C: stale terminal session of the SAME app (app 2) re-published with no problem must
-    // NOT end the new launch of app 2.
+    // Subcase C: stale terminal session of the SAME app (app 2) re-published before the launch
+    // has run must NOT end the new launch of app 2.
     let store = Store::new();
     let stale_same_app = loading_state(
         2,
@@ -313,16 +310,16 @@ fn stale_session_at_press_answers_on_refusal_and_ignores_stale_republish() {
     rig.model.tick();
     assert!(rig.model.loader_up());
 
-    runtime.publish(stale_same_app);
+    runtime.publish_meanwhile(stale_same_app);
     assert!(
         rig.model.loader_up(),
-        "stale terminal session without a new problem must not answer before tick"
+        "stale terminal session must not answer before tick"
     );
     assert!(loader_on(&rig).is_some());
     rig.model.tick();
     assert!(
         rig.model.loader_up(),
-        "stale terminal session without a new problem must not end the launch on tick"
+        "stale terminal session must not end the launch on tick"
     );
     assert_eq!(
         loader_on(&rig).map(|v| v.title),
@@ -333,7 +330,8 @@ fn stale_session_at_press_answers_on_refusal_and_ignores_stale_republish() {
 // --- 3. Terminal session belonging to another app -----------------------------------------------
 
 /// A terminal (`Stopped` or `Failed`) session belonging to a different app (`app_id` mismatch)
-/// does not end an active launch, either before or after `tick()` absorbs the press.
+/// published before the launch has run does not end it, either before or after `tick()` absorbs the
+/// press.
 #[test]
 fn terminal_session_of_another_app_does_not_end_launch() {
     let other_stopped = loading_state(
@@ -364,7 +362,7 @@ fn terminal_session_of_another_app_does_not_end_launch() {
         Some("Starting Orbital Garden".to_owned())
     );
 
-    runtime.publish(other_stopped.clone());
+    runtime.publish_meanwhile(other_stopped.clone());
     assert!(rig.model.loader_up());
     rig.model.tick();
     assert!(
@@ -377,7 +375,7 @@ fn terminal_session_of_another_app_does_not_end_launch() {
     );
     assert!(!rig.model.failure_held());
 
-    runtime.publish(other_failed.clone());
+    runtime.publish_meanwhile(other_failed.clone());
     assert!(rig.model.loader_up());
     assert!(!rig.model.failure_held());
     rig.model.tick();
@@ -413,14 +411,14 @@ fn terminal_session_of_another_app_does_not_end_launch() {
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
 
-    runtime.publish(other_stopped);
+    runtime.publish_meanwhile(other_stopped);
     assert!(
         rig.model.loader_up(),
         "another app's Stopped session must not answer an unrefreshed press"
     );
     assert!(loader_on(&rig).is_some());
 
-    runtime.publish(other_failed);
+    runtime.publish_meanwhile(other_failed);
     assert!(
         rig.model.loader_up(),
         "another app's Failed session must not answer an unrefreshed press"
@@ -432,15 +430,15 @@ fn terminal_session_of_another_app_does_not_end_launch() {
     );
 }
 
-// --- 4. `problem_at_press` ignored --------------------------------------------------------------
+// --- 4. The problem at the press ignored ---------------------------------------------------------
 
-/// A problem that was already published at the press (`problem_at_press`), as well as that problem
-/// clearing to `None` while the stale session remains published, is not read as this launch's
-/// answer. Only a distinct new problem answers it. Tested for both a normal launch retry and a
+/// A problem that was already published at the press, as well as that problem clearing to `None`
+/// while the stale session remains published, is not read as this launch's answer before its own
+/// action has finished. Tested for both a normal launch retry and a
 /// Take-back resume.
 #[test]
 fn problem_present_at_press_is_not_treated_as_launch_answer() {
-    // Subcase A: normal launch retry (`mod.rs` `Asked::problem_at_press`).
+    // Subcase A: normal launch retry (`mod.rs`).
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -460,18 +458,18 @@ fn problem_present_at_press_is_not_treated_as_launch_answer() {
     rig.model.tick();
     assert_eq!(card_kind(&rig), Some(CardKind::Failure));
 
-    // Arm the card and press Retry: `stale` is the failed launch 1 and `problem_at_press` is
-    // `old_problem`.
+    // Arm the card and press Retry: `stale` is the failed launch 1, `old_problem` still on
+    // record.
     rig.clock.advance(Duration::from_millis(CARD_ARM_MS));
     rig.model.activate(elements::LOADER_FAILURE_RETRY).unwrap();
     assert!(rig.model.loader_up());
 
-    // Re-publish the stale session with the SAME `old_problem` (`publishes == since + 1`): must
-    // not answer either before `tick()` (`asked`) or after `tick()` (`following`).
-    runtime.publish(failed.clone());
+    // Re-publish the stale session with the SAME `old_problem` before the launch has run:
+    // must not answer either before or after `tick()`.
+    runtime.publish_meanwhile(failed.clone());
     assert!(
         rig.model.loader_up(),
-        "re-published problem_at_press must not answer before tick"
+        "the re-published problem must not answer before tick"
     );
     assert!(!rig.model.failure_held());
     assert!(loader_on(&rig).is_some());
@@ -479,29 +477,29 @@ fn problem_present_at_press_is_not_treated_as_launch_answer() {
     rig.model.tick();
     assert!(
         rig.model.loader_up(),
-        "re-published problem_at_press must not answer on tick"
+        "the re-published problem must not answer on tick"
     );
     assert!(!rig.model.failure_held());
     assert!(loader_on(&rig).is_some());
 
     // Clearing the old problem to `None` while the stale session stays published must also keep
-    // the loader up (checks `state.problem.is_some()` in the stale arm).
+    // the loader up.
     let mut problem_cleared = failed.clone();
     problem_cleared.problem = None;
-    runtime.publish(problem_cleared);
+    runtime.publish_meanwhile(problem_cleared);
     assert!(rig.model.loader_up());
     rig.model.tick();
     assert!(
         rig.model.loader_up(),
-        "clearing problem_at_press to None must not end the launch"
+        "clearing the problem must not end the launch"
     );
     assert!(!rig.model.failure_held());
 
-    // A distinct new problem while the stale session is still published DOES answer the launch.
+    // The launch has run and was refused, the stale session still published.
     let mut new_refusal = failed;
     new_refusal.problem = Some(no_host_problem("hosts full now"));
     runtime.publish(new_refusal);
-    let pending = toast_on(&rig).expect("distinct new problem answers before tick");
+    let pending = toast_on(&rig).expect("the refusal answers before tick");
     assert_eq!(pending.toast.detail.as_deref(), Some("hosts full now"));
     rig.model.tick();
     assert!(!rig.model.loader_up());
@@ -509,7 +507,7 @@ fn problem_present_at_press_is_not_treated_as_launch_answer() {
     let held = toast_on(&rig).expect("new refusal toast held after tick");
     assert_eq!(held.toast.detail.as_deref(), Some("hosts full now"));
 
-    // Subcase B: Take back resume (`session_life.rs` `Asked::problem_at_press`).
+    // Subcase B: Take back resume (`session_life.rs`).
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(
         &store,
@@ -530,17 +528,17 @@ fn problem_present_at_press_is_not_treated_as_launch_answer() {
     assert!(rig.model.loader_up());
 
     // Re-publish the stale TakenOver session with the SAME problem: must stay loading.
-    runtime.publish(taken.clone());
+    runtime.publish_meanwhile(taken.clone());
     assert!(rig.model.loader_up());
     assert!(!rig.model.failure_held());
     rig.model.tick();
     assert!(
         rig.model.loader_up(),
-        "stale TakenOver problem_at_press must not answer Take back"
+        "the stale TakenOver problem must not answer Take back"
     );
     assert!(!rig.model.failure_held());
 
-    // A new problem while the stale session stays published answers Take back with RejoinExpired.
+    // The Take back has run and was refused: RejoinExpired.
     let mut gone = taken;
     gone.problem = Some(problem(
         ProblemKind::Control,

@@ -20,6 +20,11 @@ Also needs `wasm-bindgen-cli` at the lock's `wasm-bindgen` version, binaryen's `
 `play/THIRD-PARTY-NOTICES.txt` and the four font OFL texts beside `play/assets/`, and enforces a
 2.5 MiB (2,621,440 bytes) brotli budget on the `.wasm` module.
 
+The host must serve `play.html` for `/play` and for **every** `/play/*` path that is not a file under
+`/play/assets/` (`/play/library`, `/play/game/<id>`, …): the address is the route on screen, so a
+reload or a link asks the server for it. A host that answers 404 there breaks both, so
+check the Quasar version it is deployed to; `serve-play.py` does it locally.
+
 Deploy: copy `target/play-web/`'s contents (or extract `photon-play-<version>.tar.gz` from
 `.github/workflows/play-web.yml`) into the server's web root, beside the React app's
 `index.html`. Locally:
@@ -44,6 +49,7 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 |---|---|
 | The document, no inline script | `web/play.html` |
 | Renderer probe, sticky classic flag, `/play` ↔ `/app`, sign-in redirects | `web/bootstrap.js`, `web/routes.js` (`node --test web/routes.test.mjs`) |
+| Start-up checks; keys held since before the page opened (`dropHeldKeys`) | `web/startup.js` (`node --test web/startup.test.mjs`) |
 | A thread's worker script (a real file: the CSP allows no `blob:` worker) | `web/worker.js` |
 | Start-up, panic → classic view | `src/lib.rs`, `src/page.rs` |
 | The web app's token → in-memory storage, signed in | `src/seed.rs` |
@@ -55,8 +61,9 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 | Game input through core's router, pointer lock | `src/input.rs`, `web/media.js` |
 | Fixed screen states (`--fixtures`) | `src/fixture.rs` |
 
-The module never navigates: it emits `photon:ready`, `photon:fail` and `photon:signed-out` on
-`document`, and `gpui_web` emits `gpui:graphics-ready` / `gpui:graphics-unavailable`; the
+The module never leaves the document: it writes its own history entries (`src/page.rs`
+`write_entry`, from `photon::model::address`, so the address is the route on screen) and emits
+`photon:ready`, `photon:fail`, `photon:moved` and `photon:signed-out` on `document`, and `gpui_web` emits `gpui:graphics-ready` / `gpui:graphics-unavailable`; the
 bootstrap decides.
 
 Threads: core's player (and the artwork decoders) run on Web Workers over shared memory, through

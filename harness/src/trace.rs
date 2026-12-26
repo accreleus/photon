@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
+use quasar_client_core::capability::Capabilities;
 use quasar_client_core::control::{
     Client, ClientConfig, CredentialTransport, HttpTransport, SessionState,
 };
@@ -468,18 +468,10 @@ pub fn run<T: HttpTransport + Send + Sync + 'static>(
 
     // Step 3: device probe, before any launch, same device_key as login (control-api.md §B.6),
     // via `PlayerAction::ReportCapabilities` — the same action a shell dispatches.
-    let report = Capabilities::macos_videotoolbox(
+    let report = Capabilities::headless(
         "quasar-harness-trace",
-        OsInfo {
-            name: "macOS".into(),
-            version: env::var("QUASAR_HARNESS_OS_VERSION").unwrap_or_else(|_| "26.6".into()),
-            arch: std::env::consts::ARCH.into(),
-        },
-        None,
-        Measurements::unmeasured(),
-        Vec::new(),
-    )
-    .with_render_path("gstreamer+videotoolbox+headless-null-sink");
+        env::var("QUASAR_HARNESS_OS_VERSION").unwrap_or_else(|_| "26.6".into()),
+    );
     let state = guard
         .player
         .dispatch(PlayerAction::ReportCapabilities(Box::new(report)));

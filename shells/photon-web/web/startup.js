@@ -310,3 +310,55 @@ export function startWatchdog(
     doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
   };
 }
+
+/**
+ * A page that goes away, and one that the browser kept and shows again on Back or Forward.
+ *
+ * On `pagehide` (the page is unloaded, or kept): `leaving()`, which ends the forms that hold a
+ * secure field, and then `hide()`, which takes what the page drew off the screen. Each runs
+ * whatever the other did. On a
+ * `pageshow` after that (the kept page is shown again, whether the event says `persisted` or
+ * not): `reload()`, so the page starts anew at its own address and checks its sign-in as every
+ * load does, and no hidden page can stay. The page does not show itself again before that.
+ *
+ * The first
+ * `pageshow` of a load has no `pagehide` before it, and changes nothing.
+ *
+ * Call it as the page starts: the module's own `pagehide` listener (the record a reload
+ * rejoins from) is added later and so runs after these.
+ */
+export function startAnewWhenRestored(target, { leaving, hide, reload }) {
+  let left = false;
+  target.addEventListener("pagehide", () => {
+    left = true;
+    for (const step of [leaving, hide]) {
+      try {
+        step();
+      } catch { /* the page is going: the next step still runs */ }
+    }
+  });
+  target.addEventListener("pageshow", (event) => {
+    if (left || event.persisted) reload();
+  });
+}
+
+/**
+ * Keep from the page the keys that were down before it opened (#186): the Enter that opened a
+ * game's link is repeated here, where the focus is on Play, and nothing was pressed. A key's
+ * repeats and its release pass only after a press this page saw. Call it before anything else
+ * listens to keys on `target`, as the page starts.
+ */
+export function dropHeldKeys(target) {
+  const pressed = new Set();
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  target.addEventListener("keydown", (event) => {
+    if (!event.repeat) pressed.add(event.code);
+    else if (!pressed.has(event.code)) stop(event);
+  }, true);
+  target.addEventListener("keyup", (event) => {
+    if (!pressed.delete(event.code)) stop(event);
+  }, true);
+}

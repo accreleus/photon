@@ -170,6 +170,12 @@ mod tests {
             self.0.lock().unwrap().push(request.path);
             Err(ApiError::Transport("recorder: no server".into()))
         }
+        fn exchange(
+            &self,
+            request: crate::control::HttpRequest,
+        ) -> crate::control::exchange::Exchange {
+            crate::control::exchange::Exchange::from_executed(self.execute(request))
+        }
     }
 
     impl TransportBaseUrl for Recorder {
@@ -313,6 +319,7 @@ mod tests {
             state_detail: None,
             reconnect_attempt: 0,
             next_attempt_at_ms: None,
+            recovery: Default::default(),
             microphone: false,
             stream_health: Default::default(),
             background_media_active: false,

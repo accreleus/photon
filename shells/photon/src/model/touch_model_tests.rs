@@ -2,7 +2,9 @@
 //! and what reaches the platform's game input.
 
 use super::*;
-use crate::model::touch::{Control, Phase, Posture};
+use crate::model::hud::Dock;
+use crate::model::touch::{Control, PadLayout, Phase, Posture};
+use quasar_client_core::player::StripPosition;
 
 /// A phone signed in to A with a session playing, its HUD at rest, the session's area laid out
 /// as an iPhone in landscape (inside the safe area).
@@ -326,6 +328,230 @@ fn the_pad_keeps_clear_of_the_resting_hud_in_landscape() {
         .controls
         .iter()
         .all(|placed| !crate::model::touch::meets(placed.bounds(), clear)));
+}
+
+/// What the pad keeps clear in `area` for a pill on `dock`, laid out at `seen`.
+fn clear_of(area: Rect, dock: Dock, seen: Option<Rect>) -> Rect {
+    crate::model::touch::hud_rest_clear(area, dock, seen)
+}
+
+/// The resting pill as `hud_view` lays it out, `long` points along its edge.
+fn pill_on(area: Rect, dock: Dock, long: f64) -> Rect {
+    let (clear, gap) = (clear_of(area, dock, None), crate::model::touch::PAD_GAP);
+    if dock.horizontal() {
+        Rect {
+            x: area.x + (area.width - long) / 2.0,
+            y: clear.y + gap,
+            width: long,
+            height: clear.height - gap * 2.0,
+        }
+    } else {
+        Rect {
+            x: clear.x + gap,
+            y: area.y + (area.height - long) / 2.0,
+            width: clear.width - gap * 2.0,
+            height: long,
+        }
+    }
+}
+
+/// The pad is laid out for `clear` and for no more than that, without a fault. The screen is
+/// presented twice, as it may be before any layout (a controller's press that is answered with the
+/// screen after it, and then the frame).
+fn assert_clears(rig: &Rig, area: Rect, band: Option<(f64, f64)>, clear: Rect, what: &str) {
+    for presented in 1..=2 {
+        let layout = touch_of(rig).unwrap().pad.expect("the pad").layout;
+        assert_eq!(
+            layout.faults(band, Some(clear)),
+            0,
+            "{what}, presented {presented}: {layout:?}"
+        );
+        assert_eq!(
+            layout,
+            PadLayout::overlay_avoiding(area, band, Some(clear)),
+            "{what}, presented {presented}: laid out for something else"
+        );
+    }
+}
+
+/// The session's state with the account's dock at `position`, or not known yet.
+fn docked(position: Option<StripPosition>) -> PlayerState {
+    let mut state = signed_in();
+    state.library = library_of_names(&["Rally Forever"]);
+    state.session = Some(crate::model::fixture::active_session(
+        uuid::Uuid::from_u128(1),
+    ));
+    state.account.ui_preferences.value = position.map(ui_prefs);
+    state
+}
+
+/// The account's dock comes after the session's first pill, which rests on the default edge until
+/// then. The pad is laid out for the pill where it rests now: not for all there is between the two
+/// edges, which no layout can keep clear of, and which would stay for as long as the area does.
+/// The same on every edge, and after the phone is turned and turned back on each.
+#[test]
+fn a_dock_that_changes_moves_the_pad_out_of_the_pill() {
+    let store = Store::new();
+    let (mut rig, runtime) = phone_rig(&store, 0);
+    // Three frames, the pill laid out at the end of each: the pad is clear of it from the first.
+    let settle = |rig: &Rig, area: Rect, dock: Dock| {
+        rig.model.touch_area_hook()(area);
+        assert_eq!(session_of(rig).hud.unwrap().prefs.dock, dock);
+        for frame in 0..3 {
+            let what = format!("{dock:?} in {area:?}, frame {frame}");
+            assert_clears(rig, area, None, clear_of(area, dock, None), &what);
+            rig.model.hud_hook()(Some(pill_on(area, dock, 298.0)));
+        }
+    };
+    settle(&rig, UPRIGHT, Dock::Bottom);
+    for (position, dock) in [
+        (StripPosition::Top, Dock::Top),
+        (StripPosition::Left, Dock::Left),
+        (StripPosition::Right, Dock::Right),
+        (StripPosition::Bottom, Dock::Bottom),
+    ] {
+        runtime.publish(docked(Some(position)));
+        rig.model.tick();
+        for area in [UPRIGHT, LANDSCAPE, UPRIGHT] {
+            settle(&rig, area, dock);
+        }
+    }
+}
+
+/// The menu closed: the pad keeps clear of the pill, not of the section that was open, which is
+/// what was laid out last until the next frame is.
+#[test]
+fn the_open_menu_is_not_kept_clear_once_it_closes() {
+    let store = Store::new();
+    let (mut rig, _runtime) = phone_rig(&store, 0);
+    rig.model.touch_area_hook()(UPRIGHT);
+    let clear = clear_of(UPRIGHT, Dock::Bottom, None);
+    let pill = pill_on(UPRIGHT, Dock::Bottom, 298.0);
+    assert_clears(&rig, UPRIGHT, None, clear, "at rest");
+    rig.model.hud_hook()(Some(pill));
+    rig.model.hud_summon().expect("summoned");
+    rig.model
+        .hud_activate(&crate::elements::hud_tab(
+            crate::model::hud::HudTab::Display,
+        ))
+        .expect("a section");
+    assert!(touch_of(&rig).unwrap().pad.is_none());
+    rig.model.hud_hook()(Some(Rect {
+        x: 0.0,
+        y: 500.0,
+        width: 402.0,
+        height: 340.0,
+    }));
+    rig.model.hud_summon().expect("closed");
+    assert_clears(&rig, UPRIGHT, None, clear, "closed");
+    rig.model.hud_hook()(Some(pill));
+    assert_clears(&rig, UPRIGHT, None, clear, "and laid out");
+}
+
+/// A pill longer than the estimate is kept clear as laid out, and while it stays at rest a shorter
+/// one never moves the pad. Closing the menu, where the pill's figures are chosen, starts afresh
+/// with the next pill laid out, and the view is asked to draw again for it.
+#[test]
+fn a_long_pill_is_kept_clear_until_the_menu_was_open() {
+    let store = Store::new();
+    let (mut rig, _runtime) = phone_rig(&store, 0);
+    let long = pill_on(LANDSCAPE, Dock::Bottom, 460.0);
+    let short = pill_on(LANDSCAPE, Dock::Bottom, 298.0);
+    let estimate = clear_of(LANDSCAPE, Dock::Bottom, None);
+    let whole = clear_of(LANDSCAPE, Dock::Bottom, Some(long));
+    let laid_out = rig.model.hud_hook();
+    assert_clears(&rig, LANDSCAPE, None, estimate, "not laid out yet");
+    assert!(laid_out(Some(long)), "it outgrew the pad's room");
+    assert_clears(&rig, LANDSCAPE, None, whole, "long");
+    assert!(!laid_out(Some(long)), "the pad has made room for it");
+    assert!(!laid_out(Some(short)));
+    assert_clears(&rig, LANDSCAPE, None, whole, "short, still at rest");
+
+    rig.model.hud_summon().expect("summoned");
+    assert!(touch_of(&rig).unwrap().pad.is_none());
+    rig.model.hud_summon().expect("closed");
+    assert_clears(&rig, LANDSCAPE, None, whole, "closed, not laid out yet");
+    assert!(laid_out(Some(short)), "the pad keeps more clear than that");
+    assert_clears(&rig, LANDSCAPE, None, estimate, "afresh");
+    assert!(!laid_out(Some(short)));
+}
+
+/// Opened flat from a table, the HUD leaves the pad's pane for the person's edge: where it rested
+/// under the fold is not kept clear. Also with the person's dock at the top, as the pane's is.
+#[test]
+fn the_pill_of_the_table_layout_is_forgotten_flat() {
+    let store = Store::new();
+    let (mut rig, runtime) = phone_rig(&store, 0);
+    rig.model.touch_area_hook()(UPRIGHT);
+    for (position, dock) in [
+        (StripPosition::Bottom, Dock::Bottom),
+        (StripPosition::Top, Dock::Top),
+    ] {
+        runtime.publish(docked(Some(position)));
+        rig.model.tick();
+        let clear = clear_of(UPRIGHT, dock, None);
+        assert_clears(&rig, UPRIGHT, None, clear, "flat");
+        rig.model.hud_hook()(Some(pill_on(UPRIGHT, dock, 298.0)));
+        rig.model.set_posture(Posture::HalfFolded {
+            fold_top: 420.0,
+            fold_bottom: 452.0,
+        });
+        assert!(touch_of(&rig).unwrap().split.is_some());
+        rig.model.hud_hook()(Some(Rect {
+            x: 52.0,
+            y: 464.0,
+            width: 298.0,
+            height: 36.0,
+        }));
+        rig.model.set_posture(Posture::Flat);
+        assert_clears(&rig, UPRIGHT, None, clear, "flat again");
+    }
+}
+
+/// Beside an upright fold the pill keeps to the wider pane. When that is the other one, where it
+/// rested in the first is not kept clear.
+#[test]
+fn the_pill_of_the_other_pane_is_forgotten() {
+    let store = Store::new();
+    let (rig, _runtime) = phone_rig(&store, 0);
+    let gap = crate::model::touch::PAD_GAP;
+    for band in [(407.0, 427.0), (447.0, 467.0), (407.0, 427.0)] {
+        rig.model.set_posture(Posture::FoldedUpright {
+            fold_left: band.0,
+            fold_right: band.1,
+        });
+        let pane = crate::model::touch::hud_pane(LANDSCAPE, Dock::Bottom, Some(band));
+        let clear =
+            crate::model::touch::hud_rest_clear_at(LANDSCAPE, Dock::Bottom, None, pane, 1.0);
+        assert_clears(&rig, LANDSCAPE, Some(band), clear, "folded");
+        rig.model.hud_hook()(Some(Rect {
+            x: clear.x + gap,
+            y: clear.y + gap,
+            width: clear.width - gap * 2.0,
+            height: clear.height - gap * 2.0,
+        }));
+        assert_clears(&rig, LANDSCAPE, Some(band), clear, "and laid out");
+    }
+}
+
+/// A session's long pill takes no room from the next session's pad.
+#[test]
+fn the_next_session_starts_without_the_last_ones_pill() {
+    let store = Store::new();
+    let (mut rig, runtime) = phone_rig(&store, 0);
+    let long = pill_on(LANDSCAPE, Dock::Bottom, 460.0);
+    let whole = clear_of(LANDSCAPE, Dock::Bottom, Some(long));
+    assert!(touch_of(&rig).unwrap().pad.is_some());
+    rig.model.hud_hook()(Some(long));
+    assert_clears(&rig, LANDSCAPE, None, whole, "the first");
+
+    let mut state = docked(None);
+    let session = state.session.as_mut().expect("a session");
+    session.id = Some(uuid::Uuid::from_u128(2));
+    runtime.publish(state);
+    rig.model.tick();
+    let estimate = clear_of(LANDSCAPE, Dock::Bottom, None);
+    assert_clears(&rig, LANDSCAPE, None, estimate, "the second");
 }
 
 /// The split toggle means something only on a phone held upright and not half folded.

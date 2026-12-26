@@ -36,6 +36,8 @@ compile_error!("the `test-hold-rebuild` feature is for debug builds only (debug_
 
 /// The add-server trust flow: address, review, pin, LAN acknowledgement, what is stored (#332).
 pub mod add_server;
+/// The video codecs this client offered to decode for a session, and the check against them.
+pub mod advertised_codecs;
 pub mod api;
 /// The art-derived accent (Photon design language §3.1): one hue per image, for the beam and the
 /// canvas glow. Pure arithmetic over decoded pixels.
@@ -43,10 +45,15 @@ pub mod art_accent;
 /// Bench mode: the `quasar-benchapp` marker read from decoded frames, for glass-to-glass and
 /// input-to-photon.
 pub mod bench;
+/// What a browser's page is told when a session attaches (`/play`).
+pub mod browser_page;
 pub mod capability;
 /// ACC-45 — the ping/pong clock-offset window and the `trace/clock` post policy.
 pub mod clock_offset;
 pub mod control;
+/// ADR-0007 C3 to C5: what a control answer means to a launch, per route, as the launch-wait
+/// machine's own events. Not wired into [`player`] yet.
+pub mod control_answer;
 /// #217 — the shared-policy owner of the audio path's delay decision, sibling to [`playout`].
 pub mod delay_budget;
 /// NCR-15 — the redacted, inspectable diagnostic bundle.
@@ -57,6 +64,9 @@ pub mod input;
 pub mod input_capture;
 pub mod keymap;
 pub mod launch_outcome;
+/// ADR-0007: the launch-wait machine, a sans-IO `step` from the Press to the first frame. Not
+/// wired into [`player`] yet.
+pub mod launch_wait;
 pub mod logging;
 pub mod media;
 pub mod media_candidate;
@@ -66,6 +76,8 @@ pub mod media_candidate;
 pub mod media_fake;
 pub mod media_silence;
 pub mod player;
+/// What each served ICE server is really used as, and whether this client uses it (#292).
+pub mod relay;
 pub mod session_view;
 /// What each action is: its role, tone, target and words, from `design/semantics.json` (#13).
 pub mod ui;
@@ -118,6 +130,13 @@ pub mod wire;
 ))]
 pub(crate) mod media_shared;
 
+/// What Android's engine does with an access unit and a decoder, with nothing of Android's or
+/// GStreamer's in it (ADR-0008 §2). Tests only for now: the PR that brings the engine adds
+/// `all(target_os = "android", feature = "gstreamer-android")` here, with that feature (an unknown
+/// feature's name is a warning).
+#[cfg(test)]
+pub(crate) mod media_android;
+
 // The measured GStreamer candidate behind the native-shell interface. This module owns WebRTC,
 // decoded buffers, audio, and plugin policy; a shell sees only state and actions. One
 // platform-neutral engine (`media_gstreamer`) plus one adapter per platform — `apple` for the
@@ -154,15 +173,21 @@ pub const CONTRACT_VERSION: &str = "git-597b704";
 /// Client semver as the wire carries it: `client_version` in the P9-01 login handshake, the
 /// `X-Quasar-Client-Version` header and the capability report. `control-api.md` makes it a strict
 /// `MAJOR.MINOR.PATCH`, with no pre-release or build suffix. A login carrying a malformed value is
-/// refused with `426` by a server that sets a version floor, so a pre-release build (`0.6.0-alpha.1`)
-/// presents its release core (`0.6.0`). The full string is [`CLIENT_BUILD_VERSION`].
-pub const CLIENT_VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_PATCH"),
-);
+/// refused with `426` by a server that sets a version floor.
+///
+/// It is stated here, not derived from the crate version, because a server and its operator can
+/// only tell builds apart by this value (`QUASAR_MIN_CLIENT_VERSION` is compared with it), and a
+/// pre-release series (`0.6.0-alpha.N`) would otherwise present one value for every build in it.
+/// Two rules, both held by tests below:
+///
+/// - It only moves up. Every later build presents this value or a higher one, so a floor an
+///   operator sets keeps meaning "this build or newer".
+/// - It is never below the crate's own release core (`MAJOR.MINOR.PATCH` of
+///   [`CLIENT_BUILD_VERSION`]): raise it with the crate version, or ahead of it, never behind.
+///
+/// The browser build (`shells/photon-web`) presents the same value. The full build string, for
+/// people, is [`CLIENT_BUILD_VERSION`].
+pub const CLIENT_VERSION: &str = "0.6.1";
 
 /// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
 /// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
@@ -178,16 +203,37 @@ mod tests {
         assert!(!CLIENT_VERSION.is_empty());
     }
 
+    fn release_core(version: &str) -> [u64; 3] {
+        let core = version.split(['-', '+']).next().unwrap_or_default();
+        let parts: Vec<u64> = core.split('.').map(|p| p.parse().unwrap()).collect();
+        [parts[0], parts[1], parts[2]]
+    }
+
     #[test]
-    fn the_wire_version_is_strict_semver_and_the_build_version_extends_it() {
+    fn the_wire_version_is_strict_semver() {
         let parts: Vec<&str> = CLIENT_VERSION.split('.').collect();
         assert!(
             parts.len() == 3
-                && parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+                && parts.iter().all(|p| {
+                    !p.is_empty()
+                        && p.chars().all(|c| c.is_ascii_digit())
+                        && (*p == "0" || !p.starts_with('0'))
+                }),
             "{CLIENT_VERSION:?} is not MAJOR.MINOR.PATCH"
         );
-        assert!(CLIENT_BUILD_VERSION.starts_with(CLIENT_VERSION));
+    }
+
+    #[test]
+    fn the_wire_version_is_never_below_the_crates_release_core() {
+        assert!(
+            release_core(CLIENT_VERSION) >= release_core(CLIENT_BUILD_VERSION),
+            "the wire version {CLIENT_VERSION} is below the build {CLIENT_BUILD_VERSION}"
+        );
+    }
+
+    /// The value only moves up: this floor is raised with it and never lowered.
+    #[test]
+    fn the_wire_version_has_not_moved_down() {
+        assert!(release_core(CLIENT_VERSION) >= [0, 6, 1]);
     }
 }

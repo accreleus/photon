@@ -17,6 +17,20 @@ use crate::screens::{
     Palette, PaletteGroup, PaletteRow, Screen, ServerRow, Servers, Session, SignIn,
 };
 
+/// Whether [`screen`] is the sign-in form, for the model's rule about what was typed into it
+/// (`AppModel::hold_form_rule`). The same conditions as [`screen`]'s, without building it.
+pub(super) fn shows_sign_in(model: &AppModel) -> bool {
+    let Some(runtime) = model.runtime() else {
+        return false;
+    };
+    let published = runtime.snapshot();
+    !model.restoring
+        && matches!(published.state.screen(), PlayerScreen::SignIn)
+        && model.session_shown(&published.state).is_none()
+        && model.card_shown(&published).is_none()
+        && model.pending_loader(&published).is_none()
+}
+
 /// What to draw for `model` now. Hides the video view whenever no session is on screen.
 pub(super) fn screen(model: &AppModel) -> Screen {
     let runtime = model.runtime();
@@ -29,11 +43,11 @@ pub(super) fn screen(model: &AppModel) -> Screen {
     }
     if let (Some(published), None) = (&snapshot, &session) {
         // Only while signed in: a sign-out or another server leaves no card behind.
-        if let Some(card) = model.card_shown(&published.state) {
+        if let Some(card) = model.card_shown(published) {
             return Screen::Session(failure_screen(&published.state, &card));
         }
         // From the press, before core has published a session for it.
-        if let Some((app_id, view)) = model.pending_loader(&published.state) {
+        if let Some((app_id, view)) = model.pending_loader(published) {
             return Screen::Session(pending_screen(&published.state, app_id, view));
         }
     }
@@ -162,12 +176,7 @@ pub(super) fn screen(model: &AppModel) -> Screen {
             // Core's screen for the state (#332). A session the model is cancelling is not shown:
             // the signed-in frame is.
             if !matches!(published.state.screen(), PlayerScreen::SignIn) {
-                Screen::Frame(frame_screen(
-                    model,
-                    runtime.as_ref(),
-                    &published.state,
-                    published.changes,
-                ))
+                Screen::Frame(frame_screen(model, runtime.as_ref(), published))
             } else if model.restoring {
                 Screen::AddServer(AddServer {
                     address: model.fields.address.clone(),
@@ -280,6 +289,10 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
             match &add.step {
                 AddStep::Checking { base, .. } => learn(base),
                 AddStep::LanWarning { input } => learn(input),
+                AddStep::OtherServer { name, last } => {
+                    learn(name);
+                    last.iter().for_each(|last| learn(last));
+                }
                 AddStep::Review(offer) => {
                     learn(&offer.base_url);
                     learn(&offer.subject);
@@ -340,6 +353,10 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
                 },
                 AddStep::LanWarning { .. } => AddStep::LanWarning {
                     input: HIDDEN_SERVER.to_owned(),
+                },
+                AddStep::OtherServer { last, .. } => AddStep::OtherServer {
+                    name: HIDDEN_SERVER.to_owned(),
+                    last: last.map(|_| HIDDEN_SERVER.to_owned()),
                 },
                 AddStep::Review(mut offer) => {
                     offer.base_url = HIDDEN_SERVER.to_owned();
@@ -449,6 +466,10 @@ fn add_server_screen(model: &AppModel) -> AddServer {
             base: base.clone(),
             held_launch: model.launch_held(),
         },
+        Setup::OtherServer { server, .. } => {
+            let (name, last) = model.server_choice(*server);
+            AddStep::OtherServer { name, last }
+        }
         Setup::Review { review } => match review.offer.as_ref() {
             Some(offer) => AddStep::Review(offer_view(&review.base_url, offer)),
             None => AddStep::Entry {
@@ -565,9 +586,9 @@ fn stream_label(stream: &quasar_client_core::player::StreamDescription) -> Strin
 fn frame_screen(
     model: &AppModel,
     runtime: &dyn Runtime,
-    state: &PlayerState,
-    changes: u64,
+    published: &crate::runtime::Published,
 ) -> Frame {
+    let (state, changes): (&PlayerState, u64) = (&published.state, published.changes);
     let route = model.route();
     let page = match route {
         Route::Home => Page::Home(model.home_screen(state)),
@@ -590,7 +611,7 @@ fn frame_screen(
             .problem
             .as_ref()
             .filter(|problem| {
-                !model.problem_represented(problem) && model.ending_now(state).is_none()
+                !model.problem_represented(problem) && model.ending_now(published).is_none()
             })
             .map(|p| p.message.clone()),
         not_remembered: model
@@ -606,7 +627,7 @@ fn frame_screen(
             .launches
             .toast()
             .map(super::loading::toast_panel)
-            .or_else(|| match model.ending_now(state) {
+            .or_else(|| match model.ending_now(published) {
                 Some(super::loading::Ending::Toast(toast)) => {
                     Some(super::loading::toast_panel(&toast))
                 }

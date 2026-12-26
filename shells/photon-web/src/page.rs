@@ -7,9 +7,20 @@
 //! - `photon:ready` (`detail`: what drew) once the first frame is on screen;
 //! - `photon:fail` (`detail`: why) when the renderer cannot run (a panic, no adapter): the
 //!   bootstrap sets the sticky classic flag and goes to the matching `/app` route;
+//! - `photon:moved` when the route on screen changed the page's address (its history entries are
+//!   written here, `write_entry`: the document stays), so the classic link follows it;
 //! - `photon:signed-out` when the server refuses the web token (401): the bootstrap goes to
-//!   `/login?next=`.
+//!   `/login?next=`;
+//! - `photon:sign-in` when the person signed out, or in, inside the page (`detail`: the
+//!   account's id, empty after a sign-out): the page runs on a sign-in of its own from then on,
+//!   and the stored one no longer decides about it (`sign_in.rs`). A sign-out is sent at the
+//!   press, before the server is asked (`AppModel::on_sign_out`): the bootstrap removes what is
+//!   stored of that account's sign-in and leaves the sign-out note, there and then.
+//!
+//! The other way, the bootstrap tells the module with `photon:leaving` that the page goes away
+//! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]).
 
+use photon::model::address::{AddressBar, Write};
 use wasm_bindgen::JsValue;
 
 pub fn now_ms() -> f64 {
@@ -98,6 +109,14 @@ pub fn library_ready() {
 /// A worker thread's failure, for the page's thread to report ([`watch`]).
 static WORKER_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Whether the tab is hidden (`document.hidden`): in the background, or its window minimized.
+/// A page with no document (a worker) is not hidden.
+pub fn hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
 /// The player cannot go on: the bootstrap falls back to the classic view. From a worker thread
 /// (which has no document) the page's thread reports it on its next look ([`watch`]).
 pub fn fail(why: &str) {
@@ -141,6 +160,122 @@ pub fn signed_out() {
     emit("photon:signed-out", "");
 }
 
+/// The sign-in changed inside the page (`sign_in::Followed`).
+pub fn sign_in_changed(told: &crate::sign_in::Told) {
+    match told {
+        crate::sign_in::Told::SignedOut => emit("photon:sign-in", ""),
+        crate::sign_in::Told::SignedIn(account) => emit("photon:sign-in", account),
+    }
+}
+
+/// The page has the keyboard's focus now.
+pub fn focused() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.has_focus().ok())
+        .unwrap_or(false)
+}
+
+/// Where /play is served: what a route's address ([`photon::model::nav::Route::address`]) is
+/// after.
+const ROOT: &str = "/play";
+
+/// The browser moved to another of this page's history entries: its address after [`ROOT`], and
+/// what this page kept in it.
+pub struct Moved {
+    pub address: String,
+    pub state: Option<String>,
+}
+
+/// The entry on screen now.
+pub fn entry() -> Moved {
+    let window = web_sys::window();
+    let path = window
+        .as_ref()
+        .and_then(|w| w.location().pathname().ok())
+        .unwrap_or_default();
+    let state = window
+        .and_then(|w| w.history().ok())
+        .and_then(|history| history.state().ok())
+        .and_then(|state| state.as_string());
+    Moved {
+        address: path.strip_prefix(ROOT).unwrap_or_default().to_owned(),
+        state,
+    }
+}
+
+/// Hear that the page goes away (`photon:leaving`, the bootstrap's word at `pagehide`): it is
+/// unloaded, or the browser keeps it to show it again on Back or Forward.
+pub fn on_leaving(heard: impl FnMut() + 'static) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let leaving = Closure::<dyn FnMut()>::new(heard);
+    let _ = document
+        .add_event_listener_with_callback("photon:leaving", leaving.as_ref().unchecked_ref());
+    leaving.forget();
+}
+
+/// Hear the browser's Back and Forward between this page's entries.
+pub fn on_moved(heard: impl Fn(Moved) + 'static) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let moved = Closure::<dyn Fn()>::new(move || {
+        heard(entry());
+        emit("photon:moved", "");
+    });
+    let _ = window.add_event_listener_with_callback("popstate", moved.as_ref().unchecked_ref());
+    moved.forget();
+}
+
+/// Write the bar's entry as `write` says, keeping the address's query. No navigation: the
+/// document stays.
+pub fn write_entry(write: Write, bar: &AddressBar) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let search = window.location().search().unwrap_or_default();
+    let url = format!("{ROOT}{}{search}", bar.address());
+    let state = JsValue::from_str(&bar.state());
+    let written = match write {
+        Write::Push => history.push_state_with_url(&state, "", Some(&url)),
+        Write::Replace => history.replace_state_with_url(&state, "", Some(&url)),
+        Write::Back(entries) => history.go_with_delta(-(entries as i32)),
+    };
+    if written.is_err() {
+        photon::log_line!("photon-web: the browser refused a history entry");
+    }
+    emit("photon:moved", "");
+}
+
+/// Tell the kit whose press each one is, before the canvas hears it: gpui hands the views a
+/// finger's (or a pen's) tap as a mouse click, and a tile's Play disc shows only under a mouse's
+/// pointer (#186).
+pub fn tell_presses() {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let down = Closure::<dyn Fn(web_sys::PointerEvent)>::new(|event: web_sys::PointerEvent| {
+        photon::screens::kit::press_by_finger(event.pointer_type() != "mouse");
+    });
+    let _ = window.add_event_listener_with_callback_and_bool(
+        "pointerdown",
+        down.as_ref().unchecked_ref(),
+        true,
+    );
+    down.forget();
+}
+
 /// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
 /// unloaded: a reload rejoins it within the server's peer-rejoin grace.
 const PLAYING: &str = "photon.play.playing";
@@ -150,15 +285,16 @@ fn tab_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
 }
 
-/// Record the session on screen (`session id`, `app id`), or that none is.
-pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>) {
+/// Record the session on screen (`session id`, `app id`) and whose it is (`account`: the id of
+/// the account the page is signed in to, never the token), or that none is.
+pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>, account: Option<&str>) {
     let Some(storage) = tab_storage() else {
         return;
     };
     let _ = match kept {
         Some((session, app)) => storage.set_item(
             PLAYING,
-            &serde_json::json!({ "s": session, "a": app }).to_string(),
+            &serde_json::json!({ "s": session, "a": app, "w": account }).to_string(),
         ),
         None => storage.remove_item(PLAYING),
     };
@@ -172,7 +308,17 @@ pub fn keep_through_reload() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let unload = Closure::<dyn FnMut()>::new(|| {
+    // `left`: the page went away once. `restored`: the browser has shown it again since.
+    let left = std::rc::Rc::new(std::cell::Cell::new(false));
+    let restored = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (had_left, was_restored) = (std::rc::Rc::clone(&left), std::rc::Rc::clone(&restored));
+    let unload = Closure::<dyn FnMut()>::new(move || {
+        left.set(true);
+        // A page that was shown again and now loads itself anew wrote its record when the
+        // person left: the grace counts from then (`rejoin::writes_its_record`).
+        if !crate::rejoin::writes_its_record(was_restored.get()) {
+            return;
+        }
         let Some(storage) = tab_storage() else {
             return;
         };
@@ -189,8 +335,18 @@ pub fn keep_through_reload() {
     });
     let _ = window.add_event_listener_with_callback("pagehide", unload.as_ref().unchecked_ref());
     unload.forget();
-    // Restored from the back/forward cache: this page lives on, so its own record is void.
-    let shown = Closure::<dyn FnMut()>::new(|| {
+    // A page shown for the first time voids a record left in the tab; but one that went away
+    // and is shown again loads itself anew (the bootstrap's `startAnewWhenRestored`), and that
+    // load rejoins from the record (`rejoin::voids_its_record`).
+    let shown = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+        let persisted = js_sys::Reflect::get(&event, &JsValue::from_str("persisted"))
+            .ok()
+            .and_then(|persisted| persisted.as_bool())
+            .unwrap_or(false);
+        if !crate::rejoin::voids_its_record(persisted || had_left.get()) {
+            restored.set(true);
+            return;
+        }
         if let Some(storage) = tab_storage() {
             let _ = storage.remove_item(REJOIN);
         }
@@ -199,13 +355,13 @@ pub fn keep_through_reload() {
     shown.forget();
 }
 
-/// How long after a page left its session is still rejoined: the server's peer-rejoin grace (one
-/// second, then ten) with room for the page to load. Later (a tab reopened, a return from
-/// another site), the session is gone, and Home offers whatever the server still lists.
-const REJOIN_WITHIN_MS: i64 = 15_000;
-
 /// The session the page before this one played as it unloaded (`session id`, `app id`, when it
-/// left, UNIX ms), once and only within [`REJOIN_WITHIN_MS`]: read, then forgotten.
+/// left, UNIX ms), once, and only inside the grace and for the same account
+/// (`rejoin::rejoins`): read, then forgotten.
+///
+/// This is read as the page starts, before the server has said who the token is for, so the
+/// account compared is the one the bootstrap read beside the stored sign-in. Whether the
+/// session is that account's is the server's to check when the page asks to rejoin it.
 pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let storage = tab_storage()?;
     let text = storage.get_item(REJOIN).ok().flatten();
@@ -215,8 +371,9 @@ pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let session = kept["s"].as_str()?.parse().ok()?;
     let app = kept["a"].as_str()?.parse().ok()?;
     let at = kept["at"].as_i64()?;
-    let age = js_sys::Date::now() as i64 - at;
-    if !(0..=REJOIN_WITHIN_MS).contains(&age) {
+    let now = js_sys::Date::now() as i64;
+    let here = crate::seed::web_account_id();
+    if !crate::rejoin::rejoins(at, kept["w"].as_str(), now, here.as_deref()) {
         return None;
     }
     Some((session, app, at))

@@ -1,10 +1,12 @@
 //! The live player: photon's app model over this origin's control plane, signed in with the web
 //! app's token (`seed`), drawn by photon's own screens, as the macOS and mobile hosts do.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, IntoElement, Render, Task, Window};
+use photon::model::address::AddressBar;
 use photon::model::platform::{Reviewer, RuntimeFactory, SystemClock};
 use photon::model::{AppModel, Lifecycle, Platform};
 use photon::runtime::{PlayerRuntime, Runtime};
@@ -112,6 +114,16 @@ pub struct LiveView {
     /// The session recorded for a reload ([`page::note_playing`]), and when it was last looked at.
     kept: Option<(uuid::Uuid, uuid::Uuid)>,
     kept_checked: Option<quasar_client_core::timing::Instant>,
+    /// The account the page is signed in to, and what the bootstrap was told of it
+    /// (`sign_in.rs`).
+    followed: crate::sign_in::Followed,
+    /// Sign out was pressed since the last frame, and the bootstrap has been told
+    /// ([`AppModel::on_sign_out`]).
+    sign_out_pressed: Rc<std::cell::Cell<bool>>,
+    /// The page's address, followed from the route on screen (#186).
+    address: AddressBar,
+    /// The browser's Back or Forward, heard and not yet followed, oldest first.
+    moved: Rc<RefCell<Vec<page::Moved>>>,
     _refresh: Task<()>,
     _follow: Task<()>,
 }
@@ -147,10 +159,57 @@ impl LiveView {
         let mut model = AppModel::new(platform, Ok(storage));
         let wake = photon::wake::Wake::default();
         model.set_wake(wake.clone());
+        // A page's sign-in form is one sign-in's own: after a sign-out it starts empty, the
+        // address included.
+        model.forget_email_at_sign_out();
+        // The address names the page to open on; it never launches anything.
+        let here = page::entry();
+        let address = AddressBar::new(&here.address, here.state.as_deref());
+        model.start_at(address.place().clone());
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        {
+            let (moved, wake) = (Rc::clone(&moved), wake.clone());
+            page::on_moved(move |to| {
+                moved.borrow_mut().push(to);
+                wake.raise();
+            });
+        }
+        // The page goes away (unloaded, or kept by the browser to be shown again): both forms
+        // with a secure field end while the page can still act, so a kept page holds nothing
+        // of them.
+        {
+            let (view, mut app) = (cx.weak_entity(), cx.to_async());
+            page::on_leaving(move || {
+                let _ = view.update(&mut app, |view, cx| {
+                    view.model.end_forms();
+                    cx.notify();
+                });
+            });
+        }
+        // Sign out is told to the bootstrap at the press, before the server is asked: what is
+        // stored of the sign-in goes then, whatever the server answers and when, and whether
+        // the page is still open by then or not.
+        // Removing the page's own server is such a sign-out too; another server's is not this
+        // page's stored sign-in to end. Its own is the one of the page's origin, however the
+        // address was written (a default port spelled out or left away).
+        let sign_out_pressed = Rc::new(std::cell::Cell::new(false));
+        {
+            let pressed = Rc::clone(&sign_out_pressed);
+            let own = crate::seed::origin().unwrap_or_default();
+            model.on_sign_out(move |server| {
+                if !quasar_client_core::server_url::same_origin(server, &own) {
+                    return;
+                }
+                pressed.set(true);
+                page::sign_in_changed(&crate::sign_in::Told::SignedOut);
+            });
+        }
         // A reload in a session: rejoin it at once, inside the server's short grace.
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");
             model.resume_after_reload(session, app, left);
+            // For the account whose page played it, which the record named, and for no other.
+            model.rejoin_only_as(crate::seed::web_account_id());
         }
         page::keep_through_reload();
         LiveView {
@@ -161,6 +220,10 @@ impl LiveView {
             session_drawn: false,
             kept: None,
             kept_checked: None,
+            followed: crate::sign_in::Followed::started_on(crate::seed::web_account_id()),
+            sign_out_pressed,
+            address,
+            moved,
             _refresh: view::refresh(cx),
             _follow: follow(wake, cx),
         }
@@ -177,24 +240,66 @@ const FOLLOW: std::time::Duration = std::time::Duration::from_millis(8);
 /// drains no mailbox), so the page looks every few milliseconds instead and ticks the model only
 /// when it was raised. A look is a lock and a flag; the media engine's own pump (`web/media.js`)
 /// runs every 4 ms, and a hidden tab's timers are slowed by the browser.
+///
+/// The same look tells core whether the tab is hidden (`AppModel::presentation_changed`), as the
+/// native shells do for a covered or minimized window: core does not watch a hidden picture for
+/// stalls (a hidden tab may present nothing, and its timers are slowed), and its telemetry says
+/// the player was not looking. A tab going hidden is seen at its next timer, which the browser
+/// may delay by a second; coming back is seen at once.
 fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
-    cx.spawn(async move |this, cx| loop {
-        cx.background_executor().timer(FOLLOW).await;
-        if !wake.take_raised() {
-            continue;
-        }
-        let alive = this.update(cx, |view, cx| {
-            if view.model.tick() {
-                cx.notify();
+    cx.spawn(async move |this, cx| {
+        let mut hidden = None;
+        loop {
+            cx.background_executor().timer(FOLLOW).await;
+            let now_hidden = crate::page::hidden();
+            if hidden != Some(now_hidden) {
+                hidden = Some(now_hidden);
+                let alive = this.update(cx, |view, _| {
+                    view.model.presentation_changed(Some(now_hidden), None);
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
-        });
-        if alive.is_err() {
-            break;
+            if !wake.take_raised() {
+                continue;
+            }
+            let alive = this.update(cx, |view, cx| {
+                let moved = view.follow_browser();
+                if view.model.tick() || moved {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
         }
     })
 }
 
 impl LiveView {
+    /// Go where the browser's Back or Forward went. The next frame writes the address again when
+    /// the model stayed (a panel closed instead, or a session is on screen).
+    fn follow_browser(&mut self) -> bool {
+        let heard = std::mem::take(&mut *self.moved.borrow_mut());
+        for to in &heard {
+            if let Some(place) = self.address.moved(&to.address, to.state.as_deref()) {
+                self.model.go_to_place(&place);
+            }
+        }
+        !heard.is_empty()
+    }
+
+    /// The page's address is the route on screen.
+    fn follow_address(&mut self) {
+        let Some(place) = self.model.place() else {
+            return;
+        };
+        if let Some(write) = self.address.follow(&place) {
+            page::write_entry(write, &self.address);
+        }
+    }
+
     /// Keep the tab's record of the session it plays current, for a reload. Looked at no more
     /// than twice a second while a session is on screen, and once as it leaves.
     fn note_kept(&mut self, session: bool) {
@@ -217,7 +322,33 @@ impl LiveView {
         };
         if kept != self.kept {
             self.kept = kept;
-            page::note_playing(kept);
+            // Whose session it is: the account the page is signed in to, not a store's.
+            page::note_playing(kept, self.followed.account());
+        }
+    }
+
+    /// Follow the page's sign-in, and tell the bootstrap of a sign-out or a sign-in made
+    /// inside the page.
+    fn note_sign_in(&mut self) {
+        use crate::sign_in::Seen;
+        use quasar_client_core::player::AuthenticationState;
+        // A press of Sign out since the last frame: the bootstrap was told at the press.
+        if self.sign_out_pressed.take() {
+            self.followed.signing_out();
+        }
+        let state = self.model.authentication();
+        let id = state
+            .as_ref()
+            .and_then(|state| state.account())
+            .map(|account| account.id.to_string());
+        let seen = match (&state, &id) {
+            (None, _) => Seen::Closed,
+            (_, Some(id)) => Seen::Account(id),
+            (Some(AuthenticationState::SignedOut), None) => Seen::SignedOut,
+            _ => Seen::Between,
+        };
+        if let Some(told) = self.followed.now(seen) {
+            page::sign_in_changed(&told);
         }
     }
 }
@@ -235,7 +366,14 @@ impl Render for LiveView {
             window,
             cx,
         );
-        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        // What the screens have of it: above the page's foot.
+        photon::theme::set_viewport(
+            gpui::size(
+                viewport.width,
+                viewport.height - gpui::px(crate::foot::height(self.session_drawn)),
+            ),
+            cx,
+        );
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         self.model.set_reduce_motion(cx.reduce_motion());
@@ -249,6 +387,7 @@ impl Render for LiveView {
         };
         fit(&mut self.model, self.session_drawn);
         let screen = Rc::new(self.model.screen());
+        self.follow_address();
         if !self.library_seen && library_has_titles(&screen) {
             self.library_seen = true;
             window.on_next_frame(|_, _| page::library_ready());
@@ -269,6 +408,7 @@ impl Render for LiveView {
             fit(&mut self.model, session);
             window.request_animation_frame();
         }
+        self.note_sign_in();
         self.note_kept(session);
         // Full screen as the native views have it (the HUD's button, the menu, launch in full
         // screen): the page's, since the picture is a <video> under the canvas. Asked on the

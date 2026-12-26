@@ -15,18 +15,19 @@
 use std::collections::VecDeque;
 use std::sync::PoisonError;
 
+use quasar_client_core::browser_page::{self, PageOrder};
 use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
     CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
     MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
 };
-use quasar_client_core::media_silence::StallRecovery;
-use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
+use quasar_client_core::media_silence::{media_count_advanced, StallRecovery};
+use quasar_client_core::player::SignalingCoordinates;
 use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::{Duration, Instant};
 use quasar_client_core::wire::{normalize_sdp, SignalingErrorCode};
-use serde_json::{json, Value};
+use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen]
@@ -326,22 +327,19 @@ pub fn photon_media_event(json: &str) {
     }
 }
 
-fn ice_servers(servers: &[IceServerConfig]) -> Value {
-    Value::Array(
-        servers
-            .iter()
-            .map(|server| {
-                let mut entry = json!({ "urls": server.urls });
-                if let Some(username) = &server.username {
-                    entry["username"] = json!(username);
-                }
-                if let Some(credential) = &server.credential {
-                    entry["credential"] = json!(credential);
-                }
-                entry
-            })
-            .collect(),
-    )
+/// Log what `order` left out and hand its summary to the next drain, as if the page of
+/// `generation` had sent it; the message itself, for the page.
+fn page_message(generation: u32, order: PageOrder) -> String {
+    for line in &order.log {
+        quasar_client_core::log_line!("photon-web: {line}");
+    }
+    let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if generation == bridge.generation {
+        bridge
+            .events
+            .push_back((generation, BridgeEvent::Candidate(order.relays)));
+    }
+    order.message.to_string()
 }
 
 fn socket_url(signaling: &SignalingCoordinates) -> Result<String, CandidateFailure> {
@@ -369,7 +367,24 @@ pub struct BrowserCandidate {
     stall: StallRecovery,
     /// The page's last word on whether the picture is watched.
     watched: bool,
+    /// The page's last cumulative media count for the video peer, for the `VideoPeerHeard`
+    /// sample policy's `Playing` stall watchdog reads.
+    media_count: Option<u64>,
+    /// An attach policy has not been told about yet (`CandidateEvent::AttachServed`): whether
+    /// it is served on new peer connections.
+    served: Option<bool>,
+    /// The page left WebTransport and waits for fresh signaling
+    /// (`TransportFallback { needs_signaling: true }`): the `Reattach` that brings it starts
+    /// WebRTC on new peer connections, whatever its mode says.
+    fallback_awaiting_signaling: bool,
+    /// The interval the page's latest stats report covered: how far before its stamp a frame
+    /// it describes may lie (`MediaCandidate::frame_sample_span_ns`).
+    frame_sample_span: Duration,
 }
+
+/// The page reads `getStats` this often (`media.js`, `setInterval(..., 500)`): the least a
+/// report's figures span.
+const STATS_INTERVAL: Duration = Duration::from_millis(500);
 
 impl BrowserCandidate {
     pub fn new() -> Self {
@@ -429,31 +444,12 @@ impl MediaCandidate for BrowserCandidate {
                 self.attached = Some(generation);
                 self.ladder.reset();
                 self.stall.reset();
-                let attach = json!({
-                    "gen": generation,
-                    "url": url,
-                    "iceServers": ice_servers(&session.signaling.ice_servers),
-                    "playout0Ms": session.stream.playout0_ms,
-                    // Coordinates minted for a session already launched: ask for offers on open
-                    // (CONNECT-SPEC step 8), as the web client does.
-                    "offers": if session.reattach {
-                        json!({ "video": true, "audio": true })
-                    } else {
-                        Value::Null
-                    },
-                    // Planned onto WebTransport (and claimed by this browser): the page connects
-                    // there first and falls back to the signaling above on its own (`web/wt.js`).
-                    "wt": session.webtransport.as_ref().map(|wt| json!({
-                        "url": wt.url,
-                        "token": wt.token,
-                        "sessionId": session.session_id.to_string(),
-                        "certHashes": wt.cert_hashes.iter().map(|(algorithm, value)| json!({
-                            "algorithm": algorithm,
-                            "value": value,
-                        })).collect::<Vec<_>>(),
-                    })),
-                });
-                queue(PageCommand::Attach(attach.to_string()));
+                self.media_count = None;
+                self.served = Some(true);
+                self.fallback_awaiting_signaling = false;
+                self.frame_sample_span = Duration::ZERO;
+                let order = browser_page::attach(generation, &url, &session);
+                queue(PageCommand::Attach(page_message(generation, order)));
             }
             CandidateCommand::Reattach { signaling, mode } => {
                 let Some(generation) = self.generation() else {
@@ -466,19 +462,19 @@ impl MediaCandidate for BrowserCandidate {
                     .on_reattach_started(rebuild, [video_offer, audio_offer]);
                 self.stall
                     .reattach_started(rebuild, video_offer, Instant::now());
-                let reattach = json!({
-                    "gen": generation,
-                    "url": socket_url(&signaling)?,
-                    "iceServers": ice_servers(&signaling.ice_servers),
-                    "rebuild": rebuild,
-                    // Only the peers core names (`signaling.md`: a peer whose media never stopped
-                    // is not asked again); `Reattached` comes only when video stays in place.
-                    "offers": {
-                        "video": video_offer,
-                        "audio": audio_offer,
-                    },
-                });
-                queue(PageCommand::Reattach(reattach.to_string()));
+                // The page replaces its peer connections when told to rebuild, and when this
+                // re-attach brings the signaling a WebTransport fallback was waiting for: that
+                // one starts WebRTC, on peer connections the session never had.
+                let new_peer_connections =
+                    rebuild || std::mem::take(&mut self.fallback_awaiting_signaling);
+                if new_peer_connections {
+                    // New peer connections count from zero: the old peer's count is not theirs.
+                    self.media_count = None;
+                }
+                self.served = Some(new_peer_connections);
+                let url = socket_url(&signaling)?;
+                let order = browser_page::reattach(generation, &url, &signaling.ice_servers, mode);
+                queue(PageCommand::Reattach(page_message(generation, order)));
             }
             CandidateCommand::SendInput(payload) => {
                 if let (Some(generation), Ok(text)) =
@@ -547,6 +543,8 @@ impl MediaCandidate for BrowserCandidate {
                 if let Some(generation) = self.attached.take() {
                     self.ladder.reset();
                     self.stall.reset();
+                    self.media_count = None;
+                    self.fallback_awaiting_signaling = false;
                     queue(PageCommand::Stop(generation));
                     // A new generation, so nothing the stopped session still reports (a late
                     // negotiation failure, a last stats sample) reaches the player after this.
@@ -588,12 +586,32 @@ impl MediaCandidate for BrowserCandidate {
             (raw_events, raw_metrics, current)
         };
         let now = Instant::now();
-        let mut events = Vec::with_capacity(raw_events.len());
+        let mut events = Vec::with_capacity(raw_events.len() + 1);
+        // First, ahead of anything the page reported for it.
+        if let Some(new_peer_connections) = self.served.take() {
+            events.push(CandidateEvent::AttachServed {
+                new_peer_connections,
+            });
+        }
+        let mut heard = false;
         for raw in raw_events {
             match raw {
                 BridgeEvent::Candidate(event) => {
                     if matches!(event, CandidateEvent::CloseObserved { .. }) {
                         self.ladder.on_signaling_closed();
+                    }
+                    // The page left WebTransport: what replaces it is WebRTC on peer
+                    // connections the session never had, now (the page attaches the launch's
+                    // signaling itself) or at the `Reattach` that brings fresh signaling.
+                    if let CandidateEvent::TransportFallback {
+                        needs_signaling, ..
+                    } = &event
+                    {
+                        self.media_count = None;
+                        self.fallback_awaiting_signaling = *needs_signaling;
+                        if !*needs_signaling {
+                            self.served = Some(true);
+                        }
                     }
                     events.push(event);
                 }
@@ -648,6 +666,10 @@ impl MediaCandidate for BrowserCandidate {
                 }
                 BridgeEvent::Media { count, watched } => {
                     self.watched = watched;
+                    // The same count, reported to policy: RTP, the host's RTCP sender reports
+                    // and input replies. Hidden or not: the count moves either way.
+                    heard |= media_count_advanced(self.media_count, count);
+                    self.media_count = Some(count);
                     let actions = self.stall.media(&mut self.ladder, count, now);
                     self.apply_ladder_actions(actions, &mut events);
                 }
@@ -663,8 +685,20 @@ impl MediaCandidate for BrowserCandidate {
             let actions = self.stall.tick(&mut self.ladder, ticked, now, self.watched);
             self.apply_ladder_actions(actions, &mut events);
         }
+        // A report's per-frame samples are spread over the interval it covers, the oldest a
+        // whole interval before it: that is the report's span. The latest report's, not the
+        // longest ever seen: kept as a maximum, one ten-second gap between two reports (a
+        // throttled tab) made every later stop discard ten seconds of frames.
+        if let Some(span) = raw_metrics
+            .iter()
+            .map(|(.., before)| *before)
+            .max()
+            .filter(|span| !span.is_zero())
+        {
+            self.frame_sample_span = span;
+        }
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
-        let metrics = raw_metrics
+        let mut metrics: Vec<MetricSample> = raw_metrics
             .into_iter()
             .map(|(_, name, value, arrived, before)| {
                 let age = now.saturating_duration_since(arrived) + before;
@@ -676,6 +710,21 @@ impl MediaCandidate for BrowserCandidate {
                 }
             })
             .collect();
+        if heard {
+            metrics.push(MetricSample {
+                name: MetricName::VideoPeerHeard,
+                source: MeasurementSource::CandidateInternal,
+                observed_at_ns: at,
+                value: 1.0,
+            });
+        }
         CandidateOutput { events, metrics }
+    }
+
+    /// `DecodeMs` and the present interval are figures over a whole stats interval, stamped
+    /// when the report arrived: the frames behind them can be that much older.
+    fn frame_sample_span_ns(&self) -> u64 {
+        let span = self.frame_sample_span.max(STATS_INTERVAL);
+        u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
     }
 }

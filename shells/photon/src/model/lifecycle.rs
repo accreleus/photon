@@ -31,7 +31,9 @@ impl StateUi for State {
             State::Idle => None,
             State::ContinuePlaying => Some(elements::HOME_HERO_LAUNCH),
             State::Launching => Some(elements::LOADER_CANCEL),
-            State::Playing | State::Rejoining => Some(elements::SESSION_VIDEO),
+            State::Playing | State::Rejoining | State::RejoinStalled => {
+                Some(elements::SESSION_VIDEO)
+            }
             State::TakenOver | State::HostLost | State::RejoinExpired | State::Failed => {
                 kind_primary
             }

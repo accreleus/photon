@@ -81,7 +81,8 @@ jobs:
       # ── 2. Verify tag matches Cargo crate version ────────────────────────────────────────
       # The tag MUST equal v{CARGO_PKG_VERSION} so that:
       #   • CFBundleShortVersionString (stamped from Cargo) == the GitHub release tag
-      #   • CLIENT_VERSION (env!(CARGO_PKG_VERSION)) == the P9-08 handshake value
+      # The P9-08 handshake value (CLIENT_VERSION in core/src/lib.rs) is a constant of its own; core's
+      # tests hold it at or above this version.
       - name: Verify tag matches crate version
         run: |
           set -euo pipefail
@@ -130,21 +131,13 @@ jobs:
           echo "PHOTON_GSTREAMER_COMPLIANCE_APPROVAL=$APPROVAL_PATH" >> "$GITHUB_ENV"
 
       - name: Install locked native SDK and media artifacts
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_FROM_API: '1'
         run: |
           set -euo pipefail
-          LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          XCODE_PATH="$(jq -r '.xcode.path' "$LOCK")"
-          CORE_COMMIT="$(jq -r '.homebrew_core_commit' "$LOCK")"
+          XCODE_PATH="$(jq -r '.xcode.path' docs/licenses/gstreamer-macos-release-lock.json)"
           sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
-
-          brew tap homebrew/core --force
-          CORE_REPO="$(brew --repository homebrew/core)"
-          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
-          git -C "$CORE_REPO" checkout --detach "$CORE_COMMIT"
-          brew install gstreamer libnice-gstreamer pkgconf
+          # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at
+          # other versions, installs every package of the runtime table and checks each one.
+          bash scripts/build/install-locked-gstreamer.sh --yes pkgconf
           bash scripts/release/verify-gstreamer-release-toolchain.sh
 
       - name: Metal toolchain (GPUI compiles its shaders with it)

@@ -162,8 +162,8 @@ pub struct SessionLifecycle {
 }
 
 /// Whether a record with `incoming` revision may replace one with `held`: `revision >=` the held
-/// one (equal revisions carry equal envelopes). A record from an older server has no revision and
-/// is never held back by this rule.
+/// one (equal revisions carry equal envelopes, for one caller: amendment 121). A record from an
+/// older server has no revision and is never held back by this rule.
 pub fn accepts(held: Option<u64>, incoming: u64) -> bool {
     held.is_none_or(|held| incoming >= held)
 }

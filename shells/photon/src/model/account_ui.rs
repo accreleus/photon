@@ -135,6 +135,7 @@ impl AppModel {
         self.account.text_size = prefs.text_size;
         self.ui_pad.swap_ab = prefs.swap_ab;
         self.launch_fullscreen = prefs.launch_fullscreen;
+        self.tcp_relays = prefs.tcp_relays;
         self.saved_window = prefs.window;
         self.set_saved_output(prefs.audio_output);
         self.set_touch_prefs(prefs.touch);
@@ -155,6 +156,7 @@ impl AppModel {
             text_size: self.account.text_size,
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays,
             window: self.saved_window,
             audio_output: self.chosen_output().cloned(),
             touch: self.touch_prefs(),
@@ -294,8 +296,10 @@ impl AppModel {
                 .map(str::to_owned),
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays_setting(),
             form: self.form(),
             couch: self.couch.on(),
+            home_couch: self.home_enters_couch(),
             now_ms: self.clock.unix_ms(),
             stream_live: state.session_on_screen().is_some(),
             can_resume: self.can_play && self.launch_refused().is_none(),
@@ -330,16 +334,22 @@ impl AppModel {
         {
             return false;
         }
+        // The card is left for the list: the password form ends, and nothing typed into it
+        // stays, whichever section is opened next.
+        self.account.password.clear();
+        self.end_password_form();
         self.account.drilled = false;
         self.want_focus = Some(FocusTarget::Element(self.account.section.id()));
         true
     }
 
-    /// The Account route was left (another route, the palette, a session starting): what was
-    /// typed into the password and described text fields goes.
+    /// The Account route was left (another route, a session starting): what was typed into the
+    /// password and described text fields goes. The palette over the page leaves nothing: the
+    /// page is still the one on screen behind it.
     pub(super) fn account_left(&mut self) {
         self.account.password.forget();
         self.account.text_drafts.clear();
+        self.end_password_form();
     }
 
     /// The page as on screen now, if the Account route is.
@@ -474,6 +484,10 @@ impl AppModel {
                 self.toggle_launch_fullscreen();
                 Ok(())
             }
+            account::STREAMING_TCP_RELAYS => {
+                self.toggle_tcp_relays();
+                Ok(())
+            }
             account::INPUT_SWAP_AB => {
                 self.ui_pad.swap_ab = !self.ui_pad.swap_ab;
                 self.save_local_prefs();
@@ -487,6 +501,11 @@ impl AppModel {
 
     /// A section row: select it and enter its card (its first control), else stay on the row.
     fn select_section(&mut self, section: Section) -> Result<(), String> {
+        // Another section: the password form is left, and nothing typed into it stays.
+        if self.account.section != section {
+            self.account.password.clear();
+            self.end_password_form();
+        }
         self.account.section = section;
         // On a compact width the row opens its card (elsewhere the card is already beside it).
         self.account.drilled = true;
@@ -633,8 +652,10 @@ impl AppModel {
             hud_notice: None,
             swap_ab: self.ui_pad.swap_ab,
             launch_fullscreen: self.launch_fullscreen,
+            tcp_relays: self.tcp_relays_setting(),
             form: self.form(),
             couch: self.couch.on(),
+            home_couch: self.home_enters_couch(),
             now_ms: self.clock.unix_ms(),
             stream_live: false,
             can_resume: false,
@@ -1435,6 +1456,8 @@ impl AppModel {
         let draft = &mut self.account.password;
         draft.busy = Some(seq);
         let change = PasswordChange::new(draft.current.to_string(), draft.new.to_string());
+        // What is sent is the form as it was typed: the on-screen keyboard's copy goes now.
+        self.end_password_form();
         self.on_account_worker(move |player| {
             player.dispatch(PlayerAction::Account(AccountAction::ChangePassword(change)));
             let outcome = match player.account().password_change {
@@ -1451,6 +1474,18 @@ impl AppModel {
         Ok(())
     }
 
+    /// Account's password form ends (a change is sent, its answer is in, its section, its
+    /// card or the page is left, or the page is no longer the one on screen): the on-screen
+    /// keyboard goes with the form, and the fields' own edits end (`AppModel::form_ends`).
+    pub(super) fn end_password_form(&mut self) {
+        self.keyboard_drop_on(&[
+            account::PASSWORD_CURRENT,
+            account::PASSWORD_NEW,
+            account::PASSWORD_CONFIRM,
+        ]);
+        self.form_ends = self.form_ends.wrapping_add(1);
+    }
+
     fn account_password(&mut self, seq: u64, outcome: PasswordOutcome) {
         let draft = &mut self.account.password;
         if draft.busy != Some(seq) {
@@ -1459,6 +1494,7 @@ impl AppModel {
         draft.busy = None;
         // What was typed goes as soon as the answer is in, whichever it is.
         draft.clear();
+        self.end_password_form();
         match outcome {
             PasswordOutcome::Changed => {
                 // Every token is revoked: this Mac's sign-in is forgotten too.

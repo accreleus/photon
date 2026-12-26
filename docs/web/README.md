@@ -39,7 +39,9 @@ player, the XHR transport, the artwork decoders) adds 1.7 MB raw, 0.4 MB brotli.
 `scripts/web/build-play.sh` writes a web-root fragment to `target/play-web/` (override with
 `--out DIR`):
 
-- `play.html` — the entry document (served with `Cache-Control: no-cache`, no inline scripts);
+- `play.html` — the entry document (served with `Cache-Control: no-cache`, no inline scripts). The
+  host serves it for `/play` and for every `/play/*` path that is not a file (`/play/library`,
+  `/play/game/:id`): the address is the route on screen, and a reload or a link asks for it (#186);
 - `play/assets/<name>-<hash>.{wasm,js,ttf}` — content-hashed immutable assets with precompressed
   `.br` and `.gz` siblings;
 - `play/THIRD-PARTY-NOTICES.txt` — copyright notices and licence texts for every Rust crate in the
@@ -182,6 +184,12 @@ only the faces the first screen draws.
   diagnosis.
 - `/play` → `/app`, `/play/library` → `/app/library`, `/play/game/:id` → `/app/game/:id`,
   `/play/session/:id` → `/app/session/:id`, anything else → `/app`.
+- The address follows the route on screen (#186): `/play` Home, `/play/library`, `/play/search`,
+  `/play/account`, `/play/game/:id`. A link or a reload opens the page its address names and never
+  launches anything (a reload in a session still rejoins it); a link to a game's page has the
+  library behind it for Back. The browser's Back and Forward are the page's own: Back first closes
+  what is over the page, and during a launch or a session it changes nothing. A game this account
+  does not have opens the library.
 - No token, or the server answers 401 to one (the token is then dropped from both stores, so a
   sign-in page that returns to `next` at once cannot loop) → `/login?next=<this /play address>`;
   no usable token left after another tab's change (`storage` event) → the same.
@@ -231,7 +239,10 @@ lost) and the input channel's ping/pong (input round trip).
   captured asks again when the first request came outside a gesture. Leaving full screen by a route
   the page did not ask for (the window's button, the browser's own shortcut) releases the capture
   through core's policy, as Escape does (#197); the HUD's own full-screen button does not.
-- Not yet: the microphone (reported as unavailable), controllers (Gamepad API), WebTransport
+- Controllers (the Gamepad API): core's router has them in a session; outside one they move focus,
+  press and go back, as in the native shells, while the page has the focus (#186). Their Home
+  button does not turn Couch mode on here; Account does.
+- Not yet: the microphone (reported as unavailable), WebTransport
   (`MediaSession.webtransport` is not taken: the session plays WebRTC).
 
 Measured against a lab server (the 0.6.8 control plane), Chrome 158,
@@ -268,7 +279,7 @@ after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic 
 offer crosses the window. Without that answer core stays in its swap.
 
 A reload in a session rejoins it at once (the server holds it about 11 s: `signaling.md`
-amendment 92). Still open: controllers, the microphone, WebTransport, Firefox, a streamed session
+amendment 92). Still open: the microphone, WebTransport, Firefox, a streamed session
 in Safari.
 
 ## The WebTransport media path (developer switch)

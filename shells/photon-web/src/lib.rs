@@ -20,7 +20,9 @@ mod input;
 mod live;
 mod media;
 mod page;
+mod rejoin;
 mod seed;
+mod sign_in;
 mod transport;
 mod video;
 mod wt;
@@ -51,6 +53,7 @@ pub fn start() {
     }));
     photon::log_line!("photon-web: wasm start at {:.0} ms", page::now_ms());
     page::watch();
+    page::tell_presses();
     page::claim_webtransport();
     let platform = Rc::new(gpui_web::WebPlatform::new(true));
     let handle = gpui::Application::with_platform(platform).run_embedded(move |cx: &mut App| {

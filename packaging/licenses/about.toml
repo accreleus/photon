@@ -73,6 +73,12 @@ license = "MIT"
 path = "../../LICENSE"
 checksum = "8cb3e2d28412b6b52bb0ec620666965494fd0d15275d143d65ef972f19e7f045"
 
+[photon-android.clarify]
+license = "MIT"
+[[photon-android.clarify.files]]
+path = "../../../LICENSE"
+checksum = "8cb3e2d28412b6b52bb0ec620666965494fd0d15275d143d65ef972f19e7f045"
+
 # --- Crates with a local licence file that askalono skipped or mixed with a template -------------
 
 [chrono.clarify]
@@ -121,6 +127,12 @@ checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
 [gpui-design.clarify]
 license = "ISC"
 [[gpui-design.clarify.files]]
+path = "../../LICENSE"
+checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
+
+[gpui-foreign-parent.clarify]
+license = "ISC"
+[[gpui-foreign-parent.clarify.files]]
 path = "../../LICENSE"
 checksum = "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9"
 

@@ -30,6 +30,17 @@ use std::collections::BTreeMap;
 
 use crate::control::DeviceUpsert;
 
+/// Android's report (`Capabilities::android_mediacodec`), from what its decoders say and a decode
+/// proved. Nothing calls it yet: until the engine plays, an Android build reports no decoders
+/// ([`Capabilities::macos_videotoolbox`]).
+#[cfg(any(target_os = "android", test))]
+mod android;
+#[cfg(any(target_os = "android", test))]
+pub use android::{
+    AndroidAttempt, AndroidCodecClaim, AndroidDecode, AndroidDecoderInfo, AndroidProof,
+    AndroidProofResult, AndroidSizeSupport, HEIGHTS as ANDROID_HEIGHTS, RENDER_PATH_ANDROID,
+};
+
 /// Append-only schema version of this report (`native-client.md` §Versioning). `1` for the
 /// first native producer.
 pub const REPORT_VERSION: u32 = 1;
@@ -602,6 +613,39 @@ impl Capabilities {
         }
     }
 
+    /// The report for the GStreamer engine this build links, with nothing on screen: what a
+    /// command-line client posts. On Linux it claims what the engine's own decode probe found;
+    /// everywhere else it is [`Self::macos_videotoolbox`].
+    pub fn headless(client_name: impl Into<String>, os_version: impl Into<String>) -> Self {
+        let os = |name: &str| OsInfo {
+            name: name.to_owned(),
+            version: os_version.into(),
+            arch: std::env::consts::ARCH.to_owned(),
+        };
+        #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
+        {
+            Self::linux_gstreamer(
+                client_name,
+                os("Linux"),
+                None,
+                Measurements::unmeasured(),
+                Vec::new(),
+                crate::media_gstreamer::linux::hardware_decode_support(2160),
+            )
+        }
+        #[cfg(not(all(target_os = "linux", feature = "gstreamer-linux")))]
+        {
+            Self::macos_videotoolbox(
+                client_name,
+                os("macOS"),
+                None,
+                Measurements::unmeasured(),
+                Vec::new(),
+            )
+            .with_render_path("gstreamer+videotoolbox+headless-null-sink")
+        }
+    }
+
     pub fn macos_videotoolbox(
         client_name: impl Into<String>,
         os: OsInfo,
@@ -1032,6 +1076,25 @@ mod tests {
     use crate::sync::Mutex;
     use std::cell::Cell;
 
+    /// A command-line client describes the system it was built for: the Linux engine's own probe
+    /// on Linux, VideoToolbox elsewhere, and never a display.
+    #[test]
+    fn the_headless_report_is_this_systems_own() {
+        let report = Capabilities::headless("harness", "1.0");
+        let linux = cfg!(all(target_os = "linux", feature = "gstreamer-linux"));
+        assert_eq!(report.os.name, if linux { "Linux" } else { "macOS" });
+        assert_eq!(report.os.version, "1.0");
+        assert!(report.display.is_none());
+        #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
+        {
+            let probed = crate::media_gstreamer::linux::hardware_decode_support(2160);
+            assert_eq!(
+                (report.codecs.h264, report.codecs.hevc, report.codecs.av1),
+                (probed.h264, probed.hevc, probed.av1)
+            );
+        }
+    }
+
     #[test]
     fn an_empty_probe_is_retried_rather_than_cached() {
         let cell: Mutex<Option<Vec<u32>>> = Mutex::new(None);
@@ -1320,8 +1383,8 @@ mod tests {
         assert!(caught.is_err());
     }
 
-    /// Compare a report body with its golden fixture. `client_version` follows the crate version,
-    /// so it is pinned before comparing. `UPDATE_GOLDEN=1` rewrites the fixture; CI must never set
+    /// Compare a report body with its golden fixture. `client_version` changes with
+    /// `CLIENT_VERSION`, so it is pinned before comparing. `UPDATE_GOLDEN=1` rewrites the fixture; CI must never set
     /// it, because the comparison then always passes.
     ///
     /// Fixtures show `codecs.hevc: true` with a `decode` entry for H.264 only. That is deliberate:

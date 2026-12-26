@@ -322,6 +322,12 @@ impl Fields {
         self.address.clear();
     }
 
+    /// The server on screen changes (`AppModel::next_epoch`): the e-mail typed for the last one
+    /// is that server's account, so the next sign-in form starts without it.
+    pub fn server_changed(&mut self) {
+        self.email.clear();
+    }
+
     /// The person signed out of `account_email` (from the signed-in state in memory, so nothing
     /// is read from the Keychain or stored for it): the sign-in screen that follows has it
     /// filled in. Unknown, the field is left as it is.

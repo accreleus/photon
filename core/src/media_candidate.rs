@@ -263,6 +263,9 @@ pub struct CandidateConfig {
     /// it is a property of the *server*, not of one minted session: a reattach to the same server
     /// must not be able to arrive with different trust.
     pub trust: TrustPolicy,
+    /// [`crate::player::LaunchPolicy::server_driven_wait`], the gate of ADR-0007, for the engine's
+    /// part of it. No engine reads it yet.
+    pub server_driven_wait: bool,
 }
 
 impl Default for CandidateConfig {
@@ -276,6 +279,7 @@ impl Default for CandidateConfig {
             // The strict default. A candidate nobody configured trusts the public roots and
             // refuses unencrypted signaling.
             trust: TrustPolicy::default(),
+            server_driven_wait: false,
         }
     }
 }
@@ -596,6 +600,21 @@ pub enum MetricName {
     /// Half the round trip behind [`MetricName::ClockOffsetMs`]: how far the estimate can be off.
     /// Emitted with it, as a pair.
     ClockOffsetUncertaintyMs,
+    /// The video peer was heard (value 1): the engine's own count of what that peer connection
+    /// receives moved since its last reading. The count is the one the engine's stall watch
+    /// already uses, the contract's "media" (`signaling.md`, amendment 110): RTP on the video
+    /// peer or a reply on its input channel, and in a browser the host's RTCP sender reports
+    /// too. A delta: one sample per reading that moved, none while nothing arrives.
+    ///
+    /// An engine reports it only once its count is one that keeps moving on a static screen:
+    /// the GStreamer engine, whose count is RTP and pongs, not before the input channel has
+    /// answered a ping. To policy the first sample means that silence from then on says
+    /// something.
+    ///
+    /// It exists because a decoded frame cannot be the liveness signal: a static screen sends
+    /// no RTP, so a healthy session can go minutes without one. Policy's `Playing` stall
+    /// watchdog times this (`player::stall_watch`); nothing renders it.
+    VideoPeerHeard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -711,6 +730,20 @@ pub enum CandidateEvent {
     /// needless teardown or an unrecoverable hang.
     Disconnected,
     Reattached,
+    /// The engine's answer to an `Attach` or a `Reattach`, before anything else it reports for
+    /// it: whether it serves it on new peer connections.
+    ///
+    /// Policy cannot tell from the command it sent. A re-attach that asks for both offers
+    /// keeps the peer connections in one engine and replaces them in another (the GStreamer
+    /// engine builds a new run when the ICE server URLs changed, when its own engine has ended,
+    /// and when it leaves WebTransport). On new peer connections, what the replaced ones still
+    /// report (frames decoding during teardown, a peer heard) says nothing about the new ones:
+    /// policy takes none of it as evidence until their `FirstFrame`. On kept ones it stays
+    /// evidence. Until an attach has been answered, policy treats a re-attach that asked for
+    /// both offers as the new-peer-connections case.
+    AttachServed {
+        new_peer_connections: bool,
+    },
     /// The signaling socket closed. `code` is the raw WebSocket close code so policy - not each
     /// engine - owns the 4410/4409/4500/1006 semantics (POL-26).
     CloseObserved {
@@ -760,6 +793,15 @@ pub enum CandidateEvent {
         #[serde(default)]
         needs_signaling: bool,
     },
+    /// The relays this session's peer connections were given, and whether any were left out.
+    RelaysConfigured {
+        relays: crate::relay::RelaySummary,
+    },
+    /// The kind of path `peer`'s media takes, when it is first known and when it changes.
+    IcePathObserved {
+        peer: PeerConnection,
+        path: crate::relay::IcePath,
+    },
     DecoderObserved {
         factory: String,
         hardware: bool,
@@ -806,6 +848,9 @@ pub enum FailureKind {
         /// The codec as negotiated, e.g. `av1` — named so a shell can say which one.
         codec: String,
     },
+    /// The host's offer named no codec this client offered to decode, or could not be read back
+    /// as written, so it was not answered.
+    OfferRefused,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -842,6 +887,17 @@ pub trait MediaCandidate: Send {
     fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure>;
     fn execute(&mut self, command: CandidateCommand) -> Result<(), CandidateFailure>;
     fn drain(&mut self) -> CandidateOutput;
+
+    /// How far before a per-frame video sample's `observed_at_ns` the frames it describes may
+    /// have been observed. Zero for an engine that stamps each frame's sample as the frame is
+    /// decoded or presented (the default). An engine that reports frames in batches says how
+    /// long a batch spans: the browser reads `getStats` about twice a second, so a decode time
+    /// or a present interval stamped at the report can describe a frame half a second older.
+    /// Policy takes a sample as a frame since video stopped only if it is this much newer than
+    /// the stop.
+    fn frame_sample_span_ns(&self) -> u64 {
+        0
+    }
 }
 
 /// The candidate a build with no media engine compiled in gets.
@@ -984,6 +1040,8 @@ mod tests {
                 },
                 reattach: false,
                 webtransport: None,
+                advertised_codecs: Default::default(),
+                udp_relays_only: false,
             }))
             .expect_err("an absent engine must refuse to attach");
         assert!(matches!(failure, CandidateFailure::Unavailable(_)));

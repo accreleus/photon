@@ -383,7 +383,10 @@ impl InteractiveSession {
             None,
             config,
             reattach,
-            ice_servers,
+            SessionTerms {
+                ice_servers,
+                ..SessionTerms::default()
+            },
         )
     }
 
@@ -400,7 +403,7 @@ impl InteractiveSession {
         telemetry: Option<CandidateTelemetry>,
         config: crate::media_candidate::CandidateConfig,
         reattach: bool,
-        ice_servers: Vec<crate::player::IceServerConfig>,
+        terms: SessionTerms,
     ) -> anyhow::Result<Self>
     where
         S: PresentSink + 'static,
@@ -427,7 +430,7 @@ impl InteractiveSession {
                 telemetry,
                 config,
                 reattach,
-                ice_servers,
+                terms,
                 #[cfg(test)]
                 probe: None,
             },
@@ -693,6 +696,26 @@ pub fn engine_initialized() -> bool {
     GST_INIT.get().is_some()
 }
 
+/// The version of the libnice this process loaded, or `None` when it cannot be told.
+///
+/// libnice has no version call. Its GStreamer plugin is built from the same source tree and
+/// carries that tree's version, so it is read from the plugin that registered `nicesrc`: the
+/// staged bundle's or Homebrew's on macOS, the statically linked one on iOS and tvOS, the
+/// Flatpak runtime's on Linux. That describes what is running, which a version baked in at build
+/// time would not where the runtime is updated separately.
+fn loaded_libnice() -> Option<[u32; 3]> {
+    let plugin = gst::ElementFactory::find("nicesrc")?.plugin()?;
+    crate::relay::libnice_version(&plugin.version())
+}
+
+/// [`loaded_libnice`] for a log line: `0.1.24`, or `unknown`.
+pub(crate) fn libnice_label() -> String {
+    loaded_libnice().map_or_else(
+        || "unknown".to_owned(),
+        |[major, minor, patch]| format!("{major}.{minor}.{patch}"),
+    )
+}
+
 fn initialize_gstreamer() -> anyhow::Result<()> {
     let result = GST_INIT.get_or_init(|| {
         prepare_runtime_environment();
@@ -707,8 +730,9 @@ fn initialize_gstreamer() -> anyhow::Result<()> {
         // happens to attach the audio branch first.
         let depths = delay_budget().initial();
         crate::log_line!(
-            "photon-gstreamer: runtime={} webrtc_latency_ms={} decoded_video_queue_buffers={} decoded_video_queue_bytes=0 decoded_video_queue_time_ns=0 decoded_video_queue_leaky=downstream audio_queue_buffers=0 audio_queue_bytes=0 audio_queue_time_ns={} audio_queue_leaky={} {}",
+            "photon-gstreamer: runtime={} libnice={} webrtc_latency_ms={} decoded_video_queue_buffers={} decoded_video_queue_bytes=0 decoded_video_queue_time_ns=0 decoded_video_queue_leaky=downstream audio_queue_buffers=0 audio_queue_bytes=0 audio_queue_time_ns={} audio_queue_leaky={} {}",
             gst::version_string(),
+            libnice_label(),
             WEBRTC_LATENCY_MS,
             VIDEO_QUEUE_DEPTH,
             depths.queue_max_size_time_ns,
@@ -756,9 +780,30 @@ struct RunEngineParams {
     telemetry: Option<CandidateTelemetry>,
     config: crate::media_candidate::CandidateConfig,
     reattach: bool,
-    ice_servers: Vec<crate::player::IceServerConfig>,
+    terms: SessionTerms,
     #[cfg(test)]
     probe: Option<Arc<EngineProbe>>,
+}
+
+/// What one session brings to the peer connections, beyond the candidate's own configuration:
+/// facts of the attach, the same for both peers and for every offer of the session.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionTerms {
+    pub(crate) ice_servers: Vec<crate::player::IceServerConfig>,
+    /// The video codecs this client offered to decode for the session.
+    pub(crate) advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
+    /// The person turned relays over TCP off.
+    pub(crate) udp_relays_only: bool,
+}
+
+impl SessionTerms {
+    fn of(session: &CandidateMediaSession) -> Self {
+        Self {
+            ice_servers: session.signaling.ice_servers.clone(),
+            advertised_codecs: session.advertised_codecs,
+            udp_relays_only: session.udp_relays_only,
+        }
+    }
 }
 
 /// The most frames a rebuild's stop takes in from the old socket ([`drain_before_rebuild`]).
@@ -840,6 +885,14 @@ async fn drain_before_rebuild(
     }
 }
 
+/// Tell policy whether the attach just taken is served on new peer connections
+/// ([`CandidateEvent::AttachServed`]).
+fn report_attach_served(telemetry: &CandidateTelemetry, new_peer_connections: bool) {
+    telemetry.event(CandidateEvent::AttachServed {
+        new_peer_connections,
+    });
+}
+
 /// The code the outbound arm would report for the driver's queued close, taking everything
 /// queued; `None` when no close is queued.
 fn queued_driver_close(signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> Option<u16> {
@@ -871,10 +924,11 @@ where
         telemetry,
         config,
         reattach,
-        ice_servers,
+        terms,
         #[cfg(test)]
         probe,
     } = params;
+    let udp_relays_only = terms.udp_relays_only;
     let latency = Arc::new(Mutex::new(LatencyInstrument::new()));
     let first_frame = Arc::new(AtomicBool::new(false));
     let cpu_maps = Arc::new(AtomicU64::new(0));
@@ -900,7 +954,7 @@ where
         telemetry.clone(),
         present_health.clone(),
         config.clone(),
-        &ice_servers,
+        &terms,
     )?;
     let (audio_fatal_tx, mut audio_fatal_rx) = mpsc::unbounded_channel::<FatalReason>();
     let mut audio_failed_reported = false;
@@ -910,7 +964,7 @@ where
         observer.clone(),
         telemetry.clone(),
         config.clone(),
-        &ice_servers,
+        &terms,
     )?;
     #[cfg(test)]
     let (video, audio) = (
@@ -1032,8 +1086,10 @@ where
                     // typically) for any later gather. `add-turn-server` adds; the running ICE
                     // session keeps the pair it already has.
                     if let Some(servers) = ice_servers {
-                        pipeline::configure_ice_servers(&video.webrtc, &servers);
-                        pipeline::configure_ice_servers(&audio.webrtc, &servers);
+                        let plan = plan_ice_servers(&servers, udp_relays_only);
+                        log_ice_plan(&plan);
+                        video.add_ice_servers(plan.clone());
+                        audio.add_ice_servers(plan);
                     }
                     connecting = Some(connect_socket(connect_url, trust));
                     reattach = true;
@@ -1457,10 +1513,15 @@ where
                 // and has heard nothing for longer than the host's ICE lasts goes to new peer
                 // connections now, in this tick's `service`, rather than through `restart_ice`
                 // attempts that cannot work.
-                video_heard.observe(
+                //
+                // The same reading goes to policy's `Playing` stall watchdog, which cannot time
+                // decoded frames (a static screen sends none): not before the input channel
+                // has answered once (`MediaHeard::observe_and_report`).
+                video_heard.observe_and_report(
                     video.video_flow().map(|flow| flow.rtp_packets),
                     input_probe.answered(),
                     &video.recovery,
+                    telemetry.as_ref(),
                 );
                 if video_heard.may_end_recovery(&video.recovery)
                     && video.end_recovery_if_host_ice_lost()
@@ -2110,19 +2171,11 @@ impl GstreamerCandidate {
             .runtime
             .clone()
             .ok_or_else(|| CandidateFailure::Contract("candidate was not configured".into()))?;
-        let coords = attached
-            .webtransport
-            .clone()
-            .ok_or_else(|| CandidateFailure::Contract("no WebTransport coordinates".into()))?;
         let telemetry = self.telemetry(&runtime);
         let observer = Arc::new(CandidateObserver::new(telemetry.clone()));
         let shell_observer: Arc<dyn SessionObserver> = observer.clone();
-        let max_pixels =
-            u64::from(attached.stream.width.max(1)) * u64::from(attached.stream.height.max(1));
         let media = wt_media::WtMedia::start(
-            &coords,
-            attached.session_id,
-            max_pixels.max(1920 * 1080),
+            &attached,
             runtime.surface,
             shell_observer,
             telemetry,
@@ -2235,6 +2288,9 @@ impl GstreamerCandidate {
         let observer = Arc::new(CandidateObserver::new(telemetry.clone()));
         observer.reattaching.store(reattach, Ordering::SeqCst);
         let shell_observer: Arc<dyn SessionObserver> = observer.clone();
+        // A new run: new peer connections. Said first, before anything this run reports, so
+        // policy stops taking what the replaced run still reports as evidence about this one.
+        report_attach_served(&telemetry, true);
         // Put the descriptor the engine is actually starting against into the record. It used to
         // be `1x1`/generation 1 placeholders (MED-12); an attach that follows a surface change
         // carries the updated size and generation, and the evidence should show which.
@@ -2257,7 +2313,7 @@ impl GstreamerCandidate {
             telemetry,
             runtime.config,
             reattach,
-            attached.signaling.ice_servers.clone(),
+            SessionTerms::of(&attached),
         )?;
         // Pacing the shell asked for before this session existed (#330).
         if let Some(paced) = self.present_paced {
@@ -2367,6 +2423,10 @@ impl MediaCandidate for GstreamerCandidate {
                     .send_input_json(json)
                     .map_err(|error| CandidateFailure::Media(error.to_string()))
             }
+            // Over WebTransport the audio has no connection of its own to restart: what is wrong with
+            // it (its codec) a restart would not change.
+            #[cfg(all(target_os = "macos", feature = "webtransport"))]
+            CandidateCommand::RestartIce(PeerConnection::Audio) if self.wt.is_some() => Ok(()),
             CandidateCommand::RestartIce(peer) => {
                 let peer_id = match peer {
                     PeerConnection::Video => PeerConnectionId::Video,
@@ -2399,6 +2459,9 @@ impl MediaCandidate for GstreamerCandidate {
                     })?;
                     attached.signaling = signaling;
                     attached.webtransport = None;
+                    // The WebTransport run is replaced like any other: what it still reports is
+                    // not the WebRTC run's.
+                    self.retire_run();
                     return self.start_attached(attached, true);
                 }
                 let mut attached = self.attached.clone().ok_or_else(|| {
@@ -2451,6 +2514,10 @@ impl MediaCandidate for GstreamerCandidate {
                 attached.signaling = signaling;
                 if replaced {
                     self.attached = Some(attached);
+                    // The same run on a replacement socket: the peer connections are kept.
+                    if let Some(observer) = &self.observer {
+                        report_attach_served(&observer.telemetry, false);
+                    }
                     return Ok(());
                 }
                 // A dead engine cannot receive commands. Changed server URLs on a path that needs
@@ -2671,6 +2738,9 @@ pub(crate) enum FatalReason {
         error: crate::wire::AnswerFingerprintError,
         message: String,
     },
+    /// An offer, or the pad it produced, named no codec this client offered to decode. Nothing
+    /// was answered or built for it.
+    OfferRefused(String),
 }
 
 impl FatalReason {
@@ -2679,6 +2749,7 @@ impl FatalReason {
             FatalReason::Pipeline(message) => message,
             FatalReason::DecodeUnsupported { reason, .. } => reason,
             FatalReason::AnswerFingerprint { message, .. } => message,
+            FatalReason::OfferRefused(message) => message,
         }
     }
 
@@ -2692,6 +2763,17 @@ impl FatalReason {
                     codec: codec.clone(),
                 }
             }
+            FatalReason::OfferRefused(_) => crate::media_candidate::FailureKind::OfferRefused,
+        }
+    }
+
+    /// The reason a failed offer or branch ends the peer with: the refusal itself when `error`
+    /// is one, so policy hears a refused offer as that and not as a pipeline fault, and
+    /// otherwise a pipeline error under `context`.
+    pub(super) fn from_branch_error(context: &str, error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<crate::advertised_codecs::OfferRefused>() {
+            Some(refused) => FatalReason::OfferRefused(refused.to_string()),
+            None => FatalReason::Pipeline(format!("{context}: {error:#}")),
         }
     }
 }
@@ -2892,7 +2974,30 @@ pub(crate) mod tests {
             },
             reattach: false,
             webtransport: None,
+            advertised_codecs: Default::default(),
+            udp_relays_only: false,
         })
+    }
+
+    /// What an engine is given of its session, for both peers and every offer, is the session's own.
+    #[test]
+    fn the_engines_terms_are_the_sessions() {
+        let CandidateCommand::Attach(mut session) = pacing_test_attach(0) else {
+            unreachable!("an attach");
+        };
+        session.signaling.ice_servers = vec![crate::player::IceServerConfig {
+            urls: vec!["turn:turn.example.com".into()],
+            username: None,
+            credential: None,
+        }];
+        for (hevc, udp_relays_only) in [(false, true), (true, false)] {
+            session.advertised_codecs.hevc = hevc;
+            session.udp_relays_only = udp_relays_only;
+            let terms = SessionTerms::of(&session);
+            assert_eq!(terms.udp_relays_only, udp_relays_only);
+            assert_eq!(terms.advertised_codecs, session.advertised_codecs);
+            assert_eq!(terms.ice_servers, session.signaling.ice_servers);
+        }
     }
 
     /// A present sink for tests that are entirely about signaling (offers, answers, ICE,
@@ -3152,6 +3257,8 @@ pub(crate) mod tests {
                     },
                     reattach: false,
                     webtransport: None,
+                    advertised_codecs: Default::default(),
+                    udp_relays_only: false,
                 }))
                 .unwrap_or_else(|error| panic!("cycle {cycle}: attach failed: {error}"));
 
@@ -3298,7 +3405,7 @@ pub(crate) mod tests {
     }
 
     /// A telemetry sink and the output it writes into, with nothing else attached.
-    fn observer_fixture() -> (Arc<CandidateObserver>, Arc<Mutex<CandidateOutput>>) {
+    pub(super) fn observer_fixture() -> (Arc<CandidateObserver>, Arc<Mutex<CandidateOutput>>) {
         let output = Arc::new(Mutex::new(CandidateOutput::default()));
         let telemetry = CandidateTelemetry {
             output: output.clone(),
@@ -3424,7 +3531,32 @@ pub(crate) mod tests {
             },
             CandidateEvent::Reattached,
             CandidateEvent::SwapContinuous,
+            CandidateEvent::IcePathObserved {
+                peer: PeerConnection::Video,
+                path: crate::relay::IcePath::Direct,
+            },
         ]
+    }
+
+    /// The path a replaced run was on is not the replacement's: neither what it had queued when
+    /// the rebuild came, nor what a late statistics reply says after it.
+    #[test]
+    fn a_replaced_run_s_path_never_reaches_policy() {
+        let on = |path| CandidateEvent::IcePathObserved {
+            peer: PeerConnection::Video,
+            path,
+        };
+        let paths = |output: &Arc<Mutex<CandidateOutput>>| {
+            let mut events = output.lock().unwrap().events.clone();
+            events.retain(|event| matches!(event, CandidateEvent::IcePathObserved { .. }));
+            events
+        };
+        let (old, output) = observer_fixture();
+        old.telemetry.event(on(crate::relay::IcePath::HostRelay));
+        assert_eq!(paths(&output).len(), 1, "a run that is up reports its path");
+        old.telemetry.retire();
+        old.telemetry.event(on(crate::relay::IcePath::Direct));
+        assert_eq!(paths(&output), Vec::new());
     }
 
     fn progress_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {
@@ -3470,6 +3602,191 @@ pub(crate) mod tests {
             observer.telemetry.event(event);
         }
         assert_eq!(progress_in(&output), progress_events());
+    }
+
+    /// #213 review, M1: the engine says whether an attach is served on new peer connections.
+    /// The report is not run progress, so a run that was just started reports it whatever was
+    /// retired before it; and it reaches policy ahead of the samples a replaced run queued.
+    #[test]
+    fn a_new_run_reports_new_peer_connections_and_a_kept_one_reports_them_kept() {
+        let served = |output: &Arc<Mutex<CandidateOutput>>| -> Vec<bool> {
+            output
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (run, output) = observer_fixture();
+        report_attach_served(&run.telemetry, true);
+        assert_eq!(served(&output), vec![true]);
+        report_attach_served(&run.telemetry, false);
+        assert_eq!(served(&output), vec![true, false]);
+        assert!(!telemetry::is_run_progress(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
+        assert!(!telemetry::is_run_scoped(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
+        // A rebuild: the replaced run is retired, and its report is not fenced away, since the
+        // replacement shares the queue and policy must still learn of the new run.
+        run.telemetry.retire();
+        assert_eq!(served(&output), vec![true, false]);
+        report_attach_served(&run.telemetry, true);
+        assert_eq!(served(&output), vec![true, false, true]);
+    }
+
+    /// #213 review, M1, on the command path: the first attach and every re-attach served on a new
+    /// run report new peer connections; a re-attach the running pipeline takes reports them
+    /// kept. Policy cannot tell the two `REQUEST_ALL` cases apart from the command it sent.
+    #[test]
+    fn each_attach_command_reports_whether_it_is_served_on_new_peer_connections() {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // A listener that never answers: the attach builds its session; nothing connects.
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = |candidate: &mut GstreamerCandidate| -> Vec<bool> {
+            candidate
+                .drain()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let coordinates = |turn: &str| crate::player::SignalingCoordinates {
+            url: format!("ws://127.0.0.1:{port}/signal"),
+            token: "pacing".into(),
+            ice_servers: vec![crate::player::IceServerConfig {
+                urls: vec![turn.to_owned()],
+                username: None,
+                credential: None,
+            }],
+        };
+        let reattach = |candidate: &mut GstreamerCandidate, turn: &str, mode: ReattachMode| {
+            candidate
+                .execute(CandidateCommand::Reattach {
+                    signaling: coordinates(turn),
+                    mode,
+                })
+                .unwrap();
+        };
+
+        let mut candidate = GstreamerCandidate::new();
+        candidate
+            .configure(CandidateRuntime {
+                surface: NativeSurface::headless(1280, 720),
+                clock: Arc::new(FixedClock),
+                config: crate::media_candidate::CandidateConfig {
+                    trust: trust(None, true),
+                    ..crate::media_candidate::CandidateConfig::default()
+                },
+            })
+            .unwrap();
+        let CandidateCommand::Attach(mut session) = pacing_test_attach(port) else {
+            unreachable!()
+        };
+        session.signaling = coordinates("stun:one.invalid:3478");
+        candidate
+            .execute(CandidateCommand::Attach(session))
+            .unwrap();
+        assert_eq!(served(&mut candidate), vec![true], "the first attach");
+
+        reattach(
+            &mut candidate,
+            "stun:one.invalid:3478",
+            ReattachMode::InPlace,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![false],
+            "a signaling-only re-attach"
+        );
+        reattach(
+            &mut candidate,
+            "stun:one.invalid:3478",
+            ReattachMode::REQUEST_ALL,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![false],
+            "both offers asked for on the running pipeline"
+        );
+        reattach(
+            &mut candidate,
+            "stun:two.invalid:3478",
+            ReattachMode::REQUEST_ALL,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![true],
+            "the same command with changed ICE server URLs starts a new run"
+        );
+        reattach(
+            &mut candidate,
+            "stun:two.invalid:3478",
+            ReattachMode::Rebuild,
+        );
+        assert_eq!(served(&mut candidate), vec![true], "a rebuild");
+
+        candidate.execute(CandidateCommand::Stop).unwrap();
+        drop(candidate);
+        drop(listener);
+    }
+
+    /// #172 review: `VideoPeerHeard` says the peer connection policy holds was heard. A run
+    /// that a rebuild replaces shares its queue with the replacement, so what it queued before
+    /// and what its worker reports during teardown are both kept from policy: either would
+    /// tell the stall clocks the replacement's peer answers before it has.
+    #[test]
+    fn a_replaced_run_never_reports_its_video_peer_heard() {
+        let (old, output) = observer_fixture();
+        let heard = || {
+            old.telemetry.metric(
+                MetricName::VideoPeerHeard,
+                crate::media_candidate::MeasurementSource::CandidateInternal,
+                1.0,
+            )
+        };
+        let heard_queued = |output: &Arc<Mutex<CandidateOutput>>| {
+            output
+                .lock()
+                .unwrap()
+                .metrics
+                .iter()
+                .filter(|sample| sample.name == MetricName::VideoPeerHeard)
+                .count()
+        };
+        heard();
+        assert_eq!(heard_queued(&output), 1, "a live run reports it");
+        old.telemetry.retire();
+        assert_eq!(
+            heard_queued(&output),
+            0,
+            "queued before the rebuild: dropped"
+        );
+        heard();
+        assert_eq!(heard_queued(&output), 0, "reported after it: not queued");
+        // Its other samples stay in the evidence.
+        old.telemetry.metric(
+            MetricName::FramesDecoded,
+            crate::media_candidate::MeasurementSource::CandidateInternal,
+            1.0,
+        );
+        assert_eq!(output.lock().unwrap().metrics.len(), 1);
     }
 
     /// A rebuild replaces the run while its worker can still report, into the queue the new run
@@ -3923,7 +4240,7 @@ pub(crate) mod tests {
                     telemetry: Some(telemetry.clone()),
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4012,7 +4329,7 @@ pub(crate) mod tests {
                     telemetry: Some(telemetry.clone()),
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: Some(probe),
                 },
                 signaling_test_sink(),
@@ -4075,7 +4392,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4123,7 +4440,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4175,7 +4492,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: true,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4225,7 +4542,7 @@ pub(crate) mod tests {
             Arc::new(SilentObserver),
             None,
             crate::media_candidate::CandidateConfig::default(),
-            &[],
+            &SessionTerms::default(),
         )
         .unwrap();
 
@@ -4260,6 +4577,7 @@ pub(crate) mod tests {
 
     // Last, because it uses the helpers and `skip_without_element!` defined above.
     include!("repeated_offer_tests.rs");
+    include!("offered_codec_tests.rs");
 }
 
 #[cfg(any(

@@ -83,6 +83,9 @@ impl HttpTransport for Fake {
         drop(open);
         (self.answer)(&path)
     }
+    fn exchange(&self, request: crate::control::HttpRequest) -> crate::control::exchange::Exchange {
+        crate::control::exchange::Exchange::from_executed(self.execute(request))
+    }
 }
 
 fn config(dir: Option<PathBuf>) -> ArtworkConfig {

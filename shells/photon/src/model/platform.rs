@@ -217,6 +217,11 @@ pub trait GameInput {
     fn reads_ui_pads(&self) -> bool {
         false
     }
+    /// Whether a controller's Home button turns Couch mode on (`model::couch::guide`). In Couch
+    /// mode it goes to Home's page either way.
+    fn home_enters_couch(&self) -> bool {
+        true
+    }
     /// Every connected controller, read now for the UI. Never routed to the host: what the UI
     /// reads stays in the app (`model::ui_input`).
     fn read_ui_pads(&self) -> Vec<quasar_client_core::input::GamepadSnapshot> {

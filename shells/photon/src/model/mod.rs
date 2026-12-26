@@ -21,6 +21,7 @@
 
 pub mod account;
 mod account_ui;
+pub mod address;
 mod art;
 pub mod audio;
 mod audio_ui;
@@ -196,11 +197,10 @@ struct Live {
     /// Bumped each time a runtime is installed: a monotonic identity for the live runtime (an
     /// `Rc`'s address can be reused by the next one).
     runtime_id: Cell<u64>,
-    /// A launch is out: asked for when the runtime had published this many states, and no
-    /// session or problem has shown since (at most [`LAUNCH_OUT_MAX`]). A second launch is refused
-    /// meanwhile (a double press on Play). Read from the runtime's snapshot at the press, so an
-    /// answer published between two refreshes counts at once.
-    launching: Cell<Option<(u64, Instant)>>,
+    /// A launch is out: asked for, and not answered since (at most [`LAUNCH_OUT_MAX`]). A second
+    /// launch is refused meanwhile (a double press on Play). Read from the runtime's snapshot at
+    /// the press, so an answer published between two refreshes counts at once.
+    launching: Cell<Option<LaunchOut>>,
     /// The launch/resume press not yet absorbed into [`loading::LoadingUi`], any launch queued
     /// behind a winding-down session, and whether a cancelled or ended session is winding down
     /// (`quasar_client_core::session_view::launch::PendingLaunches`).
@@ -264,6 +264,31 @@ impl Live {
                     .push(Retiring::new(runtime, layer));
             },
         );
+    }
+
+    /// A launch goes out now, after `sent_before` other session starts on this runtime.
+    fn launch_sent(&self, sent_before: u64) {
+        self.launching.set(Some(LaunchOut {
+            asked: Instant::now(),
+            sent_before,
+        }));
+    }
+
+    /// No launch is out any more: cancelled, or its runtime is gone.
+    fn launch_over(&self) {
+        self.launching.set(None);
+    }
+
+    /// Whether a launch is still out once `finished` session starts are done
+    /// (`Published::starts_finished`): core has not finished its own yet, whatever else has been
+    /// published. One that is answered, or has had its time, is let go here.
+    fn launch_out(&self, finished: u64) -> bool {
+        let out = self
+            .launching
+            .get()
+            .filter(|out| finished <= out.sent_before && out.asked.elapsed() <= LAUNCH_OUT_MAX);
+        self.launching.set(out);
+        out.is_some()
     }
 
     /// Tell core's player whether the host's sound is held, once per change and runtime.
@@ -395,6 +420,9 @@ enum Event {
     },
     Restored(ServerId, Restored),
     SignedIn(Result<SignedIn, StorageError>),
+    /// A sign-in sent through a runtime without storage has run, whatever its result (the
+    /// player's published state says which).
+    SignInEnded,
     SignedOut(Result<(), String>),
     Removed(ServerId, Result<(), String>),
     /// The launch finished these servers' sign-outs, which an earlier run had begun
@@ -461,7 +489,7 @@ enum Event {
     /// asked in, and what came of it.
     LaunchersExported {
         ask: u64,
-        outcome: Result<crate::launcher_files::Report, String>,
+        report: crate::launcher_files::Report,
     },
     /// The output devices, read off the UI thread (`model::audio_ui`).
     AudioDevices(Vec<audio::OutputDevice>),
@@ -493,6 +521,12 @@ enum Setup {
     Checking {
         base: String,
     },
+    /// Started for `request`, on a saved server other than the one used last: nothing opens until
+    /// the person says which (`outside`).
+    OtherServer {
+        server: ServerId,
+        request: crate::launch_link::LaunchRequest,
+    },
     Review {
         review: Box<CertificateReview>,
     },
@@ -520,6 +554,10 @@ struct PadPoll {
     generation: u64,
 }
 
+/// What a shell is told with as the person signs out of a server: the server's address
+/// (`AppModel::on_sign_out`).
+type SignOutTold = Rc<dyn Fn(&str)>;
+
 pub struct AppModel {
     host: Rc<dyn Host>,
     clock: Arc<dyn Clock>,
@@ -536,8 +574,16 @@ pub struct AppModel {
     /// What is in the address and e-mail fields. The kit's inputs are controlled: each keystroke
     /// lands here and comes back as the field's value on the next render.
     fields: Fields,
-    /// Wiped whenever it is replaced or dropped.
+    /// Wiped whenever it is replaced or dropped, and whenever its form ends
+    /// (`end_sign_in_form`).
     password: Zeroizing<String>,
+    /// A sign-in the form sent is out, from `sign_in` until its answer (an `Event::SignedIn`,
+    /// or `Event::SignInEnded` from a runtime without storage) or until the form ends
+    /// otherwise. No second one is sent meanwhile.
+    attempt_out: bool,
+    /// How often a form with a secure field ended (the sign-in form, Account's password
+    /// form): the view closes the fields' own edits when it moves (`view::actions`).
+    form_ends: u64,
     /// "Remember password on this Mac". Off by default, and again for every new sign-in screen.
     remember_password: bool,
     /// Focus to take on the next frame (start-up, a dialog opening, a screen changing).
@@ -588,6 +634,15 @@ pub struct AppModel {
     clock_seen_ms: i64,
     /// The view's wake-up, handed to every runtime this model installs ([`Runtime::set_wake`]).
     wake: Option<crate::wake::Wake>,
+    /// Called as the person signs out, before anything is asked of the server
+    /// ([`Self::on_sign_out`]).
+    sign_out_told: Option<SignOutTold>,
+    /// The account whose page played the session a reload rejoins
+    /// (`AppModel::rejoin_only_as`).
+    rejoin_account: Option<String>,
+    /// The sign-in form after a sign-out is empty, where it otherwise offers the address that
+    /// was signed in ([`Self::forget_email_at_sign_out`]).
+    forgets_email: bool,
     /// How many times the model itself changed what it shows (an event acted on, the loader,
     /// the HUD or the capture followed, another runtime): half of [`Self::revision`].
     edits: u64,
@@ -602,6 +657,8 @@ pub struct AppModel {
     window_key: bool,
     /// The signed-in frame's route and its back/forward history (`model::nav`).
     history: nav::History,
+    /// Where the app was started at, until its first library is loaded (`model::address`).
+    start_place: Option<address::Place>,
     /// A controller driving the UI while no session is on screen (`model::ui_input`).
     ui_pad: ui_input::UiPad,
     ui_pad_poll: frame::UiPadPoll,
@@ -641,6 +698,8 @@ pub struct AppModel {
     window_fullscreen: bool,
     /// Account > Stream quality's "Launch in full screen", kept on this Mac (U11).
     launch_fullscreen: bool,
+    /// Account > Stream quality's "Use relays over TCP", kept on this device.
+    tcp_relays: bool,
     /// What the launch did to the window's full screen (`model::window`).
     fullscreen_follow: window::FullscreenFollow,
     /// The press count (`Live::presses`) when a session left running was last rejoined with no
@@ -883,7 +942,7 @@ impl AppModel {
     }
 
     /// [`Self::new`], started for `request` (the command line's, or the link that started the
-    /// app): the saved server it names is opened in place of the one used last.
+    /// app). When it names a saved server other than the one used last, the person is asked first.
     pub fn new_launching(
         platform: Platform,
         storage: Result<AppStorage, StoreError>,
@@ -1017,6 +1076,8 @@ impl AppModel {
             setup: Setup::entry(None),
             fields: Fields::default(),
             password: Zeroizing::new(String::new()),
+            attempt_out: false,
+            form_ends: 0,
             remember_password: false,
             want_focus: Some(FocusTarget::Address),
             account_menu: false,
@@ -1040,6 +1101,9 @@ impl AppModel {
             seen_changes: 0,
             clock_seen_ms: 0,
             wake: None,
+            sign_out_told: None,
+            rejoin_account: None,
+            forgets_email: false,
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
@@ -1047,6 +1111,7 @@ impl AppModel {
             pad_poll: PadPoll::default(),
             window_key: true,
             history: nav::History::new(START_ROUTE),
+            start_place: None,
             ui_pad: ui_input::UiPad::new(),
             ui_pad_poll: frame::UiPadPoll::default(),
             ui_commands: Vec::new(),
@@ -1067,6 +1132,7 @@ impl AppModel {
             loader_seed,
             window_fullscreen: false,
             launch_fullscreen: true,
+            tcp_relays: true,
             fullscreen_follow: window::FullscreenFollow::default(),
             rejoined_at_press: None,
             saved_window: None,
@@ -1088,10 +1154,14 @@ impl AppModel {
             #[cfg(feature = "automation")]
             art_watched: Cell::new(false),
         };
+        let mut request = request;
         if !model.start_dev_login() {
-            match model.server_to_start(request) {
-                Some(server) => model.open_saved(server),
-                None => model.start_from_storage(),
+            let other = request.and_then(|asked| Some((model.other_server(asked)?, asked)));
+            if let Some((server, asked)) = other {
+                model.ask_which_server(server, asked);
+                request = None;
+            } else {
+                model.start_from_storage();
             }
         }
         // An unreadable list was set aside (or left alone): say so once, on the first screen.
@@ -1135,9 +1205,9 @@ impl AppModel {
         let live = Rc::clone(&self.live);
         Rc::new(move |rect| {
             live.hud_rect.set(rect);
-            // The resting pill laid out wider than the pad keeps clear of: draw again now, so
+            // The resting pill laid out where the pad does not keep clear of it: draw again now, so
             // the pad moves this frame rather than a control sitting under it until the next.
-            rect.is_some_and(|rect| live.rest_pill_outgrows(rect))
+            rect.is_some_and(|rect| live.pill_laid_out(rect))
         })
     }
 
@@ -1342,19 +1412,20 @@ impl AppModel {
                 if !can_play {
                     return false;
                 }
-                if let Some(refused) = launch_refusal(&launch_live, launch_runtime.as_ref()) {
-                    // A cancelled session still ending holds the screen for a moment: the press
-                    // waits for it rather than doing nothing.
-                    if refused == SESSION_ON_SCREEN
-                        && launch_live
-                            .pending
-                            .borrow_mut()
-                            .queue_if_winding_down(id, choice)
-                    {
-                        launch_live.launched.set(true);
-                        launch_live.presses.set(launch_live.presses.get() + 1);
-                        return true;
-                    }
+                let refused = launch_refusal(&launch_live, launch_runtime.as_ref());
+                // A cancelled launch or session still ending, on screen or not yet published: the
+                // press waits until it has gone, so nothing of it is taken for this one's.
+                if refused.is_none_or(|refused| refused == SESSION_ON_SCREEN)
+                    && launch_live
+                        .pending
+                        .borrow_mut()
+                        .queue_if_winding_down(id, choice.clone())
+                {
+                    launch_live.launched.set(true);
+                    launch_live.presses.set(launch_live.presses.get() + 1);
+                    return true;
+                }
+                if let Some(refused) = refused {
                     crate::log_line!("photon: app {id} not launched: {refused}");
                     return false;
                 }
@@ -1364,14 +1435,13 @@ impl AppModel {
                 // Nothing the app plays under the loader is heard (the web client's holdAudio).
                 launch_live.hold_stream_audio(&launch_runtime, true);
                 let snapshot = launch_runtime.snapshot();
-                launch_live
-                    .launching
-                    .set(Some((snapshot.publishes, Instant::now())));
+                let sent_before = starts_before(launch_runtime.as_ref(), &snapshot);
+                launch_live.launch_sent(sent_before);
                 let action = launch_live.pending.borrow_mut().press_launch(
                     id,
                     choice,
                     microphone,
-                    snapshot.publishes,
+                    sent_before,
                     &snapshot.state,
                 );
                 launch_runtime.dispatch(action);
@@ -1687,12 +1757,17 @@ impl AppModel {
         if acted {
             self.edits += 1;
         }
+        self.hold_form_rule();
         acted
     }
 
     /// Act on one event; whether the screen may have changed (the controller poll and the input
     /// wake-up change nothing on it).
     fn handle(&mut self, event: Event) -> bool {
+        // A sign-in the form sent has its answer, whichever it is: the form ends.
+        if matches!(event, Event::SignedIn(_) | Event::SignInEnded) {
+            self.end_sign_in_form();
+        }
         match event {
             Event::InputAttached => {
                 self.ensure_gamepad_poll();
@@ -1726,7 +1801,7 @@ impl AppModel {
             }
             Event::HudDisplayAnswered { seq, ok } => self.hud_display_answered(seq, ok),
             Event::Account { epoch, answer } => self.account_answered(epoch, answer),
-            Event::LaunchersExported { ask, outcome } => self.launchers_exported(ask, outcome),
+            Event::LaunchersExported { ask, report } => self.launchers_exported(ask, report),
             Event::AudioDevices(devices) => return self.audio_devices_read(devices),
             Event::MicAnswered(granted) => return self.mic_answered(granted),
             Event::HudSwapAnswered {
@@ -1776,6 +1851,7 @@ impl AppModel {
                 self.notes
                     .say(format!("This server could not be saved: {error}"));
             }
+            Event::SignInEnded => {}
             Event::SignedOut(result) => {
                 if let Err(error) = result {
                     self.notes.say(error);
@@ -1822,6 +1898,48 @@ impl AppModel {
         self.wake = Some(wake);
     }
 
+    /// Call `told`, with the server's address, as the person signs out of a server
+    /// ([`Self::sign_out`]) or removes one, which removes its sign-in
+    /// ([`Self::confirm_remove`]): on this thread, at the press, before anything is asked of
+    /// the server or of storage. For a shell whose sign-in is also kept outside the app (a
+    /// browser's page beside its web app): what is kept there ends then, and not when the
+    /// server has answered, which may be much later or never. Not called while a stream is on
+    /// screen, where core refuses the sign-out. Change server is no sign-out.
+    pub fn on_sign_out(&mut self, told: impl Fn(&str) + 'static) {
+        self.sign_out_told = Some(Rc::new(told));
+    }
+
+    /// After a sign-out the sign-in form starts empty, the address included: nothing typed
+    /// outlives its form. For a shell whose form is one sign-in's own (a browser's page).
+    /// Elsewhere the form offers the address again.
+    pub fn forget_email_at_sign_out(&mut self) {
+        self.forgets_email = true;
+    }
+
+    /// Tell the shell that the sign-in for `server` ends now ([`Self::on_sign_out`]).
+    fn tell_sign_out(&self, server: Option<String>) {
+        if let (Some(told), Some(server)) = (&self.sign_out_told, server) {
+            told(&server);
+        }
+    }
+
+    /// The address of the open server, as it is saved or was typed.
+    fn open_server_url(&self) -> Option<String> {
+        match self.current.as_ref()? {
+            Current::Saved(id) => self.saved_server_url(*id),
+            Current::New(new) => Some(new.url.clone()),
+            Current::Unsaved => None,
+        }
+    }
+
+    /// The address a saved server is kept under.
+    fn saved_server_url(&self, id: ServerId) -> Option<String> {
+        self.saved_servers()
+            .into_iter()
+            .find(|server| server.id == id)
+            .map(|server| server.url)
+    }
+
     /// A cheap stand-in for "what the screen shows may have changed": it moves when the model
     /// acted on an event or followed a change of its own ([`Self::drain`], [`Self::tick`]), or
     /// when the live runtime published a state different from the last (a heartbeat that changed
@@ -1857,11 +1975,11 @@ impl AppModel {
         self.absorb_asked();
         self.steam_warm_tick(&published.state);
         self.discover_tick();
-        let loading = self.follow_loading(&published.state, published.publishes);
+        let loading = self.follow_loading(&published.state, published.starts_finished);
         let hud = self.follow_hud(&published.state, published.publishes);
         self.follow_stream_audio(&runtime, &published.state);
         let capture = self.follow_capture();
-        let life = self.follow_life(&published.state);
+        let life = self.follow_life(&published);
         let audio = self.audio_tick(&published.state);
         if resumed || loading || hud || capture || life || audio {
             self.edits += 1;
@@ -1956,11 +2074,12 @@ impl AppModel {
         self.sync_input(state);
         self.ensure_gamepad_poll();
         self.ensure_ui_pad_poll();
-        self.follow_library(state, published.publishes);
+        self.follow_library(state, published.publishes, published.starts_finished);
         self.follow_home(state);
         self.follow_game(published.publishes);
         self.follow_account(published.publishes);
         self.follow_frame();
+        self.follow_start(&state.library);
         redraw
     }
 
@@ -2233,7 +2352,7 @@ impl AppModel {
     fn review(&mut self, base: String) {
         self.outside.opening = None;
         self.setup = Setup::Checking { base: base.clone() };
-        let epoch = self.epoch.advance();
+        let epoch = self.next_epoch();
         let reviewer = Arc::clone(&self.reviewer);
         self.in_background(epoch, move || Event::Reviewed(reviewer.review(&base)));
     }
@@ -2296,7 +2415,7 @@ impl AppModel {
     pub fn back(&mut self) {
         self.setup = Setup::entry(None);
         if self.reopen.take().is_some() {
-            self.epoch.advance();
+            self.next_epoch();
             self.showing_servers = !self.saved_servers().is_empty();
         }
         self.want_focus = Some(FocusTarget::Address);
@@ -2403,6 +2522,11 @@ impl AppModel {
     fn install(&mut self, runtime: Rc<dyn Runtime>) {
         self.drop_runtime();
         self.edits += 1;
+        // Asked again for every server: a device may claim different decoders for this one.
+        self.can_play = quasar_client_core::player::can_start_sessions(
+            self.runtimes.media_engine(),
+            self.device.decoders().known_codecs(),
+        );
         if let Some(wake) = &self.wake {
             runtime.set_wake(wake.clone());
         }
@@ -2415,12 +2539,16 @@ impl AppModel {
         runtime.dispatch(PlayerAction::SetPresentationContext(
             self.live.presentation.get(),
         ));
+        // As is the person's choice of relays; core starts from the default, on.
+        if !self.tcp_relays {
+            runtime.dispatch(PlayerAction::SetTcpRelays(false));
+        }
         if let Some(tap) = self.live.bench.borrow().clone() {
             runtime.dispatch(PlayerAction::SetBenchTap(Some(tap)));
         }
         *self.live.runtime.borrow_mut() = Some(runtime);
         self.live.runtime_id.set(self.live.runtime_id.get() + 1);
-        self.epoch.advance();
+        self.next_epoch();
         self.live.attached.set(false);
         self.seen_publishes = 0;
         self.seen_changes = 0;
@@ -2503,6 +2631,9 @@ impl AppModel {
         let (Some(id), Some(storage)) = (self.confirm_remove.take(), self.storage.clone()) else {
             return;
         };
+        // Its sign-in is removed with it: a sign-out of that server, told before storage is
+        // asked ([`Self::on_sign_out`]).
+        self.tell_sign_out(self.saved_server_url(id));
         let sender = self.event_sender.clone();
         // On the storage thread, not a pool task: quitting right after must not lose it.
         let queued = self.local.run(move || {
@@ -2517,10 +2648,77 @@ impl AppModel {
         }
     }
 
+    /// Move the epoch on: everything tagged before is stale from now on. The model's only call
+    /// of `Epoch::advance`, because a sign-in form ends where an epoch does (a runtime installed
+    /// or retired, a pending choice superseded): the form is one server's own, so the next one
+    /// starts empty, and the e-mail goes with its server. Returns the new epoch.
+    fn next_epoch(&mut self) -> u64 {
+        self.end_sign_in_form();
+        self.fields.server_changed();
+        self.epoch.advance()
+    }
+
+    /// The open server's sign-in as last published, or `None` with no server open.
+    pub fn authentication(&self) -> Option<quasar_client_core::player::AuthenticationState> {
+        Some(self.runtime()?.snapshot().state.authentication.clone())
+    }
+
+    /// What shows the forms goes away while the app lives on (a browser's page that is left,
+    /// and that the browser may keep): both forms with a secure field end, as when they are
+    /// left.
+    pub fn end_forms(&mut self) {
+        self.end_sign_in_form();
+        self.account.password.clear();
+        self.end_password_form();
+    }
+
+    /// The sign-in form ends: it is left, or a sign-in it sent has ended, in whatever way.
+    /// Nothing typed into it before this moment is kept: the password is wiped, and so is the
+    /// on-screen keyboard's copy if it is open on one of the form's fields. The one place that
+    /// does it; `hold_form_rule` is the net under it.
+    fn end_sign_in_form(&mut self) {
+        self.password.zeroize();
+        self.keyboard_drop_on(&[
+            crate::elements::SIGN_IN_EMAIL,
+            crate::elements::SIGN_IN_PASSWORD,
+        ]);
+        self.attempt_out = false;
+        self.form_ends = self.form_ends.wrapping_add(1);
+    }
+
+    /// How often a form with a secure field ended. The fields' own edits end with it.
+    pub fn form_ends(&self) -> u64 {
+        self.form_ends
+    }
+
+    /// The net under `end_sign_in_form` and Account's own endings, run whenever the model has
+    /// taken its events (so also from `tick`, before anything there returns), and before a
+    /// launch is cancelled: while the sign-in form is not the screen shown, the model holds no
+    /// password typed into it; while the Account page is not the one on screen (a launch's
+    /// loader, a card or a session covers it with the route unchanged, or the frame is gone),
+    /// nothing typed into its password form is held; and the on-screen keyboard is never open
+    /// on a field that is not on the screen. A way out of a form that nobody listed is caught
+    /// here.
+    fn hold_form_rule(&mut self) {
+        if !self.password.is_empty() && !present::shows_sign_in(self) {
+            self.end_sign_in_form();
+        }
+        if self.account.password.holds_text()
+            && !(self.frame_showing() && self.route() == nav::Route::Account)
+        {
+            self.account.password.clear();
+            self.end_password_form();
+        }
+        if self.keyboard.is_some() && !self.keyboard_open() {
+            self.keyboard_drop();
+            self.form_ends = self.form_ends.wrapping_add(1);
+        }
+    }
+
     /// Close the current runtime. Never waits for it (`Live::retire_runtime`).
     fn drop_runtime(&mut self) {
         // Whatever the retiring runtime still reports is about a server no longer on screen.
-        self.epoch.advance();
+        self.next_epoch();
         // Change server, another server: the Account page of this one goes, answers and all.
         self.reset_account();
         self.link = None;
@@ -2531,7 +2729,7 @@ impl AppModel {
         self.stop_gamepad_poll();
         self.stop_ui_pad_poll();
         self.live.retire_runtime();
-        self.live.launching.set(None);
+        self.live.launch_over();
         self.reset_art(None);
         self.library.palette = None;
         self.reset_loading();
@@ -2553,25 +2751,31 @@ impl AppModel {
     }
 
     pub fn sign_in(&mut self) {
-        let Some(runtime) = self.runtime() else {
+        if self.runtime().is_none() {
             return;
-        };
+        }
         let email = self.fields.email.trim().to_owned();
-        if email.is_empty() || self.password.is_empty() {
+        // One sign-in at a time: what is typed while one is out is not sent after it.
+        if email.is_empty() || self.password.is_empty() || self.attempt_out {
             return;
         }
         // A launch held for the stored sign-in is not this one's: it may be another account.
         self.drop_held_launch("the person signed in");
+        // Nor is anything still followed of the sign-in before.
+        self.forget_last_sign_in();
         // Nor is one asked for from now on: the restore's answer is no longer waited for.
         self.outside.restored_at = None;
         // A new sign-in starts its Account page afresh.
         self.reset_account();
-        // The model lets go of the password as soon as it is handed over, and wipes its copy.
+        // The model lets go of the password as soon as it is handed over, and wipes its copy:
+        // the form as it was typed ends here, and what is typed from now on belongs to this
+        // attempt until it ends.
         let credentials = Credentials {
             email,
             password: std::mem::take(&mut self.password),
         };
-        self.password.zeroize();
+        self.end_sign_in_form();
+        self.attempt_out = true;
         self.notes.submitting();
         let remember = self.remember_password;
         let clock = Arc::clone(&self.clock);
@@ -2594,12 +2798,15 @@ impl AppModel {
                     clock.unix_ms(),
                 ))
             }),
-            _ => runtime.with_player(Box::new(move |player| {
+            // Without storage there is no result to file: the model is still told that the
+            // sign-in has run, so that its form ends as on every other path.
+            _ => self.on_worker(move |player| {
                 player.dispatch(PlayerAction::SignIn {
                     email: credentials.email.clone(),
                     password: credentials.password.to_string(),
                 });
-            })),
+                Event::SignInEnded
+            }),
         }
     }
 
@@ -2612,6 +2819,7 @@ impl AppModel {
         self.account_menu = false;
         // Couch mode's keyboard and prompt belong to the sign-in's screens.
         self.keyboard_drop();
+        self.end_sign_in_form();
         self.couch_prompt = false;
         // Nothing of this sign-in's Account page outlives it, and no answer still out for it
         // (a late password change, a save) acts on the next one.
@@ -2619,8 +2827,20 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return;
         };
-        // No launch, toast or failure card of this sign-in outlives it.
-        self.reset_loading();
+        // Told first, before the revoke is queued: the server may take long to answer, or never
+        // answer. Not while a stream is on screen, where core refuses the sign-out ("stop the
+        // active stream before signing out") and nobody has signed out. Judged by what the model
+        // shows, here, before it forgets it: a session the person has ended is off the screen at
+        // once, while the worker still winds it down and its end is not published. Core finishes
+        // such a session with the sign-out (`Player::sign_out`).
+        let streaming = self.session_shown(&runtime.snapshot().state).is_some();
+        if !streaming {
+            self.tell_sign_out(self.open_server_url());
+        }
+        // No launch, toast or failure card of this sign-in outlives it. A launch the person has
+        // cancelled, or a session they have ended, stays followed while it winds down: hidden as
+        // it was, and ending without a card.
+        self.reset_loading_at_sign_out();
         // Recorded now, on this thread and without the Keychain: from here on nothing in flight
         // keeps a sign-in for this server, and the forget removes only what is stored now.
         let saved = match (&self.current, &self.storage) {
@@ -2656,7 +2876,12 @@ impl AppModel {
         }
         self.notes.signed_out();
         self.library.palette = None;
-        self.fields.signed_out(account.as_deref());
+        if self.forgets_email {
+            // The form starts empty, the address included.
+            self.fields.email.clear();
+        } else {
+            self.fields.signed_out(account.as_deref());
+        }
         self.remember_password = false;
         self.want_focus = Some(FocusTarget::Email);
         self.reset_game();
@@ -2973,14 +3198,8 @@ const SESSION_ON_SCREEN: &str = "a session is on screen";
 
 fn launch_refusal(live: &Live, runtime: &dyn Runtime) -> Option<&'static str> {
     let published = runtime.snapshot();
-    if let Some((at_press, since)) = live.launching.get() {
-        let answered = published.publishes > at_press
-            && (published.state.session.is_some() || published.state.problem.is_some());
-        if answered || since.elapsed() > LAUNCH_OUT_MAX {
-            live.launching.set(None);
-        } else {
-            return Some("a launch is already out");
-        }
+    if live.launch_out(published.starts_finished) {
+        return Some("a launch is already out");
     }
     if published.state.session_on_screen().is_some() {
         return Some(SESSION_ON_SCREEN);
@@ -2990,6 +3209,26 @@ fn launch_refusal(live: &Live, runtime: &dyn Runtime) -> Option<&'static str> {
 
 /// The longest a launch holds Play without showing a session or a problem.
 const LAUNCH_OUT_MAX: Duration = Duration::from_secs(180);
+
+/// The place of a session start sent now: how many went before it. `published` is the runtime's
+/// snapshot; it can count no more finished than were sent.
+fn starts_before(runtime: &dyn Runtime, published: &crate::runtime::Published) -> u64 {
+    let sent = runtime.starts_sent();
+    debug_assert!(
+        published.starts_finished <= sent,
+        "{} session starts finished of {sent} sent",
+        published.starts_finished
+    );
+    sent
+}
+
+/// A launch that is out: when it was asked for, and how many session starts had been sent before it
+/// (`Runtime::starts_sent`).
+#[derive(Clone, Copy)]
+struct LaunchOut {
+    asked: Instant,
+    sent_before: u64,
+}
 
 /// A launch with no profile (the dev launch): the server starts its own pick, with a microphone
 /// channel when this Mac can capture.

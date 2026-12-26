@@ -72,20 +72,20 @@ There is no scanner integrated into this pipeline that audits prebuilt/vendored 
 dependencies; adopting one (or dropping `media-macos` once the bake-off gate is recorded) is a
 prerequisite for closing this gap, not something the advisory-exception process above covers.
 
-### BLD-04 — the GStreamer/libnice pin has no offline fallback for local dev
+### BLD-04 — the macOS media runtime pin, and how to install it
 
-`scripts/release/verify-gstreamer-release-toolchain.sh` and `release.yml` pin GStreamer/libnice-gstreamer
-to exact versions (1.28.6 / 0.1.23) by checking out a locked `homebrew/core` commit
-(`docs/licenses/gstreamer-macos-release-lock.json`) before `brew install` — this is a real,
-enforced gate for *release* builds. Local dev (`scripts/build/stage-gstreamer-macos.sh`, and the new
-`macos-gstreamer` CI job added for BLD-02) instead runs a plain `brew install gstreamer
-libnice-gstreamer` against whatever Homebrew's `core` tap currently serves, and only fails closed
-*after* installing if the resulting `pkg-config --modversion` disagrees with the pin. Homebrew
-formulae are typically pruned to the latest one or two versions, so once brew moves past 1.28.6/
-0.1.23 a clean-machine contributor (and, eventually, this CI job) has no documented path to the
-exact pinned bottle short of manually pinning `homebrew/core` the way `release.yml` does, or
-extracting an old bottle by SHA. This is a reproducibility gap, not a known-vulnerable-dependency
-gap — recorded here per the audit's request rather than under the RustSec/OSV allowlist above,
-since it isn't a `cargo audit`/OSV finding. Fix direction (not implemented here): extract
-`release.yml`'s locked-`homebrew/core`-checkout logic into a shared script both the release job
-and local dev/CI use, or document a manual bottle-pinning recovery procedure in `AGENTS.md`.
+The release lock (`docs/licenses/gstreamer-macos-release-lock.json`) names one `homebrew/core` commit,
+and `docs/licenses/gstreamer-macos-runtime.tsv` the version and revision of every package a release
+bundles, GStreamer 1.28.10 and libnice 0.1.24 among them. Homebrew serves only the newest version of
+a formula, so a plain `brew install` drifts from the lock as soon as one of them moves on.
+
+`scripts/build/install-locked-gstreamer.sh` installs exactly the locked packages from that commit.
+Everything that has to match the lock uses it: the release workflows, and the `macos-gstreamer` and
+`photon-macos` jobs of `ci.yml`. The checks behind it are `scripts/lib/gstreamer-lock.sh`, which the
+local gate (`scripts/check/check-photon-macos.sh`) runs first and
+`scripts/release/verify-gstreamer-release-toolchain.sh` runs before a release build; the latter also
+compares the two main formulae's bottles with the lock. A development build
+(`scripts/build/stage-gstreamer-macos.sh`) still accepts a newer 1.x runtime, with a warning.
+
+What remains is availability: the bottles are downloaded from Homebrew's registry, and Photon keeps no
+copy. A bottle that disappears from there cannot be installed from the lock, only built from its source.
