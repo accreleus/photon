@@ -57,15 +57,25 @@ def setting(name: str) -> str:
     return re.search(rf"^{name}=(.*)$", script, re.M)[1]
 
 
-def registration(archives: list[lists.Archive]) -> str:
-    """The C file that registers the plugins. `gst_init` looks up `gst_init_static_plugins` by its name."""
-    names = [lists.plugin(archive.name) for archive in archives if archive.kind == "plugin"]
+def registration(archives: list[lists.Archive], lock: dict) -> str:
+    """The C file that registers the plugins. `gst_init` looks up `gst_init_static_plugins` by its name.
+
+    A plugin's own start function registers all it has, and so links all of it. Of the two with many elements that
+    nothing here uses, the lock's are registered one by one, as a plugin of our own."""
+    names = [lists.plugin(archive.name) for archive in archives if archive.kind == "plugin" and archive.link != "elements"]
+    elements = lock["library"]["elements"]
+    version = lock["gstreamer"]["version"]
     return "\n".join(
         ["#include <gst/gst.h>", ""]
         + [f"GST_PLUGIN_STATIC_DECLARE({name});" for name in names]
-        + ["", "void gst_init_static_plugins(void);", "void gst_init_static_plugins(void) {"]
+        + [f"GST_ELEMENT_REGISTER_DECLARE({name});" for name in elements]
+        + ["", "static gboolean register_elements(GstPlugin *plugin) {", "    gboolean all = TRUE;"]
+        + [f"    all &= GST_ELEMENT_REGISTER({name}, plugin);" for name in elements]
+        + ["    return all;", "}", "", "void gst_init_static_plugins(void);", "void gst_init_static_plugins(void) {"]
         + [f"    GST_PLUGIN_STATIC_REGISTER({name});" for name in names]
-        + ["}", ""]
+        + ['    gst_plugin_register_static(GST_VERSION_MAJOR, GST_VERSION_MINOR, "photonelements",']
+        + [f'        "Elements of the rtp and videoparsersbad plugins", register_elements, "{version}", "LGPL",']
+        + ['        "gst-plugins-good, gst-plugins-bad", "GStreamer", "https://gstreamer.freedesktop.org");', "}", ""]
     )
 
 
@@ -138,7 +148,7 @@ def main(arguments: list[str]) -> int:
 
     work = deps / "library"
     work.mkdir(parents=True, exist_ok=True)
-    (work / "plugins.c").write_text(registration(archives))
+    (work / "plugins.c").write_text(registration(archives, lock))
     (work / "exports.map").write_text(VERSION_SCRIPT)
     include = deps / "gstreamer"
     subprocess.run(

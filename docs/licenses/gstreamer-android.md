@@ -29,8 +29,10 @@ map with the list, both ways, and writes the result to `build-record.json`, whic
 
 ## The list
 
-14 plugins: `coreelements`, `app`, `audioconvert`, `audioresample`, `opus`, `rtp`, `rtpmanager`,
-`videoparsersbad`, `webrtc`, `nice`, `dtls`, `srtp`, `sctp` and `opensles`, and 30 libraries. There is no
+12 plugins: `coreelements`, `app`, `audioconvert`, `audioresample`, `opus`, `rtpmanager`, `webrtc`, `nice`, `dtls`,
+`srtp`, `sctp` and `opensles`; 11 elements out of two more, `rtp` and `videoparsersbad`, which the lock names; and 30
+libraries. Those two plugins have about a hundred elements that Photon does not use, so they are not registered, and the
+linker leaves them out. There is no
 video decoder among them: Android's own decodes H.264 and HEVC. AV1 is left out at first. Its depayloader is a plugin of its own, in
 Rust, with about 60 crates.
 
@@ -54,7 +56,7 @@ each file were read by a program, and those that stood out by a person.
   GStreamer is no parser generator. Every GStreamer with this function has the file.
 - **"GPL as one of two choices", also by name: the SHA-2 assembly of OpenSSL for arm64** is under Apache-2.0 and also permits use
   under the GPL version 2. Photon uses it under Apache-2.0.
-- `gstrtpmp4adepay.c` (LGPL 2.0) and `gstvc1parse.c` (LGPL 2.1) do not say "or later".
+- libnice is under MPL-1.1 or LGPL-2.1, by its files. Its `COPYING` says so too and adds a line that says "or later".
 - `libintl` is proxy-libintl, not GNU gettext.
 
 Not established:
