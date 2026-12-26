@@ -1343,7 +1343,17 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
 /// input captured, a loader or a card over the picture, a game being swapped, the bar hidden),
 /// the focus goes to where it rests ([`crate::model::hud::rest_focus`]) after this frame: the
 /// button that comes back into view is then not the one a key presses.
-pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) -> Ring {
+///
+/// The bar's chevron is one button with two names: Menu at rest, Close while the menu is open. A
+/// focus that rests on the one this frame does not draw goes to the other, where the frame draws
+/// it, and in this very frame, not after it: the toolkit draws a changed window for a key before
+/// it looks for the key's place, and a focus on a control that frame does not draw leaves the key
+/// outside the session's menu (a pilot's summon and Escape with no frame between them). It is no
+/// move of the person's: nothing is armed by it, and where the model asks the focus to go after
+/// the menu opens or closes is unchanged. Where the frame draws neither (the input captured, a
+/// loader) nothing happens here; End session's rule above may then rest the focus on Menu, and
+/// the frame that draws the bar again, open or closed, finds it by this one.
+pub fn ring(model: &AppModel, screen: &Screen, window: &mut Window, cx: &mut App) -> Ring {
     let end = gpui_ui_kit::Button::focus_handle_for(crate::elements::HUD_EXIT, cx);
     let end_focused = end.is_focused(window);
     // In the frame, its focus map (every focusable element there, and only those: a tile's heart
@@ -1365,6 +1375,19 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) ->
                     window.focus(&rest, cx);
                 }
             });
+        }
+        let drawn = |id: &str| elements.iter().any(|element| element.id == id);
+        for (gone, shown) in [
+            (crate::elements::HUD_MENU, crate::elements::HUD_CLOSE),
+            (crate::elements::HUD_CLOSE, crate::elements::HUD_MENU),
+        ] {
+            if !drawn(gone)
+                && drawn(shown)
+                && gpui_ui_kit::Button::focus_handle_for(gone, cx).is_focused(window)
+            {
+                let shown = gpui_ui_kit::Button::focus_handle_for(shown, cx);
+                window.focus(&shown, cx);
+            }
         }
         let buttons = elements
             .iter()
