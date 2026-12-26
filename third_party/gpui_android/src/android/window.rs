@@ -705,9 +705,6 @@ impl AndroidWindow {
         state.native_window = Some(native_window);
         state.width = width;
         state.height = height;
-        state.is_active = true;
-        self.active
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.recover_parked(&mut state);
         // The first frame on this surface, or the next attempt at having one.
         self.render_all
@@ -786,10 +783,6 @@ impl AndroidWindow {
 
         // Release our reference on the native window.
         state.native_window = None;
-
-        state.is_active = false;
-        self.active
-            .store(false, std::sync::atomic::Ordering::Relaxed);
 
         // NOTE: We intentionally do NOT fire the close callback here.
         // On Android, term_window means the surface is being destroyed
@@ -1028,6 +1021,18 @@ impl AndroidWindow {
         momentum.has_pending_scroll || momentum.scroller.is_active()
     }
 
+    /// Drops the scroll not delivered yet and stops a fling. The window lost the
+    /// input focus, so the gesture is over, and its time went on: the first frame
+    /// after a return would jump by it. A pending event is still delivered, with
+    /// its phase and no distance.
+    pub fn discard_scroll(&self) {
+        let mut momentum = self.momentum.lock();
+        momentum.pending_scroll_dx = 0.0;
+        momentum.pending_scroll_dy = 0.0;
+        momentum.velocity_tracker.reset();
+        momentum.scroller.cancel();
+    }
+
     /// Record the latest Android thermal status (PowerManager).
     pub fn set_thermal_status(&self, status: u32) {
         self.thermal_status
@@ -1194,7 +1199,9 @@ impl AndroidWindow {
 
     /// Update the active (foreground/background) status of the window.
     ///
-    /// Called by `on_window_focus_changed` in `jni.rs`.
+    /// The callback hears every change. Only the event loop in `jni.rs` says so,
+    /// from the activity's state: a surface that comes or goes does not, or the
+    /// change that follows it would be none and nobody would be told.
     pub fn set_active(&self, active: bool) {
         if active_state_changed(&self.active, active) {
             log::info!("AndroidWindow::set_active({}) — changed", active);

@@ -109,7 +109,8 @@ impl VideoSurface for Video {
         Box::new(old)
     }
 
-    /// `tick` on the display's own refreshes, thinned to `fps`, until the handle is dropped.
+    /// `tick` on the display's own refreshes, thinned to `fps`, until the handle is dropped. None
+    /// while the app is off screen (`android_lifecycle::Foreground`).
     fn display_link(&self, fps: f32, tick: Box<dyn Fn()>) -> Box<dyn Any> {
         let wake = Wake::default();
         let link = Refreshes::start(fps, wake.clone());
@@ -120,11 +121,16 @@ impl VideoSurface for Video {
         }
         let period = Duration::from_secs_f32(1.0 / fps.max(1.0));
         let timer = link.is_none().then(|| self.background.clone());
+        let posted = link.as_ref().map(|link| Rc::downgrade(&link.0));
         let task = self.foreground.spawn(async move {
             loop {
                 match &timer {
                     Some(background) => background.timer(period).await,
                     None => wake.raised().await,
+                }
+                super::foreground().until_on_screen().await;
+                if let Some(posted) = posted.as_ref().and_then(std::rc::Weak::upgrade) {
+                    resume(posted);
                 }
                 tick();
             }
@@ -204,6 +210,8 @@ struct Refreshes(Rc<Posted>);
 struct Posted {
     choreographer: NonNull<c_void>,
     running: Cell<bool>,
+    /// The app went off screen, and no callback is pending ([`resume`]).
+    parked: Cell<bool>,
     pacer: RefCell<Pacer>,
     wake: Wake,
 }
@@ -215,6 +223,7 @@ impl Refreshes {
         let posted = Rc::new(Posted {
             choreographer,
             running: Cell::new(true),
+            parked: Cell::new(false),
             pacer: RefCell::new(Pacer::new(fps)),
             wake,
         });
@@ -239,10 +248,23 @@ fn post(posted: Rc<Posted>) {
     }
 }
 
+/// Ask for the display's refreshes again after the app was off screen.
+fn resume(posted: Rc<Posted>) {
+    if posted.parked.replace(false) && posted.running.get() {
+        post(posted);
+    }
+}
+
 extern "C" fn refreshed(time_ns: c_long, data: *mut c_void) {
     // SAFETY: `post` handed over exactly this reference, on this thread.
     let posted = unsafe { Rc::from_raw(data as *const Posted) };
     if !posted.running.get() {
+        return;
+    }
+    if !super::foreground().on_screen() {
+        // One more wake, for whoever ticks to wait for the app to be back.
+        posted.parked.set(true);
+        posted.wake.raise();
         return;
     }
     if posted.pacer.borrow_mut().due(time_ns) {

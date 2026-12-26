@@ -764,6 +764,50 @@ fn only_a_tap_on_its_field_asks_android_for_the_keyboard() {
     }
 }
 
+/// Android, back in the app (`Foreground` decides whether the keyboard is asked for again): the field that
+/// still has the focus gets it, once. A page that has lost its field meanwhile gives it up, either way.
+fn a_return_asks_android_for_the_fields_keyboard_or_for_none() {
+    let mut rig = AndroidRig::new(fixture("library-search"));
+    let field = rig
+        .cx
+        .debug_bounds(rig.window, photon::elements::LIBRARY_SEARCH)
+        .unwrap()
+        .expect("the field is drawn");
+    let (x, y) = (f32::from(field.center().x), f32::from(field.center().y));
+    let back = |rig: &mut AndroidRig, again: bool, blur: bool| {
+        let asked = rig.asked.borrow().clone();
+        let before = asked.len();
+        rig.cx
+            .update_window(rig.window, |view, window, app| {
+                if blur {
+                    window.blur(app);
+                }
+                let view = view.downcast::<AndroidKeyboard>().expect("the view");
+                view.update(app, |view, cx| {
+                    let wanted =
+                        matches!(before.checked_sub(1).map(|last| asked[last]), Some(Some(_)));
+                    assert_eq!(view.keyboards.asked().is_some(), wanted, "asked for");
+                    if again {
+                        view.keyboards.ask_again();
+                    }
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        rig.draw();
+        rig.draw();
+        rig.asked.borrow()[before..].to_vec()
+    };
+    for again in [true, false] {
+        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+        let asked: &[Option<Keyboard>] = if again { &[Some(Keyboard::Text)] } else { &[] };
+        assert_eq!(back(&mut rig, again, false), asked, "the field: {again}");
+        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+        assert_eq!(back(&mut rig, again, true), [None], "no field: {again}");
+        assert_eq!(back(&mut rig, again, false), [], "still none: {again}");
+    }
+}
+
 /// Android: no tap in a session asks for the keyboard.
 fn no_tap_in_a_session_asks_android_for_the_keyboard() {
     let mut rig = AndroidRig::new(fixture("hud-bar"));
@@ -802,6 +846,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_session_keeps_the_input_method_out_and_has_no_field",
         a_session_keeps_the_input_method_out_and_has_no_field,
+    ),
+    (
+        "a_return_asks_android_for_the_fields_keyboard_or_for_none",
+        a_return_asks_android_for_the_fields_keyboard_or_for_none,
     ),
     (
         "only_a_tap_on_its_field_asks_android_for_the_keyboard",

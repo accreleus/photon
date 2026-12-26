@@ -39,6 +39,7 @@
 #![allow(non_snake_case)]
 
 use std::{
+    cell::RefCell,
     ffi::c_void,
     sync::{
         Arc, OnceLock,
@@ -47,12 +48,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Whether the deferred init-window callback has already been invoked.
-///
-/// Reset to `false` on `TerminateWindow` so that when the surface is
-/// recreated on resume the init callbacks run again.
-static INIT_WINDOW_DONE: AtomicBool = AtomicBool::new(false);
-
 /// Whether the GPUI native library has completed initialization.
 ///
 /// Set to `true` after the first frame is rendered. This can be queried
@@ -60,7 +55,55 @@ static INIT_WINDOW_DONE: AtomicBool = AtomicBool::new(false);
 /// with NativeActivity the system splash handles this automatically.
 pub static NATIVE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// Deferred lifecycle flags.
+thread_local! {
+    /// The activity's events not acted on yet, and the state the others left.
+    /// The event loop's thread alone, which is GPUI's.
+    static ACTIVITY_EVENTS: RefCell<ActivityQueue> = RefCell::default();
+    static ACTIVITY: RefCell<Activity> = RefCell::default();
+    static APP_OBSERVER: RefCell<Option<AppObserver>> = const { RefCell::new(None) };
+    /// The window's surface, and whether the start-up callbacks have run.
+    static STARTUP: RefCell<Startup> = RefCell::default();
+}
+
+type AppObserver = Box<dyn FnMut(AppChange)>;
+
+/// Tells `observer` every [`AppChange`] from now on, in order, on GPUI's thread,
+/// outside any update of GPUI's and before the next frame. One observer; set it
+/// before the event loop runs to hear them all.
+pub fn observe_app(observer: impl FnMut(AppChange) + 'static) {
+    APP_OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+}
+
+fn push_activity_event(event: ActivityEvent) {
+    log::info!("activity: {event:?}");
+    ACTIVITY_EVENTS.with(|events| events.borrow_mut().push(event));
+}
+
+fn next_activity_event() -> Option<ActivityEvent> {
+    ACTIVITY_EVENTS.with(|events| events.borrow_mut().pop())
+}
+
+/// Whether the glue reported anything that has not been acted on. A frame's own
+/// polls may have, after which nothing else need ever end the next one.
+fn lifecycle_pending() -> bool {
+    !ACTIVITY_EVENTS.with(|events| events.borrow().is_empty())
+        || WINDOW_RESIZED_PENDING.load(Ordering::Relaxed)
+        || CONFIG_CHANGED_PENDING.load(Ordering::Relaxed)
+}
+
+fn with_startup<T>(f: impl FnOnce(&mut Startup) -> T) -> T {
+    STARTUP.with(|startup| f(&mut startup.borrow_mut()))
+}
+
+fn app_shown() -> bool {
+    ACTIVITY.with(|activity| activity.borrow().shown())
+}
+
+fn app_active() -> bool {
+    ACTIVITY.with(|activity| activity.borrow().active())
+}
+
+/// Deferred lifecycle flags and events.
 ///
 /// We must NOT call `win.set_active()` or `platform.did_enter_background()`
 /// inside `handle_main_event` (which runs within `poll_events`).
@@ -72,18 +115,29 @@ pub static NATIVE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// the lock holder waits for native rendering to complete, but native
 /// is stuck.
 ///
-/// Instead, the handlers set these flags and the main loop body
+/// Instead, the handlers queue the activity's events ([`ACTIVITY_EVENTS`]),
+/// set these flags for what only the last of matters, and the main loop body
 /// processes them AFTER `poll_events` returns.
-static PAUSE_PENDING: AtomicBool = AtomicBool::new(false);
-static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
-static TERM_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
-static INIT_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The software keyboard, as the activity last reported it from its UI thread.
+static KEYBOARD: parking_lot::Mutex<SoftwareKeyboard> =
+    parking_lot::Mutex::new(SoftwareKeyboard::new());
+
+/// When the software keyboard last went, by its user or with the window: none while
+/// it is up, and none if it never was.
+pub fn keyboard_gone() -> Option<Instant> {
+    KEYBOARD.lock().gone()
+}
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
+use crate::lifecycle::{
+    Activity, ActivityEvent, ActivityQueue, AppChange, SoftwareKeyboard, Startup, drain,
+};
+use crate::raw_input::KeyRoute;
 use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
 
 use jni::JavaVM;
@@ -773,8 +827,13 @@ fn process_input_events(app: &AndroidApp) {
 
                             // The system's own keys first, then a game's: only
                             // what neither takes is GPUI's.
-                            if crate::raw_input::is_system_key(key_code as i32) {
-                                return android_activity::InputStatus::Unhandled;
+                            let repeat = key_event.repeat_count() > 0;
+                            match crate::raw_input::key_route(key_code as i32, repeat) {
+                                KeyRoute::System => {
+                                    return android_activity::InputStatus::Unhandled;
+                                }
+                                KeyRoute::Nobody => return android_activity::InputStatus::Handled,
+                                KeyRoute::App => {}
                             }
                             if crate::raw_input::offer(crate::raw_input::RawInput::Key {
                                 device: key_event.device_id(),
@@ -782,7 +841,7 @@ fn process_input_events(app: &AndroidApp) {
                                 code: key_code as i32,
                                 scan: key_event.scan_code(),
                                 pressed: direction == KeyDirection::Press,
-                                repeat: key_event.repeat_count() > 0,
+                                repeat,
                                 meta: meta_state as i32,
                             }) {
                                 return android_activity::InputStatus::Handled;
@@ -857,13 +916,22 @@ fn event_loop_poll_timeout_thermal(
 ///
 /// Java UI-thread callbacks block on a condvar until the native thread drains
 /// the looper, so each deferred stage re-polls with a zero timeout before
-/// returning. This keeps the condvar wait short and prevents the
-/// InputDispatcher ANR (10 s timeout on MotionEvent delivery).
+/// returning, until nothing is left ([`drain`]; one poll reads one event). This
+/// keeps the condvar wait short and prevents the InputDispatcher ANR (10 s
+/// timeout on MotionEvent delivery).
+///
+/// A wake ends nothing: its tasks have run inside the poll, and a view they
+/// changed has asked its window for a frame.
 fn drain_main_events(app: &AndroidApp) {
-    app.poll_events(Some(Duration::ZERO), |event| {
-        if let PollEvent::Main(main_event) = event {
-            handle_main_event(app, main_event);
-        }
+    drain(|| {
+        // The glue says nothing of what it keeps to itself, as a new input queue.
+        let mut came = true;
+        app.poll_events(Some(Duration::ZERO), |event| match event {
+            PollEvent::Main(main_event) => handle_main_event(app, main_event),
+            PollEvent::Timeout => came = false,
+            _ => {}
+        });
+        came
     });
 }
 
@@ -871,7 +939,7 @@ fn drain_main_events(app: &AndroidApp) {
 /// window struct (and its GPUI callbacks) alive for the next `InitWindow`.
 fn apply_term_window(iteration: u64) {
     log::info!("deferred: TerminateWindow (iter={})", iteration);
-    INIT_WINDOW_DONE.store(false, Ordering::Relaxed);
+    with_startup(Startup::surface_lost);
     *LAST_CHROME_STYLE.lock().unwrap() = None;
     if let Some(platform) = PLATFORM.get() {
         if let Some(win) = platform.primary_window() {
@@ -903,7 +971,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
                 match existing.init_window(native_window, gpu_ctx) {
                     Ok(()) => {
                         log::info!("InitWindow: reinitialised existing window");
-                        existing.set_active(true);
+                        with_startup(Startup::surface_bound);
                     }
                     Err(e) => {
                         log::error!("failed to reinit window surface: {e:#}");
@@ -915,17 +983,18 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
 
                 let cr = app.content_rect();
                 existing.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
-
-                INIT_WINDOW_DONE.store(true, Ordering::Relaxed);
             } else {
                 match platform.open_window(native_window, scale_factor, false) {
                     Ok(win) => {
+                        with_startup(Startup::surface_bound);
                         log::info!(
                             "window opened — id={:#x} scale={:.1}",
                             win.id(),
                             scale_factor
                         );
-                        win.set_active(true);
+                        // GPUI reads it once it opens on this window; what
+                        // changes later is told by `apply_app_change`.
+                        win.set_active(app_active());
                         // The appearance at launch: ConfigChanged only reports
                         // a later change.
                         if query_night_mode_via_jni() {
@@ -975,60 +1044,78 @@ fn apply_config_changed() {
     }
 }
 
-/// Deferred `Pause` stage: mark backgrounded and pause platform views.
-fn apply_pause(iteration: u64) {
-    log::info!("deferred: Pause (iter={})", iteration);
-    if let Some(platform) = PLATFORM.get() {
-        platform.did_enter_background();
-        if let Some(win) = platform.primary_window() {
-            win.set_active(false);
+/// Deferred stage of one activity event: the surface first, then what it changed
+/// for the app, with neither the glue nor any lock of the window's held.
+fn apply_activity_event(
+    app: &AndroidApp,
+    event: ActivityEvent,
+    attempted_existing_window_init: &mut bool,
+    iteration: u64,
+) {
+    log::info!("deferred: {event:?} (iter={iteration})");
+    match event {
+        ActivityEvent::SurfaceLost => apply_term_window(iteration),
+        ActivityEvent::SurfaceCreated => {
+            apply_init_window(app, attempted_existing_window_init, iteration);
         }
+        _ => {}
     }
-    // Pause platform views
-    pause_platform_views();
+    let changes = ACTIVITY.with(|activity| activity.borrow_mut().apply(event));
+    for change in changes {
+        apply_app_change(change);
+    }
+    if event == ActivityEvent::Destroyed
+        && let Some(platform) = PLATFORM.get()
+    {
+        // What the stop before it queued is done before the app quits.
+        platform.flush_main_thread_tasks();
+        platform.quit();
+    }
 }
 
-/// Deferred `Resume` stage: mark foregrounded and resume platform views.
-fn apply_resume(iteration: u64) {
-    log::info!("deferred: Resume (iter={})", iteration);
+fn apply_app_change(change: AppChange) {
+    log::info!("app: {change:?}");
     if let Some(platform) = PLATFORM.get() {
-        platform.did_become_active();
-        if let Some(win) = platform.primary_window() {
-            win.set_active(true);
-        }
-    }
-    // Resume platform views
-    resume_platform_views();
-}
-
-/// Sync the loop's view of foreground state with the window.
-fn track_active_state(app_is_active: &mut bool, iteration: u64) {
-    if let Some(platform) = PLATFORM.get() {
-        if let Some(win) = platform.primary_window() {
-            let is_active = win.is_active();
-            if is_active != *app_is_active {
-                log::info!(
-                    "run_event_loop: active {} -> {} (iter={})",
-                    *app_is_active,
-                    is_active,
-                    iteration,
-                );
-                *app_is_active = is_active;
+        match change {
+            AppChange::Shown => {
+                platform.did_become_active();
+                resume_platform_views();
             }
+            AppChange::Hidden => {
+                platform.did_enter_background();
+                pause_platform_views();
+            }
+            AppChange::Activated | AppChange::Deactivated => {
+                if let Some(win) = platform.primary_window() {
+                    win.set_active(change == AppChange::Activated);
+                    if change == AppChange::Deactivated {
+                        win.discard_scroll();
+                    }
+                }
+            }
+            AppChange::LowMemory => {}
         }
+    }
+    // Out of its place while it runs: it may set another.
+    let observer = APP_OBSERVER.with(|observer| observer.borrow_mut().take());
+    if let Some(mut observer) = observer {
+        observer(change);
+        APP_OBSERVER.with(|slot| {
+            slot.borrow_mut().get_or_insert(observer);
+        });
     }
 }
 
 /// Run the one-shot finish-launching / init-window callbacks, then pump the
-/// first frame immediately so the surface never idles on black.
+/// first frame immediately so the surface never idles on black. When, is
+/// [`Startup::take_start`]'s: once, however the first surfaces come and go.
 fn maybe_run_init_callbacks(iteration: u64) {
-    if INIT_WINDOW_DONE.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(platform) = PLATFORM.get() else {
         return;
     };
-    if platform.primary_window().is_none() {
+    if platform.primary_window().is_none()
+        || !with_startup(|startup| startup.take_start(app_shown()))
+    {
         return;
     }
     if let Some(finish_cb) = platform.take_finish_launching_callback() {
@@ -1042,7 +1129,6 @@ fn maybe_run_init_callbacks(iteration: u64) {
         init_cb(win);
     }
 
-    INIT_WINDOW_DONE.store(true, Ordering::Relaxed);
     NATIVE_INITIALIZED.store(true, Ordering::Release);
     log::info!("NATIVE_INITIALIZED = true");
 
@@ -1064,15 +1150,14 @@ fn pump_frame_if_needed(
     force_frame_after_poll: bool,
     platform_event_woke_frame: bool,
     needs_frame_pump: bool,
-    app_is_active: bool,
 ) {
     let Some(platform) = PLATFORM.get() else {
         return;
     };
     let main_wake = platform.take_main_thread_wake();
     if !crate::event_stages::should_pump_frame(
-        INIT_WINDOW_DONE.load(Ordering::Relaxed),
-        app_is_active,
+        with_startup(|startup| startup.ready()),
+        app_shown(),
         force_frame_after_poll,
         platform_event_woke_frame,
         main_wake,
@@ -1090,6 +1175,13 @@ fn pump_frame_if_needed(
     // in get_current_texture / present).
     drain_main_events(app);
     process_input_events(app);
+}
+
+/// The top of the event loop ends it then.
+fn should_quit() -> bool {
+    PLATFORM
+        .get()
+        .is_some_and(|platform| platform.should_quit())
 }
 
 /// The event loop that processes `android-activity` events and drives the
@@ -1117,10 +1209,8 @@ pub fn run_event_loop(app: &AndroidApp) {
     // Instead we check each loop iteration: if a primary window exists and
     // the callback is still pending, invoke it *after* poll_events has
     // returned so focus/input events have already been drained.
-    INIT_WINDOW_DONE.store(false, Ordering::Relaxed);
     let mut iteration: u64 = 0;
     let mut last_heartbeat = std::time::Instant::now();
-    let mut app_is_active = false;
     let mut attempted_existing_window_init = false;
 
     loop {
@@ -1130,10 +1220,11 @@ pub fn run_event_loop(app: &AndroidApp) {
         let now = std::time::Instant::now();
         if now.duration_since(last_heartbeat) >= Duration::from_secs(5) {
             log::info!(
-                "run_event_loop: heartbeat — iteration={}, init_done={}, active={}",
+                "run_event_loop: heartbeat — iteration={}, ready={}, shown={}, active={}",
                 iteration,
-                INIT_WINDOW_DONE.load(Ordering::Relaxed),
-                app_is_active,
+                with_startup(|startup| startup.ready()),
+                app_shown(),
+                app_active(),
             );
             last_heartbeat = now;
         }
@@ -1152,10 +1243,10 @@ pub fn run_event_loop(app: &AndroidApp) {
         let (poll_timeout, force_frame_after_poll, needs_frame_pump) = PLATFORM
             .get()
             .map(|platform| {
-                let needs_frame_pump = app_is_active
-                    && platform
-                        .primary_window()
-                        .is_some_and(|window| window.needs_frame_pump());
+                let demand = platform
+                    .primary_window()
+                    .is_some_and(|window| window.needs_frame_pump());
+                let needs_frame_pump = with_startup(|startup| startup.pumps(app_shown(), demand));
                 (
                     event_loop_poll_timeout_thermal(
                         needs_frame_pump,
@@ -1166,11 +1257,16 @@ pub fn run_event_loop(app: &AndroidApp) {
                             }),
                         platform.next_delayed_task_in(Instant::now()),
                     ),
-                    !INIT_WINDOW_DONE.load(Ordering::Relaxed),
+                    !with_startup(|startup| startup.ready()),
                     needs_frame_pump,
                 )
             })
             .unwrap_or((None, false, false));
+        let poll_timeout = if lifecycle_pending() {
+            Some(Duration::ZERO)
+        } else {
+            poll_timeout
+        };
         let mut platform_event_woke_frame = false;
 
         // ── Poll for events (non-blocking) ──
@@ -1196,12 +1292,12 @@ pub fn run_event_loop(app: &AndroidApp) {
         // as an init signal so GPUI can bind a renderer instead of idling on a
         // black surface forever.
         if !attempted_existing_window_init
-            && !INIT_WINDOW_DONE.load(Ordering::Relaxed)
-            && !INIT_WINDOW_PENDING.load(Ordering::Relaxed)
+            && !with_startup(|startup| startup.has_surface())
+            && !lifecycle_pending()
             && app.native_window().is_some()
         {
             log::info!("run_event_loop: synthesizing InitWindow from existing native window");
-            INIT_WINDOW_PENDING.store(true, Ordering::Relaxed);
+            push_activity_event(ActivityEvent::SurfaceCreated);
             attempted_existing_window_init = true;
         }
 
@@ -1212,45 +1308,35 @@ pub fn run_event_loop(app: &AndroidApp) {
         // while the stage ran. This keeps the condvar wait short and prevents
         // the InputDispatcher ANR (10s timeout on MotionEvent delivery).
 
-        // 1. TerminateWindow — unconfigure surface, release native window
-        if TERM_WINDOW_PENDING.swap(false, Ordering::Relaxed) {
-            apply_term_window(iteration);
-            // Drain immediately — Java thread may be blocked on InitWindow condvar.
+        // 1. The activity's events, in the order they came. Drained after each:
+        // the Java thread may be waiting for the next one to be heard.
+        while let Some(event) = next_activity_event() {
+            apply_activity_event(app, event, &mut attempted_existing_window_init, iteration);
+            if should_quit() {
+                break;
+            }
             drain_main_events(app);
         }
-
-        // 2. InitWindow — replace surface on existing renderer, or create new
-        if INIT_WINDOW_PENDING.swap(false, Ordering::Relaxed) {
-            apply_init_window(app, &mut attempted_existing_window_init, iteration);
-            // Drain — Java thread may have queued ConfigChanged/WindowResized.
-            drain_main_events(app);
+        // The app is gone, and its windows with it: nothing below is for them.
+        if should_quit() {
+            continue;
         }
 
-        // 3. WindowResized
+        // 2. WindowResized
         if WINDOW_RESIZED_PENDING.swap(false, Ordering::Relaxed) {
             apply_window_resized(app);
         }
 
-        // 4. ConfigChanged
+        // 3. ConfigChanged
         if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
             apply_config_changed();
         }
 
-        // 5. Pause / background
-        if PAUSE_PENDING.swap(false, Ordering::Relaxed) {
-            apply_pause(iteration);
-        }
-
-        // 6. Resume / foreground
-        if RESUME_PENDING.swap(false, Ordering::Relaxed) {
-            apply_resume(iteration);
-        }
-
-        // Track active/focused state.
-        track_active_state(&mut app_is_active, iteration);
-
         // Process input events.
         process_input_events(app);
+        if should_quit() {
+            continue;
+        }
 
         // Deferred initialisation callbacks (runs once).
         maybe_run_init_callbacks(iteration);
@@ -1261,7 +1347,6 @@ pub fn run_event_loop(app: &AndroidApp) {
             force_frame_after_poll,
             platform_event_woke_frame,
             needs_frame_pump,
-            app_is_active,
         );
     }
 
@@ -1335,17 +1420,18 @@ fn dispose_all_platform_views() {
 /// Handle a single `MainEvent` from `android-activity`.
 fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
     match event {
-        MainEvent::InitWindow { .. } => {
-            log::info!("MainEvent::InitWindow");
-            // Defer to after poll_events to avoid deadlock with state lock.
-            INIT_WINDOW_PENDING.store(true, Ordering::Relaxed);
-        }
-
-        MainEvent::TerminateWindow { .. } => {
-            log::info!("MainEvent::TerminateWindow");
-            // Defer to after poll_events to avoid deadlock with state lock.
-            TERM_WINDOW_PENDING.store(true, Ordering::Relaxed);
-        }
+        // Queued, and acted on after poll_events: doing it here would deadlock
+        // with the state lock.
+        MainEvent::InitWindow { .. } => push_activity_event(ActivityEvent::SurfaceCreated),
+        MainEvent::TerminateWindow { .. } => push_activity_event(ActivityEvent::SurfaceLost),
+        MainEvent::GainedFocus => push_activity_event(ActivityEvent::FocusGained),
+        MainEvent::LostFocus => push_activity_event(ActivityEvent::FocusLost),
+        MainEvent::Start => push_activity_event(ActivityEvent::Started),
+        MainEvent::Resume { .. } => push_activity_event(ActivityEvent::Resumed),
+        MainEvent::Pause => push_activity_event(ActivityEvent::Paused),
+        MainEvent::Stop => push_activity_event(ActivityEvent::Stopped),
+        MainEvent::LowMemory => push_activity_event(ActivityEvent::LowMemory),
+        MainEvent::Destroy => push_activity_event(ActivityEvent::Destroyed),
 
         MainEvent::WindowResized { .. } => {
             log::debug!("MainEvent::WindowResized");
@@ -1353,54 +1439,13 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
             WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
         }
 
-        MainEvent::GainedFocus => {
-            log::info!("MainEvent::GainedFocus");
-            RESUME_PENDING.store(true, Ordering::Relaxed);
-        }
-
-        MainEvent::LostFocus => {
-            log::info!("MainEvent::LostFocus");
-            PAUSE_PENDING.store(true, Ordering::Relaxed);
-        }
-
-        MainEvent::Resume { .. } => {
-            log::info!("MainEvent::Resume");
-            RESUME_PENDING.store(true, Ordering::Relaxed);
-        }
-
-        MainEvent::Pause => {
-            log::info!("MainEvent::Pause");
-            // set_active uses AtomicBool so it never blocks.
-            PAUSE_PENDING.store(true, Ordering::Relaxed);
-        }
-
         MainEvent::ConfigChanged { .. } => {
             log::debug!("MainEvent::ConfigChanged");
             CONFIG_CHANGED_PENDING.store(true, Ordering::Relaxed);
         }
 
-        MainEvent::Start => {
-            log::info!("MainEvent::Start");
-        }
-
-        MainEvent::Stop => {
-            log::info!("MainEvent::Stop");
-        }
-
         MainEvent::SaveState { .. } => {
             log::info!("MainEvent::SaveState");
-        }
-
-        MainEvent::LowMemory => {
-            log::warn!("MainEvent::LowMemory — consider releasing cached resources");
-        }
-
-        MainEvent::Destroy => {
-            log::info!("MainEvent::Destroy");
-
-            if let Some(platform) = PLATFORM.get() {
-                platform.quit();
-            }
         }
 
         MainEvent::InsetsChanged { .. } => {
@@ -1456,6 +1501,9 @@ pub fn poll_events(timeout_ms: i32) -> bool {
         PollEvent::Wake => {}
         _ => {}
     });
+    while let Some(event) = next_activity_event() {
+        apply_activity_event(app, event, &mut false, 0);
+    }
 
     process_input_events(app);
 
@@ -1471,6 +1519,20 @@ pub fn poll_events(timeout_ms: i32) -> bool {
 }
 
 // ── public init / run helpers ─────────────────────────────────────────────────
+
+/// End the process, after the event loop returned because the activity is gone.
+///
+/// Without the C library's exit handlers and static destructors. The process has
+/// Android's binder threads and the graphics driver's, which go on until its last
+/// moment and may use what a destructor has just taken down. Nothing of a host's is
+/// done by them: whatever has to be written, it writes before.
+pub fn end_process() -> ! {
+    // To logcat from this thread. A line on stderr goes through another one, which
+    // may not come to it any more.
+    log::info!("the activity is gone; ending the process");
+    // SAFETY: it takes nothing and does not return.
+    unsafe { libc::_exit(0) }
+}
 
 /// Install a panic hook that routes panic messages to logcat.
 ///
@@ -1971,6 +2033,18 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSuspendTextInpu
     crate::TEXT_INPUT.lock().suspend();
 }
 
+/// The window's insets came: whether the software keyboard shows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeKeyboardShown(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    shown: u8,
+) {
+    if KEYBOARD.lock().reported(shown != 0, Instant::now()) {
+        log::info!("activity: the keyboard shows: {}", shown != 0);
+    }
+}
+
 /// `InputConnection.commitText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
@@ -2084,8 +2158,15 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetSelection(
     request_text(connection, Request::Select { start, end })
 }
 
+/// What `nativeSendKey` answers: the connection has ended, the key was taken, or
+/// it is Android's to act on (`GpuiInputConnection.sendKeyEvent` has the same).
+const KEY_REFUSED: i32 = 0;
+const KEY_TAKEN: i32 = 1;
+const KEY_FOR_ANDROID: i32 = 2;
+
 /// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is the
-/// character the key types, if any.
+/// character the key types, if any. Whose key it is, is decided as for one of the
+/// native queue ([`crate::raw_input::key_route`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     _env: *mut std::ffi::c_void,
@@ -2096,7 +2177,15 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     repeat: u8,
     meta: i32,
     unicode: i32,
-) -> u8 {
+) -> i32 {
+    let taken = |open: bool| if open { KEY_TAKEN } else { KEY_REFUSED };
+    let is_open = || crate::TEXT_INPUT.lock().is_open(connection);
+    match crate::raw_input::key_route(key_code, repeat != 0) {
+        KeyRoute::System if is_open() => return KEY_FOR_ANDROID,
+        KeyRoute::System => return KEY_REFUSED,
+        KeyRoute::Nobody => return taken(is_open()),
+        KeyRoute::App => {}
+    }
     let key = Key {
         code: key_code,
         down: down != 0,
@@ -2105,8 +2194,8 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         unicode: typed_character(unicode),
     };
     match key_request(key) {
-        Some(request) => request_text(connection, request),
-        None => u8::from(crate::TEXT_INPUT.lock().is_open(connection)),
+        Some(request) => taken(request_text(connection, request) != 0),
+        None => taken(is_open()),
     }
 }
 

@@ -12,15 +12,20 @@ shows; the on-screen pad's are `session.touch.<control>` (`a`, `b`, `x`, `y`, `l
 
 ## 0. Build, install, start a session
 
+Against the offline server, which `walk-lifecycle.md` 0 starts and signs in to:
+
 ```sh
-PHOTON_ANDROID_SEED=launch scripts/build/photon-build.sh android
+scripts/build/photon-build.sh android --fake-quasar
 adb logcat -c
-adb shell am start -S -W -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
-    --es photon.seed launch --es photon.input_trace 1
+adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
+    --es photon.fake_engine 1 --es photon.input_trace 1
 adb logcat -s RustStdoutStderr gpui-android AndroidRuntime        # leave it running
 ```
 
-Expect the loader, then a session with its HUD, no picture and the on-screen pad. No
+The app reads the `photon.*` extras only from a start with `-a android.intent.action.MAIN`; without it the
+log says that they were ignored. Sign in, open a title and Play. Expect the loader, then a session with
+its HUD, no picture and the on-screen pad. No
 `UnsatisfiedLinkError` or `NoSuchMethodError` for `nativeInputDevice`, `nativeInputDeviceGone`,
 `nativePointerCapture` or `gpuiSetPointerCapture`: those names meet only at run time.
 
@@ -61,7 +66,7 @@ contacts followed apart. Failing both, record 1.4 as not run and leave it for a 
 | 2.2 | Open a section, Back, Back | the section closes, then the bar; touch moves the pointer again at once |
 | 2.3 | `adb shell input keyevent 111` (Escape) while the game has the keyboard | sends `k` 1 down and up; the HUD stays closed. Then 4.2's chord, and Escape again: the HUD's bar opens and no `k` goes |
 | 2.4 | `adb shell input keyevent --longpress 4` (Back), and after the chord `--longpress 111` | each opens the bar once, and it stays open |
-| 2.5 | Start again with `photon.seed launch`, Back while the loader shows | the launch is cancelled, as before this change |
+| 2.5 | End the session, Play again, Back while the loader shows | the launch is cancelled, as before this change |
 | 2.6 | In the library: open a game, Back | the library, as before this change |
 | 2.7 | In a session: the menu, Switch game, another game, and Back twice while its scene stands; then once the new game plays | nothing during the switch, the session goes on, and no menu stands over the new game: touch and keys are its own at once. Then Back opens the menu |
 | 2.8 | Press Play, and Back in the moment in which the picture replaces the loader; and Back in the moment in which a session ends. Ten times each | the menu, or the launch is cancelled; after the end one page back, never a step that belongs to the screen before |
@@ -145,8 +150,8 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | # | Do | Expect |
 |---|---|---|
 | 4.1 | in the session, `adb shell input keyevent 51` | sends `k` 17 down and up |
-| 4.2 | `adb shell input keycombination 113 57 59 54` (Control+Alt+Shift+Z) | `capture DeliberateRelease`; the next key goes to the screens |
-| 4.3 | with the HUD open, the arrows and Enter | no `k`. They move and press once something in the HUD has the focus; if nothing has it when the HUD opens, say so (only a dialog takes the focus by itself on Android) |
+| 4.2 | `adb shell input keycombination 113 57 59 54` (Control+Alt+Shift+Z) | `capture DeliberateRelease`; the next key goes to the screens. The chord again: the next key is the game's. Then open the menu, a section too, and the chord: the menu closes, and the next key is the game's |
+| 4.3 | with the HUD open, the arrows and Enter | no `k`, whether Back, Start held or a tap on the menu's own button opened it; closed again, the next key is a `k`. They move and press once something in the HUD has the focus; if nothing has it when the HUD opens, say so (only a dialog takes the focus by itself on Android) |
 | 4.4 | `adb shell input keyevent 24`, in and out of a session | Android's volume panel; no `k` |
 | 4.5 | `adb shell input mouse tap <x> <y>` on a control, outside a session | presses it once. It has no button, so it is a touch: a real click is 4.8's |
 | 4.6 | over the library, on an Android 15 image (`input` has no `scroll` before it): `adb shell input mouse scroll 500 1000 --axis VSCROLL,-1`. On an older one: 4.8's mouse, `ev 2,8,-1` | it scrolls down |
@@ -155,9 +160,9 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | 4.9 | its side button, `ev 1,275,1` | `mb` 275 and no HUD, though Android sends Back with it |
 | 4.10 | text fields: type in Search with a hardware keyboard | each letter once |
 | 4.11 | places, not letters: a keyboard through `uinput` (`{"type":100,"data":[1]}`, `{"type":101,"data":[1,16,17,28,30,31,32,42,44,57,86]}`), its layout set to French in Settings > System > Physical keyboard. In the session `ev 1,16,1`, `ev 1,16,0`, then 86 | sends `k` 16 (what a US keyboard calls Q, though it types A), and `k` 86. In Search the same key types `a` |
-| 4.12 | capture again: Home during a session, back, then a click of 4.8's mouse on the picture (`ev 1,272,1`, `ev 1,272,0`) | that click sends no `mb`, then `dumpsys input` shows the pointer capture and `ev 2,0,10` sends `mm`. The same after 4.2, and with the HUD open, which closes |
+| 4.12 | after a return: Home during a session, back, and no click. Then the notification shade down and up. Then with the HUD open, Home and back. Then 4.2's chord, Home and back; and the HUD open and the shade | after the first three, once the picture is there: a line `back in the app: the session had the input`, `dumpsys input` shows the pointer capture, no cursor, and `ev 2,0,10` sends `mm`. After the chord, and with the HUD still open, neither: a click of 4.8's mouse on the picture (`ev 1,272,1`, `ev 1,272,0`) sends no `mb`, closes the HUD and captures, and then `mm` goes |
 | 4.13 | after Home and back, tap the picture with a finger | touch works as in 1.8 |
-| 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1` after 4.12's click sends one press |
+| 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1`, without a click, sends one press |
 | 4.15 | on the sign-in form against `fake-quasar` (`photon-build.sh android --fake-quasar`), type the password on the on-screen keyboard and at once click Sign in with 4.8's mouse; again with a controller's A on the focused button | the whole password is sent each time: what was typed is delivered before the click and before the controller |
 
 ## 5. Say what happened

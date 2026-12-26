@@ -11,6 +11,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -22,6 +23,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -75,6 +77,7 @@ public class GpuiActivity extends NativeActivity {
     private static native boolean nativeHasTextField();
     private static native long nativeOpenConnection(int[] options);
     private static native void nativeSuspendTextInput();
+    private static native void nativeKeyboardShown(boolean shown);
     private static native boolean nativeCommitText(long connection, String text, int cursor);
     private static native boolean nativeSetComposingText(long connection, String text, int cursor);
     private static native boolean nativeSetComposingRegion(long connection, int start, int end);
@@ -84,7 +87,7 @@ public class GpuiActivity extends NativeActivity {
     private static native boolean nativeReplaceText(
             long connection, int start, int end, String text, int cursor);
     private static native boolean nativeSetSelection(long connection, int start, int end);
-    private static native boolean nativeSendKey(
+    private static native int nativeSendKey(
             long connection, int keyCode, boolean down, boolean repeat, int metaState, int unicode);
     private static native String nativeTextBeforeCursor(long connection, int length);
     private static native String nativeTextAfterCursor(long connection, int length);
@@ -129,6 +132,7 @@ public class GpuiActivity extends NativeActivity {
         // its surface is made once, in this format; onWindowAttributesChanged
         // keeps it.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
+        followKeyboard();
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -146,6 +150,27 @@ public class GpuiActivity extends NativeActivity {
         if (!reopened) {
             dispatchDeepLink(getIntent());
         }
+    }
+
+    /**
+     * Reports whether the software keyboard shows. Its user may close it, and only
+     * the window's insets say so.
+     */
+    private void followKeyboard() {
+        // A view has one such listener.
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+            nativeKeyboardShown(showsKeyboard(insets));
+            return view.onApplyWindowInsets(insets);
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean showsKeyboard(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return insets.isVisible(WindowInsets.Type.ime());
+        }
+        // One inset for the bars and the keyboard together, and one for the bars.
+        return insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
     }
 
     /** Reports the input devices there are, then every one that comes, changes or goes. */
@@ -280,6 +305,7 @@ public class GpuiActivity extends NativeActivity {
                 // It lost focus before this ran, and gpuiHideKeyboard is next.
                 return;
             }
+            appAsksForKeyboard(true);
             inputView.setEditor(true);
             inputView.requestFocus();
             InputMethodManager manager = inputView.restartInput();
@@ -287,6 +313,26 @@ public class GpuiActivity extends NativeActivity {
                 manager.showSoftInput(inputView, InputMethodManager.SHOW_IMPLICIT);
             }
         });
+    }
+
+    /**
+     * Whether the keyboard comes only when the app asks for it, as it is to while
+     * a text field has GPUI's focus.
+     *
+     * <p>NativeActivity.onCreate sets SOFT_INPUT_STATE_UNSPECIFIED and
+     * SOFT_INPUT_ADJUST_RESIZE on the window, on every Android this runs on. The
+     * second is kept here; the first is what changes. Under it a window
+     * that comes forward with a text editor focused, as from the home screen, is
+     * given the keyboard by the system, though its user had closed it. With
+     * SOFT_INPUT_STATE_HIDDEN it is not, and the app says whether it comes back.
+     * Without a field the unspecified state is the right one: it takes away a
+     * keyboard that another window left.</p>
+     */
+    private void appAsksForKeyboard(boolean only) {
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | (only
+                        ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                        : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED));
     }
 
     /**
@@ -306,6 +352,7 @@ public class GpuiActivity extends NativeActivity {
                 manager.hideSoftInputFromWindow(inputView.getWindowToken(), 0);
             }
             inputView.setEditor(false);
+            appAsksForKeyboard(false);
             // Else the input method goes on with the field that was: a view that
             // loses focus with none after it stays the one it serves.
             inputView.restartInput();
@@ -580,6 +627,10 @@ public class GpuiActivity extends NativeActivity {
      * what {@link BaseInputConnection} would answer from one has to be here too.
      */
     private static final class GpuiInputConnection extends BaseInputConnection {
+        /** What nativeSendKey answers (jni.rs); 0 is a connection that has ended. */
+        private static final int KEY_TAKEN = 1;
+        private static final int KEY_FOR_ANDROID = 2;
+
         private final long connection;
 
         GpuiInputConnection(View view, long connection) {
@@ -648,9 +699,12 @@ public class GpuiActivity extends NativeActivity {
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
                 return false;
             }
-            return nativeSendKey(connection, event.getKeyCode(),
+            int answer = nativeSendKey(connection, event.getKeyCode(),
                     action == KeyEvent.ACTION_DOWN, event.getRepeatCount() > 0,
                     event.getMetaState(), event.getUnicodeChar());
+            // Volume and the like, which some keyboards have: into the window's own key
+            // dispatch, as from hardware. The native queue leaves them to Android there.
+            return answer == KEY_FOR_ANDROID ? super.sendKeyEvent(event) : answer == KEY_TAKEN;
         }
 
         @Override

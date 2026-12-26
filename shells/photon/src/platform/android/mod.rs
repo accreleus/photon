@@ -16,6 +16,9 @@
 //! - a video surface: a `SurfaceView` behind GPUI's window, and a display link on the display's
 //!   refreshes ([`Video`]). Unproven until its emulator walk has passed
 //!   (`android/tests/walk-video-surface.md`);
+//! - the activity's life ([`Foreground`], [`App`]): input stops without the focus; off screen frames
+//!   and timers stop, a session playing is left on the host for a return, and the wake hold is given
+//!   back, as on iOS. Type-checked and tested off the device only;
 //! - game input ([`Input`]): core's router, fed by touch and the on-screen pad (`model::touch`, as
 //!   on iOS), controllers ([`Gamepads`]), and a hardware keyboard and mouse while a session has them
 //!   captured. The activity reads them and the host offers each event before GPUI sees it ([`Raw`]).
@@ -104,16 +107,30 @@ pub use video::{
 #[cfg(all(feature = "fake-engine", debug_assertions))]
 pub use super::android_probe as probe;
 
+// --- the activity's life -------------------------------------------------------------------------
+
+pub use super::android_lifecycle::{App, Foreground, Leaving};
+
+/// Whether the app is on screen and in front, for the host and for what repeats here. GPUI's thread
+/// only.
+pub fn foreground() -> &'static Foreground {
+    thread_local! {
+        static FOREGROUND: &'static Foreground = Box::leak(Box::default());
+    }
+    FOREGROUND.with(|foreground| *foreground)
+}
+
 // --- device facts --------------------------------------------------------------------------------
 
-pub use super::android_rules::{form_for, shows_video};
+pub use super::android_claims::Claims;
+pub use super::android_rules::{form_for, reads_test_hooks, shows_video, LaunchIntent};
 
 /// What the host read of the device, and what the screens call it.
 pub struct DeviceInfo {
     facts: DeviceFacts,
     form: Form,
     seeded: bool,
-    synthetic_decoders: bool,
+    synthetic: Claims,
 }
 
 impl DeviceInfo {
@@ -122,7 +139,7 @@ impl DeviceInfo {
             facts,
             form,
             seeded: false,
-            synthetic_decoders: false,
+            synthetic: Claims::default(),
         }
     }
 
@@ -132,14 +149,11 @@ impl DeviceInfo {
         DeviceInfo { seeded, ..self }
     }
 
-    /// Claim decoders for the fake engine without a seed: a debug run against `fake-quasar`, which
-    /// the host asks for only when the launch did (`photon.fake_engine`). Without the `fake-engine`
-    /// feature it changes nothing.
-    pub fn synthetic_decoders(self, synthetic_decoders: bool) -> Self {
-        DeviceInfo {
-            synthetic_decoders,
-            ..self
-        }
+    /// Claim decoders for the fake engine without a seed, as far as `synthetic` allows: a debug run
+    /// against `fake-quasar`, which the host asks for only when the launch did
+    /// (`photon.fake_engine`). Without the `fake-engine` feature it changes nothing.
+    pub fn synthetic_decoders(self, synthetic: Claims) -> Self {
+        DeviceInfo { synthetic, ..self }
     }
 }
 
@@ -149,13 +163,14 @@ impl Device for DeviceInfo {
     }
 
     /// Nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why), or
-    /// one launched to be tested against `fake-quasar` ([`DeviceInfo::synthetic_decoders`]).
+    /// one launched to be tested against `fake-quasar` ([`DeviceInfo::synthetic_decoders`]) with no
+    /// server open but one on this machine.
     ///
     /// TODO(Android, A5): MediaCodec through core's GStreamer engine (`gstreamer-android`).
     fn decoders(&self) -> Decoders {
         super::android_rules::decoders(
             cfg!(feature = "fake-engine"),
-            self.seeded || self.synthetic_decoders,
+            self.seeded || self.synthetic.may_claim(),
         )
     }
 

@@ -131,9 +131,13 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    `AndroidWindow::{handle_mouse, on_mouse}` in `src/android/window.rs`), where a click used to be a tap
    and the wheel and hover were dropped. A gesture of a mouse's source that began with no button
    down (a touchpad's two-finger scroll, `adb shell input mouse tap`) stays a touch (`Mouse::touches`).
-22. **Keys are handled only when somebody took them** (`is_system_key`, `gpui_takes_key`). Every key
+22. **Keys are handled only when somebody took them** (`key_route`, `is_system_key`,
+   `gpui_takes_key`). Every key
    was reported handled, so the volume keys did nothing. The system's keys go back to Android at
-   once; so does any key GPUI has no name or character for. Back is still Escape.
+   once; so does any key GPUI has no name or character for. Back is still Escape,
+   but one that is held down is one Back: its repeats are taken and do nothing. A key an on-screen
+   keyboard sends through its connection (`nativeSendKey`) goes by the same rule; the system's go
+   into the window's key dispatch, as from hardware.
    A private-use character is none (`text_input::typed_character`): Android's generic key map gives
    U+EF01 for the SYM key and for the right Alt with Space, and it was typed.
 23. **Raw input for a host** (`raw_input::{set_consumer, offer, RawInput}`): controllers' axes, every
@@ -179,6 +183,49 @@ proven on a device yet.
    goes. The layer keeps the view's transparent-region request from the window, which would otherwise be
    left out, GPUI's UI with it, over the whole video.
 
+### Life cycle (A6)
+
+Its rules are tested on a host, and it has run on the Android 15 emulator: leaving and coming back, the
+display off and on, the notification shade, rotation, the keyboard over a return, and the end of the
+process. Which steps, and which have not, is in `shells/photon/android/tests/walk-lifecycle.md`. Nothing has
+run on Android 9.
+
+30. **The activity's events are acted on in their order** (`src/lifecycle.rs`: `ActivityQueue`,
+   `Activity`, tested on any host; `src/android/jni.rs`: `apply_activity_event`). Each kind had a flag,
+   and the event loop looked at the flags in a fixed order, so a resume undid a pause that came after
+   it. The loop also asked for the next event with flags still set, by the poll of the last frame, and
+   could sleep on them. Destroying the activity quit the app from inside the poll, ahead of a stop not
+   acted on; it now waits its turn, and what the stop queued on the main thread runs first. The loop ends
+   there, without another turn on the windows that went. Between its stages the loop reads all the events
+   there are (`lifecycle::drain`, tested on any host), where it read one.
+31. **On screen and active are two things** (`lifecycle::{Activity, AppChange}`, `should_pump_frame`).
+   A lost focus or a pause was the background, and no frame was drawn behind a dialog, the notification
+   shade or beside another app. Frames now stop with the activity's stop and start with its start. The
+   window is active while the activity is resumed and has the focus. `AndroidWindow::{init_window,
+   term_window}` used to change that too, without the callback, so that GPUI was not told the next
+   change; the surface no longer has a say in it. (A foreign-parent host always had
+   `android_foreign_set_active` for it.)
+32. **A host is told** (`jni::observe_app`): shown, activated, deactivated, hidden, low memory, each
+   once and in that nesting.
+33. **A scroll ends with the focus** (`AndroidWindow::discard_scroll`). A fling's time went on in the
+   background, and the first frame after a return jumped by it.
+34. **The app starts once, on the first surface it can use** (`lifecycle::Startup`, tested on any host).
+   One flag said both that the surface was set up and that the start-up callbacks had run. A first
+   surface lost before they ran, by Home or a lock during the launch, was followed by one that set the
+   flag, so they never ran and the window stayed blank. They are two facts now, and the loop does not
+   run at the frame rate while there is no surface to draw on.
+35. **When the software keyboard went** (`GpuiActivity.followKeyboard`; `lifecycle::SoftwareKeyboard`,
+   tested on any host; `jni::keyboard_gone`). Its user can close it without the app being told, and a host
+   that asks for it again after a return has to know. The window's insets say it, by type from Android 11
+   and by what they are over the bars' before that. A view has one insets listener: whatever else reads
+   the decor view's insets has to report the keyboard from the same one. With a field focused the
+   window's soft input state is `SOFT_INPUT_STATE_HIDDEN` (`appAsksForKeyboard`): under `NativeActivity`'s
+   unspecified one Android itself shows the keyboard when the window comes forward, closed by its user or
+   not (`SHOW_AUTO_EDITOR_FORWARD_NAV`), so the host has to ask for one that is to come back.
+36. **The process ends without exit handlers** (`jni::end_process`). A host has to end it once the
+   activity is gone, and `std::process::exit` runs the C library's handlers and static destructors while
+   binder and driver threads still run: one crash at address 0 in a binder thread was seen 16 ms after it.
+
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
@@ -190,10 +237,10 @@ own layout, so a German one types as an American one does (A2).
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages raw_input text_input; do
+for f in event_stages lifecycle raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -203,7 +250,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 29 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 36 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

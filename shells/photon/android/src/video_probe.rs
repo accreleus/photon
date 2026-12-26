@@ -47,7 +47,7 @@ const FRAME: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
 
 /// The mode the launch intent asks for; `None`: an ordinary launch.
 pub fn asked() -> Option<Mode> {
-    let value = gpui_android::android::jni::launch_intent_string_extra(EXTRA)?;
+    let value = crate::activity::test_hook(EXTRA)?;
     let mode = Mode::from_extra(&value);
     match mode {
         Some(mode) => {

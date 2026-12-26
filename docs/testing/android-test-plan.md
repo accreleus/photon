@@ -20,10 +20,12 @@ machine's loopback only, so without the forward the emulator cannot reach it. Fo
 fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE_QUASAR_PORT`.
 
 `--fake-quasar` also sends the launch extra `photon.fake_engine` = `1`. **It is a debug-only test
-hook, never for a real server.** With it the app claims decoders it does not have, so that the fake
-engine is offered a Launch. The app logs
+hook, never for a real server.** With it the app claims decoders it does not have, to a server on this
+machine (a loopback address) only, so that the fake engine is offered a Launch. The app logs
 `fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
-`fake-engine` feature contains it. Debug builds are not for distribution.
+`fake-engine` feature contains it. The `photon.*` extras are debug test hooks. They are not read from a
+link, nor when Android starts a finished task again from the recent apps, but any app on the device can
+start a debug build with them: debug builds are not for distribution.
 
 ## Offline, on the emulator
 
@@ -171,6 +173,38 @@ on Android 15 and then on Android 9.
 | The app itself, `launch` and `library` seeds (walk 13 and 14) | no loader or HUD left on the picture; the ordinary screens as before, though every window now has alpha |
 | Start on Android 9 (API 28), where the walk is run a second time | the library loads |
 
+### Leaving, coming back and the network
+
+The rules are tested on a host. The steps are in
+[`walk-lifecycle.md`](../../shells/photon/android/tests/walk-lifecycle.md), on Android 15, and the first
+three sections on Android 9 too. Its first table says which have run on the Android 15 emulator, and how
+they went; none has on Android 9.
+
+| Step | Expect |
+|---|---|
+| Home or lock for 10 s in a session (walk 1.1, 2.1) | the loader and then the session, one rejoin, nothing ended |
+| The same for 130 s (walk 1.3, 2.2) | the could-not-rejoin card |
+| Home while a launch is on its way (walk 1.5) | the launch is ended |
+| Home or lock before the first frame of a launch (walk 1.9) | the app is there on the return, never a blank window |
+| The on-screen pad after a return, Launch again, a link and a kill (walk 1.11) | no control under the menu's pill, without a rotation |
+| A keyboard closed, or left open, and then Home (walk 3.8 to 3.13) | closed it stays away, open it is back |
+| The notification shade, a dialog (walk 2.3 to 2.5) | the session goes on and is drawn; what is held is let go |
+| A minute off screen (walk 1.8) | near no CPU; the display sleeps as usual |
+| Rotation, lost surfaces, the video probe (walk 3.1 to 3.3) | the picture and the text come back |
+| The keyboard over a return (walk 3.4, 3.5) | it comes back with its field; one that was dismissed stays away |
+| The process killed, swiped away, "Don't keep activities" (walk 4) | Continue playing, and no `DELETE` |
+| The control plane cut and back, and the fake's `rejoin_*` scenarios (walk 5.1 to 5.4) | the alert, then the session or the card |
+
+### Test hooks, Back and keys
+
+| Step | Expect |
+|---|---|
+| `photon-build.sh android --fake-quasar`; Home, `adb shell am kill`, the app from Recents; the same, from its icon; then `am force-stop`, from its icon | the fake engine is on; after the kill it is still on from Recents (Android keeps the first intent) and off from the icon; after the force-stop it is off (`walk-lifecycle.md` 4) |
+| `adb shell am start -a android.intent.action.VIEW -d photon://launch/<app-id> --es photon.fake_engine 1`, app stopped | the link works, the hook is ignored |
+| With `--fake-quasar`, open a server on another machine | its capability report names no codec, and the log says that none is claimed to it. Play may still be offered; do not press it |
+| Hold Back from a game's page (`adb shell input keyevent --longpress 4`), in the library and in a session | one page back, the session's menu opened once; the app is never left |
+| Volume keys, and volume or media keys of an on-screen keyboard that has them | the volume changes |
+
 ### The build with NDK r29
 
 | Step | Expect |
@@ -181,7 +215,7 @@ on Android 15 and then on Android 9.
 
 ## The vendored toolkit's unit tests
 
-The three files that need nothing of Android's run on any host
+The four files that need nothing of Android's run on any host
 ([`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it"). The rest of
 `third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
 running and `ANDROID_HOME` set:
@@ -212,7 +246,8 @@ headless display ignores.
 - The capability report: it is sent now that the device key is kept, and must claim only what the
   device decodes (A5). A run with `photon.fake_engine` claims more, one more reason never to use it
   with a real server.
-- Dropping and rejoining the network during a session, and leaving the app during one (A6).
+- Airplane mode, and Wi-Fi to mobile data and back, under a stream; leaving the app during one and coming
+  back, with the server's own session record beside it (`walk-lifecycle.md` 5.6 to 5.9).
 - A large real library, and artwork over a real network.
 
 An emulator reaches a server on the local network; none of this has been tried.

@@ -31,11 +31,11 @@
 //!   sees them ([`raw_input`]), and the pointer capture it asks for;
 //! - Back in a session, which opens its menu ([`step_on_back`]), as a keyboard's Escape does while
 //!   the game does not have the keyboard; and a mouse's click on the picture, which gives the game
-//!   its input again ([`engage_on_click`]).
+//!   its input again ([`engage_on_click`]);
+//! - the activity's life: what it means is `platform::Foreground`'s, and [`app_changed`] hands it
+//!   over and carries out what comes of it.
 //!
-//! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
-//! a session (the model is told that the window stopped being active, but not that the app is in the
-//! background).
+//! Not here yet: the accessibility settings.
 //!
 //! Debug builds with the `seed` feature read the launch intent's `photon.seed` extra
 //! (`am start … --es photon.seed library`): the model is then built over fixture capabilities and
@@ -71,13 +71,15 @@ use std::ffi::CStr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
-    prelude::*, px, App, Application, Context, Edges, InputPreference, Pixels, Subscription, Task,
-    Window, WindowBackgroundAppearance, WindowOptions,
+    prelude::*, px, App, Application, AsyncApp, Context, Edges, InputPreference, Pixels,
+    Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowOptions,
 };
 use gpui_android::android::jni as host;
+use gpui_android::lifecycle::AppChange;
 use gpui_android::raw_input::{self as raw, MouseStep, RawInput};
 use gpui_android::KeyboardType;
 use photon::awake::KeepAwake;
@@ -105,16 +107,19 @@ const FACES: [&[u8]; 6] = [
 ];
 const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
 
-/// The launch intent's string extra that names a seed (debug builds with the `seed` feature).
+/// The launch intent's string extra that names a seed (debug builds with the `seed` feature). It and
+/// the extras below are debug test hooks, read through [`activity::test_hook`]; debug builds are not
+/// for distribution.
+#[cfg(debug_assertions)]
 const SEED_EXTRA: &str = "photon.seed";
 
 /// Whether this launch asked for the fake engine without a seed: the string extra
 /// `photon.fake_engine` = `1`, which only `photon-build.sh android --fake-quasar` sends. A test
-/// hook for a run against `fake-quasar`, never for a real server, which would plan a stream from
-/// decoders this app does not have. Only a debug build with the `fake-engine` feature reads it.
+/// hook for a run against `fake-quasar`, never for a real server: decoders are claimed only to a
+/// server on this machine (`platform::Claims`). Only a debug build with the `fake-engine` feature reads it.
 #[cfg(all(feature = "fake-engine", debug_assertions))]
 fn fake_engine_opted_in() -> bool {
-    let asked = host::launch_intent_string_extra("photon.fake_engine").as_deref() == Some("1");
+    let asked = activity::test_hook("photon.fake_engine").as_deref() == Some("1");
     if asked {
         photon::log_line!(
             "photon-android: WARNING: fake engine opted in: decoder claims are synthetic"
@@ -137,7 +142,7 @@ const INPUT_TRACE_EXTRA: &str = "photon.input_trace";
 /// a thread of its own: the variable is read once, at the first input.
 fn trace_input_if_asked() {
     #[cfg(debug_assertions)]
-    if host::launch_intent_string_extra(INPUT_TRACE_EXTRA).as_deref() == Some("1") {
+    if activity::test_hook(INPUT_TRACE_EXTRA).as_deref() == Some("1") {
         std::env::set_var("PHOTON_INPUT_TRACE", "1");
     }
 }
@@ -148,6 +153,7 @@ fn trace_input_if_asked() {
 fn android_main(app: AndroidApp) {
     host::install_panic_hook();
     links::follow_activity();
+    host::observe_app(app_changed);
     host::init_platform(&app);
     trace_input_if_asked();
     // After `init_platform`, which is what makes the activity reachable through JNI.
@@ -182,9 +188,9 @@ fn android_main(app: AndroidApp) {
     });
     // The activity is gone, but Android keeps the process, and gpui-android's handles to this
     // activity are set once per process: a later launch needs a fresh one. The session and the
-    // storage queue were waited for on the way out (`QuitHandle::quit`).
-    photon::log_line!("photon-android: the activity is gone; ending the process");
-    std::process::exit(0);
+    // storage queue were waited for on the way out (`QuitHandle::quit`), and nothing is left for the
+    // C library's exit handlers to do.
+    host::end_process();
 }
 
 /// Name the app's private directories to the backend. The cache directory is the files
@@ -291,6 +297,82 @@ fn show_behind(window: &Window, show: bool) {
     } else {
         WindowBackgroundAppearance::Opaque
     });
+}
+
+// --- the activity's life -------------------------------------------------------------------------
+
+thread_local! {
+    /// The app's view, once there is one.
+    static VIEW: RefCell<Option<(WeakEntity<AndroidView>, AsyncApp)>> = const { RefCell::new(None) };
+}
+
+/// Android showed, hid, activated or deactivated the app: hand it to the rules. Called by the event
+/// loop, outside any update of the view.
+fn app_changed(change: AppChange) {
+    let foreground = platform::foreground();
+    match change {
+        AppChange::Shown => foreground.shown(),
+        AppChange::Activated => with_view(|view| foreground.activated(view)),
+        AppChange::Deactivated => with_view(|view| foreground.deactivated(view)),
+        AppChange::Hidden => match VIEW.with(|slot| slot.borrow().clone()) {
+            Some((view, app)) => foreground.hidden(
+                |task| app.spawn(async move |cx| task(cx)).detach(),
+                move |cx| left_the_screen(view, cx),
+            ),
+            None => foreground.hidden::<AsyncApp>(|_| {}, |_| {}),
+        },
+        // As on iOS there is nothing to give back: decoded artwork has a budget of its own, and off
+        // screen the renderer has no surface and the stream is gone.
+        AppChange::LowMemory => photon::log_line!("photon-android: Android is short of memory"),
+    }
+}
+
+/// `then` with the view, which is drawn again; with none if there is none yet.
+fn with_view(then: impl FnOnce(Option<&mut AndroidView>)) {
+    let Some((view, mut app)) = VIEW.with(|slot| slot.borrow().clone()) else {
+        return then(None);
+    };
+    let updated = view.update(&mut app, |view, cx| {
+        then(Some(view));
+        cx.notify();
+    });
+    if updated.is_err() {
+        photon::log_line!("photon-android: the view is gone; the activity's change reached nobody");
+    }
+}
+
+/// The app is off screen: what the model does about it, then the wait for that, which blocks, off
+/// this thread, and back here what the end of the stream gives back.
+fn left_the_screen(view: WeakEntity<AndroidView>, cx: &mut AsyncApp) {
+    let Ok(leaving) = view.update(cx, |view, _| platform::foreground().leave(view)) else {
+        return;
+    };
+    let waited = cx
+        .background_executor()
+        .spawn(async move { leaving.wait() });
+    cx.spawn(async move |cx| {
+        waited.await;
+        let _ = view.update(cx, |view, _| platform::foreground().left(view));
+    })
+    .detach();
+}
+
+impl platform::App for AndroidView {
+    fn model(&mut self) -> &mut AppModel {
+        &mut self.model
+    }
+
+    fn release_wake(&mut self) {
+        self.awake.borrow_mut().release();
+    }
+
+    fn keyboard(&self) -> (Option<Instant>, Option<Instant>) {
+        (self.keyboards.asked(), host::keyboard_gone())
+    }
+
+    fn ask_for_keyboard_again(&mut self) {
+        self.keyboards.ask_again();
+    }
 }
 
 // --- game input ----------------------------------------------------------------------------------
@@ -440,7 +522,6 @@ struct AndroidView {
     _refresh: Task<()>,
     /// Follows each runtime publish as it happens (`photon::wake::Wake`).
     _woken: Task<()>,
-    _activation: Subscription,
     _appearance: Subscription,
     /// The system's Back where no control on screen used it: the session's menu, or one step back in
     /// the app.
@@ -478,22 +559,13 @@ impl AndroidView {
         let unclaimed_escape = step_on_back(Rc::clone(&input), window, cx);
         let keys_without_focus = view::install_keys_without_focus(window, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
-        let activation = cx.observe_window_activation(window, |view, window, cx| {
-            let active = window.is_window_active();
-            view.model.window_key_changed(active);
-            if active {
-                view.model.entering_foreground();
-                view.model.tick();
-            }
-            cx.notify();
-        });
+        VIEW.with(|slot| *slot.borrow_mut() = Some((cx.weak_entity(), cx.to_async())));
 
         // Which seed, before the device: a seeded run claims decoders.
-        let asked = if cfg!(debug_assertions) {
-            host::launch_intent_string_extra(SEED_EXTRA)
-        } else {
-            None
-        };
+        #[cfg(debug_assertions)]
+        let asked = activity::test_hook(SEED_EXTRA);
+        #[cfg(not(debug_assertions))]
+        let asked = None::<String>;
         #[cfg(feature = "seed")]
         let seed = asked.as_deref().and_then(seed::Seed::named);
         #[cfg(feature = "seed")]
@@ -505,14 +577,15 @@ impl AndroidView {
             photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
         }
 
+        let synthetic = platform::Claims::new(fake_engine_opted_in());
         let device = device(window)
             .seeded(seeded)
-            .synthetic_decoders(fake_engine_opted_in());
+            .synthetic_decoders(synthetic.clone());
         photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
             clock: Arc::new(SystemClock),
-            runtimes: Rc::new(PlayerRuntimes),
+            runtimes: synthetic.following(Rc::new(PlayerRuntimes)),
             reviewer: Arc::new(CoreReviewer),
             video: Rc::new(platform::Video::new(cx, video::views())),
             input: Rc::clone(&input) as Rc<dyn photon::model::GameInput>,
@@ -549,6 +622,9 @@ impl AndroidView {
         #[cfg(not(feature = "seed"))]
         let mut model = kept_model(platform, request);
 
+        // The first focus may come later; from here on `app_changed` says so.
+        model.window_key_changed(platform::foreground().is_active());
+
         // A seed advances on a timer of its own, as iOS's does.
         #[cfg(feature = "seed")]
         let seed_pump = seed.is_some().then(|| {
@@ -556,6 +632,7 @@ impl AndroidView {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(30))
                     .await;
+                platform::foreground().until_on_screen().await;
                 let advanced = this.update(cx, |view, cx| {
                     if let Some(seed) = view.seed.as_mut() {
                         if seed.advance(&mut view.model) {
@@ -573,6 +650,7 @@ impl AndroidView {
         model.set_wake(wake.clone());
         let woken = cx.spawn(async move |this, cx| loop {
             wake.raised().await;
+            platform::foreground().until_on_screen().await;
             let alive = this.update(cx, |view: &mut AndroidView, cx| {
                 if view.model.tick() {
                     cx.notify();
@@ -587,12 +665,13 @@ impl AndroidView {
             platform::set_keep_screen_on(move |on| keep_screen_on(&app, on));
         }
 
-        // The activity is being destroyed: end the session and drain the storage queue first.
+        // The activity is being destroyed: end the session and drain the storage queue first. A
+        // session left running for a return is let go of before that, and stays.
         let quit = model.quit_handle();
         let awake = Rc::new(RefCell::new(KeepAwake::new(platform::WakeAssertion)));
         let quit_awake = Rc::clone(&awake);
         cx.on_app_quit(move |_, _| {
-            quit.quit();
+            quit.quit_within(platform::foreground().before_quit());
             quit_awake.borrow_mut().release();
             async {}
         })
@@ -613,7 +692,6 @@ impl AndroidView {
             _seed_pump: seed_pump,
             _refresh: refresh(cx),
             _woken: woken,
-            _activation: activation,
             _appearance: appearance,
             _unclaimed_escape: unclaimed_escape,
             _keys_without_focus: keys_without_focus,
@@ -665,6 +743,9 @@ fn open_links(first: Option<String>, cx: &mut Context<AndroidView>) -> Task<()> 
             links::arrived().await;
             continue;
         };
+        // A link brings the app back: a session left running is rejoined first, and the model
+        // answers the link knowing of it.
+        platform::foreground().until_active().await;
         let alive = this.update(cx, |view, cx| {
             view.model.open_link(&link);
             cx.notify();
@@ -688,11 +769,13 @@ fn kept_model(mut platform: Platform, request: Option<LaunchRequest>) -> AppMode
 }
 
 /// The view's refresh, as `view::refresh`, which also follows the safe area: gpui-android updates
-/// it (the system's bars showing or hiding) without telling the window.
+/// it (the system's bars showing or hiding) without telling the window. It stops while the app is off
+/// screen.
 fn refresh(cx: &mut Context<AndroidView>) -> Task<()> {
     let every = std::time::Duration::from_millis(photon::design::tokens::VIEW_REFRESH);
     cx.spawn(async move |this, cx| loop {
         cx.background_executor().timer(every).await;
+        platform::foreground().until_on_screen().await;
         let alive = this.update(cx, |view, cx| {
             let safe_area = safe_area();
             let moved = view.safe_area != safe_area;
@@ -812,16 +895,21 @@ impl Render for AndroidView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        self.keyboards.follow(
-            &screen,
-            &self.focus,
-            window,
-            cx,
-            |keyboard| match keyboard {
-                Some(kind) => gpui_android::show_keyboard_with_type(keyboard_type(kind)),
-                None => gpui_android::hide_keyboard(),
-            },
-        );
+        // Only a window with the focus is given a keyboard, so a frame without it asks for nothing;
+        // after a return, for which the keyboard may have gone, the first one with it asks
+        // again, unless the person had closed it ([`platform::App::ask_for_keyboard_again`]).
+        if platform::foreground().is_active() {
+            self.keyboards.follow(
+                &screen,
+                &self.focus,
+                window,
+                cx,
+                |keyboard| match keyboard {
+                    Some(kind) => gpui_android::show_keyboard_with_type(keyboard_type(kind)),
+                    None => gpui_android::hide_keyboard(),
+                },
+            );
+        }
         taps::watched(
             screens::render(&screen, &ui, cx),
             |view: &mut Self| &mut view.keyboards,

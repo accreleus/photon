@@ -2,6 +2,8 @@
 //! and when the input method is kept out altogether ([`InputMethod`]). It names nothing of Android, so `shells/photon/tests/touch.rs` runs this file on
 //! the host.
 
+use std::time::Instant;
+
 use gpui::{canvas, div, prelude::*, App, Context, DispatchPhase, Div, MouseDownEvent, Window};
 use photon::elements::{keyboard_for, Keyboard};
 use photon::screens::{Focus, Screen};
@@ -13,9 +15,25 @@ pub struct Keyboards {
     shown: Option<(String, Keyboard)>,
     /// Since the last frame a press landed on a control that takes focus.
     pressed: bool,
+    /// When the activity was asked for the keyboard that is wanted; none while none is.
+    asked: Option<Instant>,
+    /// The next frame asks for the focused field's keyboard, whatever was asked for last.
+    again: bool,
 }
 
 impl Keyboards {
+    /// When the activity was last asked for a keyboard; none once the app wants none.
+    pub fn asked(&self) -> Option<Instant> {
+        self.asked
+    }
+
+    /// The app is in front again, and the keyboard went with it: the first frame asks for it again if a
+    /// field has the focus. What was asked for last is kept, since the field may have lost the focus
+    /// meanwhile, and then the activity has to hear of that.
+    pub fn ask_again(&mut self) {
+        self.again = true;
+    }
+
     /// Ask for the keyboard of the text field that has focus, or for none when none has. Once a
     /// frame, and `ask` is called only when the field or its kind changed (two fields of one kind
     /// are two fields: each has its own input connection), or after a tap on the field that already
@@ -34,10 +52,12 @@ impl Keyboards {
             Some((id, keyboard))
         });
         // The control a press lands on takes focus, so the field having it means it was the field.
-        let field_tapped = std::mem::take(&mut self.pressed) && wanted.is_some();
-        if self.shown == wanted && !field_tapped {
+        let field_tapped = std::mem::take(&mut self.pressed);
+        let again = std::mem::take(&mut self.again) || field_tapped;
+        if self.shown == wanted && !(again && wanted.is_some()) {
             return;
         }
+        self.asked = wanted.is_some().then(Instant::now);
         self.shown = wanted;
         ask(self.shown.as_ref().map(|(_, keyboard)| *keyboard));
     }
