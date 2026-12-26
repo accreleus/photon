@@ -67,6 +67,7 @@ licence-compliance record; `runtime_notices.py` completes and checks the media r
 texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` checks a packaged app's layout.
 `plugin_licences.py`, which the bundle check runs, reads the licence that each GStreamer plugin gives itself
 (`test_plugin_licences.py` tests it).
+`test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
 `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.
 

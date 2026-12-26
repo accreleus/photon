@@ -567,11 +567,11 @@ pub(crate) fn set_microphone_device(source: &gst::Element, device_id: &str) {
 ///
 /// This calls [`std::env::set_var`], which races any concurrent `getenv`. It runs as early as
 /// the shell can arrange — [`crate::ffi_media::prepare_media_runtime`] is the first statement of
-/// `QuasarClientApp.init()`, before AppKit is started, before the tokio runtime exists, and
-/// before any Photon thread is spawned. [`initialize_gstreamer`] calls it too, behind the same
+/// the program (`shells/photon/src/main.rs`), before AppKit is started, before the tokio runtime
+/// exists, and before any Photon thread is spawned. [`initialize_gstreamer`] calls it too, behind the same
 /// `OnceLock`, so a test binary or the `--probe-media-runtime` path is never left unconfigured.
 ///
-/// What this does **not** claim is a single-threaded process. By the time Swift reaches `init()`
+/// What this does **not** claim is a single-threaded process. By the time `main` runs
 /// the Objective-C runtime, dyld and libdispatch have already brought up threads of their own,
 /// and nothing in the app can run before them. The residual window is therefore small and
 /// no-Photon-code-wide rather than zero. Removing it entirely means not using `setenv` at all —
@@ -582,8 +582,33 @@ pub(crate) fn set_microphone_device(source: &gst::Element, device_id: &str) {
 /// fallback once `Contents/PlugIns/gstreamer` exists, so the release claim of "no external
 /// runtime search paths" holds. An unpackaged developer build (no bundle) is left entirely
 /// alone and uses GStreamer's own defaults.
+///
+/// The variables are always set, over what the process was started with: a value that a shell
+/// exports for another program is not meant for Photon.
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 pub(crate) fn configure_plugin_environment() {}
+
+/// Where the bundled OpenSSL looks for its configuration, below `Contents`.
+///
+/// OpenSSL has a folder of the machine that built it compiled in and reads `openssl.cnf` there at its
+/// first use. libnice signs its STUN messages with OpenSSL and ends the process if that fails, which
+/// a configuration that switches the algorithms off brings about. The bundle has no file at this
+/// place, which means OpenSSL's defaults; a player can put their own there
+/// (`docs/licenses/gstreamer-macos.md`).
+///
+/// `scripts/release/test_macos_stun_signing.py` reads this table and tries it on a built app.
+#[cfg(target_os = "macos")]
+const RUNTIME_PLACES: [(&str, &str); 1] = [("OPENSSL_CONF", "Resources/openssl.cnf")];
+
+/// The variables of [`RUNTIME_PLACES`] for the bundle with this `Contents`.
+#[cfg(target_os = "macos")]
+fn runtime_places(
+    contents: &std::path::Path,
+) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
+    RUNTIME_PLACES
+        .iter()
+        .map(|(variable, place)| (*variable, contents.join(place)))
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn configure_plugin_environment() {
@@ -601,9 +626,12 @@ pub(crate) fn configure_plugin_environment() {
     if let Some(cache) = dirs_cache_path() {
         std::env::set_var("GST_REGISTRY_1_0", cache.join("registry-arm64.bin"));
     }
-    let scanner = path
-        .parent()
-        .and_then(std::path::Path::parent)
+    let contents = path.parent().and_then(std::path::Path::parent);
+    for (variable, place) in contents.into_iter().flat_map(runtime_places) {
+        std::env::set_var(variable, &place);
+        crate::log_line!("photon-gstreamer: {variable}={}", place.display());
+    }
+    let scanner = contents
         .map(|contents| contents.join("Helpers/gst-plugin-scanner"))
         .filter(|scanner| scanner.is_file());
     match scanner {
@@ -1981,6 +2009,23 @@ mod tests {
     use super::*;
     use crate::media_gstreamer::tests::skip_without_hardware_decode;
     use crate::media_shared::present::PresentOutcome;
+
+    /// OpenSSL's configuration does not come from outside the bundle. That the app sets the variable
+    /// is tried on a built app (`scripts/release/test_macos_stun_signing.py --probe`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn openssls_configuration_is_in_the_bundle() {
+        let contents = std::path::Path::new("/Applications/Photon.app/Contents");
+        let places: Vec<_> = runtime_places(contents).collect();
+        assert_eq!(
+            places,
+            [("OPENSSL_CONF", contents.join("Resources/openssl.cnf"))]
+        );
+        assert!(places.iter().all(|(_, place)| place.starts_with(contents)
+            && !place
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)));
+    }
 
     #[test]
     fn row_copy_removes_padding() {
