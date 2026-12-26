@@ -31,14 +31,15 @@ use std::collections::BTreeMap;
 use crate::control::DeviceUpsert;
 
 /// Android's report (`Capabilities::android_mediacodec`), from what its decoders say and a decode
-/// proved. Nothing calls it yet: until the engine plays, an Android build reports no decoders
-/// ([`Capabilities::macos_videotoolbox`]).
+/// proved. A build without the engine reports no decoders ([`Capabilities::macos_videotoolbox`]).
 #[cfg(any(target_os = "android", test))]
 mod android;
 #[cfg(any(target_os = "android", test))]
 pub use android::{
-    AndroidAttempt, AndroidCodecClaim, AndroidDecode, AndroidDecoderInfo, AndroidProof,
-    AndroidProofResult, AndroidSizeSupport, HEIGHTS as ANDROID_HEIGHTS, RENDER_PATH_ANDROID,
+    AndroidAttempt, AndroidCannot, AndroidChoice, AndroidCodecClaim, AndroidDecode,
+    AndroidDecoderInfo, AndroidDecoders, AndroidProof, AndroidProofResult, AndroidQuestion,
+    AndroidSizeSupport, AndroidWay, CHOICE_LIMIT as ANDROID_CHOICE_LIMIT,
+    HEIGHTS as ANDROID_HEIGHTS, RENDER_PATH_ANDROID,
 };
 
 /// Append-only schema version of this report (`native-client.md` §Versioning). `1` for the
@@ -137,7 +138,8 @@ impl CodecMap {
     pub const fn videotoolbox_floor() -> Self {
         CodecMap {
             h264: true,
-            // Android: no engine has proved an HEVC decode there yet (ADR-0008, slice A5).
+            // Android: its engine reports what it proved (`android_mediacodec`). This is what the
+            // fake engine's seeds claim there.
             hevc: !cfg!(any(
                 target_os = "ios",
                 target_os = "tvos",
@@ -458,8 +460,8 @@ fn apple_platform_name() -> &'static str {
     }
 }
 
-/// Android reaches the same constructor until its media engine brings a report of its own
-/// (ADR-0008, slice A5).
+/// Android reaches the same constructor in a build without the media engine, and with the fake one. The
+/// media engine's report is [`Capabilities::android_mediacodec`].
 #[cfg(target_os = "android")]
 const fn apple_platform_name() -> &'static str {
     "Android"
@@ -753,8 +755,9 @@ impl Capabilities {
             };
             return report.with_decode_evidence(evidence.h264, hevc);
         }
-        // The static claims above are VideoToolbox's. Android has no engine to decode anything
-        // until slice A5 (ADR-0008), so its report must not offer the server a codec.
+        // The static claims above are VideoToolbox's. An Android build that reports through here has
+        // no engine to decode anything (`android_mediacodec` is the engine's report), so it must not
+        // offer the server a codec.
         #[cfg(target_os = "android")]
         let report = report.without_decoders();
         #[cfg(not(all(
