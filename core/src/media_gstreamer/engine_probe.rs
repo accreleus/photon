@@ -25,6 +25,54 @@ const HOLD_LIMIT: Duration = Duration::from_secs(10);
 
 type OfferQueue = Arc<Mutex<Option<(String, u64)>>>;
 
+/// One peer the engine built, without keeping any of it alive.
+#[derive(Clone)]
+pub(crate) struct BuiltPeer {
+    pub(crate) peer: PeerConnectionId,
+    pub(crate) pipeline: glib::WeakRef<gst::Pipeline>,
+    pub(crate) webrtc: glib::WeakRef<gst::Element>,
+    /// The ICE agent, which has the sockets. Of a probe for whole sessions.
+    pub(crate) ice: glib::WeakRef<gst::Object>,
+}
+
+/// The engine's pad-added callbacks while they have their pipeline, seen from outside: from the first
+/// element that one adds to it until the callback is over. And where the pipelines were disposed of.
+#[derive(Default)]
+struct PadCallbacks {
+    begun: Option<Instant>,
+    running: Vec<(PeerConnectionId, std::thread::ThreadId)>,
+    over: Vec<(PeerConnectionId, std::thread::ThreadId)>,
+    /// Keep the callback of this peer until so long after the session's end.
+    hold: Option<(PeerConnectionId, Duration)>,
+    ended: Option<Instant>,
+    /// How many callbacks lasted longer than the session.
+    late: usize,
+    disposed_on: Vec<(PeerConnectionId, std::thread::ThreadId)>,
+}
+
+thread_local! {
+    static OF_THIS_THREAD: std::cell::RefCell<Option<Arc<EngineProbe>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The probe that a session started on this thread runs with ([`EngineProbe::watch_this_thread`]).
+pub(super) fn of_this_thread() -> Option<Arc<EngineProbe>> {
+    OF_THIS_THREAD.with_borrow(Clone::clone)
+}
+
+/// Let `webrtc` gather on 127.0.0.1 alone, and return its ICE agent. Before it leaves `Null`.
+pub(super) fn keep_to_loopback(webrtc: &gst::Element) -> glib::WeakRef<gst::Object> {
+    let ice = webrtc.property::<gst::Object>("ice-agent");
+    assert!(ice.emit_by_name::<bool>("add-local-ip-address", &[&"127.0.0.1"]));
+    // webrtcbin's own reference is a floating one, and the binding takes that over: then the agent
+    // would go with this one.
+    let agent = ice.downgrade();
+    if ice.ref_count() == 1 {
+        std::mem::forget(ice);
+    }
+    agent
+}
+
 #[derive(Default)]
 struct ProbeState {
     hold: BTreeSet<(PeerConnectionId, u64)>,
@@ -34,6 +82,8 @@ struct ProbeState {
     builds: BTreeMap<PeerConnectionId, u32>,
     exchanges: BTreeMap<PeerConnectionId, (Arc<AtomicBool>, OfferQueue)>,
     on_driver_close: Option<Box<dyn FnOnce() + Send>>,
+    peers: Vec<BuiltPeer>,
+    pads: PadCallbacks,
 }
 
 pub(crate) struct EngineProbe {
@@ -43,6 +93,8 @@ pub(crate) struct EngineProbe {
     pub(crate) fake_microphone: bool,
     /// Make the microphone source fail like a machine with no capture device.
     pub(crate) no_microphone_device: bool,
+    /// Every peer gathers on 127.0.0.1 alone.
+    loopback: bool,
 }
 
 impl EngineProbe {
@@ -52,7 +104,22 @@ impl EngineProbe {
             changed: Condvar::new(),
             fake_microphone,
             no_microphone_device: false,
+            loopback: false,
         })
+    }
+
+    /// A probe for whole sessions on loopback, with the test tone for a microphone. Sessions that are
+    /// started on this thread run with it until the thread ends.
+    pub(crate) fn watch_this_thread() -> Arc<Self> {
+        let probe = Arc::new(Self {
+            state: Mutex::new(ProbeState::default()),
+            changed: Condvar::new(),
+            fake_microphone: true,
+            no_microphone_device: false,
+            loopback: true,
+        });
+        OF_THIS_THREAD.set(Some(probe.clone()));
+        probe
     }
 
     /// A probe whose microphone source always fails, as with no capture device.
@@ -62,6 +129,7 @@ impl EngineProbe {
             changed: Condvar::new(),
             fake_microphone: false,
             no_microphone_device: true,
+            loopback: false,
         })
     }
 
@@ -82,6 +150,99 @@ impl EngineProbe {
         self.state().on_driver_close = Some(Box::new(action));
     }
 
+    /// Let the pad-added callback of `peer` last until `after` the session's end.
+    pub(crate) fn hold_pad_added(&self, peer: PeerConnectionId, after: Duration) {
+        self.state().pads.hold = Some((peer, after));
+    }
+
+    /// The test ends the session now. How many pad-added callbacks are running.
+    pub(crate) fn ends_now(&self) -> usize {
+        let mut state = self.state();
+        state.pads.ended = Some(Instant::now());
+        self.changed.notify_all();
+        state.pads.running.len()
+    }
+
+    /// When the first pad-added callback began, and how many are running.
+    pub(crate) fn pads_begun(&self) -> (Option<Instant>, usize) {
+        let state = self.state();
+        (state.pads.begun, state.pads.running.len())
+    }
+
+    /// Whether the pad-added callback of `peer` is running.
+    pub(crate) fn pad_added_runs(&self, peer: PeerConnectionId) -> bool {
+        let running = &self.state().pads.running;
+        running.iter().any(|(running, _)| *running == peer)
+    }
+
+    /// How many pad-added callbacks lasted longer than their session, and how many pipelines were
+    /// disposed of on the thread of one, out of how many.
+    pub(crate) fn pads_after_the_end(&self) -> (usize, usize, usize) {
+        let pads = &self.state().pads;
+        let by_callback = |disposed: &&(PeerConnectionId, std::thread::ThreadId)| {
+            let mut all = pads.over.iter().chain(&pads.running);
+            all.any(|callback| callback.1 == disposed.1)
+        };
+        let by_callbacks = pads.disposed_on.iter().filter(by_callback).count();
+        (pads.late, by_callbacks, pads.disposed_on.len())
+    }
+
+    /// Watch the engine's pad-added callback of `pc`. It was connected before this, so the one here runs
+    /// when it is over.
+    fn watch_pad_added(
+        self: &Arc<Self>,
+        pc: PeerConnectionId,
+        pipeline: &gst::Pipeline,
+        webrtc: &gst::Element,
+    ) {
+        let probe = Arc::downgrade(self);
+        pipeline.connect_element_added(move |_, element| {
+            if let Some(probe) = probe.upgrade() {
+                if element.name().ends_with("-depayloader") {
+                    probe.pad_added_begins(pc);
+                }
+            }
+        });
+        let probe = Arc::downgrade(self);
+        webrtc.connect_pad_added(move |_, _| {
+            if let Some(probe) = probe.upgrade() {
+                let here = (pc, std::thread::current().id());
+                let pads = &mut probe.state().pads;
+                let running = pads.running.len();
+                pads.running.retain(|callback| *callback != here);
+                if pads.running.len() < running {
+                    pads.over.push(here);
+                    pads.late += usize::from(pads.ended.is_some());
+                }
+            }
+        });
+        let probe = Arc::downgrade(self);
+        pipeline.add_weak_ref_notify(move || {
+            if let Some(probe) = probe.upgrade() {
+                let here = (pc, std::thread::current().id());
+                probe.state().pads.disposed_on.push(here);
+            }
+        });
+    }
+
+    fn pad_added_begins(&self, pc: PeerConnectionId) {
+        let mut state = self.state();
+        state.pads.begun.get_or_insert_with(Instant::now);
+        state.pads.running.push((pc, std::thread::current().id()));
+        let limit = Instant::now() + HOLD_LIMIT;
+        while let Some((_, after)) = state.pads.hold.filter(|(held, _)| *held == pc) {
+            let until = state.pads.ended.map_or(limit, |ended| ended + after);
+            let Some(left) = until.min(limit).checked_duration_since(Instant::now()) else {
+                break;
+            };
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+
     // Engine side.
 
     pub(super) fn driver_close_queued(&self) {
@@ -92,12 +253,25 @@ impl EngineProbe {
     }
 
     pub(super) fn pipeline_built(
-        &self,
+        self: &Arc<Self>,
         pc: PeerConnectionId,
         in_flight: Arc<AtomicBool>,
         queued: OfferQueue,
+        pipeline: &gst::Pipeline,
+        webrtc: &gst::Element,
     ) {
+        let mut ice = glib::WeakRef::new();
+        if self.loopback {
+            ice = keep_to_loopback(webrtc);
+            self.watch_pad_added(pc, pipeline, webrtc);
+        }
         let mut state = self.state();
+        state.peers.push(BuiltPeer {
+            peer: pc,
+            pipeline: pipeline.downgrade(),
+            webrtc: webrtc.downgrade(),
+            ice,
+        });
         *state.builds.entry(pc).or_default() += 1;
         state.exchanges.insert(pc, (in_flight, queued));
     }
@@ -162,6 +336,11 @@ impl EngineProbe {
             .filter(|(written, _)| *written == pc)
             .map(|(_, epoch)| *epoch)
             .collect()
+    }
+
+    /// Every peer the engine built, in order.
+    pub(crate) fn peers(&self) -> Vec<BuiltPeer> {
+        self.state().peers.clone()
     }
 
     /// How many times the engine built the peer pipeline for `pc`.
