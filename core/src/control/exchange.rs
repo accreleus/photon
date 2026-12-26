@@ -9,8 +9,8 @@
 //!
 //! [`crate::control_answer`] says what an exchange means on each route.
 
-use super::{ApiError, HttpResponse};
-use crate::launch_wait::SilenceCause;
+use super::{ApiError, HttpResponse, TransportError};
+use crate::failure_cause::TransportCause;
 
 /// What one request came back with.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,9 +50,9 @@ impl std::fmt::Debug for Answered {
 pub struct Unanswered {
     /// Whether the request can have reached the server.
     pub sent: Sent,
-    /// A certificate or pin failure is always [`SilenceCause::Certificate`], never folded into
+    /// A certificate or pin failure is always [`TransportCause::Certificate`], never folded into
     /// "unreachable": two in a row are the trust problem (C6).
-    pub cause: SilenceCause,
+    pub cause: TransportCause,
     /// The transport's own words, for a log and for Details.
     pub message: String,
 }
@@ -94,10 +94,14 @@ impl Exchange {
     }
 
     /// A request with no status line.
-    pub fn silent(sent: Sent, cause: SilenceCause, message: impl Into<String>) -> Exchange {
+    pub fn silent(
+        sent: Sent,
+        cause: impl Into<TransportCause>,
+        message: impl Into<String>,
+    ) -> Exchange {
         Exchange::Unanswered(Unanswered {
             sent,
-            cause,
+            cause: cause.into(),
             message: message.into(),
         })
     }
@@ -109,7 +113,7 @@ impl Exchange {
         match outcome {
             Ok(response) => Exchange::read(response),
             Err(error) => {
-                Exchange::silent(Sent::Maybe, SilenceCause::Unreachable, error.to_string())
+                Exchange::silent(Sent::Maybe, TransportCause::Unreachable, error.to_string())
             }
         }
     }
@@ -139,25 +143,58 @@ pub enum XhrOutcome {
 }
 
 impl XhrOutcome {
+    /// Why a request that `send()` threw on got no answer: the exception's name says at most that
+    /// the time ran out.
+    fn thrown(name: Option<&str>) -> TransportCause {
+        match name {
+            Some("TimeoutError") => TransportCause::Timeout,
+            _ => TransportCause::Unreachable,
+        }
+    }
+
+    /// What [`HttpTransport::execute`](super::HttpTransport::execute) returns for it: the answer,
+    /// or one error for every other ending.
+    pub fn response(self) -> Result<HttpResponse, TransportError> {
+        match self {
+            XhrOutcome::Refused(message) => Err(TransportError::no_answer(
+                Sent::No,
+                TransportCause::Unreachable,
+                message,
+            )),
+            XhrOutcome::Threw { name, message } => Err(TransportError::no_answer(
+                Sent::Maybe,
+                XhrOutcome::thrown(name.as_deref()),
+                message,
+            )),
+            XhrOutcome::Returned {
+                status,
+                headers,
+                body,
+            } => match body {
+                Ok(body) => Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                }),
+                Err(why) => Err(TransportError::body_lost(status, why)),
+            },
+        }
+    }
+
     /// C4: status 0 is every send failure at once, so it is never "not sent". A lost launch is
     /// then looked for instead of being sent again blind. The browser never says that a
     /// certificate was the cause either: its own page has already been trusted.
     pub fn exchange(self) -> Exchange {
         match self {
             XhrOutcome::Refused(message) => {
-                Exchange::silent(Sent::No, SilenceCause::Unreachable, message)
+                Exchange::silent(Sent::No, TransportCause::Unreachable, message)
             }
-            XhrOutcome::Threw { name, message } => Exchange::silent(
-                Sent::Maybe,
-                match name.as_deref() {
-                    Some("TimeoutError") => SilenceCause::Timeout,
-                    _ => SilenceCause::Unreachable,
-                },
-                message,
-            ),
+            XhrOutcome::Threw { name, message } => {
+                Exchange::silent(Sent::Maybe, XhrOutcome::thrown(name.as_deref()), message)
+            }
             XhrOutcome::Returned { status: 0, .. } => Exchange::silent(
                 Sent::Maybe,
-                SilenceCause::Unreachable,
+                TransportCause::Unreachable,
                 "the server could not be reached",
             ),
             XhrOutcome::Returned {
@@ -182,6 +219,8 @@ impl XhrOutcome {
 mod tests {
     use super::super::{HttpRequest, HttpTransport};
     use super::*;
+    use crate::failure_cause::RequestCause;
+    use crate::launch_wait::SilenceCause;
 
     fn returned(status: u16, body: Result<Vec<u8>, String>) -> XhrOutcome {
         XhrOutcome::Returned {
@@ -229,7 +268,11 @@ mod tests {
         ] {
             match outcome.clone().exchange() {
                 Exchange::Unanswered(silent) => {
-                    assert_eq!((silent.sent, silent.cause), (sent, cause), "{outcome:?}");
+                    assert_eq!(
+                        (silent.sent, silent.cause.silence()),
+                        (sent, cause),
+                        "{outcome:?}"
+                    );
                 }
                 other => panic!("{outcome:?}: {other:?}"),
             }
@@ -252,6 +295,56 @@ mod tests {
         }
     }
 
+    /// `execute` in a browser keeps the words it had and says why beside them: not sent, the time,
+    /// or no answer, and the status of an answer whose body the page could not have.
+    #[test]
+    fn a_browsers_failure_carries_its_cause_and_its_words() {
+        let no_answer = |sent, cause| RequestCause::NoAnswer { sent, cause };
+        let threw = |name: Option<&str>| XhrOutcome::Threw {
+            name: name.map(str::to_owned),
+            message: "the words".into(),
+        };
+        for (outcome, cause) in [
+            (
+                XhrOutcome::Refused("the words".into()),
+                no_answer(Sent::No, TransportCause::Unreachable),
+            ),
+            (
+                threw(Some("TimeoutError")),
+                no_answer(Sent::Maybe, TransportCause::Timeout),
+            ),
+            (
+                threw(Some("NetworkError")),
+                no_answer(Sent::Maybe, TransportCause::Unreachable),
+            ),
+            (
+                threw(None),
+                no_answer(Sent::Maybe, TransportCause::Unreachable),
+            ),
+            (
+                returned(502, Err("the words".into())),
+                RequestCause::BodyLost(502),
+            ),
+            // Status 0 is no status line.
+            (
+                returned(0, Err("the words".into())),
+                no_answer(Sent::Maybe, TransportCause::Unreachable),
+            ),
+        ] {
+            let error = outcome.clone().response().unwrap_err();
+            assert_eq!(error.cause, cause, "{outcome:?}");
+            assert_eq!(error.to_string(), "the words", "{outcome:?}");
+            assert_eq!(
+                ApiError::Transport(error).to_string(),
+                "transport error: the words"
+            );
+        }
+        assert_eq!(
+            returned(404, Ok(b"x".to_vec())).response().unwrap().status,
+            404
+        );
+    }
+
     /// A transport behind a reference or an `Arc` is the same transport: what it knows about a
     /// silence is not lost on the way (every player holds its transport in an `Arc`).
     #[test]
@@ -259,7 +352,7 @@ mod tests {
         struct Pinned;
         impl HttpTransport for Pinned {
             fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ApiError> {
-                Err(ApiError::Transport("execute".into()))
+                Err(ApiError::Transport(TransportError::words_only("execute")))
             }
             fn exchange(&self, _: HttpRequest) -> Exchange {
                 Exchange::silent(Sent::No, SilenceCause::Certificate, "exchange")
@@ -285,7 +378,7 @@ mod tests {
     #[test]
     fn what_execute_alone_can_tell_never_claims_the_request_was_not_sent() {
         for error in [
-            ApiError::Transport("m".into()),
+            ApiError::Transport(TransportError::words_only("m")),
             ApiError::Decode("m".into()),
         ] {
             match Exchange::from_executed(Err(error)) {

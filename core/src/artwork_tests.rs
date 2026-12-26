@@ -2,7 +2,7 @@
 //! atomic private writes, width choice and the 404 rule.
 
 use super::*;
-use crate::control::{ApiError, HttpResponse};
+use crate::control::{ApiError, HttpResponse, TransportError};
 use std::sync::atomic::AtomicUsize;
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -280,7 +280,7 @@ fn a_second_cache_over_the_same_directory_is_a_disk_hit_with_no_request() {
             }
         ));
     }
-    let offline = Fake::new(|_| Err(ApiError::Transport("offline".into())));
+    let offline = Fake::new(|_| Err(ApiError::Transport(TransportError::words_only("offline"))));
     let second = cache(&offline, Some(dir.clone()));
     assert!(matches!(
         settle(&second, &key),
@@ -359,7 +359,9 @@ fn a_404_is_no_art_for_good_and_a_network_failure_is_retried_later() {
         if path.contains(HASH_A) {
             Ok(HttpResponse::new(404, Vec::new()))
         } else {
-            Err(ApiError::Transport("connection refused".into()))
+            Err(ApiError::Transport(TransportError::words_only(
+                "connection refused",
+            )))
         }
     });
     let cache = cache(&fake, None);

@@ -58,7 +58,7 @@ pub use certificate::{
     TLS_CERTIFICATE_PATH,
 };
 pub use error::{
-    is_credential_path, ApiError, ErrorDetails, LaunchError, CREDENTIAL_PATHS,
+    is_credential_path, ApiError, ErrorDetails, LaunchError, TransportError, CREDENTIAL_PATHS,
     HTTPS_REQUIRED_FALLBACK, MIN_VERSION_UNKNOWN, PLAINTEXT_CREDENTIALS_REFUSED,
 };
 pub use model::{MAX_STATS_BODY_BYTES, MAX_STATS_SAMPLES_PER_REQUEST};
@@ -644,7 +644,7 @@ impl<T: HttpTransport> Client<T> {
     /// token is dropped on success so a revoked token can't be reused for a subsequent call.
     pub fn logout(&mut self) -> Result<(), ApiError> {
         self.revoke_token().map_err(|error| match error {
-            RevokeError::Unanswered(silent) => ApiError::Transport(silent.message),
+            RevokeError::Unanswered(silent) => ApiError::Transport(silent.into()),
             RevokeError::Refused(error) => error,
         })?;
         self.hold_token(None, None);
@@ -1389,9 +1389,9 @@ mod tests {
             self.requests.borrow_mut().push(request);
             let mut r = self.responses.borrow_mut();
             if r.is_empty() {
-                return Err(ApiError::Transport(
-                    "mock: no more scripted responses".into(),
-                ));
+                return Err(ApiError::Transport(TransportError::words_only(
+                    "mock: no more scripted responses",
+                )));
             }
             Ok(r.remove(0))
         }

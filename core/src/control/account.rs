@@ -246,7 +246,9 @@ pub struct FalsifierWire {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ClientConfig, CredentialTransport, HttpRequest, HttpResponse};
+    use super::super::{
+        ClientConfig, CredentialTransport, HttpRequest, HttpResponse, TransportError,
+    };
     use super::*;
     use crate::api::generated::{
         SessionOverlayPreferences, SessionOverlayPreferencesStripPosition,
@@ -267,7 +269,9 @@ mod tests {
             self.requests.borrow_mut().push(request);
             let mut responses = self.responses.borrow_mut();
             if responses.is_empty() {
-                return Err(ApiError::Transport("no scripted response".into()));
+                return Err(ApiError::Transport(TransportError::words_only(
+                    "no scripted response",
+                )));
             }
             Ok(responses.remove(0))
         }

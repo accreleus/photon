@@ -147,7 +147,7 @@ mod tests {
             platform_candidate().identity() == crate::media_candidate::NoMediaEngine.identity();
         assert_eq!(platform_has_media_engine(), !no_engine);
     }
-    use crate::control::{ApiError, HttpRequest, HttpResponse};
+    use crate::control::{ApiError, HttpRequest, HttpResponse, TransportError};
     use crate::media_candidate::NoMediaEngine;
     use crate::player::{
         ActiveSession, PlaybackPhase, PlayerAction, PlayerState, ProblemKind,
@@ -168,7 +168,9 @@ mod tests {
     impl HttpTransport for Recorder {
         fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
             self.0.lock().unwrap().push(request.path);
-            Err(ApiError::Transport("recorder: no server".into()))
+            Err(ApiError::Transport(TransportError::words_only(
+                "recorder: no server",
+            )))
         }
         fn exchange(
             &self,

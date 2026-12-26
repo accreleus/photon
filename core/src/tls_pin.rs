@@ -57,10 +57,12 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore,
+    SignatureScheme,
 };
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 
+use crate::failure_cause::CertificateReason;
 use crate::media_candidate::{ServerPin, TrustPolicy};
 use sha2::{Digest, Sha256};
 
@@ -137,6 +139,67 @@ pub fn der_from_pem(pem: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("PEM body is not valid base64: {error}"))
 }
 
+/// Why the second path to trust, the pin, refused a certificate the public roots refused too.
+#[derive(Debug)]
+enum PinRefusal {
+    NotPinned,
+    Mismatch {
+        presented: [u8; 32],
+        expected: [u8; 32],
+    },
+    Unparseable(String),
+    NotYetValid,
+    Expired,
+    /// The pinned authority's own verification of the chain.
+    Authority(TlsError),
+}
+
+/// The start of every refusal here, up to the public roots' own reason. [`reason_in`] looks for
+/// these words, so they are written once.
+const REFUSED: &str = "server certificate rejected: not trusted by the public roots (";
+/// What stands between the public roots' reason and the pinned authority's.
+const NOT_BY_AUTHORITY: &str = "), and not issued by the pinned CA (";
+/// How rustls begins each reason it has for refusing a certificate.
+const PEER: &str = "invalid peer certificate: ";
+const NOT_PINNED: &str = "no certificate is pinned for this server";
+const PIN_MISMATCH: &str = " is not the pinned certificate ";
+const PIN_NOT_YET_VALID: &str = "the pinned certificate is not valid yet";
+const PIN_EXPIRED: &str = "the pinned certificate has expired";
+
+impl PinRefusal {
+    /// The handshake's error. rustls carries it to the caller as text, so the reason is read back
+    /// from that text ([`read_failure`]).
+    fn into_error(self, system: &TlsError) -> TlsError {
+        TlsError::General(match self {
+            PinRefusal::Authority(error) => format!("{REFUSED}{system}{NOT_BY_AUTHORITY}{error})"),
+            other => format!("{REFUSED}{system}), and {other}"),
+        })
+    }
+}
+
+impl std::fmt::Display for PinRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PinRefusal::NotPinned => f.write_str(NOT_PINNED),
+            PinRefusal::Mismatch {
+                presented,
+                expected,
+            } => write!(
+                f,
+                "presented leaf {}{PIN_MISMATCH}{}",
+                hex_lower(presented),
+                hex_lower(expected),
+            ),
+            PinRefusal::Unparseable(error) => {
+                write!(f, "pinned certificate could not be parsed: {error}")
+            }
+            PinRefusal::NotYetValid => f.write_str(PIN_NOT_YET_VALID),
+            PinRefusal::Expired => f.write_str(PIN_EXPIRED),
+            PinRefusal::Authority(error) => write!(f, "not issued by the pinned CA ({error})"),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PinnedServerVerifier {
     /// Path 1. The ordinary public-root verifier, tried first and unmodified.
@@ -159,27 +222,30 @@ impl PinnedServerVerifier {
     /// An unreadable certificate, or one whose validity cannot be parsed, is not valid — never
     /// "valid forever". The DER is only parsed after the fingerprint matches, so an attacker's
     /// certificate is never fed to the parser at all.
-    fn matches_pin(&self, end_entity: &CertificateDer<'_>, now: UnixTime) -> Result<(), String> {
+    fn matches_pin(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        now: UnixTime,
+    ) -> Result<(), PinRefusal> {
         let Some(expected) = self.pinned_leaf_sha256 else {
-            return Err("no certificate is pinned for this server".into());
+            return Err(PinRefusal::NotPinned);
         };
         let presented = fingerprint(end_entity.as_ref());
         if presented != expected {
-            return Err(format!(
-                "presented leaf {} is not the pinned certificate {}",
-                hex_lower(&presented),
-                hex_lower(&expected),
-            ));
+            return Err(PinRefusal::Mismatch {
+                presented,
+                expected,
+            });
         }
         let (_, parsed) = x509_parser::parse_x509_certificate(end_entity.as_ref())
-            .map_err(|error| format!("pinned certificate could not be parsed: {error}"))?;
+            .map_err(|error| PinRefusal::Unparseable(error.to_string()))?;
         let now = now.as_secs() as i64;
         let validity = parsed.validity();
         if now < validity.not_before.timestamp() {
-            return Err("the pinned certificate is not valid yet".into());
+            return Err(PinRefusal::NotYetValid);
         }
         if now > validity.not_after.timestamp() {
-            return Err("the pinned certificate has expired".into());
+            return Err(PinRefusal::Expired);
         }
         Ok(())
     }
@@ -218,22 +284,14 @@ impl ServerCertVerifier for PinnedServerVerifier {
             match ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
             {
                 Ok(verified) => return Ok(verified),
-                Err(ca_error) => {
-                    return Err(TlsError::General(format!(
-                        "server certificate rejected: not trusted by the public roots ({system}), \
-                         and not issued by the pinned CA ({ca_error})"
-                    )));
-                }
+                Err(refused) => return Err(PinRefusal::Authority(refused).into_error(&system)),
             }
         }
 
         // Path 2a: a pinned leaf.
         match self.matches_pin(end_entity, now) {
             Ok(()) => Ok(ServerCertVerified::assertion()),
-            Err(pin_error) => Err(TlsError::General(format!(
-                "server certificate rejected: not trusted by the public roots ({system}), and \
-                 {pin_error}"
-            ))),
+            Err(refused) => Err(refused.into_error(&system)),
         }
     }
 
@@ -366,14 +424,17 @@ pub(crate) fn server_verifier(
     }))
 }
 
-/// A failed connection as one line, its causes included, and whether a refused certificate is
-/// among them: the fix for that is a trust decision, for everything else a retry.
+/// A failed connection as one line, its causes included, and why the server's certificate was
+/// refused when that is among them: the fix for that is a trust decision, for everything else a
+/// retry. The line can name the server and what its certificate says; the reason cannot.
 ///
 /// The rustls error is looked for in the cause chain first; the text is the fallback, because
 /// hyper sometimes flattens it. Shared by every HTTP client built on [`client_config`].
-pub fn read_failure(error: &(dyn std::error::Error + 'static)) -> (String, bool) {
+pub fn read_failure(
+    error: &(dyn std::error::Error + 'static),
+) -> (String, Option<CertificateReason>) {
     let mut rendered = error.to_string();
-    let mut certificate = false;
+    let mut certificate = None;
     let mut source = error.source();
     while let Some(cause) = source {
         rendered.push_str(": ");
@@ -384,23 +445,114 @@ pub fn read_failure(error: &(dyn std::error::Error + 'static)) -> (String, bool)
                 .and_then(|io| io.get_ref())
                 .and_then(|inner| inner.downcast_ref::<rustls::Error>())
         });
-        certificate |= tls.is_some_and(is_certificate_error);
+        certificate = certificate.or_else(|| tls.and_then(certificate_reason));
         source = cause.source();
     }
     let lowered = rendered.to_lowercase();
-    certificate |= lowered.contains("server certificate rejected")
+    let named = lowered.contains("server certificate rejected")
         || lowered.contains("invalid peer certificate")
         || lowered.contains("unknownissuer");
+    if certificate.is_none() && named {
+        certificate = Some(reason_in(&rendered));
+    }
     (rendered, certificate)
 }
 
-fn is_certificate_error(error: &rustls::Error) -> bool {
+/// Why `error` refuses the server's certificate, or `None` when it is another error.
+fn certificate_reason(error: &rustls::Error) -> Option<CertificateReason> {
     match error {
-        rustls::Error::InvalidCertificate(_) => true,
+        rustls::Error::InvalidCertificate(refused) => Some(reason_of(refused)),
         // This module's verifier reports a refused pin as
         // `General("server certificate rejected…")`.
-        rustls::Error::General(message) => message.starts_with("server certificate rejected"),
-        _ => false,
+        rustls::Error::General(message) if message.starts_with("server certificate rejected") => {
+            Some(reason_in(message))
+        }
+        _ => None,
+    }
+}
+
+/// rustls's reasons, as the few a person can act on.
+fn reason_of(refused: &CertificateError) -> CertificateReason {
+    match refused {
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+            CertificateReason::Expired
+        }
+        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+            CertificateReason::NotYetValid
+        }
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            CertificateReason::WrongName
+        }
+        CertificateError::UnknownIssuer => CertificateReason::UnknownIssuer,
+        _ => CertificateReason::Other,
+    }
+}
+
+/// The reason in a text this module's verifier wrote ([`PinRefusal::into_error`]), or that holds
+/// one of rustls's.
+///
+/// The pin's reason counts before the public roots': with a pin, theirs is the expected refusal
+/// of a private certificate. A text can also hold names the server chose for its certificate.
+/// Read wrongly because of one, it gives another reason, and never a piece of the text.
+fn reason_in(text: &str) -> CertificateReason {
+    let Some((_, refused)) = text.split_once(REFUSED) else {
+        return rustls_reason_in(text);
+    };
+    if let Some((_, by_authority)) = refused.rsplit_once(NOT_BY_AUTHORITY) {
+        // An authority is found by its name. Another one of the same name (the pinned authority
+        // made anew, say) is then refused for the signature, or for the kind of its key.
+        return match rustls_word_in(by_authority) {
+            Some(
+                "UnknownIssuer"
+                | "BadSignature"
+                | "UnsupportedSignatureAlgorithmForPublicKeyContext",
+            ) => CertificateReason::NotFromPinnedAuthority,
+            _ => rustls_reason_in(by_authority),
+        };
+    }
+    if refused.ends_with(NOT_PINNED) {
+        rustls_reason_in(refused)
+    } else if refused.ends_with(PIN_EXPIRED) {
+        CertificateReason::Expired
+    } else if refused.ends_with(PIN_NOT_YET_VALID) {
+        CertificateReason::NotYetValid
+    } else if refused.contains(PIN_MISMATCH) {
+        CertificateReason::PinMismatch
+    } else {
+        CertificateReason::Other
+    }
+}
+
+/// The first word of rustls's own for refusing a certificate: the name of its error, except for the
+/// ones it has a sentence for.
+fn rustls_word_in(text: &str) -> Option<&str> {
+    let (_, words) = text.split_once(PEER)?;
+    words.split(|c: char| !c.is_ascii_alphanumeric()).next()
+}
+
+/// [`reason_of`], from rustls's own words for the same error.
+fn rustls_reason_in(text: &str) -> CertificateReason {
+    let Some((_, words)) = text.split_once(PEER) else {
+        return CertificateReason::Other;
+    };
+    for (start, reason) in [
+        ("certificate expired:", CertificateReason::Expired),
+        ("certificate not valid yet:", CertificateReason::NotYetValid),
+        (
+            "certificate not valid for name ",
+            CertificateReason::WrongName,
+        ),
+    ] {
+        if words.starts_with(start) {
+            return reason;
+        }
+    }
+    match rustls_word_in(text) {
+        Some("Expired") => CertificateReason::Expired,
+        Some("NotValidYet") => CertificateReason::NotYetValid,
+        Some("NotValidForName") => CertificateReason::WrongName,
+        Some("UnknownIssuer") => CertificateReason::UnknownIssuer,
+        _ => CertificateReason::Other,
     }
 }
 
@@ -612,7 +764,10 @@ mod tests {
 
         // A different certificate against the same pin.
         let other = self_signed(-1, 3650);
-        let error = verifier(Some(pin)).matches_pin(&other, now()).unwrap_err();
+        let error = verifier(Some(pin))
+            .matches_pin(&other, now())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not the pinned certificate"), "{error}");
 
         // One flipped byte is a different certificate.
@@ -628,7 +783,10 @@ mod tests {
         assert!(verifier(Some(wrong)).matches_pin(&cert, now()).is_err());
 
         // And no pin at all can never reach path 2.
-        let error = verifier(None).matches_pin(&cert, now()).unwrap_err();
+        let error = verifier(None)
+            .matches_pin(&cert, now())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("no certificate is pinned"), "{error}");
     }
 
@@ -638,14 +796,200 @@ mod tests {
         let expired = self_signed(-30, -1);
         let error = verifier(Some(fingerprint(expired.as_ref())))
             .matches_pin(&expired, now())
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("expired"), "{error}");
 
         let future = self_signed(10, 3650);
         let error = verifier(Some(fingerprint(future.as_ref())))
             .matches_pin(&future, now())
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not valid yet"), "{error}");
+    }
+
+    /// What rustls can say of a certificate, with a name in it where it has one, and the reason.
+    fn refusals() -> Vec<(CertificateError, CertificateReason)> {
+        let at = |secs| UnixTime::since_unix_epoch(std::time::Duration::from_secs(secs));
+        vec![
+            (CertificateError::Expired, CertificateReason::Expired),
+            (
+                CertificateError::ExpiredContext {
+                    time: at(20),
+                    not_after: at(10),
+                },
+                CertificateReason::Expired,
+            ),
+            (
+                CertificateError::NotValidYet,
+                CertificateReason::NotYetValid,
+            ),
+            (
+                CertificateError::NotValidYetContext {
+                    time: at(10),
+                    not_before: at(20),
+                },
+                CertificateReason::NotYetValid,
+            ),
+            (
+                CertificateError::NotValidForName,
+                CertificateReason::WrongName,
+            ),
+            (
+                CertificateError::NotValidForNameContext {
+                    expected: ServerName::try_from("asked.example").unwrap(),
+                    presented: vec!["DnsName(\"named.example\")".into()],
+                },
+                CertificateReason::WrongName,
+            ),
+            (
+                CertificateError::UnknownIssuer,
+                CertificateReason::UnknownIssuer,
+            ),
+            // Begins like another one.
+            (
+                CertificateError::ExpiredRevocationList,
+                CertificateReason::Other,
+            ),
+            (CertificateError::Revoked, CertificateReason::Other),
+            (CertificateError::BadSignature, CertificateReason::Other),
+        ]
+    }
+
+    /// An authority is found by its name and known by its key. One of the same name with another
+    /// key, of the same kind or not, is not the pinned one, and the reason says so.
+    #[test]
+    fn a_namesake_of_the_pinned_authority_is_not_the_pinned_authority() {
+        let (ca, leaf) = issued_pair("photon.test");
+        let refusal = |pinned: &CertificateDer<'static>| {
+            ca_verifier(pinned)
+                .verify_server_cert(&leaf, &[], &server_name("photon.test"), &[], now())
+                .map(|_| ())
+        };
+        refusal(&ca).expect("its own authority");
+
+        let of_another_kind = {
+            let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "Photon Test CA");
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+            CertificateDer::from(params.self_signed(&key).unwrap().der().to_vec())
+        };
+        for (namesake, theirs) in [
+            (issued_pair("photon.test").0, "BadSignature"),
+            (
+                of_another_kind,
+                "UnsupportedSignatureAlgorithmForPublicKeyContext",
+            ),
+        ] {
+            let error = refusal(&namesake).unwrap_err();
+            assert!(error.to_string().contains(theirs), "{error}");
+            assert_eq!(
+                certificate_reason(&error),
+                Some(CertificateReason::NotFromPinnedAuthority),
+                "{error}"
+            );
+        }
+    }
+
+    /// The reason read from the text is the one the error had. rustls carries the verifier's error
+    /// to the caller as text, so a new wording there, or here, must fail this test.
+    #[test]
+    fn a_refusal_read_back_from_its_text_has_the_same_reason() {
+        for (refused, reason) in refusals() {
+            assert_eq!(reason_of(&refused), reason, "{refused:?}");
+            let system = TlsError::InvalidCertificate(refused.clone());
+            assert_eq!(rustls_reason_in(&system.to_string()), reason, "{system}");
+            // As it stands in a line of causes.
+            assert_eq!(reason_in(&format!("connect: {system}")), reason, "{system}");
+
+            let read = |refusal: PinRefusal| certificate_reason(&refusal.into_error(&system));
+            assert_eq!(read(PinRefusal::NotPinned), Some(reason), "{system}");
+            // With a pin, the public roots' reason is not the one that counts.
+            assert_eq!(
+                read(PinRefusal::Mismatch {
+                    presented: [1; 32],
+                    expected: [2; 32],
+                }),
+                Some(CertificateReason::PinMismatch)
+            );
+            assert_eq!(read(PinRefusal::Expired), Some(CertificateReason::Expired));
+            assert_eq!(
+                read(PinRefusal::NotYetValid),
+                Some(CertificateReason::NotYetValid)
+            );
+            assert_eq!(
+                read(PinRefusal::Unparseable("der".into())),
+                Some(CertificateReason::Other)
+            );
+            for (by_authority, theirs) in refusals() {
+                let expected = match by_authority {
+                    CertificateError::UnknownIssuer | CertificateError::BadSignature => {
+                        CertificateReason::NotFromPinnedAuthority
+                    }
+                    _ => theirs,
+                };
+                let error = TlsError::InvalidCertificate(by_authority);
+                assert_eq!(
+                    read(PinRefusal::Authority(error.clone())),
+                    Some(expected),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(
+            certificate_reason(&TlsError::General("something else".into())),
+            None
+        );
+    }
+
+    /// The words of a refusal are those the add-server form shows under Details.
+    #[test]
+    fn a_refusal_says_what_it_always_said() {
+        let system = TlsError::InvalidCertificate(CertificateError::UnknownIssuer);
+        let says = |refusal: PinRefusal| match refusal.into_error(&system) {
+            TlsError::General(message) => message,
+            other => panic!("{other:?}"),
+        };
+        let roots = "server certificate rejected: not trusted by the public roots (invalid peer \
+                     certificate: UnknownIssuer), and ";
+        for (refusal, rest) in [
+            (
+                PinRefusal::NotPinned,
+                "no certificate is pinned for this server".to_owned(),
+            ),
+            (
+                PinRefusal::Mismatch {
+                    presented: [0xab; 32],
+                    expected: [0x01; 32],
+                },
+                format!(
+                    "presented leaf {} is not the pinned certificate {}",
+                    "ab".repeat(32),
+                    "01".repeat(32)
+                ),
+            ),
+            (
+                PinRefusal::Unparseable("der".into()),
+                "pinned certificate could not be parsed: der".to_owned(),
+            ),
+            (
+                PinRefusal::NotYetValid,
+                "the pinned certificate is not valid yet".to_owned(),
+            ),
+            (
+                PinRefusal::Expired,
+                "the pinned certificate has expired".to_owned(),
+            ),
+            (
+                PinRefusal::Authority(TlsError::InvalidCertificate(CertificateError::Expired)),
+                "not issued by the pinned CA (invalid peer certificate: Expired)".to_owned(),
+            ),
+        ] {
+            assert_eq!(says(refusal), format!("{roots}{rest}"));
+        }
     }
 
     /// `ws://` is a per-server acknowledgement, not a global switch.

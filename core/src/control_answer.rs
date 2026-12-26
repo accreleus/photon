@@ -334,7 +334,7 @@ pub fn launch(
         Exchange::Unanswered(silent) => {
             return Reply::bare(match silent.sent {
                 Sent::No => Event::LaunchNotSent {
-                    cause: silent.cause,
+                    cause: silent.cause.silence(),
                 },
                 Sent::Maybe => Event::LaunchUnknown,
             })
@@ -635,7 +635,7 @@ fn retry_after_ms(details: &ErrorDetails) -> Option<Ms> {
 fn silence(sent_awake_ms: Ms, silent: &Unanswered) -> Silence {
     Silence {
         sent_awake_ms,
-        cause: silent.cause,
+        cause: silent.cause.silence(),
     }
 }
 

@@ -195,32 +195,16 @@ fn js_error(value: wasm_bindgen::JsValue) -> String {
         .unwrap_or_else(|| format!("{value:?}"))
 }
 
-/// The answer, or the one error `execute` has for every other ending.
-fn response(outcome: XhrOutcome) -> Result<HttpResponse, String> {
-    match outcome {
-        XhrOutcome::Returned {
-            status,
-            headers,
-            body,
-        } => body.map(|body| HttpResponse {
-            status,
-            headers,
-            body,
-        }),
-        XhrOutcome::Refused(message) | XhrOutcome::Threw { message, .. } => Err(message),
-    }
-}
-
 impl HttpTransport for XhrControlPlane {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        match response(self.send(&request)) {
+        match self.send(&request).response() {
             Ok(response) => {
                 self.note(None);
                 Ok(response)
             }
-            Err(message) => {
-                self.note(Some(TransportFailure::Unreachable(message.clone())));
-                Err(ApiError::Transport(message))
+            Err(error) => {
+                self.note(Some(TransportFailure::Unreachable(error.message.clone())));
+                Err(ApiError::Transport(error))
             }
         }
     }
@@ -267,11 +251,11 @@ impl ControlPlane for XhrControlPlane {
             headers: Vec::new(),
             body: None,
         };
-        let _ = response(self.send(&request));
+        let _ = self.send(&request).response();
         let mut best: Option<Duration> = None;
         for _ in 0..3 {
             let started = Instant::now();
-            match response(self.send(&request)) {
+            match self.send(&request).response() {
                 Ok(response) if response.status >= 500 => return None,
                 Ok(_) => {
                     let elapsed = started.elapsed();

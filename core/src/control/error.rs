@@ -4,6 +4,9 @@
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::exchange::{Sent, Unanswered};
+use crate::failure_cause::{RequestCause, TransportCause};
+
 /// The launch-specific admission-control rejections (`control-api.md` §Admission control). Kept
 /// as their own enum so callers can branch on the exact condition and on retryability.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -132,6 +135,63 @@ fn string_at(value: Option<&Value>, field: &str) -> Option<String> {
     value?.get(field)?.as_str().map(str::to_string)
 }
 
+/// A request that brought back no answer, or only part of one: the transport's own words, and the
+/// cause as a value.
+///
+/// The two are apart because they go to different places. The words may name the server or its
+/// certificate, and are for the person at the screen. The cause cannot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportError {
+    /// The transport's own words.
+    pub message: String,
+    pub cause: RequestCause,
+}
+
+impl TransportError {
+    /// No status line came back.
+    pub fn no_answer(
+        sent: Sent,
+        cause: impl Into<TransportCause>,
+        message: impl Into<String>,
+    ) -> TransportError {
+        TransportError {
+            message: message.into(),
+            cause: RequestCause::NoAnswer {
+                sent,
+                cause: cause.into(),
+            },
+        }
+    }
+
+    /// The server answered with `status`, and the body did not arrive.
+    pub fn body_lost(status: u16, message: impl Into<String>) -> TransportError {
+        TransportError {
+            message: message.into(),
+            cause: RequestCause::body_lost(status),
+        }
+    }
+
+    /// For a test double: words with no cause are read as a server that cannot be reached, and
+    /// claim nothing about whether the request was sent. A transport that talks to a network
+    /// knows more and must say it.
+    pub fn words_only(message: impl Into<String>) -> TransportError {
+        TransportError::no_answer(Sent::Maybe, TransportCause::Unreachable, message)
+    }
+}
+
+/// The words alone, as every screen and log line had them.
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<Unanswered> for TransportError {
+    fn from(silent: Unanswered) -> Self {
+        TransportError::no_answer(silent.sent, silent.cause, silent.message)
+    }
+}
+
 /// Every error the control-plane client can surface.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ApiError {
@@ -212,7 +272,7 @@ pub enum ApiError {
     },
     /// A transport-level failure (DNS, connect, TLS, timeout) reported by the [`super::HttpTransport`].
     #[error("transport error: {0}")]
-    Transport(String),
+    Transport(TransportError),
     /// The response body could not be decoded as the expected JSON shape.
     #[error("decode error: {0}")]
     Decode(String),
@@ -375,6 +435,32 @@ impl ApiError {
         )
     }
 
+    /// Why the request failed, with nothing of any text: not the transport's, not the server's.
+    pub fn cause(&self) -> RequestCause {
+        match self {
+            ApiError::NotAuthenticated => RequestCause::NotSignedIn,
+            // The one refusal of this kind that is this client's own, before any request.
+            ApiError::HttpsRequired { message } if message == PLAINTEXT_CREDENTIALS_REFUSED => {
+                RequestCause::PlainHttp
+            }
+            ApiError::Transport(error) => error.cause,
+            ApiError::Decode(_) => RequestCause::Unreadable,
+            ApiError::Validation(_) => RequestCause::Status(400),
+            ApiError::Unauthorized | ApiError::InvalidCredentials => RequestCause::Status(401),
+            ApiError::Forbidden | ApiError::HttpsRequired { .. } => RequestCause::Status(403),
+            ApiError::NotFound => RequestCause::Status(404),
+            ApiError::Conflict { .. }
+            | ApiError::Launch {
+                error: LaunchError::SessionQuotaExceeded,
+                ..
+            } => RequestCause::Status(409),
+            ApiError::ClientTooOld { .. } => RequestCause::Status(426),
+            ApiError::RateLimited { .. } => RequestCause::Status(429),
+            ApiError::Launch { .. } => RequestCause::Status(503),
+            ApiError::Server { status, .. } => RequestCause::answered(*status),
+        }
+    }
+
     /// The server's `Retry-After` hint, when this error carried one.
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
@@ -402,6 +488,116 @@ mod tests {
         ErrorDetails {
             code: Some(code.to_string()),
             ..ErrorDetails::default()
+        }
+    }
+
+    /// Every error has the cause a record may hold and the words a screen shows, and the player's
+    /// own failure keeps both: the refusals that have a kind of their own by their status.
+    #[test]
+    fn an_error_keeps_its_cause_and_its_words_into_the_player() {
+        use crate::failure_cause::CertificateReason;
+        use crate::player::ControlFailure;
+
+        let refused = TransportCause::Certificate(CertificateReason::PinMismatch);
+        let no_answer = |sent, cause| RequestCause::NoAnswer { sent, cause };
+        let transport =
+            |sent, cause| ApiError::Transport(TransportError::no_answer(sent, cause, "the words"));
+        let words = "transport error: the words";
+        let server = |status| ApiError::from_status(status, details("a_code"));
+        for (error, cause, says) in [
+            (
+                transport(Sent::No, refused),
+                no_answer(Sent::No, refused),
+                words,
+            ),
+            (
+                transport(Sent::Maybe, TransportCause::Timeout),
+                no_answer(Sent::Maybe, TransportCause::Timeout),
+                words,
+            ),
+            (
+                ApiError::Transport(TransportError::words_only("the words")),
+                no_answer(Sent::Maybe, TransportCause::Unreachable),
+                words,
+            ),
+            (
+                ApiError::Transport(TransportError::body_lost(502, "the words")),
+                RequestCause::BodyLost(502),
+                words,
+            ),
+            (
+                ApiError::Decode("the words".into()),
+                RequestCause::Unreadable,
+                "decode error: the words",
+            ),
+            (
+                server(400),
+                RequestCause::Status(400),
+                "validation failed: validation failed",
+            ),
+            (server(403), RequestCause::Status(403), "forbidden"),
+            (server(404), RequestCause::Status(404), "not found"),
+            (server(409), RequestCause::Status(409), "conflict: a_code"),
+            (server(429), RequestCause::Status(429), "rate limited"),
+            (
+                server(500),
+                RequestCause::Status(500),
+                "server error 500 (a_code)",
+            ),
+            // A browser's word for no status line.
+            (
+                server(0),
+                no_answer(Sent::Maybe, TransportCause::Unreachable),
+                "server error 0 (a_code)",
+            ),
+        ] {
+            assert_eq!(error.cause(), cause, "{error:?}");
+            assert_eq!(error.to_string(), says, "{error:?}");
+            let failure = ControlFailure::from(error.clone());
+            assert_eq!(failure.cause(), cause, "{error:?}");
+            if !matches!(error, ApiError::NotFound) {
+                assert_eq!(failure.to_string(), says, "{error:?}");
+            }
+            // The mint's own reading of an answer keeps its cause too.
+            let mint = ControlFailure::from_signaling_mint(error.clone());
+            assert_eq!(mint.cause(), cause, "{error:?}");
+        }
+        for (error, cause) in [
+            (ApiError::NotAuthenticated, RequestCause::NotSignedIn),
+            (ApiError::Unauthorized, RequestCause::Status(401)),
+            (ApiError::InvalidCredentials, RequestCause::Status(401)),
+            (server(426), RequestCause::Status(426)),
+            (
+                ApiError::Launch {
+                    error: LaunchError::SessionQuotaExceeded,
+                    retry_after_secs: None,
+                    reason: None,
+                    message: None,
+                },
+                RequestCause::Status(409),
+            ),
+            (
+                ApiError::Launch {
+                    error: LaunchError::HostNotReady,
+                    retry_after_secs: None,
+                    reason: None,
+                    message: None,
+                },
+                RequestCause::Status(503),
+            ),
+        ] {
+            assert_eq!(error.cause(), cause, "{error:?}");
+        }
+        // The refusal of a password over plain HTTP: this client's own, or the server's.
+        for (message, cause) in [
+            (PLAINTEXT_CREDENTIALS_REFUSED, RequestCause::PlainHttp),
+            (HTTPS_REQUIRED_FALLBACK, RequestCause::Status(403)),
+        ] {
+            let error = ApiError::HttpsRequired {
+                message: message.into(),
+            };
+            assert_eq!(error.cause(), cause);
+            assert_eq!(ControlFailure::from(error).cause(), cause);
         }
     }
 

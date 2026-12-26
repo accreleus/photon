@@ -12,6 +12,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use super::*;
 use crate::control::CERTIFICATE_FINGERPRINT_HEADER;
+use crate::failure_cause::{CertificateReason, RequestCause};
 use crate::media_candidate::{NoMediaEngine, ServerPin};
 use crate::player::{PlayerAction, ProblemKind};
 use crate::server_player::{build_player, PlayerSetup};
@@ -862,7 +863,7 @@ fn answered(exchange: Exchange) -> Answered {
 }
 
 /// (whether it can have been sent, why nobody answered).
-fn unanswered(exchange: Exchange) -> (Sent, SilenceCause) {
+fn unanswered(exchange: Exchange) -> (Sent, TransportCause) {
     match exchange {
         Exchange::Unanswered(silent) => {
             assert!(!silent.message.is_empty());
@@ -870,6 +871,14 @@ fn unanswered(exchange: Exchange) -> (Sent, SilenceCause) {
         }
         Exchange::Answered(answered) => panic!("nobody answered: {answered:?}"),
     }
+}
+
+/// Why [`HttpTransport::execute`] says the same request failed.
+fn executed(transport: &ControlTransport) -> RequestCause {
+    transport
+        .execute(post("/v1/sessions"))
+        .expect_err("it failed")
+        .cause()
 }
 
 /// ADR-0007 C1, C4: the connection failing inside the body leaves an answer, with its status and
@@ -892,7 +901,7 @@ fn a_status_with_a_lost_body_is_an_answer() {
         );
         let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
         // An older failure is over once a status line arrives.
-        let _ = transport.record(TransportFailure::Unreachable("before".into()));
+        transport.record(TransportFailure::Unreachable("before".into()));
         let answer = answered(transport.exchange(get("/v1/sessions/x")));
         assert_eq!(answer.response.status, status);
         assert!(answer.body_lost.is_some());
@@ -901,10 +910,9 @@ fn a_status_with_a_lost_body_is_an_answer() {
         assert_eq!(answer.response.date_unix_ms(), Some(1_780_401_600_000));
         assert_eq!(transport.last_failure(), None, "the server did answer");
 
-        assert!(matches!(
-            transport.execute(get("/v1/sessions/x")),
-            Err(ApiError::Transport(_))
-        ));
+        let error = transport.execute(get("/v1/sessions/x")).unwrap_err();
+        assert!(matches!(error, ApiError::Transport(_)), "{error:?}");
+        assert_eq!(error.cause(), RequestCause::BodyLost(status));
         assert!(transport.last_failure().is_some());
     }
 }
@@ -950,13 +958,21 @@ fn a_refused_certificate_is_a_silence_that_says_so() {
         },
         allow_insecure_http: false,
     };
-    for trust in [TrustPolicy::system_roots_only(), wrong_pin] {
+    for (trust, reason) in [
+        (
+            TrustPolicy::system_roots_only(),
+            CertificateReason::UnknownIssuer,
+        ),
+        (wrong_pin, CertificateReason::PinMismatch),
+    ] {
         let transport = ControlTransport::new(&server.https_url(), &trust).unwrap();
+        let (sent, cause) = (Sent::No, TransportCause::Certificate(reason));
         assert_eq!(
             unanswered(transport.exchange(post("/v1/sessions"))),
-            (Sent::No, SilenceCause::Certificate),
+            (sent, cause),
             "{trust:?}"
         );
+        assert_eq!(executed(&transport), RequestCause::NoAnswer { sent, cause });
         assert!(transport.last_failure().unwrap().is_certificate());
     }
     assert!(server.seen().is_empty());
@@ -970,7 +986,7 @@ fn a_request_that_cannot_be_built_was_not_sent() {
     request.headers.push(("X-Bad".into(), "a\nb".into()));
     assert_eq!(
         unanswered(insecure(server.port).exchange(request)),
-        (Sent::No, SilenceCause::Unreachable)
+        (Sent::No, TransportCause::Unreachable)
     );
     assert!(server.seen().is_empty());
 }
@@ -982,16 +998,21 @@ fn a_connection_that_never_came_up_was_not_sent() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
     };
+    let (sent, cause) = (Sent::No, TransportCause::Unreachable);
     assert_eq!(
         unanswered(insecure(port).exchange(post("/v1/sessions"))),
-        (Sent::No, SilenceCause::Unreachable)
+        (sent, cause)
+    );
+    assert_eq!(
+        executed(&insecure(port)),
+        RequestCause::NoAnswer { sent, cause }
     );
     let identity = Identity::new("photon.test");
     let dropping = Server::start_dropping(Some(identity.server_config()), answer_ok(), usize::MAX);
     let transport = ControlTransport::new(&dropping.https_url(), &pinned(&identity)).unwrap();
     assert_eq!(
         unanswered(transport.exchange(post("/v1/sessions"))),
-        (Sent::No, SilenceCause::Unreachable)
+        (Sent::No, TransportCause::Unreachable)
     );
 }
 
@@ -1009,7 +1030,7 @@ fn a_request_that_was_written_may_have_been_received() {
     });
     assert_eq!(
         unanswered(insecure(port).exchange(post("/v1/sessions"))),
-        (Sent::Maybe, SilenceCause::Unreachable)
+        (Sent::Maybe, TransportCause::Unreachable)
     );
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1023,10 +1044,12 @@ fn a_request_that_was_written_may_have_been_received() {
     });
     let hung = insecure(port);
     hung.set_request_limit(Some(Duration::from_millis(300)));
+    let (sent, cause) = (Sent::Maybe, TransportCause::Timeout);
     assert_eq!(
         unanswered(hung.exchange(post("/v1/sessions"))),
-        (Sent::Maybe, SilenceCause::Timeout)
+        (sent, cause)
     );
+    assert_eq!(executed(&hung), RequestCause::NoAnswer { sent, cause });
 }
 
 /// The first server had the request and answered with a redirect; only the second connection
@@ -1051,7 +1074,7 @@ fn a_connection_lost_behind_a_redirect_was_sent() {
         ControlTransport::new(&format!("https://127.0.0.1:{port}"), &pinned(&identity)).unwrap();
     assert_eq!(
         unanswered(transport.exchange(post("/v1/sessions"))),
-        (Sent::Maybe, SilenceCause::Unreachable)
+        (Sent::Maybe, TransportCause::Unreachable)
     );
 }
 
