@@ -856,7 +856,7 @@ mod palette_rig {
     use photon::model::fixture::{FixtureRuntimes, TableReviewer};
     use photon::model::library::PaletteCommand;
     use photon::model::platform::{
-        Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface,
+        Device, Host, Job, NoGameInput, Rect, RuntimeFactory, SystemClock, VideoSurface,
     };
     use photon::model::{AppModel, Lifecycle, Platform};
     use photon::view::{self, ModelView};
@@ -944,11 +944,19 @@ mod palette_rig {
 
     /// A model signed in to the fake server, on the frame, with the palette open.
     fn model_with_palette() -> AppModel {
+        let mut model = signed_in(Rc::new(FixtureRuntimes));
+        model.palette_command(PaletteCommand::Open);
+        assert!(model.palette_visible());
+        model
+    }
+
+    /// A model signed in to the fake server over `runtimes`, on the frame.
+    pub fn signed_in(runtimes: Rc<dyn RuntimeFactory>) -> AppModel {
         let mut model = AppModel::new(
             Platform {
                 host: Rc::new(InlineHost),
                 clock: Arc::new(SystemClock),
-                runtimes: Rc::new(FixtureRuntimes),
+                runtimes,
                 reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
                 video: Rc::new(NoVideo),
                 input: Rc::new(NoGameInput),
@@ -976,8 +984,6 @@ mod palette_rig {
             model.tick();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        model.palette_command(PaletteCommand::Open);
-        assert!(model.palette_visible());
         model
     }
 
@@ -1274,7 +1280,349 @@ fn palette_escape_fallback_drops_with_its_view() {
     );
 }
 
+/// A session that plays, over a real model in a window drawn as the hosts draw it: what the model
+/// asks of the focus is carried out after the frame, and the ring is asked for in every frame
+/// (`view::ring`). The fake server counts how often the model asked it to end the session.
+mod session_menu {
+    use super::palette_rig::{app, draw, signed_in};
+    use super::*;
+    use photon::device::{Decoders, DeviceFacts};
+    use photon::model::fixture::{active_session, FixtureRuntimes};
+    use photon::model::platform::RuntimeFactory;
+    use photon::model::AppModel;
+    use photon::runtime::{Published, Runtime, WorkerJob};
+    use photon::view::{self, ModelView};
+    use quasar_client_core::control_http::TransportFailure;
+    use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+    use quasar_client_core::player::{InputSink, PlayerAction};
+    use quasar_client_core::timing::Duration;
+
+    /// What the fake server says on top of the fixture's own.
+    #[derive(Default)]
+    struct Server {
+        /// A session plays the library's first game.
+        plays: Cell<bool>,
+        /// How often the model asked for the session's end.
+        ends: Cell<u32>,
+    }
+
+    struct Runtimes(Rc<Server>);
+    impl RuntimeFactory for Runtimes {
+        fn open(
+            &self,
+            server: &str,
+            trust: TrustPolicy,
+            key: Option<String>,
+        ) -> Result<Rc<dyn Runtime>, String> {
+            let inner = FixtureRuntimes.open(server, trust, key)?;
+            Ok(Rc::new(Playing(inner, Rc::clone(&self.0))))
+        }
+        fn media_engine(&self) -> bool {
+            true
+        }
+    }
+
+    struct Playing(Rc<dyn Runtime>, Rc<Server>);
+    impl Runtime for Playing {
+        fn base_url(&self) -> &str {
+            self.0.base_url()
+        }
+        fn snapshot(&self) -> Published {
+            let mut published = self.0.snapshot();
+            if self.1.plays.get() {
+                // One of the fixture server's own apps, whether its library has come yet or not.
+                let app = photon::model::fixture::APPS[0].0.parse().expect("an id");
+                Arc::make_mut(&mut published.state).session = Some(active_session(app));
+                published.publishes += 1_000;
+                published.changes += 1_000;
+            }
+            published
+        }
+        fn dispatch(&self, action: PlayerAction) {
+            if matches!(action, PlayerAction::Stop) {
+                self.1.ends.set(self.1.ends.get() + 1);
+            }
+            self.0.dispatch(action);
+        }
+        fn with_player(&self, job: WorkerJob) {
+            self.0.with_player(job);
+        }
+        fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+            self.0.report_capabilities(facts, decoders);
+        }
+        fn last_transport_failure(&self) -> Option<TransportFailure> {
+            self.0.last_transport_failure()
+        }
+        fn take_input_sink(&self) -> Option<InputSink> {
+            None
+        }
+        fn attach_surface(&self, _: NativeSurface) {}
+        fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+        fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn present_tick(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel_launch(&self) {
+            self.0.cancel_launch();
+        }
+        fn begin_shutdown(&self) {
+            self.0.begin_shutdown();
+        }
+        fn is_finished(&self) -> bool {
+            self.0.is_finished()
+        }
+        fn wait_finished(&self, limit: Duration) -> bool {
+            self.0.wait_finished(limit)
+        }
+    }
+
+    struct Shell {
+        model: AppModel,
+        focus: Focus,
+    }
+    impl ModelView for Shell {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+    impl Render for Shell {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            if let Some(target) = self.model.take_focus() {
+                let handle = view::focus_handle(&self.focus, target, cx);
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
+            let ring = view::ring(&self.model, &screen, window, cx);
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring,
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    /// The window, the session on its server, and what the tests do to them.
+    pub struct Session {
+        cx: HeadlessAppContext,
+        window: AnyWindowHandle,
+        view: gpui::WeakEntity<Shell>,
+        server: Rc<Server>,
+    }
+
+    impl Session {
+        /// A session that plays on the Mac form, its menu open and at rest.
+        pub fn open() -> Self {
+            let server = Rc::new(Server::default());
+            let mut cx = app();
+            let model = signed_in(Rc::new(Runtimes(Rc::clone(&server))));
+            let slot: Rc<RefCell<Option<gpui::WeakEntity<Shell>>>> = Default::default();
+            let kept = Rc::clone(&slot);
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+                    let focus = Focus::new(app);
+                    let view = app.new(|_| Shell { model, focus });
+                    *kept.borrow_mut() = Some(view.downgrade());
+                    view
+                })
+                .unwrap()
+                .into();
+            draw(&mut cx, window);
+            let view = slot.borrow().clone().unwrap();
+            let mut session = Session {
+                cx,
+                window,
+                view,
+                server,
+            };
+            session.server.plays.set(true);
+            session.model(&|model| {
+                model.tick();
+                assert!(matches!(model.screen(), Screen::Session(_)), "a session");
+                model.hud_summon().unwrap();
+            });
+            session.rest();
+            assert!(session.menu_open(), "the menu is open");
+            session
+        }
+
+        /// `act` on the model, and the frames that follow.
+        pub fn model(&mut self, act: &dyn Fn(&mut AppModel)) {
+            let view = self.view.clone();
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            self.frames();
+        }
+
+        /// The frames after an input: what a frame asks of the focus is in the next one.
+        pub fn frames(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                draw(&mut self.cx, self.window);
+            }
+        }
+
+        /// Until the menu has come in or gone.
+        pub fn rest(&mut self) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let moving = Cell::new(true);
+            while moving.get() {
+                assert!(std::time::Instant::now() < deadline, "the menu stands");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                self.model(&|model| {
+                    model.tick();
+                    if let Screen::Session(session) = model.screen() {
+                        moving.set(session.room.frame.moving);
+                    }
+                });
+            }
+        }
+
+        /// The session's menu is open: its bar, or a section.
+        pub fn menu_open(&mut self) -> bool {
+            let view = self.view.clone();
+            let screen = self
+                .cx
+                .update(|app| view.update(app, |view, _| view.model.screen()))
+                .unwrap();
+            match screen {
+                Screen::Session(session) => session
+                    .hud
+                    .is_some_and(|hud| matches!(hud.level.name(), "bar" | "shelf")),
+                _ => false,
+            }
+        }
+
+        /// How often the model asked the server to end the session.
+        pub fn ends(&self) -> u32 {
+            self.server.ends.get()
+        }
+
+        pub fn has_the_focus(&mut self, id: &'static str) -> bool {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    Button::focus_handle_for(id, app).is_focused(window)
+                })
+                .unwrap()
+        }
+
+        fn input(&mut self, event: gpui::PlatformInput) {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_event(event, app);
+                })
+                .unwrap();
+        }
+
+        fn down(key: &str) -> gpui::PlatformInput {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            })
+        }
+
+        fn up(&mut self, key: &str) {
+            self.input(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            }));
+            self.frames();
+        }
+
+        /// `key` pressed and let go, with the frames that follow each.
+        pub fn key(&mut self, key: &str) {
+            self.input(Self::down(key));
+            self.frames();
+            self.up(key);
+        }
+
+        /// The pointer goes to the button `id` and clicks it.
+        pub fn click_on(&mut self, id: &str) {
+            let place = |id: &str| {
+                photon::theme::placed(id)
+                    .unwrap_or_else(|| panic!("{id} is drawn"))
+                    .center()
+            };
+            let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+            self.input(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: place(id),
+                pressed_button: None,
+                modifiers,
+            }));
+            self.frames();
+            let position = place(id);
+            self.input(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }));
+            self.input(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }));
+            self.frames();
+        }
+    }
+}
+
+/// The menu closed, by Escape or by the mouse on its chevron: the keys that come next are meant for
+/// the game, and none of them ends the session. W, Space, Return, Space. One way in a process: the
+/// kit keeps its focus handles across apps.
+fn a_closed_menu_leaves_the_next_keys_nothing_to_end(way: &str) {
+    let mut session = session_menu::Session::open();
+    match way {
+        "Escape" => session.key("escape"),
+        _ => session.click_on(elements::HUD_CLOSE),
+    }
+    session.rest();
+    assert!(!session.menu_open(), "{way}: the menu is closed");
+    assert!(
+        !session.has_the_focus(elements::HUD_EXIT),
+        "{way}: the focus is not on End session"
+    );
+    for key in ["w", "space", "enter", "space"] {
+        session.key(key);
+        session.rest();
+        assert_eq!(session.ends(), 0, "{way}: {key} ends nothing");
+    }
+}
+
+fn a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end() {
+    a_closed_menu_leaves_the_next_keys_nothing_to_end("Escape");
+}
+
+fn a_menu_closed_by_the_mouse_leaves_the_next_keys_nothing_to_end() {
+    a_closed_menu_leaves_the_next_keys_nothing_to_end("the mouse");
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end",
+        a_menu_closed_by_escape_leaves_the_next_keys_nothing_to_end,
+    ),
+    (
+        "a_menu_closed_by_the_mouse_leaves_the_next_keys_nothing_to_end",
+        a_menu_closed_by_the_mouse_leaves_the_next_keys_nothing_to_end,
+    ),
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
         escape_with_nothing_focused_closes_visible_palette_and_consumes_key,
