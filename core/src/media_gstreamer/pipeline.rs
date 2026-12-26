@@ -1683,6 +1683,29 @@ pub(super) fn is_microphone_branch(path: &str) -> bool {
     })
 }
 
+/// What the diagnostics log gets of a bus message: the error's domain and code, and the kind of
+/// element that posted it. Its sentence can name a server, a device or a path, and is in the
+/// app's log on stderr alone.
+fn bus_report(
+    peer: PeerConnectionId,
+    what: &'static str,
+    error: &gst::glib::Error,
+    source: Option<&gst::Object>,
+) -> LogText {
+    // Both names are ones a library registered once for the life of the process.
+    let domain: &'static str = error.domain().as_str().as_str();
+    let element: &'static str = source.map_or("no element", |source| source.type_().name());
+    LogText::of(&[
+        &peer.as_str(),
+        &what,
+        &domain,
+        &" ",
+        &error.code(),
+        &" from ",
+        &element,
+    ])
+}
+
 /// Forward pipeline errors and EOS the moment GStreamer posts them (MED-07).
 ///
 /// A sync handler runs on the posting streaming thread, so it must not block or re-enter the
@@ -1723,18 +1746,21 @@ pub(super) fn attach_bus_watch(
                     error.debug(),
                 );
                 crate::log_line!("photon-gstreamer: {line}");
-                engine_log(LogLevel::Warning, line);
+                engine_log(
+                    LogLevel::Warning,
+                    bus_report(
+                        peer,
+                        " microphone error (not fatal): ",
+                        &error.error(),
+                        error.src(),
+                    ),
+                );
                 microphone_failed.store(true, Ordering::SeqCst);
             }
             MessageView::Error(error) => {
                 engine_log(
                     LogLevel::Error,
-                    format!(
-                        "{} pipeline error from {}: {}",
-                        peer.as_str(),
-                        error.src().map(|src| src.path_string()).unwrap_or_default(),
-                        error.error(),
-                    ),
+                    bus_report(peer, " pipeline error: ", &error.error(), error.src()),
                 );
                 let _ = fatal_tx.send(FatalReason::Pipeline(format!(
                     "{} pipeline error from {}: {} ({:?})",
@@ -1747,7 +1773,7 @@ pub(super) fn attach_bus_watch(
             MessageView::Eos(_) => {
                 engine_log(
                     LogLevel::Error,
-                    format!("{} pipeline reached EOS", peer.as_str()),
+                    LogText::of(&[&peer.as_str(), &" pipeline reached EOS"]),
                 );
                 let _ = fatal_tx.send(FatalReason::Pipeline(format!(
                     "{} pipeline reached EOS",
@@ -1764,7 +1790,10 @@ pub(super) fn attach_bus_watch(
                     warning.debug(),
                 );
                 crate::log_line!("photon-gstreamer: {line}");
-                engine_log(LogLevel::Warning, line);
+                engine_log(
+                    LogLevel::Warning,
+                    bus_report(peer, " warning: ", &warning.error(), warning.src()),
+                );
             }
             MessageView::Latency(_) => latency_dirty.store(true, Ordering::SeqCst),
             // A clock provider went away. With `use_clock` forcing the shared GstSystemClock this
@@ -1773,7 +1802,10 @@ pub(super) fn attach_bus_watch(
             // pipeline that never does it runs on without a clock and skews silently.
             MessageView::ClockLost(_) => {
                 crate::log_line!("photon-gstreamer: {} clock lost", peer.as_str());
-                engine_log(LogLevel::Error, format!("{} clock lost", peer.as_str()));
+                engine_log(
+                    LogLevel::Error,
+                    LogText::of(&[&peer.as_str(), &" clock lost"]),
+                );
                 clock_lost.store(true, Ordering::SeqCst);
             }
             _ => return gst::BusSyncReply::Pass,
@@ -2071,6 +2103,28 @@ mod tests {
 
     use super::*;
     use crate::media_gstreamer::tests::skip_without_element;
+
+    /// The names a bus message can carry, in its sentence and as its element's own name, stay out.
+    #[test]
+    fn a_bus_message_reaches_the_diagnostics_log_as_codes_alone() {
+        initialize_gstreamer().unwrap();
+        let error = gst::glib::Error::new(gst::ResourceError::NotFound, "no route to nas.example");
+        let source = gst::Pipeline::with_name("nas.example");
+        assert_eq!(
+            bus_report(
+                PeerConnectionId::Video,
+                " pipeline error: ",
+                &error,
+                Some(source.upcast_ref()),
+            )
+            .as_str(),
+            "video pipeline error: gst-resource-error-quark 3 from GstPipeline"
+        );
+        assert_eq!(
+            bus_report(PeerConnectionId::Audio, " warning: ", &error, None).as_str(),
+            "audio warning: gst-resource-error-quark 3 from no element"
+        );
+    }
 
     /// MED-01 + review item 1: the two peer connections get different receive-buffer policy,
     /// and only video follows the controller.

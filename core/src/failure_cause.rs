@@ -1,12 +1,15 @@
-//! Why a request to the server failed, as a value with no text in it.
+//! Why a request to the server or a media engine failed, as a value with no text in it.
 //!
-//! An error's text is written by the socket, the TLS stack, the browser or the server, and can
-//! name any address or certificate. A screen may show it. What must not carry such a name takes
-//! the cause from here instead: every type in this module is `Copy` and built from numbers and
-//! its own variants, so there is nowhere to put a text.
+//! An error's text is written by the socket, the TLS stack, the browser, the engine or the server,
+//! and can name any address or certificate. A screen may show it. What must not carry such a name
+//! takes the cause from here instead: every type in this module is `Copy` and built from numbers
+//! and its own variants, so there is nowhere to put a text.
+
+use std::fmt;
 
 use crate::control::exchange::Sent;
 use crate::launch_wait::SilenceCause;
+use crate::media_candidate::{CandidateFailure, FailureKind};
 
 /// Why a server's certificate was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +105,190 @@ impl RequestCause {
         match status {
             0 => RequestCause::STATUS_ZERO,
             status => RequestCause::BodyLost(status),
+        }
+    }
+}
+
+/// Why a media engine refused what it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineCause {
+    /// It was asked for something it does not do, or not now.
+    Contract,
+    /// Its media pipeline or its connection failed.
+    Media,
+    /// There is none in this build, or a part of it is missing.
+    Unavailable,
+}
+
+impl From<&CandidateFailure> for EngineCause {
+    fn from(failure: &CandidateFailure) -> Self {
+        match failure {
+            CandidateFailure::Contract(_) => EngineCause::Contract,
+            CandidateFailure::Media(_) => EngineCause::Media,
+            CandidateFailure::Unavailable(_) => EngineCause::Unavailable,
+        }
+    }
+}
+
+/// How a running media engine ended its stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamCause {
+    Pipeline,
+    Transport,
+    DecodeUnsupported,
+    OfferRefused,
+}
+
+impl StreamCause {
+    pub fn words(self) -> &'static str {
+        match self {
+            StreamCause::Pipeline => "pipeline",
+            StreamCause::Transport => "transport",
+            StreamCause::DecodeUnsupported => "decode_unsupported",
+            StreamCause::OfferRefused => "offer_refused",
+        }
+    }
+}
+
+impl From<&FailureKind> for StreamCause {
+    fn from(kind: &FailureKind) -> Self {
+        match kind {
+            FailureKind::Pipeline => StreamCause::Pipeline,
+            FailureKind::Transport => StreamCause::Transport,
+            FailureKind::DecodeUnsupported { .. } => StreamCause::DecodeUnsupported,
+            FailureKind::OfferRefused => StreamCause::OfferRefused,
+        }
+    }
+}
+
+/// The machine-readable reason of a session the server failed (`failure_code`). An open string on
+/// the wire: one this build does not know is only that, with its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerFailureCode {
+    NotGiven,
+    AppExitedEarly,
+    AppNeverPresented,
+    AnswerRejected,
+    Unknown { characters: usize },
+}
+
+impl ServerFailureCode {
+    pub fn read(code: Option<&str>) -> Self {
+        match code {
+            None => ServerFailureCode::NotGiven,
+            Some("app_exited_early") => ServerFailureCode::AppExitedEarly,
+            Some("app_never_presented") => ServerFailureCode::AppNeverPresented,
+            Some("answer_rejected") => ServerFailureCode::AnswerRejected,
+            Some(other) => ServerFailureCode::Unknown {
+                characters: other.chars().count(),
+            },
+        }
+    }
+}
+
+/// Why the player raised a problem, where its kind does not say it all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProblemCause {
+    /// The kind says it all.
+    #[default]
+    Unspecified,
+    Request(RequestCause),
+    /// The engine refused a command.
+    Engine(EngineCause),
+    /// The engine's stream ended.
+    Stream(StreamCause),
+    /// The device for the sound could not be used.
+    SoundOutput,
+    Microphone,
+    /// The server failed the session.
+    Server(ServerFailureCode),
+}
+
+// --- the words of a cause -------------------------------------------------------------
+//
+// Fixed ones, for a log line. A screen has sentences of its own.
+
+impl fmt::Display for CertificateReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CertificateReason::Expired => "expired",
+            CertificateReason::NotYetValid => "not valid yet",
+            CertificateReason::WrongName => "issued for another name",
+            CertificateReason::UnknownIssuer => "unknown issuer",
+            CertificateReason::PinMismatch => "not the pinned one",
+            CertificateReason::NotFromPinnedAuthority => "not from the pinned authority",
+            CertificateReason::Other => "another reason",
+        })
+    }
+}
+
+impl fmt::Display for TransportCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TransportCause::Certificate(reason) => write!(f, "certificate: {reason}"),
+            TransportCause::Timeout => f.write_str("timeout"),
+            TransportCause::Unreachable => f.write_str("unreachable"),
+        }
+    }
+}
+
+impl fmt::Display for RequestCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RequestCause::Unspecified => f.write_str("no cause given"),
+            RequestCause::NotSignedIn => f.write_str("not sent (not signed in)"),
+            RequestCause::PlainHttp => f.write_str("not sent (plain HTTP)"),
+            RequestCause::NoAnswer { sent, cause } => match sent {
+                Sent::No => write!(f, "not sent ({cause})"),
+                Sent::Maybe => write!(f, "no answer ({cause})"),
+            },
+            RequestCause::BodyLost(status) => write!(f, "answered {status}, the body was lost"),
+            RequestCause::Unreadable => f.write_str("an answer that could not be read"),
+            RequestCause::Status(status) => write!(f, "answered {status}"),
+        }
+    }
+}
+
+impl fmt::Display for EngineCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            EngineCause::Contract => "contract error",
+            EngineCause::Media => "media error",
+            EngineCause::Unavailable => "no media engine, or a part of it is missing",
+        })
+    }
+}
+
+impl fmt::Display for StreamCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+impl fmt::Display for ServerFailureCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ServerFailureCode::NotGiven => f.write_str("no failure code"),
+            ServerFailureCode::AppExitedEarly => f.write_str("app_exited_early"),
+            ServerFailureCode::AppNeverPresented => f.write_str("app_never_presented"),
+            ServerFailureCode::AnswerRejected => f.write_str("answer_rejected"),
+            ServerFailureCode::Unknown { characters } => {
+                write!(f, "other failure code ({characters} characters)")
+            }
+        }
+    }
+}
+
+impl fmt::Display for ProblemCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProblemCause::Unspecified => f.write_str("no cause given"),
+            ProblemCause::Request(cause) => write!(f, "request: {cause}"),
+            ProblemCause::Engine(cause) => write!(f, "engine refused: {cause}"),
+            ProblemCause::Stream(cause) => write!(f, "engine ended: {cause}"),
+            ProblemCause::SoundOutput => f.write_str("sound output"),
+            ProblemCause::Microphone => f.write_str("microphone"),
+            ProblemCause::Server(code) => write!(f, "server: {code}"),
         }
     }
 }

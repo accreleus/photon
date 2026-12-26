@@ -464,6 +464,7 @@ fn problem(words: &str) -> quasar_client_core::player::PlayerProblem {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     }
 }
 

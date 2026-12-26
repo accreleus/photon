@@ -786,6 +786,11 @@ fn warm_rtt_is_unmeasured_on_a_server_error_or_no_server() {
 
 /// A CA and a leaf for `127.0.0.1` it issued, as (CA DER, leaf identity).
 fn ca_issued_identity() -> (Vec<u8>, Identity) {
+    ca_issued_identity_for("127.0.0.1")
+}
+
+/// [`ca_issued_identity`], for another name.
+fn ca_issued_identity_for(name: &str) -> (Vec<u8>, Identity) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params
@@ -794,7 +799,7 @@ fn ca_issued_identity() -> (Vec<u8>, Identity) {
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(ca_params, ca_key);
-    let leaf_params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    let leaf_params = rcgen::CertificateParams::new(vec![name.into()]).unwrap();
     let leaf_key = rcgen::KeyPair::generate().unwrap();
     let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
     (
@@ -1111,6 +1116,129 @@ fn an_exchange_and_an_execute_put_the_same_bytes_on_the_wire() {
          accept: */*\r\nhost: 127.0.0.1:{port}\r\n\r\n{{\"app_id\":\"x\"}}"
     );
     assert_eq!(heard, [expected.clone(), expected]);
+}
+
+// --- what the diagnostics keep of it ---------------------------------------------------
+
+/// A sign-in that fails over a real connection, in every way one can: the screen's words may name
+/// the server and its certificate, the diagnostics bundle says why and names neither.
+#[test]
+fn the_bundle_of_a_failed_connection_names_neither_the_server_nor_its_certificate() {
+    const NAME: &str = "nas.lan";
+    let ours = Identity::new(NAME);
+    let expired = Identity::valid_between(NAME, -30, -1);
+    let (ca, issued) = ca_issued_identity_for(NAME);
+    let (other_ca, _) = ca_issued_identity_for(NAME);
+    let by = |der: Vec<u8>| TrustPolicy {
+        pin: ServerPin::Ca { der },
+        allow_insecure_http: false,
+    };
+    let answers = |status: u16, body: &str, framing: fn() -> Framing| -> Handler {
+        let body = body.as_bytes().to_vec();
+        Arc::new(move |_, _| Reply {
+            status,
+            headers: Vec::new(),
+            body: body.clone(),
+            framing: framing(),
+        })
+    };
+    let hung = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream); // never read, never answer
+            }
+        });
+        port
+    };
+    let nobody = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let port = |identity: &Identity, handler: Handler| Server::https(identity, handler).port;
+    let busy = format!(r#"{{"error":{{"code":"{NAME}","message":"{NAME} is busy"}}}}"#);
+    for (port, trust, why, screen_names) in [
+        (
+            port(&ours, answer_ok()),
+            TrustPolicy::system_roots_only(),
+            "not sent (certificate: unknown issuer)",
+            true,
+        ),
+        (
+            port(&ours, answer_ok()),
+            pinned(&Identity::new(NAME)),
+            "not sent (certificate: not the pinned one)",
+            true,
+        ),
+        (
+            port(&expired, answer_ok()),
+            pinned(&expired),
+            "not sent (certificate: expired)",
+            true,
+        ),
+        (
+            port(&issued, answer_ok()),
+            by(ca),
+            "not sent (certificate: issued for another name)",
+            true,
+        ),
+        (
+            port(&ours, answer_ok()),
+            by(other_ca.clone()),
+            "not sent (certificate: not from the pinned authority)",
+            true,
+        ),
+        // Of the pinned authority's name, and not its key.
+        (
+            port(&issued, answer_ok()),
+            by(other_ca),
+            "not sent (certificate: not from the pinned authority)",
+            true,
+        ),
+        (nobody, pinned(&ours), "not sent (unreachable)", true),
+        (hung, pinned(&ours), "(timeout)", true),
+        (
+            port(&ours, answers(200, "{\"access", || Framing::Cut)),
+            pinned(&ours),
+            "answered 200, the body was lost",
+            false,
+        ),
+        (
+            port(&ours, answers(200, NAME, || Framing::Length)),
+            pinned(&ours),
+            "an answer that could not be read",
+            false,
+        ),
+        (
+            port(&ours, answers(503, &busy, || Framing::Length)),
+            pinned(&ours),
+            "answered 503",
+            true,
+        ),
+    ] {
+        let transport =
+            ControlTransport::new(&format!("https://127.0.0.1:{port}"), &trust).unwrap();
+        if port == hung {
+            transport.set_request_limit(Some(Duration::from_millis(300)));
+        }
+        let mut player = player_over(transport);
+        let shown = player.dispatch(sign_in()).problem.expect(why).message;
+        let port = format!(":{port}");
+        let named = shown.contains(NAME) || shown.contains(&port);
+        assert!(
+            named || !screen_names,
+            "{why}: nothing to leave out: {shown}"
+        );
+
+        player.dispatch(PlayerAction::BuildDiagnostics);
+        let bundle = &player.diagnostics().expect("a bundle").json;
+        assert!(bundle.contains(why), "{why}: {bundle}");
+        for outside in ["127.0.0.1", port.as_str(), NAME, "Photon Test Root"] {
+            assert!(!bundle.contains(outside), "{why}, {outside}: {bundle}");
+        }
+    }
 }
 
 // --- a bound on each request ------------------------------------------------------------

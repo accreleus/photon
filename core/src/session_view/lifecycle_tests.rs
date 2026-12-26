@@ -728,6 +728,7 @@ fn life_observe_records_ended_elsewhere_summary_and_honours_every_guard() {
                 launch_refusal: None,
                 server_failure: None,
                 home_in_use_reason: None,
+                cause: Default::default(),
             });
         }
         let update = life.observe(&stopped, None, None, card_shown, toast_shown, 43_000);

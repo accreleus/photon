@@ -582,7 +582,19 @@ impl OfferApplier {
                                 Ok(sent)
                             },
                             |error| {
-                                let _ = answer_fatal.send(answer_failure(peer, error));
+                                let reason = answer_failure(peer, error);
+                                // For policy it is a pipeline failure like any other, so what it
+                                // was is said here.
+                                if matches!(reason, FatalReason::AnswerFingerprint { .. }) {
+                                    engine_log(
+                                        LogLevel::Error,
+                                        LogText::of(&[
+                                            &peer.as_str(),
+                                            &" answer not sent: it has no usable fingerprint",
+                                        ]),
+                                    );
+                                }
+                                let _ = answer_fatal.send(reason);
                             },
                         );
                         // Success or failure, this exchange is over: release the peer connection and

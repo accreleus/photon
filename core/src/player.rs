@@ -45,7 +45,9 @@ use crate::control::{
 use crate::diagnostics::{
     DiagnosticBundle, DiagnosticsRecorder, LogLevel, PhaseTransition, RecoveryRecord,
 };
-use crate::failure_cause::RequestCause;
+use crate::failure_cause::{
+    EngineCause, ProblemCause, RequestCause, ServerFailureCode, StreamCause,
+};
 use crate::health::{classify, ClientHealth, HealthInputs};
 use crate::input::InputEvent;
 use crate::input_capture::{
@@ -55,6 +57,7 @@ use crate::launch_outcome::{
     launch_outcome, HomeInUseReason, LaunchOutcome, LaunchOutcomeKind, LaunchRefusal, LaunchRetry,
     CLOSING_WAIT, RETRY_AFTER_MAX,
 };
+use crate::log_text::{LogText, Part};
 use crate::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateOutput, CandidateRuntime,
     FailureKind, MediaCandidate, PeerConnection, ReattachMode, SdpRole,
@@ -1546,6 +1549,9 @@ pub struct PlayerProblem {
     /// On a `home_in_use` refusal, the server's `reason` (amendment 53), when it named one, so a
     /// shell can say which Steam-family session holds the home without parsing `message`.
     pub home_in_use_reason: Option<HomeInUseReason>,
+    /// Why, as a value: what the diagnostics bundle says of this problem in place of `message`,
+    /// which can be a transport's, an engine's or the server's own text.
+    pub cause: ProblemCause,
 }
 
 /// What a `failed` session record carried for the person, besides its message.
@@ -1572,7 +1578,13 @@ impl PlayerProblem {
             launch_refusal: None,
             server_failure: None,
             home_in_use_reason: None,
+            cause: ProblemCause::Unspecified,
         }
+    }
+
+    fn because(mut self, cause: ProblemCause) -> Self {
+        self.cause = cause;
+        self
     }
 }
 
@@ -3875,7 +3887,10 @@ impl Player {
                 // still headless) rather than being torn down over a presentation-only failure.
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!("presentation surface rebind failed, staying on the previous surface: {error}"),
+                    LogText::of(&[
+                        &"presentation surface rebind failed, staying on the previous surface: ",
+                        &EngineCause::from(&error),
+                    ]),
                 );
             }
         }
@@ -5667,7 +5682,7 @@ impl Player {
         let outcome =
             lock(&self.media).execute(CandidateCommand::SetMicrophone { enabled, device_id });
         if let Err(error) = outcome {
-            self.media_problem(error.to_string(), true);
+            self.engine_problem(&error, true);
         }
     }
 
@@ -5708,7 +5723,7 @@ impl Player {
         // rendering choice, not something the session negotiated.
         let outcome = lock(&self.media).execute(CandidateCommand::SetAudioOutput { device_uid });
         if let Err(error) = outcome {
-            self.media_problem(error.to_string(), true);
+            self.engine_problem(&error, true);
         }
     }
 
@@ -6175,7 +6190,7 @@ impl Player {
                     .failed(self.now_monotonic_ms, retry_after_ms);
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!("trace/clock POST failed: {error}"),
+                    LogText::of(&[&"trace/clock POST failed: ", &error.cause()]),
                 );
             }
         }
@@ -6259,11 +6274,14 @@ impl Player {
         // The first failure of an attach ends it, and everything the engine reports as it unwinds
         // follows from that one: a refused offer or an undecodable codec is followed by the
         // pipeline's own end. The first keeps the problem, its stage and its Retry.
-        if let CandidateEvent::Failed { message, .. } = &event {
+        if let CandidateEvent::Failed { kind, .. } = &event {
             if !self.session_is_live() || !self.media_started {
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!("after the attach had already failed or ended: {message}"),
+                    LogText::of(&[
+                        &"after the attach had already failed or ended: ",
+                        &StreamCause::from(kind),
+                    ]),
                 );
                 return;
             }
@@ -6545,11 +6563,12 @@ impl Player {
                     self.apply_close_code(CloseCode::from_u16(code))
                 }
             }
+            // The host's own words are for no screen, and the log takes none of them.
             CandidateEvent::SignalingError {
                 peer,
                 code,
-                message,
-            } => self.apply_signaling_error(peer, code, message),
+                message: _,
+            } => self.apply_signaling_error(peer, code),
             // The engine reports its own output-device state, including the unprompted fallback
             // to default when a selected device is unplugged. Policy records it and surfaces a
             // failure the same way it does a microphone one: visible, retryable, never terminal.
@@ -6558,9 +6577,13 @@ impl Player {
                     session.audio_output = device;
                 }
                 if let Some(error) = error {
-                    self.media_problem(
-                        format!("the audio output device could not be changed: {error}"),
-                        true,
+                    self.set_problem(
+                        PlayerProblem::new(
+                            ProblemKind::Media,
+                            format!("the audio output device could not be changed: {error}"),
+                            true,
+                        )
+                        .because(ProblemCause::SoundOutput),
                     );
                 }
             }
@@ -6571,9 +6594,13 @@ impl Player {
                 // A microphone that will not open must never cost the user the session; it is a
                 // visible, retryable problem and nothing more.
                 if let Some(error) = error {
-                    self.media_problem(
-                        format!("the microphone could not be changed: {error}"),
-                        true,
+                    self.set_problem(
+                        PlayerProblem::new(
+                            ProblemKind::Media,
+                            format!("the microphone could not be changed: {error}"),
+                            true,
+                        )
+                        .because(ProblemCause::Microphone),
                     );
                 }
             }
@@ -6628,6 +6655,7 @@ impl Player {
                     // The engine's own verdict, carried so a shell and the bundle can name the
                     // codec without parsing it back out of the sentence above.
                     Some(kind.clone()),
+                    ProblemCause::Stream(StreamCause::DecodeUnsupported),
                 ),
                 // `Pipeline` covers both a launch whose engine never got a session built at all
                 // (GStreamer/element init, or pipeline construction, failed or panicked —
@@ -6640,22 +6668,29 @@ impl Player {
                 // `Transport` failures are always mid-session by construction (the signaling
                 // socket, ICE) — nothing before a launch has a transport to fail — so they go
                 // straight to the plain teardown, unchanged.
-                FailureKind::Pipeline => self.fail_media_stage(message),
-                FailureKind::Transport => self.fail_active_stream(message),
+                FailureKind::Pipeline => {
+                    self.fail_media_stage(message, ProblemCause::Stream(StreamCause::Pipeline))
+                }
+                FailureKind::Transport => self.fail_active_stream_because(
+                    message,
+                    ProblemCause::Stream(StreamCause::Transport),
+                ),
                 // The engine refused an offer that named no codec this device offered to decode.
                 // During a launch that is the signaling stage's failure, as the check on the
                 // offer's signature reports it (`check_offered_codecs`); once the stream has
                 // played it ends the session like any other loss of the media path.
                 FailureKind::OfferRefused => {
+                    let cause = ProblemCause::Stream(StreamCause::OfferRefused);
                     if self.launch_stage().is_some() && !self.watchdog.ever_played {
                         self.fail_launch_with_kind(
                             LaunchStage::Signaling,
                             message,
                             true,
                             Some(kind.clone()),
+                            cause,
                         )
                     } else {
-                        self.fail_active_stream(message)
+                        self.fail_active_stream_because(message, cause)
                     }
                 }
             },
@@ -6740,7 +6775,7 @@ impl Player {
             | CandidateEvent::DecoderObserved { .. }
             | CandidateEvent::Diagnostic { .. } => {}
             // Commentary, not policy. It reaches the diagnostic bundle and changes nothing else.
-            CandidateEvent::Log { level, line } => self.diagnostics.record_log(level, &line),
+            CandidateEvent::Log { level, line } => self.diagnostics.record_log(level, line),
         }
     }
 
@@ -6920,11 +6955,11 @@ impl Player {
         if !self.recovery.parked() {
             self.diagnostics.record_log(
                 LogLevel::Warning,
-                &format!(
-                    "the stream could not be re-attached for {} s after it stalled: no further \
-                     attempts",
-                    SIGNALING_REATTACH_BUDGET_MS / 1_000
-                ),
+                LogText::of(&[
+                    &"the stream could not be re-attached for ",
+                    &(SIGNALING_REATTACH_BUDGET_MS / 1_000),
+                    &" s after it stalled: no further attempts",
+                ]),
             );
         }
         self.recovery.park(self.policy_now_ms());
@@ -6933,12 +6968,14 @@ impl Player {
     /// Start a parked re-attach again: something says it may work now (`why`). Once with a bound
     /// of its own, and after that one attempt a minute for as long as something says so
     /// ([`recovery_budget::RecoveryBudget::unpark`]).
-    fn unpark_stall_reattach(&mut self, why: &str) {
+    fn unpark_stall_reattach(&mut self, why: &'static str) {
         if !self.recovery.unpark(self.policy_now_ms()) {
             return;
         }
-        self.diagnostics
-            .record_log(LogLevel::Info, &format!("{why}: re-attaching again"));
+        self.diagnostics.record_log(
+            LogLevel::Info,
+            LogText::of(&[&why, &": re-attaching again"]),
+        );
         self.clear_recovery_budget();
         self.schedule_next_attempt();
     }
@@ -7020,10 +7057,11 @@ impl Player {
             StallVerdict::PlayingStalled => {
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!(
-                        "playing, but nothing heard on the video peer for {} s: reconnecting",
-                        stall_watch::PLAYING_STALL_AFTER_MS / 1_000
-                    ),
+                    LogText::of(&[
+                        &"playing, but nothing heard on the video peer for ",
+                        &(stall_watch::PLAYING_STALL_AFTER_MS / 1_000),
+                        &" s: reconnecting",
+                    ]),
                 );
                 self.signaling_only_recovery = false;
                 self.video_stopped();
@@ -7036,7 +7074,11 @@ impl Player {
                     Escalation::FullDrop => {
                         self.diagnostics.record_log(
                             LogLevel::Warning,
-                            &format!("no video frame for {seconds} s: re-attaching for offers"),
+                            LogText::of(&[
+                                &"no video frame for ",
+                                &seconds,
+                                &" s: re-attaching for offers",
+                            ]),
                         );
                         self.begin_stall_rung(false);
                     }
@@ -7045,10 +7087,11 @@ impl Player {
                     Escalation::Rebuild => {
                         self.diagnostics.record_log(
                             LogLevel::Warning,
-                            &format!(
-                                "no video frame for {seconds} s after re-attaching: new peer \
-                                 connections"
-                            ),
+                            LogText::of(&[
+                                &"no video frame for ",
+                                &seconds,
+                                &" s after re-attaching: new peer connections",
+                            ]),
                         );
                         self.begin_stall_rung(true);
                     }
@@ -7068,12 +7111,12 @@ impl Player {
     /// since there is no decoder to blame and no deadline worth waiting out. Mid-session it is an
     /// ordinary stream failure: the user has already seen frames, so "the engine is unavailable"
     /// would be untrue as well as unhelpful.
-    fn fail_media_stage(&mut self, message: String) {
+    fn fail_media_stage(&mut self, message: String, cause: ProblemCause) {
         if self.launch_stage().is_some() && !self.watchdog.ever_played {
             // No number of retries puts a media engine in the binary.
-            return self.fail_launch(LaunchStage::Engine, message, false);
+            return self.fail_launch_with_kind(LaunchStage::Engine, message, false, None, cause);
         }
-        self.fail_active_stream(message);
+        self.fail_active_stream_because(message, cause);
         // The pipeline gave out; that is not for want of a path to the host.
         self.state.connection.failed = false;
     }
@@ -7312,7 +7355,7 @@ impl Player {
     /// lie. Deriving it here also meant such callers had to publish a problem and then reach back
     /// in to correct it.
     fn fail_launch(&mut self, stage: LaunchStage, detail: impl Into<String>, retryable: bool) {
-        self.fail_launch_with_kind(stage, detail, retryable, None);
+        self.fail_launch_with_kind(stage, detail, retryable, None, ProblemCause::Unspecified);
     }
 
     /// [`Self::fail_launch`], carrying the engine's typed verdict for the failures that have one.
@@ -7325,6 +7368,7 @@ impl Player {
         detail: impl Into<String>,
         retryable: bool,
         failure_kind: Option<FailureKind>,
+        cause: ProblemCause,
     ) {
         if self.watchdog.fired {
             return;
@@ -7333,14 +7377,14 @@ impl Player {
         self.launch_retry = None;
         let detail = detail.into();
         if self.rejoin_only && !self.watchdog.ever_played {
-            return self.fail_rejoin(stage, detail, retryable, failure_kind);
+            return self.fail_rejoin(stage, detail, retryable, failure_kind, cause);
         }
         // Reuse the audited teardown rather than `stop()`: it releases the slot exactly once
         // (respecting `stop_sent`), keeps a teardown error instead of letting the media message
         // hide it (POL-22), and lands the session on `Failed`. Routing through `stop()` walked it
         // to `Stopped` first, and a terminal phase absorbs everything after it — so the failure
         // the user needed to see never arrived.
-        self.fail_active_stream(format!("the session could not start: {detail}"));
+        self.fail_active_stream_because(format!("the session could not start: {detail}"), cause);
         if !over_the_connection(stage, failure_kind.as_ref()) {
             self.state.connection.failed = false;
         }
@@ -7421,6 +7465,7 @@ impl Player {
             refused.to_string(),
             true,
             Some(FailureKind::OfferRefused),
+            ProblemCause::Stream(StreamCause::OfferRefused),
         );
     }
 
@@ -7558,19 +7603,14 @@ impl Player {
     /// (with `1011`, which reaches [`Self::apply_close_code`] as a dropped socket, "as before"),
     /// and left it open for the two takeover refusals. This decides what each one means for the
     /// session.
-    fn apply_signaling_error(
-        &mut self,
-        peer: PeerConnection,
-        code: Option<SignalingErrorCode>,
-        message: String,
-    ) {
+    fn apply_signaling_error(&mut self, peer: PeerConnection, code: Option<SignalingErrorCode>) {
+        let named: &dyn Part = match &code {
+            Some(code) => code,
+            None => &"none",
+        };
         self.diagnostics.record_log(
             LogLevel::Warning,
-            &format!(
-                "signaling error on {} (code {}): {message}",
-                peer_name(peer),
-                code.as_ref().map_or("none", |code| code.as_str())
-            ),
+            LogText::of(&[&"signaling error on ", &peer, &" (code ", named, &")"]),
         );
         if self.state.session.is_none() || self.session_is_terminal() {
             return;
@@ -7637,7 +7677,12 @@ impl Player {
         }) {
             self.diagnostics.record_log(
                 LogLevel::Warning,
-                &format!("could not hold {} ICE restarts: {error}", peer_name(peer)),
+                LogText::of(&[
+                    &"could not hold ",
+                    &peer,
+                    &" ICE restarts: ",
+                    &EngineCause::from(&error),
+                ]),
             );
         }
         // No `retry_after_secs`: that field is the backoff hint every reattach reads off the
@@ -7879,7 +7924,7 @@ impl Player {
                     mode: ReattachMode::REQUEST_ALL,
                 });
                 if let Err(error) = outcome {
-                    self.media_problem(error.to_string(), true);
+                    self.engine_problem(&error, true);
                     self.begin_full_drop();
                 }
             }
@@ -7887,7 +7932,10 @@ impl Player {
             Err(error) => {
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!("signaling mint for the WebRTC fallback failed: {error}"),
+                    LogText::of(&[
+                        &"signaling mint for the WebRTC fallback failed: ",
+                        &error.cause(),
+                    ]),
                 );
                 self.begin_full_drop();
             }
@@ -7910,18 +7958,21 @@ impl Player {
         if let Err(error) = outcome {
             if peer == PeerConnection::Video {
                 // If the cheap path cannot even be asked for, fall through to the expensive one.
-                self.media_problem(error.to_string(), true);
+                self.engine_problem(&error, true);
                 self.begin_full_drop();
             } else {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
                 if self.problem_slot_free() {
-                    self.set_informational_problem(PlayerProblem::new(
-                        ProblemKind::Media,
-                        format!(
-                            "the audio connection could not restart ({error}); continuing without sound"
-                        ),
-                        true,
-                    ));
+                    self.set_informational_problem(
+                        PlayerProblem::new(
+                            ProblemKind::Media,
+                            format!(
+                                "the audio connection could not restart ({error}); continuing without sound"
+                            ),
+                            true,
+                        )
+                        .because(ProblemCause::Engine(EngineCause::from(&error))),
+                    );
                 }
             }
         }
@@ -8236,6 +8287,7 @@ impl Player {
                     ControlFailure::SessionGone | ControlFailure::SessionNotReconnectable
                 );
                 let detail = error.to_string();
+                let cause = ProblemCause::Request(error.cause());
                 let transient = matches!(
                     error,
                     ControlFailure::Other {
@@ -8269,7 +8321,7 @@ impl Player {
                 // problem).
                 if !self.watchdog.ever_played {
                     if let Some(stage) = self.launch_stage().or(self.watchdog.last_stage) {
-                        return self.fail_launch(stage, message, true);
+                        return self.fail_launch_with_kind(stage, message, true, None, cause);
                     }
                 }
                 // The token was refused (`401`): the player has to sign in again, and is told
@@ -8284,7 +8336,7 @@ impl Player {
                     .filter(|problem| problem.kind == ProblemKind::Authentication);
                 match sign_in {
                     Some(problem) => self.end_stream_signed_out(problem),
-                    None => self.fail_active_stream(message),
+                    None => self.fail_active_stream_because(message, cause),
                 }
             }
         }
@@ -8337,11 +8389,12 @@ impl Player {
             // may never provide (e.g. a shell that never calls `attach_metal_layer` at all).
             self.diagnostics.record_log(
                 LogLevel::Warning,
-                &format!(
-                    "no presentation surface attached after {SURFACE_ATTACH_GRACE_MS} ms; \
-                     attaching headless (decode and audio will run; nothing will be presented) \
-                     until the shell calls attach_surface"
-                ),
+                LogText::of(&[
+                    &"no presentation surface attached after ",
+                    &SURFACE_ATTACH_GRACE_MS,
+                    &" ms; attaching headless (decode and audio will run; nothing will be \
+                      presented) until the shell calls attach_surface",
+                ]),
             );
             self.awaiting_shell_surface = false;
             self.surface_wait_started_ms = None;
@@ -8490,9 +8543,13 @@ impl Player {
                     // cause, so end the stream now — through the teardown that deletes the session
                     // the server did create, rather than leaving it running for a client that can
                     // never present it.
-                    return self.fail_media_stage(error.to_string());
+                    self.record_engine_log();
+                    return self.fail_media_stage(
+                        error.to_string(),
+                        ProblemCause::Engine(EngineCause::from(&error)),
+                    );
                 }
-                self.media_problem(error.to_string(), true);
+                self.engine_problem(&error, true);
                 self.begin_full_drop();
             }
         }
@@ -8537,11 +8594,27 @@ impl Player {
                     // must not leave the session sitting in `Starting` while every heartbeat
                     // retries it. During a launch it is also the most nameable failure there is —
                     // there is no engine — so it is reported as one rather than as prose.
-                    self.fail_media_stage(error.to_string());
+                    self.record_engine_log();
+                    self.fail_media_stage(
+                        error.to_string(),
+                        ProblemCause::Engine(EngineCause::from(&error)),
+                    );
                     return MediaConfigured::Terminal;
                 }
-                self.media_problem(error.to_string(), false);
+                self.engine_problem(&error, false);
                 MediaConfigured::Retryable
+            }
+        }
+    }
+
+    /// What the engine logged on its way to a refusal that ends the stream, such as the part of
+    /// it that is missing. Nothing else would read it: an engine that never started is not
+    /// drained, and the next launch throws away what is left in it.
+    fn record_engine_log(&mut self) {
+        let output = lock(&self.media).drain();
+        for event in output.events {
+            if let CandidateEvent::Log { level, line } = event {
+                self.diagnostics.record_log(level, line);
             }
         }
     }
@@ -8743,7 +8816,7 @@ impl Player {
         });
         match outcome {
             Ok(()) => self.swap_announced = true,
-            Err(error) => self.media_problem(error.to_string(), true),
+            Err(error) => self.engine_problem(&error, true),
         }
     }
 
@@ -8847,8 +8920,9 @@ impl Player {
         // Some `failed` records on a session that already played are ends, not failures: a game
         // that closed by itself (`end_reason: app_exited`, excluding `app_exited_early`, #35,
         // ACC-129), and a session the host ended on its idle/disconnect deadline (`idle_timeout`
-        // or `client_disconnected`, #144). Those end `Stopped` with no problem; any server
-        // `error_message` goes to the log, never into a problem card or summary.
+        // or `client_disconnected`, #144). Those end `Stopped` with no problem; a server's
+        // `error_message` goes to the app's own log, never into a problem card or summary, and the
+        // diagnostics get its length.
         let ended_not_failed = self.ended_not_failed(&record);
         if let Some(reason) = ended_not_failed {
             if let Some(message) = record
@@ -8857,11 +8931,21 @@ impl Player {
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
             {
-                let line = format!(
+                crate::log_line!(
                     "player: server ended played session as failed (end_reason={reason:?}): {message}"
                 );
-                crate::log_line!("{line}");
-                self.diagnostics.record_log(LogLevel::Info, &line);
+                self.diagnostics.record_log(
+                    LogLevel::Info,
+                    LogText::of(&[
+                        &"player: server ended played session as failed (end_reason=",
+                        &reason,
+                        &"): ",
+                        &ServerFailureCode::read(record.launch.failure_code.as_deref()),
+                        &", a message of ",
+                        &message.chars().count(),
+                        &" characters",
+                    ]),
+                );
             }
         }
         if record.state == ServerSessionState::Failed
@@ -8878,7 +8962,10 @@ impl Player {
             } else {
                 ProblemKind::Control
             };
-            let mut problem = PlayerProblem::new(kind, message, true);
+            let mut problem =
+                PlayerProblem::new(kind, message, true).because(ProblemCause::Server(
+                    ServerFailureCode::read(record.launch.failure_code.as_deref()),
+                ));
             problem.server_failure = Some(Box::new(ServerFailure {
                 failure_code: record.launch.failure_code.clone(),
                 app_log_tail: record.launch.app_log_tail.clone(),
@@ -9272,6 +9359,7 @@ impl Player {
         detail: String,
         retryable: bool,
         failure_kind: Option<FailureKind>,
+        cause: ProblemCause,
     ) {
         let unconnected =
             self.video_ice_pending && over_the_connection(stage, failure_kind.as_ref());
@@ -9281,7 +9369,8 @@ impl Player {
             ProblemKind::Media,
             format!("the session could not be rejoined: {detail}"),
             retryable,
-        );
+        )
+        .because(cause);
         problem.launch_failure = Some(LaunchFailure {
             stage,
             detail,
@@ -9419,6 +9508,15 @@ impl Player {
                     // is the point: it is what an operator needs to reconcile against the server.
                     self.server_cleanup_pending = false;
                     self.next_stop_attempt_at_ms = None;
+                    self.diagnostics.record_log(
+                        LogLevel::Warning,
+                        LogText::of(&[
+                            &"the server did not confirm the end of the session, attempts: ",
+                            &self.stop_attempts,
+                            &", ",
+                            &error.cause(),
+                        ]),
+                    );
                     self.note_unconfirmed_release(
                         session_id,
                         self.stop_attempts,
@@ -9561,18 +9659,20 @@ impl Player {
                         )
                     });
                     if ended_launch && actionable {
-                        self.diagnostics
-                            .record_log(LogLevel::Warning, &format!("engine stop failed: {error}"));
+                        self.diagnostics.record_log(
+                            LogLevel::Warning,
+                            LogText::of(&[&"engine stop failed: ", &EngineCause::from(&error)]),
+                        );
                     } else {
                         // A sign-out clears the problem before it is recorded, so the refusal
                         // has a line of its own: by kind, and once, not at every retried `Stop`.
                         if self.cleanup_attempts == 1 {
                             self.diagnostics.record_log(
                                 LogLevel::Warning,
-                                &format!("engine stop failed: {}", engine_failure_kind(&error)),
+                                LogText::of(&[&"engine stop failed: ", &EngineCause::from(&error)]),
                             );
                         }
-                        self.media_problem(error.to_string(), true);
+                        self.engine_problem(&error, true);
                     }
                     complete = false;
                 }
@@ -9747,7 +9847,15 @@ impl Player {
     }
 
     fn fail_active_stream(&mut self, message: String) {
-        self.end_active_stream(PlayerProblem::new(ProblemKind::Media, message, false));
+        self.fail_active_stream_because(message, ProblemCause::Unspecified);
+    }
+
+    /// [`Self::fail_active_stream`] for a failure that came from an engine or a request: `message`
+    /// may quote it, `cause` is what the diagnostics get.
+    fn fail_active_stream_because(&mut self, message: String, cause: ProblemCause) {
+        self.end_active_stream(
+            PlayerProblem::new(ProblemKind::Media, message, false).because(cause),
+        );
     }
 
     /// End the stream because the sign-in was refused mid-session, showing `problem` (the
@@ -9967,10 +10075,12 @@ impl Player {
                 // reads the bundle, not this process's stderr.
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!(
-                        "stats POST failed, dropping a batch of {} sample(s): {error}",
-                        batch.len()
-                    ),
+                    LogText::of(&[
+                        &"stats POST failed, dropping a batch of ",
+                        &batch.len(),
+                        &" sample(s): ",
+                        &error.cause(),
+                    ]),
                 );
                 self.back_off_telemetry();
             }
@@ -10004,8 +10114,10 @@ impl Player {
 
     fn tell_engine_bench(&mut self, tap: Option<crate::bench::BenchTap>) {
         if let Err(error) = lock(&self.media).execute(CandidateCommand::SetBenchTap(tap)) {
-            self.diagnostics
-                .record_log(LogLevel::Warning, &format!("bench tap refused: {error}"));
+            self.diagnostics.record_log(
+                LogLevel::Warning,
+                LogText::of(&[&"bench tap refused: ", &EngineCause::from(&error)]),
+            );
         }
     }
 
@@ -10078,10 +10190,12 @@ impl Player {
             Err(error) => {
                 self.diagnostics.record_log(
                     LogLevel::Warning,
-                    &format!(
-                        "trace/events POST failed, dropping {} event(s): {error}",
-                        batch.len()
-                    ),
+                    LogText::of(&[
+                        &"trace/events POST failed, dropping ",
+                        &batch.len(),
+                        &" event(s): ",
+                        &error.cause(),
+                    ]),
                 );
                 self.back_off_telemetry();
             }
@@ -10174,8 +10288,12 @@ impl Player {
         ));
     }
 
-    fn media_problem(&mut self, message: String, retryable: bool) {
-        self.set_problem(PlayerProblem::new(ProblemKind::Media, message, retryable));
+    /// The media engine refused a command.
+    fn engine_problem(&mut self, error: &CandidateFailure, retryable: bool) {
+        self.set_problem(
+            PlayerProblem::new(ProblemKind::Media, error.to_string(), retryable)
+                .because(ProblemCause::Engine(EngineCause::from(error))),
+        );
     }
 
     fn set_problem(&mut self, problem: PlayerProblem) {
@@ -10317,6 +10435,7 @@ fn control_problem(error: &ControlFailure) -> PlayerProblem {
         min_client_version,
         latest_client_version,
         server_failure: None,
+        cause: ProblemCause::Request(error.cause()),
     }
 }
 
@@ -10342,6 +10461,7 @@ fn compatibility_problem(error: &ControlFailure) -> PlayerProblem {
         latest_client_version,
         server_failure: None,
         home_in_use_reason: None,
+        cause: ProblemCause::Request(error.cause()),
     }
 }
 
@@ -10697,7 +10817,7 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         self.delete_session_returning(&session_id.to_string())
             .map(|session| session.map(project_session))
             .map_err(|error| {
-                crate::log_line!("player: session release: {}", answer_kind(&error));
+                crate::log_line!("player: session release: {}", error.cause());
                 map_api_error(error)
             })
     }
@@ -11501,40 +11621,6 @@ fn api_error_status(error: &ApiError) -> String {
         ApiError::Decode(_) => "undecodable answer".to_owned(),
         ApiError::InvalidCredentials => "401 invalid_credentials".to_owned(),
     }
-}
-
-/// An engine's refusal for a log line, by kind alone: its own text can come from a library or the
-/// network and name anything.
-fn engine_failure_kind(error: &CandidateFailure) -> &'static str {
-    match error {
-        CandidateFailure::Contract(_) => "contract error",
-        CandidateFailure::Media(_) => "media error",
-        CandidateFailure::Unavailable(_) => "no media engine",
-    }
-}
-
-/// A failed request for a log line, by kind and HTTP status alone: [`api_error_status`] without
-/// the server's own code, which is an open string from the answer's body.
-fn answer_kind(error: &ApiError) -> String {
-    let status = match error {
-        ApiError::NotAuthenticated => return "not sent (not signed in)".to_owned(),
-        ApiError::Transport(_) => return "no answer".to_owned(),
-        ApiError::Decode(_) => return "an answer that could not be read".to_owned(),
-        ApiError::Validation(_) => 400,
-        ApiError::Unauthorized | ApiError::InvalidCredentials => 401,
-        ApiError::Forbidden | ApiError::HttpsRequired { .. } => 403,
-        ApiError::NotFound => 404,
-        ApiError::Conflict { .. }
-        | ApiError::Launch {
-            error: LaunchError::SessionQuotaExceeded,
-            ..
-        } => 409,
-        ApiError::ClientTooOld { .. } => 426,
-        ApiError::RateLimited { .. } => 429,
-        ApiError::Launch { .. } => 503,
-        ApiError::Server { status, .. } => *status,
-    };
-    format!("answered {status}")
 }
 
 fn map_api_error(error: ApiError) -> ControlFailure {
@@ -12656,8 +12742,17 @@ mod wire_projection_tests {
         player.build_diagnostics();
         let bundle = player.diagnostics().expect("diagnostics bundle");
         assert!(
-            bundle.json.contains("idle: transport lost"),
-            "server error_message should be logged in diagnostics"
+            bundle.json.contains(
+                "server ended played session as failed (end_reason=IdleTimeout): no failure \
+                 code, a message of 20 characters"
+            ),
+            "the end should be logged in diagnostics: {}",
+            bundle.json
+        );
+        assert!(
+            !bundle.json.contains("idle: transport lost"),
+            "the server's own text: {}",
+            bundle.json
         );
 
         // First writer wins: an earlier `stopping` with `host_draining` is not replaced by a

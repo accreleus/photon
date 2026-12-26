@@ -32,10 +32,15 @@ use std::collections::{BTreeMap, VecDeque};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::failure_cause::{ProblemCause, RequestCause, StreamCause};
+use crate::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
+use crate::log_text::LogText;
 use crate::media_candidate::{
     CandidateIdentity, FailureKind, MetricName, PeerConnection, TrustPolicy,
 };
-use crate::player::{PlaybackEvent, PlaybackPhase, PlayerProblem, PlayerState};
+use crate::player::{
+    LaunchStage, PlaybackEvent, PlaybackPhase, PlayerProblem, PlayerState, ProblemKind,
+};
 use crate::stream_health::StreamHealth;
 
 /// What replaces a secret. One constant so a test can assert on it without copying the spelling.
@@ -443,21 +448,28 @@ pub struct PhaseTransition {
     pub event: PlaybackEvent,
 }
 
-/// One problem the player raised, as it was raised.
+/// One problem the player raised, as it was raised: its values, and none of its text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProblemRecord {
     pub at_monotonic_ms: u64,
-    pub kind: String,
-    pub message: String,
+    pub kind: ProblemKind,
+    /// Why, where the kind does not say it all. The problem's `message` is for the screen: it can
+    /// be a transport's, an engine's or the server's own text, and is not recorded.
+    pub cause: Option<ProblemCause>,
     pub retryable: bool,
-    pub launch_stage: Option<String>,
+    /// Which refusal of a launch it is, when it is one. The status alone does not say: a server
+    /// with no free GPU and one whose hosts are not ready both answer 503.
+    pub launch_refusal: Option<LaunchOutcomeKind>,
+    /// What holds the home, on a refusal for that, when the server said it.
+    pub home_in_use_reason: Option<HomeInUseReason>,
+    pub launch_stage: Option<LaunchStage>,
     /// The engine's typed verdict (#119), when the failure carried one.
-    pub failure_kind: Option<String>,
+    pub failure_kind: Option<StreamCause>,
     /// The codec a [`FailureKind::DecodeUnsupported`] named.
     ///
-    /// Broken out rather than left inside the prose `message`: the whole point of typing the
-    /// failure was that nobody downstream should have to parse a sentence to learn which codec
-    /// was unplayable, and a bundle read by a person or a script is downstream.
+    /// A field of its own: the whole point of typing the failure was that nobody downstream should
+    /// have to parse a sentence to learn which codec was unplayable, and a bundle read by a person
+    /// or a script is downstream.
     pub failure_codec: Option<String>,
 }
 
@@ -581,30 +593,24 @@ impl DiagnosticsRecorder {
         let Some(problem) = problem else {
             return;
         };
-        let message = redact(&problem.message);
-        *self.redactions.entry("problems").or_default() += message.count;
         let kind = problem
             .launch_failure
             .as_ref()
             .and_then(|failure| failure.failure_kind.as_ref());
         self.problems.push(ProblemRecord {
             at_monotonic_ms,
-            kind: format!("{:?}", problem.kind),
-            message: message.text,
-            retryable: problem.retryable,
-            launch_stage: problem
-                .launch_failure
-                .as_ref()
-                .map(|failure| failure.stage.as_str().to_string()),
-            failure_kind: kind.map(|kind| {
-                match kind {
-                    FailureKind::Pipeline => "pipeline",
-                    FailureKind::Transport => "transport",
-                    FailureKind::DecodeUnsupported { .. } => "decode_unsupported",
-                    FailureKind::OfferRefused => "offer_refused",
-                }
-                .to_string()
+            kind: problem.kind.clone(),
+            cause: Some(problem.cause).filter(|cause| {
+                !matches!(
+                    cause,
+                    ProblemCause::Unspecified | ProblemCause::Request(RequestCause::Unspecified)
+                )
             }),
+            retryable: problem.retryable,
+            launch_refusal: problem.launch_refusal,
+            home_in_use_reason: problem.home_in_use_reason,
+            launch_stage: problem.launch_failure.as_ref().map(|failure| failure.stage),
+            failure_kind: kind.map(StreamCause::from),
             failure_codec: match kind {
                 Some(FailureKind::DecodeUnsupported { codec }) => Some(codec.clone()),
                 _ => None,
@@ -616,10 +622,10 @@ impl DiagnosticsRecorder {
         self.recovery.push(record);
     }
 
-    /// Take one engine log line. Scrubbed here, on the way in, so a credential is never resident
-    /// in the ring even if no bundle is ever built.
-    pub fn record_log(&mut self, level: LogLevel, line: &str) {
-        let scrubbed = redact(line);
+    /// Take one log line. It cannot hold a text from outside this program ([`LogText`]), and is
+    /// scrubbed here all the same, on the way in.
+    pub fn record_log(&mut self, level: LogLevel, line: impl Into<LogText>) {
+        let scrubbed = redact(line.into().as_str());
         *self.redactions.entry("engine_log").or_default() += scrubbed.count;
         self.logs.push(EngineLogLine {
             level,
@@ -825,20 +831,21 @@ impl DiagnosticsRecorder {
             .map(|problem| {
                 json!({
                     "at_monotonic_ms": problem.at_monotonic_ms,
-                    "kind": problem.kind,
-                    "message": problem.message,
+                    "kind": format!("{:?}", problem.kind),
+                    "cause": problem.cause.map(|cause| cause.to_string()),
                     "retryable": problem.retryable,
-                    "launch_stage": problem.launch_stage,
-                    "failure_kind": problem.failure_kind,
+                    // By their names in the code, as the kind: neither holds a text.
+                    "launch_refusal": problem.launch_refusal.map(|kind| format!("{kind:?}")),
+                    "home_in_use_reason": problem
+                        .home_in_use_reason
+                        .map(|reason| format!("{reason:?}")),
+                    "launch_stage": problem.launch_stage.map(|stage| stage.as_str()),
+                    "failure_kind": problem.failure_kind.map(|kind| kind.words()),
                     "failure_codec": problem.failure_codec,
                 })
             })
             .collect();
-        sections.push(section(
-            "problems",
-            problems.len(),
-            self.redactions.get("problems").copied().unwrap_or(0),
-        ));
+        sections.push(section("problems", problems.len(), 0));
         root.insert("problems".into(), list(problems, self.problems.dropped()));
 
         let recovery: Vec<Value> = self
@@ -1004,26 +1011,11 @@ mod tests {
         }
     }
 
-    /// NCR-15 item 5: a synthetic bearer-shaped secret (43 url-safe base64 characters -- the same
-    /// shape a real minted token has) run through both leak surfaces the bundle actually has for
-    /// free text (an engine log line and a problem message), then through a full `bundle()`
-    /// assembly. The token must not appear anywhere in the resulting document, and `[REDACTED]`
-    /// must appear in its place.
-    ///
-    /// Deliberately synthetic, not the literal token from the live verification this test is
-    /// modelled on: a real bearer minted against lab-host (`scripts/dev/rig-dev-login.sh lab-host --ttl 5m
-    /// --json`), confirmed live via a direct `GET /v1/me` -> 200, then run through this exact
-    /// scenario before this test existed -- see the PR body for that run, not this file. A
-    /// credential must never enter git history, expired or not; this test hits no network and
-    /// needs no live secret to prove the same code path -- see `redact()`'s own three matching
-    /// rules, which do not care whether the value they matched was ever real.
-    ///
-    /// This is also deliberately not a claim that `bundle()` "scrubbed" the token -- per this
-    /// module's own doc comment, no field in `bundle()` is ever written from a token in the first
-    /// place (confirmed separately: `PlayerState`, the only input `bundle()` reads, has no
-    /// token-shaped field at all). What this proves is the belt *and* the suspenders: even forced
-    /// into the one class of content `bundle()` cannot enumerate -- free text from elsewhere -- a
-    /// bearer-shaped secret still does not survive.
+    /// NCR-15 item 5: a synthetic bearer-shaped secret (43 url-safe base64 characters, the shape a
+    /// real minted token has) in the two places that once took free text, then through a full
+    /// `bundle()`. A problem's message is not taken at all. A log line cannot hold a text from
+    /// outside ([`LogText`]), so here the secret is a sentence of the test's own: the scrubber
+    /// behind that type still removes it.
     #[test]
     fn a_bearer_shaped_secret_does_not_survive_into_the_bundle() {
         // Synthetic, not a real credential: 43 url-safe base64 characters (sha256 of a fixed test
@@ -1034,7 +1026,10 @@ mod tests {
         let mut recorder = DiagnosticsRecorder::new();
         recorder.record_log(
             LogLevel::Error,
-            &format!("signaling handshake failed: Authorization: Bearer {SYNTHETIC_BEARER}"),
+            LogText::of(&[
+                &"signaling handshake failed: Authorization: Bearer ",
+                &SYNTHETIC_BEARER,
+            ]),
         );
         recorder.record_problem_if_changed(
             1_000,
@@ -1052,6 +1047,7 @@ mod tests {
                 launch_refusal: None,
                 server_failure: None,
                 home_in_use_reason: None,
+                cause: Default::default(),
             }),
         );
 
@@ -1073,10 +1069,8 @@ mod tests {
             .iter()
             .find(|section| section.name == "problems")
             .expect("a problems section");
-        assert!(
-            problems_section.redactions > 0,
-            "the problems section must report the redaction it performed"
-        );
+        assert_eq!(problems_section.item_count, 1);
+        assert_eq!(problems_section.redactions, 0, "there was no text to scrub");
         let engine_log_section = bundle
             .sections
             .iter()

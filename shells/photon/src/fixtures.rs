@@ -2593,6 +2593,7 @@ fn lifecycle_fixtures() -> Vec<Fixture> {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     };
     let taken = crate::model::loader::failure_card(&problem(
         ProblemKind::TakenOver,
@@ -3199,6 +3200,7 @@ fn failure_card(expanded: bool) -> Screen {
             state_detail: Some("app_never_presented".to_owned()),
         })),
         home_in_use_reason: None,
+        cause: Default::default(),
     };
     let failure = crate::model::loader::failure_card(&problem).expect("a card");
     Screen::Session(Session {
@@ -3337,6 +3339,7 @@ fn toast_frame(case: ToastCase) -> Screen {
         launch_refusal: Some(refusal),
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     };
     frame.toast = Some(crate::screens::ToastPanel {
         toast: crate::model::loader::launch_toast(&problem, "Rally Forever"),

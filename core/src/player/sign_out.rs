@@ -15,7 +15,8 @@ use super::{ControlFailure, Player, PlayerProblem, ProblemKind};
 use crate::control::exchange::Sent;
 use crate::control::RevokeError;
 use crate::diagnostics::LogLevel;
-use crate::launch_wait::SilenceCause;
+use crate::failure_cause::{RequestCause, TransportCause};
+use crate::log_text::LogText;
 
 /// The request never reached the server, so the sign-in there is as it was.
 const NOT_SENT: &str = "You are signed out here. The server could not be reached, so it keeps \
@@ -36,13 +37,13 @@ const REFUSED: &str = "You are signed out here. The server answered with an erro
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignOutFailure {
     /// The request certainly never reached the server.
-    NotSent(SilenceCause),
+    NotSent(TransportCause),
     /// No answer came, and the request may have reached the server.
-    Unanswered(SilenceCause),
+    Unanswered(TransportCause),
     /// The server answered with an error.
     Refused {
-        /// What the log says of it ([`super::answer_kind`]).
-        answer: String,
+        /// What the log says of it.
+        answer: RequestCause,
         failure: ControlFailure,
     },
 }
@@ -51,11 +52,11 @@ impl From<RevokeError> for SignOutFailure {
     fn from(error: RevokeError) -> Self {
         match error {
             RevokeError::Unanswered(silent) => match silent.sent {
-                Sent::No => SignOutFailure::NotSent(silent.cause.silence()),
-                Sent::Maybe => SignOutFailure::Unanswered(silent.cause.silence()),
+                Sent::No => SignOutFailure::NotSent(silent.cause),
+                Sent::Maybe => SignOutFailure::Unanswered(silent.cause),
             },
             RevokeError::Refused(error) => SignOutFailure::Refused {
-                answer: super::answer_kind(&error),
+                answer: error.cause(),
                 failure: super::map_api_error(error),
             },
         }
@@ -64,18 +65,15 @@ impl From<RevokeError> for SignOutFailure {
 
 impl SignOutFailure {
     /// The line for the log and the diagnostics: the kind of failure and the status only.
-    fn log(&self) -> String {
-        let cause = |cause: &SilenceCause| match cause {
-            SilenceCause::Certificate => "certificate",
-            SilenceCause::Unreachable => "unreachable",
-            SilenceCause::Timeout => "timeout",
+    fn log(&self) -> LogText {
+        const UNCONFIRMED: &str = "player: the server did not confirm the sign-out: ";
+        let no_answer = |sent, cause| RequestCause::NoAnswer { sent, cause };
+        let answer = match self {
+            SignOutFailure::NotSent(cause) => no_answer(Sent::No, *cause),
+            SignOutFailure::Unanswered(cause) => no_answer(Sent::Maybe, *cause),
+            SignOutFailure::Refused { answer, .. } => *answer,
         };
-        let what = match self {
-            SignOutFailure::NotSent(why) => format!("not sent ({})", cause(why)),
-            SignOutFailure::Unanswered(why) => format!("no answer ({})", cause(why)),
-            SignOutFailure::Refused { answer, .. } => answer.clone(),
-        };
-        format!("player: the server did not confirm the sign-out: {what}")
+        LogText::of(&[&UNCONFIRMED, &answer])
     }
 }
 
@@ -88,10 +86,10 @@ impl Player {
             return;
         }
         if let Some(problem) = self.state.problem.take() {
-            self.log_at_sign_out(&format!(
-                "player: a problem ended with the sign-out: {:?}",
-                problem.kind
-            ));
+            self.log_at_sign_out(LogText::of(&[
+                &"player: a problem ended with the sign-out: ",
+                &problem.kind,
+            ]));
         }
         self.host_lost_problem = None;
         self.transient_problem = None;
@@ -101,17 +99,17 @@ impl Player {
     /// attempt can be made, and a person who has signed out can do nothing about it: a line for
     /// the log. The adapter has logged what the server answered.
     pub(super) fn log_release_left_at_sign_out(&mut self) {
-        self.log_at_sign_out(&format!(
-            "player: signed out with the end of a session not confirmed, attempts: {}",
-            self.stop_attempts
-        ));
+        self.log_at_sign_out(LogText::of(&[
+            &"player: signed out with the end of a session not confirmed, attempts: ",
+            &self.stop_attempts,
+        ]));
     }
 
     /// The server did not confirm the sign-out: log why, and tell the person what is known. The
     /// notice is the player's problem like any other: the next sign-in clears it, and another
     /// server is another player.
     pub(super) fn note_unconfirmed_sign_out(&mut self, failure: SignOutFailure) {
-        self.log_at_sign_out(&failure.log());
+        self.log_at_sign_out(failure.log());
         if self.update_required() {
             return;
         }
@@ -140,7 +138,7 @@ impl Player {
             .is_some_and(|problem| problem.kind == ProblemKind::Compatibility)
     }
 
-    fn log_at_sign_out(&mut self, line: &str) {
+    fn log_at_sign_out(&mut self, line: LogText) {
         crate::log_line!("{line}");
         self.diagnostics.record_log(LogLevel::Warning, line);
     }
@@ -153,6 +151,7 @@ mod tests {
     use crate::control::{
         ApiError, ClientConfig, CredentialTransport, HttpRequest, HttpResponse, HttpTransport,
     };
+    use crate::failure_cause::CertificateReason;
     use crate::media_candidate::{
         CandidateConfig, CandidateRuntime, NativeSurface, NoMediaEngine, SystemMeasurementClock,
     };
@@ -256,7 +255,9 @@ mod tests {
     /// Each ending of the revoke, and no more said than it tells.
     #[test]
     fn the_notice_says_what_is_known_of_the_sign_in_on_the_server() {
-        let silent = |sent, cause| Exchange::silent(sent, cause, "tcp connect error");
+        let silent =
+            |sent, cause: TransportCause| Exchange::silent(sent, cause, "tcp connect error");
+        let expired = TransportCause::Certificate(CertificateReason::Expired);
         let threw = |name: &str| {
             XhrOutcome::Threw {
                 name: Some(name.into()),
@@ -266,10 +267,16 @@ mod tests {
         };
         for (revoke, said) in [
             // Certainly not sent: the server keeps the sign-in.
-            (silent(Sent::No, SilenceCause::Unreachable), Some(NOT_SENT)),
-            (silent(Sent::No, SilenceCause::Certificate), Some(NOT_SENT)),
+            (
+                silent(Sent::No, TransportCause::Unreachable),
+                Some(NOT_SENT),
+            ),
+            (silent(Sent::No, expired), Some(NOT_SENT)),
             // Perhaps sent: a timeout, and every failure in a browser.
-            (silent(Sent::Maybe, SilenceCause::Timeout), Some(UNANSWERED)),
+            (
+                silent(Sent::Maybe, TransportCause::Timeout),
+                Some(UNANSWERED),
+            ),
             (threw("NetworkError"), Some(UNANSWERED)),
             (threw("TimeoutError"), Some(UNANSWERED)),
             // Answered with an error.
@@ -333,7 +340,7 @@ mod tests {
     /// next sign-in. A sign-out after that one that the server confirms says nothing.
     #[test]
     fn the_notice_ends_with_the_next_sign_in() {
-        let lost = Exchange::silent(Sent::No, SilenceCause::Unreachable, "offline");
+        let lost = Exchange::silent(Sent::No, TransportCause::Unreachable, "offline");
         let (mut player, _) = signed_in(lost.clone());
         let said = player.dispatch(PlayerAction::SignOut).problem;
         assert_eq!(said.as_ref().map(|p| p.message.as_str()), Some(NOT_SENT));
@@ -367,18 +374,21 @@ mod tests {
             "https://quasar.example/v1/auth/logout: certificate not valid for nas.lan \
              (Authorization: Bearer {TOKEN})"
         );
-        let silent = |sent, cause| Exchange::silent(sent, cause, raw.as_str());
+        let silent = |sent, cause: TransportCause| Exchange::silent(sent, cause, raw.as_str());
         for (revoke, logged) in [
             (
-                silent(Sent::No, SilenceCause::Certificate),
-                "not sent (certificate)",
+                silent(
+                    Sent::No,
+                    TransportCause::Certificate(CertificateReason::WrongName),
+                ),
+                "not sent (certificate: issued for another name)",
             ),
             (
-                silent(Sent::No, SilenceCause::Unreachable),
+                silent(Sent::No, TransportCause::Unreachable),
                 "not sent (unreachable)",
             ),
             (
-                silent(Sent::Maybe, SilenceCause::Timeout),
+                silent(Sent::Maybe, TransportCause::Timeout),
                 "no answer (timeout)",
             ),
             (answered(503, "some_code"), "answered 503"),

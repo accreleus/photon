@@ -69,6 +69,7 @@ fn problem(kind: ProblemKind, message: &str) -> PlayerProblem {
         launch_refusal: None,
         server_failure: None,
         home_in_use_reason: None,
+        cause: Default::default(),
     }
 }
 
