@@ -2,6 +2,7 @@
 //! it: a press goes through `view::actions` to `AppModel`.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,11 +11,16 @@ use gpui::{Context, IntoElement, Render, Window};
 use photon::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
 use photon::elements;
 use photon::model::fixture::{FixtureRuntimes, TableReviewer};
-use photon::model::platform::{Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface};
+use photon::model::platform::{
+    Device, Host, Job, NoGameInput, Rect, RuntimeFactory, SystemClock, VideoSurface,
+};
 use photon::model::{AppModel, Lifecycle, Platform};
-use photon::screens::{self, Chrome, Focus, Page, Ring, Screen, Ui};
+use photon::runtime::{Published, Runtime, WorkerJob};
+use photon::screens::{self, Chrome, Focus, Page, Screen, Ui};
 use photon::view::{self, ModelView};
-use quasar_client_core::media_candidate::NativeSurface;
+use quasar_client_core::control_http::TransportFailure;
+use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+use quasar_client_core::player::{InputSink, LibraryState, PlayerAction};
 use quasar_client_core::storage::StoreError;
 use quasar_client_core::timing::Duration;
 
@@ -75,13 +81,112 @@ pub fn wait<T>(model: &mut AppModel, mut ready: impl FnMut(&mut AppModel) -> Opt
     }
 }
 
+/// What the fixture server says on top of its own: a session that plays the library's first
+/// game, and a picture that cannot keep up, for which the model raises its banner after a while.
+#[derive(Default)]
+pub struct Server {
+    pub plays: Cell<bool>,
+    pub struggles: Cell<bool>,
+}
+
+/// The fixture's runtimes, with what `Server` says.
+struct Runtimes(Rc<Server>);
+
+impl RuntimeFactory for Runtimes {
+    fn open(
+        &self,
+        server: &str,
+        trust: TrustPolicy,
+        key: Option<String>,
+    ) -> Result<Rc<dyn Runtime>, String> {
+        let inner = FixtureRuntimes.open(server, trust, key)?;
+        Ok(Rc::new(Playing(inner, Rc::clone(&self.0))))
+    }
+    fn media_engine(&self) -> bool {
+        true
+    }
+}
+
+struct Playing(Rc<dyn Runtime>, Rc<Server>);
+
+impl Runtime for Playing {
+    fn base_url(&self) -> &str {
+        self.0.base_url()
+    }
+    fn snapshot(&self) -> Published {
+        let mut published = self.0.snapshot();
+        if self.1.plays.get() {
+            let state = Arc::make_mut(&mut published.state);
+            let LibraryState::Ready { items, .. } = &state.library else {
+                panic!("the library is there")
+            };
+            let mut session = photon::model::fixture::active_session(items[0].id);
+            session.id = Some(uuid::Uuid::from_u128(0x5e55));
+            if self.1.struggles.get() {
+                use quasar_client_core::health::{ClientHealth, HealthResult};
+                session.stream_health.health = Some(HealthResult {
+                    class: ClientHealth::PresentationDegrading,
+                    reason: String::new(),
+                });
+            }
+            state.session = Some(session);
+            published.publishes += 1_000;
+            published.changes += 1_000;
+        }
+        published
+    }
+    fn dispatch(&self, action: PlayerAction) {
+        self.0.dispatch(action);
+    }
+    fn starts_sent(&self) -> u64 {
+        self.0.starts_sent()
+    }
+    fn with_player(&self, job: WorkerJob) {
+        self.0.with_player(job);
+    }
+    fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+        self.0.report_capabilities(facts, decoders);
+    }
+    fn last_transport_failure(&self) -> Option<TransportFailure> {
+        self.0.last_transport_failure()
+    }
+    fn take_input_sink(&self) -> Option<InputSink> {
+        None
+    }
+    fn attach_surface(&self, _: NativeSurface) {}
+    fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+    fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn present_tick(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel_launch(&self) {
+        self.0.cancel_launch();
+    }
+    fn begin_shutdown(&self) {
+        self.0.begin_shutdown();
+    }
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+    fn wait_finished(&self, limit: Duration) -> bool {
+        self.0.wait_finished(limit)
+    }
+}
+
 /// A model on Home, its library loaded.
 pub fn signed_in() -> AppModel {
+    signed_in_to(Rc::new(Server::default()))
+}
+
+/// The same, over a server that can be told to play.
+pub fn signed_in_to(server: Rc<Server>) -> AppModel {
     let mut model = AppModel::new(
         Platform {
             host: Rc::new(InlineHost),
             clock: Arc::new(SystemClock),
-            runtimes: Rc::new(FixtureRuntimes),
+            runtimes: Rc::new(Runtimes(server)),
             reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
             video: Rc::new(NoVideo),
             input: Rc::new(NoGameInput),
@@ -127,14 +232,16 @@ impl ModelView for LiveView {
 }
 
 impl Render for LiveView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = Rc::new(self.model.screen());
+        // The ring and the focus's rules of every host's frame (`view::ring`).
+        let ring = view::ring(&self.model, &screen, window, cx);
         let ui = Ui {
             actions: view::actions(&self.model, &screen, cx),
             focus: self.focus.clone(),
             chrome: Chrome::macos(),
             form: self.model.form(),
-            ring: Ring::none(),
+            ring,
             art: Default::default(),
             keyboard: self.model.keyboard_view(),
         };

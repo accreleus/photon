@@ -298,7 +298,10 @@ struct Live {
 
 impl Live {
     fn new() -> Live {
-        let model = live::signed_in();
+        Live::on(live::signed_in())
+    }
+
+    fn on(model: AppModel) -> Live {
         let (rig, view) = rig_of(move |app| LiveView {
             model,
             focus: Focus::new(app),
@@ -441,6 +444,45 @@ fn remember_password_is_pressed_without_the_keyboard() {
     assert_eq!(remember_changes(false), 1);
 }
 
+/// A screen reader's press on a banner while the session's menu is open: the banner goes, and the
+/// focus is on the menu's first section, not on a control that is drawn no longer. The keys that
+/// follow have their place in the menu.
+fn a_readers_press_on_a_banner_leaves_the_focus_in_the_menu() {
+    use photon::model::hud::HudTab;
+    let server = Rc::new(live::Server::default());
+    let live = Live::on(live::signed_in_to(Rc::clone(&server)));
+    server.plays.set(true);
+    server.struggles.set(true);
+    let shows = |model: &mut AppModel, id: &str| {
+        elements::elements(&model.screen())
+            .iter()
+            .any(|element| element.id == id)
+    };
+    // The model's own three seconds until it says that the picture cannot keep up.
+    live.model(|model| {
+        live::wait(model, |model| {
+            shows(model, elements::HUD_ALERT_DISMISS).then_some(())
+        });
+        model.hud_summon().expect("the menu opens");
+        live::wait(model, |model| match model.screen() {
+            Screen::Session(session) => (!session.room.frame.moving).then_some(()),
+            _ => None,
+        });
+    });
+    let games = elements::hud_tab(HudTab::Games);
+    assert!(usable(&live).contains(&games), "the menu is open");
+    live.rig.press(elements::HUD_ALERT_DISMISS);
+    assert!(
+        !usable(&live).contains(&elements::HUD_ALERT_DISMISS.to_owned()),
+        "the banner is gone"
+    );
+    live.rig.settle();
+    assert!(
+        live.rig.has_focus(&games),
+        "the focus is on the menu's first section"
+    );
+}
+
 fn with_nothing_modal_the_strip_goes_where_it_says() {
     let live = Live::new();
     for by in [Rig::press as fn(&Rig, &str), Rig::click] {
@@ -455,6 +497,10 @@ fn with_nothing_modal_the_strip_goes_where_it_says() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_readers_press_on_a_banner_leaves_the_focus_in_the_menu",
+        a_readers_press_on_a_banner_leaves_the_focus_in_the_menu,
+    ),
     (
         "a_press_behind_the_palette_changes_nothing",
         a_press_behind_the_palette_changes_nothing,
