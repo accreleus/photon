@@ -5,31 +5,36 @@
 //!
 //! # For the engine
 //!
-//! One lock holds the loop and the open codec's input side. Four callers take it:
+//! [`decoder`](super::decoder) is the only caller, and one lock of its own holds the loop. **No call
+//! into the codec is made with it held**, so a codec that hangs keeps nobody but its own thread, and
+//! everybody else can say so. Four callers take the lock, each for a moment:
 //!
-//! - **The streaming thread** calls [`DecodeLoop::offer`] for every unit and never waits. It sends
-//!   the keyframe request when told to, and wakes the codec thread when a unit was [`Fed::Held`].
-//!   [`Unit::pts_us`] comes from `PtsLedger::stamp`: which frame pays for which keyframe is told
-//!   by timestamps that rise, and the stream's own may not.
-//! - **The codec thread** repeats [`DecodeLoop::step`] and does what the [`Action`] says, outside
-//!   the lock. After `Wait` it calls [`DecodeLoop::pump`], takes one output (20 ms at most; with no
-//!   codec it waits that long for a surface or a wake) and gives it to [`DecodeLoop::output`],
-//!   whatever has happened meanwhile: a frame always goes back to its codec, shown or not. A call
-//!   into the codec that fails goes to [`DecodeLoop::failed`]. `Open` is answered with
-//!   [`DecodeLoop::opened`] in the same locked section that puts the codec's input side in; `Close`
-//!   takes the input side out before the codec is stopped, and is answered with
-//!   [`DecodeLoop::closed`] once the codec is deleted and a lease that is not current any more is
-//!   dropped. After `End` it lets go of everything, then calls [`DecodeLoop::let_go`]. A codec may
-//!   still be open then (`End` after [`DecodeLoop::overdue`] or [`DecodeLoop::abandon`]): its input
-//!   side is taken out under the lock before it is stopped and deleted, as for `Close`. With a
-//!   codec open it must step again within [`OPEN_LIMIT`], whatever it does in between (an output, a
-//!   frame released, a wait for a lock or a log): a thread blocked for longer is reported as
-//!   [`Outcome::CodecStuck`], and the session is over even if it then goes on.
+//! - **The streaming thread** calls [`DecodeLoop::offer`] for every unit. The unit is held or dropped;
+//!   it never gets to the codec from here. The thread sends the keyframe request when told to, and
+//!   wakes the codec thread when a unit was [`Fed::Held`]. [`Unit::pts_us`] comes from
+//!   `PtsLedger::stamp`: which frame pays for which keyframe is told by timestamps that rise, and the
+//!   stream's own may not.
+//! - **The codec thread** repeats [`DecodeLoop::step`] and does what the [`Action`] says. After `Wait`
+//!   it gives a frame that came out to [`DecodeLoop::output`], and takes the next unit with
+//!   [`DecodeLoop::take`]: the codec gets it with the lock free, and what became of it goes to
+//!   [`DecodeLoop::queued`]. A frame always goes back to its codec, shown or not, whatever has happened
+//!   meanwhile. Any other call that fails goes to [`DecodeLoop::failed`]. `Open` is answered with
+//!   [`DecodeLoop::opened`], and `Close` with [`DecodeLoop::closed`] once the codec is deleted and a
+//!   lease that is not current any more is dropped. After `End` it lets go of everything, then calls
+//!   [`DecodeLoop::let_go`]; a codec may still be open then (`End` after [`DecodeLoop::overdue`] or
+//!   [`DecodeLoop::abandon`]). With a codec open it must step again within [`OPEN_LIMIT`], whatever it
+//!   does in between: a thread blocked for longer is reported as [`Outcome::CodecStuck`], and the
+//!   session is over even if it then goes on.
 //! - **The engine's statistics tick** (each second) calls [`DecodeLoop::overdue`], since a codec
-//!   thread that hangs inside the NDK cannot say so itself, and [`DecodeLoop::asked`] when it asks
-//!   for a keyframe of its own accord.
+//!   thread that hangs inside the NDK cannot say so itself. Whoever sends a keyframe request that this
+//!   loop did not ask for calls [`DecodeLoop::asked`].
 //! - **Teardown** calls [`DecodeLoop::stop`], and [`DecodeLoop::abandon`] if the thread has not
 //!   ended when its own wait is over.
+//!
+//! **What is held is bounded.** The thread takes a unit as soon as it is woken, so the hold is empty
+//! but for moments. While the codec has no free input buffer, [`HELD_UNITS`] may wait. While it is not
+//! open yet, has not caught up, or the thread is busy, [`HOLD_TIME`] and [`HOLD_BYTES`] bound them. One
+//! more, and all are dropped until the next keyframe.
 //!
 //! ```text
 //!  no codec --Open--> opening --opened--> running --Close--> closing --closed--> no codec
@@ -91,6 +96,12 @@
 //!   close one: on a static screen, a dead decoder that was also slow to open is reported by policy
 //!   first, as a launch without a picture.
 //!
+//! **A unit that does not fit** into the decoder's input buffer is the stream's doing and not the
+//! decoder's. It is dropped, and decoding goes on at the next keyframe, which is asked for. If those
+//! are too large as well for [`TOO_LARGE_LIMIT`], the session ends as [`Outcome::TooLarge`]. This clock
+//! runs on through a recovery too, for it goes only from one such unit to the next, and it ends before
+//! the 21 s of `VideoWatch`, which sees no frames and would blame the connection.
+//!
 //! **Parked** ([`Phase::Parked`]) and **opening** ([`Phase::Opening`]) are no stalls, so
 //! `VideoWatch` skips its keyframe rung in both. Both have ends of their own, before its ICE
 //! restart: [`PARKED_LIMIT`] with the window visible is [`Outcome::NoSurface`], [`OPEN_LIMIT`] is
@@ -116,8 +127,8 @@ pub(crate) const HELD_UNITS: usize = 3;
 /// How long units are held for a codec that is not open yet, and again until it has caught up.
 pub(crate) const HOLD_TIME: Duration = Duration::from_millis(500);
 
-/// The most bytes held for a codec that is not open yet, behind the keyframe: that is held whatever
-/// its size.
+/// The most bytes held for a codec that is not open yet or a thread that is busy, behind the keyframe
+/// that the hold starts with: that one is held whatever its size.
 pub(crate) const HOLD_BYTES: usize = 8 * 1024 * 1024;
 
 /// The least time between two keyframe requests.
@@ -133,6 +144,13 @@ pub(crate) const PICTURE_LIMIT: Duration = Duration::from_secs(25);
 /// How long the open codec may owe a frame it cannot keep, or have no room for a unit: the
 /// decoder's fault, and told before the connection's recoveries run out (the module docs).
 pub(crate) const MUTE_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long keyframes may be too large for the decoder, one after another.
+pub(crate) const TOO_LARGE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most that one of them adds to that time, instead of [`MAX_GAP`]: a host may take longer than a
+/// second for each. With more than this between two, the connection may well be at fault.
+pub(crate) const TOO_LARGE_GAP: Duration = Duration::from_secs(3);
 
 /// The most frames a decoder may keep back: H.264 and H.265 both bound its picture buffer at 16.
 pub(crate) const MAX_KEPT: u32 = 16;
@@ -152,6 +170,7 @@ const _: () = assert!(
     MAX_GAP.as_millis() < CLOSE_LIMIT.as_millis()
         && MAX_GAP.as_millis() < OPEN_LIMIT.as_millis()
         && MAX_GAP.as_millis() < MUTE_LIMIT.as_millis()
+        && TOO_LARGE_GAP.as_millis() < TOO_LARGE_LIMIT.as_millis()
         && MAX_GAP.as_millis() < PARKED_LIMIT.as_millis()
         && MAX_GAP.as_millis() < PICTURE_LIMIT.as_millis()
 );
@@ -169,12 +188,13 @@ pub(crate) const FORGIVE_AFTER: Duration = Duration::from_secs(5);
 /// Codecs left behind in one process before it opens no more.
 pub(crate) const MAX_LEFT_BEHIND: usize = 3;
 
-/// The input side of a decoder: `AMediaCodec` on Android, a script in the tests.
-pub(crate) trait CodecInput {
-    type Error: Display;
-
-    /// Give the decoder `unit`. `Ok(false)`: no input buffer is free now (never waits).
-    fn queue(&mut self, unit: &[u8], pts_us: i64, key: bool) -> Result<bool, Self::Error>;
+/// What became of a unit that was given to the decoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// It has it.
+    Taken,
+    /// The unit does not fit into an input buffer, which has `space` bytes. It never will.
+    TooLarge { space: usize },
 }
 
 /// One surface: the shell's target, and which of its surfaces in turn.
@@ -212,9 +232,7 @@ pub(crate) struct Unit<'a> {
 /// What became of a unit offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fed {
-    /// The decoder has it.
-    Queued,
-    /// Held, in order, until the decoder can take it.
+    /// Held, in order, until the codec thread takes it.
     Held,
     /// Dropped. `ask_keyframe`: ask the sender for one now (already rate-limited).
     Dropped { ask_keyframe: bool },
@@ -258,8 +276,52 @@ pub(crate) enum Outcome {
     /// A picture was owed for [`PICTURE_LIMIT`]. `keyframe_came`: the host did its part, and the
     /// decoder made nothing of it or did not even take it.
     NoPicture { keyframe_came: bool },
+    /// The same, and one of the units, of `unit` bytes, was more than the decoder takes at once: it is
+    /// the stream that this decoder cannot be given. After [`TOO_LARGE_LIMIT`] if they keep coming.
+    TooLarge { unit: usize, space: usize },
     /// The codec hangs in its own code, and keeps this surface.
     CodecStuck { on: SurfaceId, opening: bool },
+}
+
+impl Outcome {
+    /// Whether the decoder is to blame, as far as can be told, so that another one is worth a try. Not
+    /// for a stream that does not fit into it, a host that sends no keyframe or a missing surface.
+    pub(crate) fn blames_decoder(&self) -> bool {
+        match self {
+            Outcome::CodecFailed(_)
+            | Outcome::CodecStuck { .. }
+            | Outcome::NoPicture {
+                keyframe_came: true,
+            } => true,
+            Outcome::Stopped
+            | Outcome::NoSurface
+            | Outcome::TooLarge { .. }
+            | Outcome::NoPicture {
+                keyframe_came: false,
+            } => false,
+        }
+    }
+
+    /// Whether it is this device that could not show the video, and the network has no part in it: what
+    /// the person is told to look at. That it is the decoder is not exact for a missing surface or for
+    /// pictures that do not fit, but the connection would be the wrong place to look. A keyframe that
+    /// never came is not this device's: the host did not send it, or it was lost on the way.
+    pub(crate) fn is_this_device(&self) -> bool {
+        match self {
+            Outcome::CodecFailed(_)
+            | Outcome::CodecStuck { .. }
+            | Outcome::NoPicture {
+                keyframe_came: true,
+            }
+            | Outcome::TooLarge { .. }
+            | Outcome::NoSurface => true,
+            // Nobody is told of the first one.
+            Outcome::Stopped
+            | Outcome::NoPicture {
+                keyframe_came: false,
+            } => false,
+        }
+    }
 }
 
 impl Display for Outcome {
@@ -273,6 +335,11 @@ impl Display for Outcome {
             Outcome::NoPicture {
                 keyframe_came: true,
             } => f.write_str("the video decoder gives no picture"),
+            Outcome::TooLarge { unit, space } => write!(
+                f,
+                "the video's pictures are too large for the decoder: one has {unit} bytes, and it \
+                 takes {space} at once"
+            ),
             Outcome::CodecFailed(error) => write!(f, "the video decoder failed: {error}"),
             Outcome::CodecStuck { opening: true, .. } => {
                 f.write_str("the video decoder does not start")
@@ -287,8 +354,6 @@ impl Display for Outcome {
 /// What a decoder gives out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Output {
-    /// Nothing within the wait.
-    None,
     /// A decoded picture, in the decoder's buffer `index`, queued with `pts_us`.
     Frame { index: usize, pts_us: i64 },
     /// The pictures that follow are this size (the visible one, after cropping).
@@ -340,13 +405,15 @@ pub(crate) struct Dropped {
     pub(crate) leading: u64,
     /// The codec failed.
     pub(crate) failed: u64,
+    /// It did not fit into the decoder's input buffer.
+    pub(crate) too_large: u64,
 }
 
-/// A unit waiting for the decoder.
+/// A unit waiting for the decoder, or on its way into it.
 #[derive(Debug)]
-struct HeldUnit {
-    data: Vec<u8>,
-    pts_us: i64,
+pub(crate) struct HeldUnit {
+    pub(crate) data: Vec<u8>,
+    pub(crate) pts_us: i64,
     key: bool,
 }
 
@@ -367,8 +434,13 @@ impl Clock {
 
     /// The time spent. The time since the last look is added if the clock ran at both (`runs`).
     fn look(&mut self, now: Instant, runs: bool) -> Duration {
+        self.look_within(MAX_GAP, now, runs)
+    }
+
+    /// The same, for a clock that is looked at less often: `gap` is the most that one look adds.
+    fn look_within(&mut self, gap: Duration, now: Instant, runs: bool) -> Duration {
         if let (Some(last), true) = (self.last, runs) {
-            self.spent += now.saturating_duration_since(last).min(MAX_GAP);
+            self.spent += now.saturating_duration_since(last).min(gap);
         }
         // Two threads look, each with a `now` from before it had the lock.
         self.last = runs.then(|| self.last.map_or(now, |last| last.max(now)));
@@ -418,6 +490,8 @@ pub(crate) struct DecodeLoop {
     held_since: Option<Instant>,
     /// What was held for a codec being opened is not all in it yet.
     backlog: bool,
+    /// The open codec had no free input buffer when the thread last looked.
+    full: bool,
     asked_at: Option<Instant>,
     /// No frame shown yet from the keyframe that ends, or ended, the last wait.
     owed: bool,
@@ -425,6 +499,10 @@ pub(crate) struct DecodeLoop {
     owed_from: Option<(i64, Instant)>,
     /// A keyframe arrived for the codec, or for the one on its way, since the picture is owed.
     keyframe_came: bool,
+    /// The last unit that was too large, and the space there was, while a picture is owed.
+    oversize: Option<(usize, usize)>,
+    /// From one such unit to the next, since the last picture.
+    oversized: Clock,
     /// Runs while a picture is owed and could be shown, since the last frame.
     starved: Clock,
     /// Units the open codec took since its last frame.
@@ -462,10 +540,13 @@ impl DecodeLoop {
             held: VecDeque::new(),
             held_since: None,
             backlog: false,
+            full: false,
             asked_at: None,
             owed: true,
             owed_from: None,
             keyframe_came: false,
+            oversize: None,
+            oversized: Clock::default(),
             starved: Clock::default(),
             unanswered: 0,
             mute: Clock::default(),
@@ -506,13 +587,8 @@ impl DecodeLoop {
 
     // --- units in -------------------------------------------------------------------------------
 
-    /// A unit arrived. `input`: the open codec, when there is one.
-    pub(crate) fn offer<I: CodecInput>(
-        &mut self,
-        input: Option<&mut I>,
-        unit: Unit<'_>,
-        now: Instant,
-    ) -> Fed {
+    /// A unit arrived.
+    pub(crate) fn offer(&mut self, unit: Unit<'_>, now: Instant) -> Fed {
         const DROPPED: Fed = Fed::Dropped {
             ask_keyframe: false,
         };
@@ -529,11 +605,15 @@ impl DecodeLoop {
         let key = start.is_some();
         let mut follows_on = !self.awaiting_key && !discont;
         if start.is_some() {
+            let flowed = self.flows();
             self.format = start;
-            // The decoder can go on here at once.
-            let overtaken = self.clear_held();
-            self.dropped.overflow += overtaken;
-            follows_on &= overtaken == 0 && self.feeds();
+            // The decoder can go on here at once, so what waits for it is left out. What only waits for
+            // the thread is not.
+            if !(flowed && self.flows() && self.has_room(data.len(), now)) {
+                let overtaken = self.clear_held();
+                self.dropped.overflow += overtaken;
+                follows_on &= overtaken == 0 && self.feeds();
+            }
         }
         if self.surface.is_none() {
             self.dropped.parked += 1;
@@ -560,23 +640,6 @@ impl DecodeLoop {
             Picture::Leading | Picture::Other => {}
         }
         self.keyframe_came |= key && self.owed;
-        if let Some(input) = input.filter(|_| self.feeds()) {
-            self.pump(input, now);
-            if self.held.is_empty() && self.feeds() {
-                match input.queue(data, pts_us, key) {
-                    Ok(true) => {
-                        self.took(pts_us, now);
-                        return Fed::Queued;
-                    }
-                    Ok(false) => self.refused(now),
-                    Err(error) => self.failed(&error),
-                }
-            }
-            if !self.feeds() {
-                self.dropped.failed += 1;
-                return DROPPED;
-            }
-        }
         if !self.has_room(data.len(), now) {
             self.dropped.overflow += self.clear_held() + 1;
             self.resync();
@@ -593,32 +656,45 @@ impl DecodeLoop {
         Fed::Held
     }
 
+    /// Whether units go through the hold into the open codec as they come.
+    fn flows(&self) -> bool {
+        self.feeds() && !self.full && !self.backlog
+    }
+
     /// Whether the hold takes another unit of `bytes`.
     fn has_room(&self, bytes: usize, now: Instant) -> bool {
         let Some(since) = self.held_since else {
             return true;
         };
-        if self.feeds() && !self.backlog {
+        if self.feeds() && self.full && !self.backlog {
             return self.held.len() < HELD_UNITS;
         }
-        // Only the first can be a keyframe: one that comes later replaces what is held.
-        let deltas = self.held.iter().filter(|unit| !unit.key);
-        let behind: usize = deltas.map(|unit| unit.data.len()).sum();
+        let first = usize::from(self.held.front().is_some_and(|unit| unit.key));
+        let behind = self.held.iter().skip(first);
+        let behind: usize = behind.map(|unit| unit.data.len()).sum();
         now.saturating_duration_since(since) < HOLD_TIME && behind + bytes <= HOLD_BYTES
     }
 
-    /// The codec has this unit. The first one it gets while a picture is owed is a sync point.
-    fn took(&mut self, pts_us: i64, now: Instant) {
+    /// The codec has this unit. The first one it gets while a picture is owed is a sync point, unless
+    /// the picture is owed for a loss since the unit was taken: its frame does not show what was lost.
+    fn took(&mut self, unit: &HeldUnit, now: Instant) {
         self.unanswered = self.unanswered.saturating_add(1);
         self.refusing = Clock::default();
-        if self.owed && self.owed_from.is_none() {
-            self.owed_from = Some((pts_us, now));
+        if self.owed && self.owed_from.is_none() && unit.key && !self.awaiting_key {
+            self.owed_from = Some((unit.pts_us, now));
         }
     }
 
-    /// The codec has no room for a unit.
-    fn refused(&mut self, now: Instant) {
-        self.refusing.look(now, self.visible);
+    /// A unit is larger than an input buffer. No fault of the codec's, which has room: it goes on with
+    /// a keyframe, which may well be smaller. What is held follows on from the lost unit.
+    fn does_not_fit(&mut self, unit: usize, space: usize, now: Instant) {
+        let visible = self.visible;
+        self.oversized.look_within(TOO_LARGE_GAP, now, visible);
+        self.refusing = Clock::default();
+        self.oversize = Some((unit, space));
+        self.dropped.too_large += 1;
+        self.dropped.overflow += self.clear_held();
+        self.resync();
     }
 
     /// Nothing goes in until a sync point, and nobody sees the picture until it is out.
@@ -632,32 +708,47 @@ impl DecodeLoop {
         self.owed_from = None;
     }
 
-    /// Give the open codec what is held, oldest first, for as long as it takes it. How many it
-    /// took.
-    pub(crate) fn pump<I: CodecInput>(&mut self, input: &mut I, now: Instant) -> usize {
-        let mut taken = 0;
-        while self.feeds() {
-            let Some(unit) = self.held.front() else {
-                break;
-            };
-            let pts_us = unit.pts_us;
-            match input.queue(&unit.data, pts_us, unit.key) {
-                Ok(true) => {
-                    self.held.pop_front();
-                    if self.held.is_empty() {
-                        self.clear_held();
-                    }
-                    self.took(pts_us, now);
-                    taken += 1;
-                }
-                Ok(false) => {
-                    self.refused(now);
-                    break;
-                }
-                Err(error) => self.failed(&error),
+    /// The next unit for the open codec, which has a free input buffer if `room`. The caller gives it
+    /// to the codec with no lock held, and says what became of it ([`DecodeLoop::queued`]) before it
+    /// takes another.
+    pub(crate) fn take(&mut self, room: bool, now: Instant) -> Option<HeldUnit> {
+        if room && std::mem::take(&mut self.full) {
+            // What waited for the codec, however long, now waits for this thread alone.
+            self.held_since = self.held_since.and(Some(now));
+        }
+        if !self.feeds() || self.held.is_empty() {
+            return None;
+        }
+        if !room {
+            self.full = true;
+            self.refusing.look(now, self.visible);
+            return None;
+        }
+        let unit = self.held.pop_front();
+        if self.held.is_empty() {
+            self.clear_held();
+        }
+        unit
+    }
+
+    /// What became of the unit that was taken.
+    pub(crate) fn queued(
+        &mut self,
+        unit: &HeldUnit,
+        result: Result<Queued, impl Display>,
+        now: Instant,
+    ) {
+        if self.is_over() {
+            return;
+        }
+        match result {
+            Ok(Queued::Taken) => self.took(unit, now),
+            Ok(Queued::TooLarge { space }) => self.does_not_fit(unit.data.len(), space, now),
+            Err(error) => {
+                self.dropped.failed += 1;
+                self.failed(&error);
             }
         }
-        taken
     }
 
     /// Whether the codec open now is the one for what is held and what comes next.
@@ -688,7 +779,7 @@ impl DecodeLoop {
         self.format.is_none() && matches!(self.state, State::NoCodec)
     }
 
-    /// The engine asked the sender for a keyframe itself.
+    /// The sender was asked for a keyframe by somebody else, or on this loop's word.
     pub(crate) fn asked(&mut self, now: Instant) {
         self.asked_at = self.asked_at.max(Some(now));
     }
@@ -709,6 +800,23 @@ impl DecodeLoop {
     }
 
     // --- the codec thread -----------------------------------------------------------------------
+
+    /// When [`DecodeLoop::step`] has something to do though nothing happens until then: open a codec
+    /// again, or repeat a keyframe request. The limits are not in it, which are seconds long.
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.surface?;
+        if self.reopen_at.is_some() {
+            return self.reopen_at;
+        }
+        let kept = self.owed_from.filter(|_| self.visible).map(|(_, at)| at);
+        let asks = self.heard && self.owed && (self.awaiting_key || kept.is_some());
+        let since = if self.awaiting_key {
+            self.asked_at
+        } else {
+            self.asked_at.max(kept)
+        };
+        since.filter(|_| asks).map(|at| at + KEYFRAME_EVERY)
+    }
 
     /// What to do next, now that the thread sees `facts`.
     pub(crate) fn step(&mut self, facts: Facts, now: Instant) -> Action {
@@ -779,9 +887,14 @@ impl DecodeLoop {
     /// The end of a session that could show a picture, and gets none.
     fn starves(&mut self, facts: Facts, now: Instant) -> Option<Outcome> {
         let runs = self.owed && self.heard && facts.visible && !facts.recovering;
-        (self.starved.look(now, runs) >= PICTURE_LIMIT).then_some(Outcome::NoPicture {
-            keyframe_came: self.keyframe_came,
-        })
+        let outcome = match self.oversize {
+            Some((unit, space)) => Outcome::TooLarge { unit, space },
+            None => Outcome::NoPicture {
+                keyframe_came: self.keyframe_came,
+            },
+        };
+        let starved = self.starved.look(now, runs) >= PICTURE_LIMIT;
+        (starved || self.oversized.spent >= TOO_LARGE_LIMIT).then_some(outcome)
     }
 
     fn step_without_codec(&mut self, facts: Facts, now: Instant) -> Action {
@@ -843,6 +956,7 @@ impl DecodeLoop {
         };
         // What the last codec got, or what was given up while this one opened, is not for it.
         self.keyframe_came = self.holds_key();
+        self.full = false;
         self.hears_codec();
         if let Err(error) = result {
             // What is held waits for the next codec.
@@ -887,13 +1001,17 @@ impl DecodeLoop {
     }
 
     fn holds_key(&self) -> bool {
-        self.held.front().is_some_and(|unit| unit.key)
+        self.held.iter().any(|unit| unit.key)
+    }
+
+    /// Whether the open codec has units it gave no frame for. It may keep some for good.
+    pub(crate) fn owes_frames(&self) -> bool {
+        self.feeds() && self.unanswered > 0
     }
 
     /// What to do with what the codec gave out.
     pub(crate) fn output(&mut self, output: Output, now: Instant) -> Show {
         match output {
-            Output::None => Show::Nothing,
             Output::Frame { index, pts_us } => {
                 // It goes back to the codec even when nobody waits for it any more.
                 let mut render = false;
@@ -907,6 +1025,8 @@ impl DecodeLoop {
                     let later = self.owed_from.is_some_and(|(from, _)| pts_us < from);
                     if self.owed_from.is_some() && !later {
                         self.owed = false;
+                        self.oversize = None;
+                        self.oversized = Clock::default();
                     }
                     // Unless a picture is still owed, from a keyframe the codec has or is about to
                     // get, it did its part with all the host sent.
@@ -1010,6 +1130,12 @@ impl Display for Refusal {
 }
 
 impl LeftBehind {
+    pub(crate) const fn none() -> Self {
+        LeftBehind {
+            targets: Vec::new(),
+        }
+    }
+
     /// A new session on `target`: its loop, or why there is none.
     pub(crate) fn start(&self, target: u64) -> Result<DecodeLoop, Refusal> {
         if self.targets.contains(&target) {

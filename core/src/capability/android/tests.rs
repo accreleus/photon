@@ -528,14 +528,13 @@ fn android_s_own_decoders_hold_what_their_file_says() {
 #[test]
 fn each_proof_names_its_fixture() {
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/decode");
-    for (proof, there) in [
-        (AndroidProof::H264At1080, true),
-        (AndroidProof::HevcAt1080, true),
-        // Owed by the engine's PR, which turns this to true.
-        (AndroidProof::H264At720, false),
+    for proof in [
+        AndroidProof::H264At1080,
+        AndroidProof::HevcAt1080,
+        AndroidProof::H264At720,
     ] {
         let path = std::path::Path::new(fixtures).join(proof.fixture());
-        assert_eq!(path.is_file(), there, "{}", proof.fixture());
+        assert!(path.is_file(), "{}", proof.fixture());
         assert!(proof.fixture().contains(&proof.height().to_string()));
     }
 }
