@@ -6626,6 +6626,61 @@ fn the_focus_goes_to_the_picture_when_the_game_takes_the_input() {
     );
 }
 
+/// The picture's focus stands on a place of no size in it on the desktop, so that the session's
+/// shortcuts work from there. A click on the picture is still the game's: it asks the game input
+/// to take the input and moves no focus, at rest and with the menu open. After the game had the
+/// input and gave it back with no click, the menu's shortcut opens the menu. (From 0.6.9, where
+/// this case came with the place itself.)
+fn a_click_on_the_picture_is_the_games_and_the_shortcut_works_after_a_release() {
+    use end_ring::{Kind, Session};
+    use photon::platform::keys::{keystroke, Chord, Os};
+    let picture = gpui::point(px(560.0), px(350.0));
+    let mut session = Session::open(Kind::Desktop);
+    session.close_menu();
+    let asked = session.engages();
+    session.click(picture);
+    session.frames();
+    assert_eq!(
+        session.engages(),
+        asked + 1,
+        "the click asks the game to take the input"
+    );
+    assert!(
+        session.has_the_focus(elements::HUD_MENU),
+        "and leaves the focus on Menu"
+    );
+    session.capture(true);
+    assert!(
+        session.has_the_focus(elements::SESSION_VIDEO),
+        "the game has the input: the focus is on the picture"
+    );
+    session.capture(false);
+    session.rest();
+    assert_eq!(
+        session.focus_drawn_on().as_deref(),
+        Some(elements::SESSION_VIDEO),
+        "given back with no click: the focus is on the picture"
+    );
+    session.key(&keystroke(Chord::HudSummon, Os::MacOs).unwrap());
+    session.rest();
+    assert!(session.menu_open(), "the shortcut opens the menu");
+    let first = session.focus_drawn_on();
+    assert!(first.is_some(), "a control of the menu has the focus");
+    session.click(picture);
+    session.frames();
+    assert_eq!(
+        session.engages(),
+        asked + 2,
+        "a click on the picture is the game's again"
+    );
+    assert_eq!(
+        session.focus_drawn_on(),
+        first,
+        "and the focus stays in the menu"
+    );
+    assert_eq!(session.ends(), 0);
+}
+
 /// A game switch asked for with the keyboard. Its scene hides the bar, and the focus that the
 /// switch asked for waits on the Menu button, which no frame draws meanwhile: nothing else is
 /// given it. When the scene is over the focus is on Menu, and Space opens the menu.
@@ -7117,6 +7172,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_focus_goes_to_the_picture_when_the_game_takes_the_input",
         the_focus_goes_to_the_picture_when_the_game_takes_the_input,
+    ),
+    (
+        "a_click_on_the_picture_is_the_games_and_the_shortcut_works_after_a_release",
+        a_click_on_the_picture_is_the_games_and_the_shortcut_works_after_a_release,
     ),
     (
         "a_game_switch_leaves_the_focus_on_menu",
