@@ -3,8 +3,8 @@
 #
 #   scripts/check/check-photon-android.sh
 #
-# `cargo check` for aarch64-linux-android, with the features of the debug APK and with none. It
-# links nothing, so it needs no emulator, Gradle or GStreamer. The crate is empty on any other
+# `cargo check` for aarch64-linux-android, with the features of the debug APK, with none, and with
+# core's media engine. It links nothing, so it needs no emulator, Gradle or GStreamer. The crate is empty on any other
 # target, so the macOS gate and the portable check do not see a break in it.
 #
 # Needs ANDROID_HOME with the NDK that scripts/build/photon-build.sh pins (or another NDK in
@@ -55,4 +55,9 @@ echo "==> [photon-android 1] the debug APK's features"
 cargo "+$TOOLCHAIN" check --locked --target "$TARGET" -p photon-android --features seed,fake-engine
 echo "==> [photon-android 2] no features"
 cargo "+$TOOLCHAIN" check --locked --target "$TARGET" -p photon-android
+echo "==> [photon-android 3] core's media engine"
+# shellcheck source=scripts/lib/android-gstreamer-env.sh
+. "$REPO_ROOT/scripts/lib/android-gstreamer-env.sh"
+android_gstreamer_env "$REPO_ROOT"
+cargo "+$TOOLCHAIN" check --locked --target "$TARGET" -p photon-android --features seed,gstreamer
 echo "photon-android: ok"

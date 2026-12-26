@@ -70,6 +70,8 @@ android {
         jniLibs {
             // Uncompressed and page-aligned in the APK, so it is mapped straight from it.
             useLegacyPackaging = false
+            // GStreamer goes in as it was built and checked: nothing is taken out of it here.
+            keepDebugSymbols += "**/libgstreamer_android.so"
         }
     }
 }
