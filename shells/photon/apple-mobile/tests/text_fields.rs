@@ -16,7 +16,8 @@ use gpui::{
     Keystroke, Modifiers, Render, SharedString, TestAppContext, VisualTestContext, Window,
 };
 use gpui_ios::{
-    Current, FocusedTextField, KeyboardType, NativeText, TextSession, TextStorage, TextTarget,
+    Current, FocusedTextField, KeyboardType, NativeText, TextKey, TextSession, TextStorage,
+    TextTarget,
 };
 use photon::elements::{self, ElementKind};
 use photon::fixtures;
@@ -344,6 +345,7 @@ impl NativeText for View {
     fn has_marked_text(&self) -> bool {
         false
     }
+    fn unmark(&self) {}
 }
 
 /// GPUI's side as `IosWindow` does it, over a test window.
@@ -401,6 +403,15 @@ impl TextTarget for Gpui<'_> {
     fn delete_backward(&self) {
         self.key("backspace", None);
     }
+    fn press(&self, key: TextKey) {
+        self.key(
+            match key {
+                TextKey::Enter => "enter",
+                TextKey::Tab => "tab",
+            },
+            None,
+        );
+    }
     fn replace_all(&self, _: &str) {
         unreachable!("a test window does not give out its input handler");
     }
@@ -456,9 +467,10 @@ impl<'a> Rig<'a> {
 
     fn type_each(&self, text: &str) {
         for typed in text.chars().map(String::from) {
-            self.session.insert(&self.view, &self.gpui, &typed, || {
-                self.view.text.borrow_mut().push_str(&typed);
-            });
+            self.session
+                .insert_typed(&self.view, &self.gpui, &typed, || {
+                    self.view.text.borrow_mut().push_str(&typed);
+                });
         }
     }
 
@@ -620,4 +632,31 @@ fn a_field_of_a_form_made_again_starts_with_an_empty_view() {
     }
     rig.frame();
     assert_eq!(*rig.view.text.borrow(), "");
+}
+
+/// The on-screen keyboard's Return and Tab, over a real field: it takes neither as text.
+fn return_and_tab_in(field: usize) {
+    let mut cx = TestAppContext::single();
+    let rig = Rig::new(&mut cx);
+    rig.focus(field);
+    rig.frame();
+    rig.type_each("ab\n");
+    assert_eq!(rig.values()[field], "ab");
+    rig.frame();
+    rig.focus(field);
+    rig.frame();
+    rig.type_each("c\t");
+    assert!(rig.values()[field].ends_with('c'));
+    assert!(!rig.values()[field].contains(['\n', '\t']));
+    assert!(!rig.view.text.borrow().contains(['\n', '\t']));
+}
+
+#[test]
+fn return_and_tab_are_not_typed_into_an_ordinary_field() {
+    return_and_tab_in(0);
+}
+
+#[test]
+fn return_and_tab_are_not_typed_into_a_secure_field() {
+    return_and_tab_in(1);
 }

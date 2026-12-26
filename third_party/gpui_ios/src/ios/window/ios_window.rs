@@ -18,7 +18,7 @@ use crate::momentum::{MomentumScroller, ScrollCoalescer, VelocityTracker};
 use crate::native::{DynamicTypeCategory, IosSceneMetrics, SizeClass};
 use crate::platform_view::NativePlatformViewHost;
 use crate::text_field::{
-    Current, TextSession, TextTarget, backspace_in_marked, draw_if_dirty_event,
+    Current, TextKey, TextSession, TextTarget, backspace_in_marked, draw_if_dirty_event,
     expect_secure_text_input_source, mark_edits, takes_text_after,
 };
 use gpui::{
@@ -1076,6 +1076,16 @@ impl TextTarget for IosWindow {
             is_held: false,
             prefer_character_input: false,
         }));
+    }
+
+    fn press(&self, key: TextKey) {
+        // The text of it, for the global text input callback, as in `delete_backward`.
+        let (text, code) = match key {
+            TextKey::Enter => ("\n", 0x28),
+            TextKey::Tab => ("\t", 0x2B),
+        };
+        crate::dispatch_text_input(text);
+        self.dispatch_input(super::super::text_input::key_code_to_key_down(code, 0));
     }
 }
 

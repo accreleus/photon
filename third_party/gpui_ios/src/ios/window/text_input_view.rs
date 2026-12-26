@@ -120,6 +120,13 @@ impl NativeText for TextView {
         let marked: *mut Object = unsafe { msg_send![self.0, markedTextRange] };
         !marked.is_null()
     }
+
+    fn unmark(&self) {
+        // SAFETY: a live view on the main thread.
+        self.set_up(|view| unsafe {
+            let _: () = msg_send![view, unmarkText];
+        });
+    }
 }
 
 /// `view` is a live `GPUITextInputView`, on the main thread.
@@ -277,7 +284,7 @@ extern "C" fn insert_text(this: &Object, _: Sel, text: *mut Object) {
         return;
     };
     edit(this, native, |session, view, window| {
-        session.insert(&view, window, &typed, native);
+        session.insert_typed(&view, window, &typed, native);
     });
 }
 
@@ -293,7 +300,7 @@ extern "C" fn insert_text_alternatives(
         return;
     };
     edit(this, native, |session, view, window| {
-        session.insert(&view, window, &typed, native);
+        session.insert_typed(&view, window, &typed, native);
     });
 }
 

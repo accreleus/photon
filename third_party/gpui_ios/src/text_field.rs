@@ -207,6 +207,27 @@ pub trait NativeText {
     fn apply(&self, field: &FocusedTextField, secure: bool);
     /// Whether some of its text is marked.
     fn has_marked_text(&self) -> bool;
+    /// Its marked text, if there is some, stays as it is. No edit.
+    fn unmark(&self);
+}
+
+/// A key of the on-screen keyboard that UIKit gives as text (`insertText:`), and GPUI's fields take as
+/// a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKey {
+    Enter,
+    Tab,
+}
+
+impl TextKey {
+    /// The key that `text` is: only if it is nothing else.
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "\n" | "\r" | "\r\n" => Some(Self::Enter),
+            "\t" => Some(Self::Tab),
+            _ => None,
+        }
+    }
 }
 
 /// Whether GPUI's focus is known.
@@ -260,6 +281,8 @@ pub trait TextTarget {
     /// Delete the selection or the character before the caret. In marked text, what is left of it
     /// stays marked.
     fn delete_backward(&self);
+    /// `key` goes down, as on a hardware keyboard.
+    fn press(&self, key: TextKey);
 }
 
 /// Whether marking `text` is an edit of a field that has marked text or not. An empty text only takes
@@ -299,6 +322,8 @@ pub fn draw_if_dirty_event() -> ModifiersChangedEvent {
 enum Kind {
     /// Typed text, or the text that commits a composition.
     Typed,
+    /// A key that UIKit gives as text ([`TextKey`]).
+    Key,
     Backspace,
     Paste,
     /// Marked text: a composition, begun or going on.
@@ -417,6 +442,8 @@ pub struct TextSession {
     setting_up: Cell<bool>,
     /// The form ([`set_text_form`]) the last display-link frame showed.
     shown_form: Cell<u64>,
+    /// The generation it showed.
+    shown: Cell<Option<u64>>,
     /// No frame has followed [`Self::suspend`]: there is no field to edit.
     suspended: Cell<bool>,
 }
@@ -433,6 +460,7 @@ impl TextSession {
             clock: Instant::now,
             setting_up: Cell::new(false),
             shown_form: Cell::new(0),
+            shown: Cell::new(None),
             suspended: Cell::new(false),
         }
     }
@@ -457,6 +485,13 @@ impl TextSession {
     fn form_not_shown(&self) -> bool {
         secure_text_input(self.window)
             && read(self.window, |focus| focus.form) != self.shown_form.get()
+    }
+
+    /// Whether a frame has shown the focused field, in the form there is now: a key that can send the
+    /// form is for these. An ordinary field's text goes on through a form's end, such a key does not.
+    fn is_shown(&self) -> bool {
+        self.shown.get() == Some(self.generation())
+            && read(self.window, |focus| focus.form) == self.shown_form.get()
     }
 
     /// Set the view up for the focus as it is now: emptied, with that field's keyboard and name,
@@ -593,6 +628,7 @@ impl TextSession {
         }
         self.leftover.set(Leftover::None);
         self.shown_form.set(read(self.window, |focus| focus.form));
+        self.shown.set(Some(self.generation()));
         self.suspended.set(false);
     }
 
@@ -658,7 +694,9 @@ impl TextSession {
         let leftover = self.leftover.get();
         let of_composition = left_now || leftover == Leftover::Composition;
         let (dropped, next) = match kind {
-            Kind::Typed | Kind::Backspace | Kind::Paste => (of_composition, Leftover::None),
+            Kind::Typed | Kind::Key | Kind::Backspace | Kind::Paste => {
+                (of_composition, Leftover::None)
+            }
             Kind::Unmark => (moved || leftover != Leftover::None, Leftover::None),
             Kind::Mark if of_composition => (true, Leftover::Composition),
             Kind::Mark => (false, Leftover::None),
@@ -682,15 +720,17 @@ impl TextSession {
                 (false, Some(self.left(true, true)))
             }
             (SecureMarks::None, kind) => (!self.is_leftover(kind, moved, false), None),
-            // `mark` and `unmark` go on with it.
-            (SecureMarks::Own(_), Kind::Mark | Kind::Unmark) => (true, None),
+            // `mark`, `unmark` and `press` go on with it.
+            (SecureMarks::Own(_), Kind::Mark | Kind::Unmark | Kind::Key) => (true, None),
             (SecureMarks::Own(_), kind) => (kind != Kind::Backspace, Some(SecureMarks::None)),
             (SecureMarks::Ended(_), _) => (true, Some(SecureMarks::None)),
-            (SecureMarks::Left(left), Kind::Typed) if left.marked => {
+            (SecureMarks::Left(left), Kind::Typed | Kind::Key) if left.marked => {
                 left.marked = false;
                 (false, None)
             }
-            (SecureMarks::Left(left), Kind::Typed) if left.wait.frames > 0 => (false, None),
+            (SecureMarks::Left(left), Kind::Typed | Kind::Key) if left.wait.frames > 0 => {
+                (false, None)
+            }
             (SecureMarks::Left(left), Kind::Mark) => {
                 left.marked = true;
                 (false, None)
@@ -722,7 +762,38 @@ impl TextSession {
         }
     }
 
-    /// `insertText:`
+    /// `insertText:`, from the on-screen keyboard: its Return and Tab are keys, not text.
+    pub fn insert_typed(
+        &self,
+        view: &dyn NativeText,
+        target: &dyn TextTarget,
+        text: &str,
+        native: impl FnOnce(),
+    ) {
+        match TextKey::of(text) {
+            Some(key) => self.press(view, target, key),
+            None => self.insert(view, target, text, native),
+        }
+    }
+
+    /// A key that UIKit gives as text. In a composition it ends that, as the keyboard's own Return does:
+    /// the text stays, and the key goes no further. No frame has shown the field, or the form it is in:
+    /// it was pressed for another, and is dropped. The view stores nothing.
+    fn press(&self, view: &dyn NativeText, target: &dyn TextTarget, key: TextKey) {
+        if self.begin(Kind::Key, view, target).is_none() {
+            return;
+        }
+        if self.composing.replace(false) {
+            view.unmark();
+            target.unmark();
+        } else if let SecureMarks::Own(text) = &self.secure_marks.take() {
+            target.insert(text);
+        } else if self.is_shown() {
+            target.press(key);
+        }
+    }
+
+    /// Text put in place of the marked text or the selection.
     pub fn insert(
         &self,
         view: &dyn NativeText,

@@ -101,6 +101,12 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
    - Whether an ordinary field is still in the middle of a composition after a Backspace, a replacement or
      a new value is asked of the view (`markedTextRange`), for this wait only: what gives a composition up
      still reaches GPUI's field while that has marked text.
+   - **Return and Tab on the on-screen keyboard** come as `insertText:` of a line break or a tab and
+     nothing else. They go to GPUI as the keys a hardware keyboard sends, in every field, and the view
+     stores neither (`TextKey`). In the middle of a composition such a key ends that and does no more:
+     the text stays. It is dropped where typed text is, and also until a display-link frame has shown
+     the field that has focus and the form it is in, an ordinary field's too: it can send a form, and is
+     for the one the person sees. A line break among other characters is text.
    - A panic inside GPUI ends the app (`or_abort` in `ios_window.rs`), one in the app's own view or model
      code during a frame or an event too. The app's orderly end (a session's stop, storage) does not run
      then. The log line says only that it happened.
@@ -110,7 +116,7 @@ the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's del
 
    | Method | For a secure field |
    | --- | --- |
-   | `insertText:`, `insertText:alternatives:style:` | inserted in the GPUI field |
+   | `insertText:`, `insertText:alternatives:style:` | inserted in the GPUI field; a line break or a tab alone is the Return or the Tab key (see above) |
    | `deleteBackward` | Backspace in the GPUI field |
    | `setMarkedText:selectedRange:`, `setAttributedMarkedText:selectedRange:` | held by the session alone, see below; an empty or null one gives it up |
    | `unmarkText` | the held text is inserted in the GPUI field |

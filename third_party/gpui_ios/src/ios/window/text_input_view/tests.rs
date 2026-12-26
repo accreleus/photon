@@ -6,7 +6,7 @@
 use super::super::register::register_text_input_view_class;
 use super::*;
 use crate::text_field::{
-    Current, TextFieldTraits, TextTarget, name_field, set_secure_text_input_source,
+    Current, TextFieldTraits, TextKey, TextTarget, name_field, set_secure_text_input_source,
 };
 use gpui::{FocusId, WindowId};
 use std::cell::RefCell;
@@ -98,6 +98,7 @@ impl TextTarget for Idle {
     fn mark(&self, _: &str, _: Range<usize>) {}
     fn unmark(&self) {}
     fn delete_backward(&self) {}
+    fn press(&self, _: TextKey) {}
 }
 
 struct View {
