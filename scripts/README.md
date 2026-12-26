@@ -27,6 +27,9 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
+| `fetch-android-gstreamer.sh` | Downloads GStreamer's official Android archive and OpenSSL's source, as `docs/licenses/gstreamer-android-lock.json` pins them, and unpacks the listed arm64 libraries. |
+| `build-openssl-android.sh` | Builds that OpenSSL for arm64 with the NDK, as static libraries. |
+| `link-gstreamer-android.py` | Links the listed libraries, and no other, into `libgstreamer_android.so`, with a record of what went in. |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
 | `install-locked-gstreamer.sh` | Installs exactly the Homebrew media runtime of the release lock. Lists what it would replace; `--yes` does it, and leaves a clone of `homebrew/core` at the lock's commit (its header says how to go back). |
@@ -89,6 +92,10 @@ Android builds and fails a build without them (`test_mobile_backend_licences.py`
 `check_desktop_notice.py` stops a desktop release when gpui-mobile code may be in the binary and the
 notices do not name it (`docs/release-checklist.md`; `test_check_desktop_notice.py` tests it).
 
-**`lib/`: sourced by other scripts, not run directly**
+`check-android-apk.py` compares a finished Android app that has GStreamer in it with the lock, the lists and the
+licence texts, and names every difference (`docs/licenses/gstreamer-android.md`). `test_check_android_apk.py`
+makes a wrong APK for each case.
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock).
+**`lib/`: sourced or imported by other scripts, not run directly**
+
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `gstreamer_android.py` (the lock and the lists of the Android media library), `elf.py` (what a check reads from a native library).

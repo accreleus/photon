@@ -47,8 +47,10 @@ iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libn
 `osxaudiosink`. Android takes the same engine, with the spec's path B for video:
 
 - GStreamer's official Android binaries, fetched and SHA-256-pinned by a script like
-  `fetch-tvos-gstreamer.sh`; a curated plugin set linked by `ndk-build` into one shared
-  `libgstreamer_android.so`. The pin is the newest 1.28.x patch release at the time the fetch
+  `fetch-tvos-gstreamer.sh`; a curated plugin set linked into one shared
+  `libgstreamer_android.so` by a script of our own (amended 2026-12-27; it was to be `ndk-build`), because
+  the check of the APK needs the exact list of what was linked. OpenSSL is the one part built from source,
+  so that it can be raised without a new GStreamer. The pin is the newest 1.28.x patch release at the time the fetch
   script lands (1.28.10 when this was amended) and moves on its own schedule; the signature is
   checked once when the hash is pinned.
 - Video decode and present, amended 2026-12-25 after reading GStreamer 1.28.6: `androidmedia`'s
@@ -101,7 +103,8 @@ Licence consequences (the notices gate applies):
   whole list. This decision publishes nothing: a release needs the owner's word of its own.
 - Excluded from the plugin set, judged by the source files that are compiled into each library and not only
   by the package's licence field: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
-  sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
+  sid, mpeg2enc, mplex, mpegpsmux, resindvd, cdio, dtsdec, faad, iqa) and libav. The one exception,
+  by name, is the parser that GNU Bison generates for libgstreamer: its exception lifts the GPL from it. No software H.264, HEVC or
   AAC codec is shipped; decode is the device's MediaCodec.
 - The slice adds: an Android mode of the notices script with its own output (the Android
   targets do NOT join `targets` in `packaging/licenses/about.toml`: that list feeds the notices
@@ -110,7 +113,7 @@ Licence consequences (the notices gate applies):
   link map with licence texts, in-app notices with relink and re-sign instructions, and an APK
   checker in the shape of `check-macos-bundle-licences.sh`.
 - The upstream binaries are built with NDK r29; Photon's Android build started on r27c. Both
-  native libraries in the APK use one NDK and one `libc++_shared.so`, so the whole Android build
+  native libraries in the APK use one NDK (neither needs a C++ runtime beside it), so the whole Android build
   (build script and doctor, Gradle, CI, docs) moves to r29 in its own change before anything
   links GStreamer, and 16 KB alignment is checked on the linked library.
 - `gpui-android` is ISC (the toolkit's licence), `android-activity`, `ndk`, `jni` are
