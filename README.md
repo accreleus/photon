@@ -172,6 +172,32 @@ scripts/check/check-photon-portable.sh   # the shared code with the platform stu
 cargo test --workspace                   # the core (needs the protocol/ submodule)
 ```
 
+## Publishing an alpha
+
+Pushing a tag `v<version>` runs
+[`.github/workflows/alpha-release.yml`](.github/workflows/alpha-release.yml), which builds the
+macOS app and leaves a draft pre-release with its files and the notes. The draft is not public until a
+person publishes it. The tag and the run are public before that: any signed-in GitHub user can download
+the run's files (`photon-macos`) and read the notes, which the job prints to its log.
+
+A published file is never replaced, so check the draft first. Seeing it needs `gh` signed in with
+write access to the repository.
+
+1. The run is green. A failed one can leave a draft without all its files: throw that away.
+2. Download every file (`gh release download v<version>`) and compare them with
+   `shasum -a 256 -c SHA256SUMS.txt`.
+3. Install and start the app from the `.dmg`, and play one short session in each video format. Open the
+   source archive (`.tar`).
+
+```sh
+gh release edit v<version> --draft=false   # publish the draft
+gh release delete v<version>               # throw the draft away (the tag stays)
+```
+
+The second command also deletes a release that is already public, so use it only on a draft. After it,
+**Re-run failed jobs** on the failed run makes a new draft. If the files themselves are wrong, the repair
+needs a new version and a new tag.
+
 ## Licence
 
 Photon is released under the [MIT License](LICENSE).
