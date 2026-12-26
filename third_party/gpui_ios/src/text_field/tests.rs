@@ -814,7 +814,7 @@ fn a_late_commit_of_a_secure_fields_composition_reaches_no_field() {
         let rig = composing_in_a_secure_field(window);
         rig.gpui.focus(Some(next));
         rig.tick();
-        rig.frames(6, 8);
+        rig.frames(u64::from(LEFT_COMPOSITION_FRAMES), 8);
         rig.insert(LETTER);
         assert_eq!(rig.gpui.value(next), "", "{next}");
         rig.insert("p");
