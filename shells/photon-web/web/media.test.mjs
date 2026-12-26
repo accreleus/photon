@@ -932,6 +932,16 @@ test("a captured press reaches the canvas too while the pointer is not locked, w
   assert.equal(fire("pointerup"), true);
 });
 
+// #494: core's router leaves a request where the game has the input: the menu's shortcut and a
+// controller's Start hold give the input back, and the host's next frame opens the menu.
+test("every frame takes the game input's request for the menu before the screen is built", () => {
+  const live = readFileSync(join(here, "../src/live.rs"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const render = live.slice(live.indexOf("impl Render for LiveView {"));
+  const taken = render.indexOf("        self.model.take_hud_request();\n");
+  assert.notEqual(taken, -1, "the frame takes the request");
+  assert.ok(taken < render.indexOf("self.model.screen()"), "and the screen it builds has the menu");
+});
+
 test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
   const { g, ws } = session(t);
   const Orig = globalThis.RTCPeerConnection;
