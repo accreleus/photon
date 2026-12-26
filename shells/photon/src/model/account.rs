@@ -985,6 +985,18 @@ pub enum Shown {
     Name(Uuid, String),
 }
 
+impl Shown {
+    /// Whether this change takes the place of `earlier`: both are of the same thing of one device.
+    /// Of any other kind only one is out at a time.
+    pub fn replaces(&self, earlier: &Shown) -> bool {
+        match (self, earlier) {
+            (Shown::Name(now, _), Shown::Name(then, _))
+            | (Shown::Trusted(now, _), Shown::Trusted(then, _)) => now == then,
+            _ => false,
+        }
+    }
+}
+
 /// One save in flight: what it shows, its sequence number, and once answered, the publish count
 /// then (it gives way to core's value at the next publish).
 #[derive(Debug, Clone, PartialEq)]

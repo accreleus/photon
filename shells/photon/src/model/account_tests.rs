@@ -706,6 +706,87 @@ fn a_refused_save_keeps_the_choice_offers_retry_and_puts_the_cause_under_details
     assert!(rig.model.activate(&retry).is_err(), "nothing left to retry");
 }
 
+/// Send the oldest change of a device that is waiting, and have the server refuse or take it.
+fn answer_a_device_change(rig: &mut Rig, runtime: &ScriptedRuntime, taken: bool) {
+    runtime.player.borrow_mut().account.devices = AccountResource {
+        status: if taken {
+            AccountStatus::Ready
+        } else {
+            AccountStatus::Failed
+        },
+        value: None,
+        failure: (!taken).then(|| PlayerProblem {
+            retryable: true,
+            ..problem(ProblemKind::Control, "no")
+        }),
+    };
+    assert!(runtime.run_one_job(), "a change is waiting");
+    rig.model.drain();
+}
+
+/// Whether the page shows device `n` as trusted.
+fn shown_trusted(rig: &Rig, n: u128) -> bool {
+    let id = account::device_id(uuid::Uuid::from_u128(n), "trusted");
+    let page = account_of(rig);
+    let mut switches = page.card.blocks.iter().filter_map(|block| match block {
+        Block::Item { item } => item.switch.as_ref(),
+        _ => None,
+    });
+    switches
+        .find(|switch| switch.id == id)
+        .expect("the switch")
+        .on
+}
+
+/// #452: "Trusted device" switched on and off again while both answers are out. The server refuses
+/// the first change and takes the second: the page shows the second, with nothing to retry, also
+/// once core has it.
+#[test]
+fn a_refused_trust_gives_way_to_a_later_one_that_was_accepted() {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    let trusted = account::device_id(uuid::Uuid::from_u128(2), "trusted");
+    rig.model.activate(&trusted).unwrap();
+    assert!(shown_trusted(&rig, 2), "shown at once");
+    rig.model.activate(&trusted).unwrap();
+    assert!(!shown_trusted(&rig, 2), "and off again");
+
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, true);
+    runtime.publish(account_state());
+    rig.model.tick();
+    assert!(!shown_trusted(&rig, 2), "the refused choice came back");
+    let retry = account::save_retry_id(Section::Devices);
+    assert!(
+        rig.model.activate(&retry).is_err(),
+        "nothing is left to retry"
+    );
+}
+
+/// The refused change of one device stays, with its Retry, when another device's is accepted.
+#[test]
+fn a_refused_trust_stays_when_another_devices_is_accepted() {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    rig.model.activate(&Section::Devices.id()).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    for n in [1, 2] {
+        let trusted = account::device_id(uuid::Uuid::from_u128(n), "trusted");
+        rig.model.activate(&trusted).unwrap();
+    }
+    answer_a_device_change(&mut rig, &runtime, false);
+    answer_a_device_change(&mut rig, &runtime, true);
+    runtime.publish(account_state());
+    rig.model.tick();
+    assert!(shown_trusted(&rig, 1), "the refused choice is kept");
+    let retry = account::save_retry_id(Section::Devices);
+    rig.model.activate(&retry).expect("and can be tried again");
+}
+
 /// A refused save gives way to core's value at the next visit to Account.
 #[test]
 fn a_refused_save_gives_way_on_the_next_visit() {
