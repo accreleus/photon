@@ -98,7 +98,8 @@ class Case(unittest.TestCase):
         return f"OpenSSL {version}\0".encode()
 
     def registrations(self) -> list[str]:
-        return [f"gst_plugin_{lists.plugin(a.name)}_register" for a in self.archives if a.kind == "plugin"]
+        whole = [a for a in self.archives if a.kind == "plugin" and a.link != "elements"]
+        return [f"gst_plugin_{lists.plugin(archive.name)}_register" for archive in whole]
 
     def build(self) -> Path:
         media = elf(**self.media)
@@ -226,6 +227,17 @@ class MediaLibrary(Case):
     def test_text_of_a_listed_library_is_absent(self) -> None:
         self.media["text"] = self.media["text"].replace(lists.MARKS["nice"], b"")
         self.assertOnly("nice: its text is not in the library")
+
+    def test_elements_that_the_lock_does_not_name(self) -> None:
+        before = self.media["text"]
+        for name, text in lists.LEFT_OUT.items():
+            with self.subTest(name):
+                self.media["text"] = before + text + b"\0"
+                self.assertOnly(f"{name}: the library has elements of it that the lock does not name")
+
+    def test_all_of_a_plugin_that_is_taken_in_part(self) -> None:
+        self.media["defined"].append("gst_plugin_rtp_register")
+        self.assertOnly("plugin rtp: in the library, but not on the list")
 
     def test_gnutls_and_its_libraries(self) -> None:
         for word in (b"gnutls_init", b"nettle-3", b"GNU MP: Cannot allocate", b"p11-kit: ", b"LIBTASN1 ERROR", b"libunistring"):
@@ -439,11 +451,16 @@ class Link(unittest.TestCase):
         self.deps, self.ndk = Path("/deps"), Path("/ndk")
         self.paths = {str(self.deps / archive.file) for archive in self.archives}
 
-    def test_every_plugin_is_registered(self) -> None:
-        text = link.registration(self.archives)
+    def test_every_plugin_or_its_elements_are_registered(self) -> None:
+        text = link.registration(self.archives, self.lock)
         for macro in ("DECLARE", "REGISTER"):
-            self.assertEqual(text.count(f"GST_PLUGIN_STATIC_{macro}("), 14)
+            self.assertEqual(text.count(f"GST_PLUGIN_STATIC_{macro}("), 12)
+        self.assertEqual({a.name for a in self.archives if a.link == "elements"}, set(lists.LEFT_OUT))
         self.assertIn("GST_PLUGIN_STATIC_REGISTER(coreelements);", text)
+        self.assertNotIn("GST_PLUGIN_STATIC_REGISTER(rtp);", text)
+        for element in self.lock["library"]["elements"]:
+            self.assertIn(f"GST_ELEMENT_REGISTER_DECLARE({element});", text)
+            self.assertIn(f"GST_ELEMENT_REGISTER({element}, plugin);", text)
 
     def test_reads_the_linkers_map(self) -> None:
         text = (

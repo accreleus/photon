@@ -8,6 +8,10 @@
   },
   "library": {
     "name": "libgstreamer_android.so",
+    "elements": [
+      "rtph264depay", "rtph265depay", "rtpopusdepay", "rtpopuspay", "rtpulpfecdec", "rtpulpfecenc",
+      "rtpreddec", "rtpredenc", "rtpstorage", "h264parse", "h265parse"
+    ],
     "needed": ["libOpenSLES.so", "libc.so", "libdl.so", "liblog.so", "libm.so"]
   },
   "apk": {

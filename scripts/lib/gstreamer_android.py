@@ -39,9 +39,9 @@ MARKS = {
     "gstaudioconvert": b"Selects between different dithering methods.",
     "gstaudioresample": b"How to interpolate the sinc filter table",
     "gstopus": b"Apply gain if any is specified in the header",
-    "gstrtp": b"Extracts MPEG2 TS from RTP packets (RFC 2250)",
+    "gstrtp": b"Extracts H264 video from RTP packets (RFC 3984)",
     "gstrtpmanager": b"Default RTP profile of newly created sessions",
-    "gstvideoparsersbad": b"Parses MPEG-4 Part 2 elementary video streams",
+    "gstvideoparsersbad": b"Parses H.264 streams",
     "gstwebrtc": b"Could not create answer. webrtcbin is closed.",
     "gstnice": b"Changing the agent on a nice sink not allowed",
     "gstdtls": b"Received data after the connection was closed",
@@ -70,6 +70,11 @@ MARKS = {
     "glib-2.0": b"Unrepresentable character in conversion input",
     "iconv": b"EXTENDED_UNIX_CODE_PACKED_FORMAT_FOR_JAPANESE",
 }
+# Of these two plugins the library takes only the elements that the lock names. A text of another element of each.
+LEFT_OUT = {
+    "gstrtp": b"Extracts MPEG4 audio from RTP packets (RFC 3016)",
+    "gstvideoparsersbad": b"Parses VC1 streams",
+}
 # proxy-libintl: 4 KB that hand each call on. It has no text at all, so it is not seen in another library.
 WITHOUT_MARK = {"intl"}
 
@@ -84,7 +89,7 @@ class Archive:
     package: str
     file: str
     sha256: str  # or "built": this repository's scripts build it, and the build says which it is
-    link: str  # whole, used
+    link: str  # whole, used, or elements: a plugin of which only the lock's elements are taken
     licence: str
     gpl: str
 
@@ -158,12 +163,14 @@ def library_problems(data: bytes, lock: dict, archives: list[Archive]) -> list[s
     if hooks := sorted(symbol for symbol in library.defined if symbol.startswith("JNI_On")):
         problems.append(f"{name} exports {', '.join(hooks)}, which Android would call as the app's")
     has = {match[1] for symbol in library.defined if (match := re.fullmatch(r"gst_plugin_(\w+)_register", symbol))}
-    want = {plugin(archive.name) for archive in archives if archive.kind == "plugin"}
+    want = {plugin(archive.name) for archive in archives if archive.kind == "plugin" and archive.link != "elements"}
     problems += [f"plugin {each}: in the library, but not on the list" for each in sorted(has - want)]
     problems += [f"plugin {each}: on the list, but not in the library" for each in sorted(want - has)]
     for archive in archives:
         if archive.name in MARKS and MARKS[archive.name] not in data:
             problems.append(f"{archive.name}: its text is not in the library")
+        if archive.name in LEFT_OUT and LEFT_OUT[archive.name] in data:
+            problems.append(f"{archive.name}: the library has elements of it that the lock does not name")
     if found := sorted({match.decode().lower() for match in GNUTLS.findall(data)}):
         problems.append(f"the library names {', '.join(found)}: GnuTLS and its libraries are not on the list")
     versions = {match.decode() for match in re.findall(rb"OpenSSL (\d+\.\d+\.\d+[^ \0]*) ", data)}
