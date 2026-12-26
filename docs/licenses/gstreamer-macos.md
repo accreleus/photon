@@ -91,7 +91,7 @@ independently, in the locked source archives on 2026-12-25, and what they found 
 
 | Package | Version | Files compared | Found only in source files |
 |---|---|---|---|
-| gstreamer | 1.28.10 | 1197 | `gstcpuid.c` (Segovia; Mabille and others of xsimd), `gsturi.c` (UC Regents), `dbesi0.c` (Ooura), `dboolhuff` in the rtp plugin and libgstcodecparsers (Google), MIT headers in the srtp and osxaudio plugins and libgstsdp, `drm_fourcc.h` (Intel); dtls, sctp and `vp9utils` in files of their own. `ext/sctp/usrsctp` is not compiled |
+| gstreamer | 1.28.10 | 1197 | `gstcpuid.c` (Segovia; Mabille and others of xsimd), `gsturi.c` (UC Regents), `dbesi0.c` (Ooura), `dboolhuff` in the rtp plugin (Google), `dboolhuff`, `vp8utils.c` and `gstvp8rangedecoder.c` in libgstcodecparsers (WebM Project), the channel map in the opus plugin (Xiph.Org), MIT headers in the srtp and osxaudio plugins and libgstsdp, `drm_fourcc.h` (Intel); dtls, sctp and `vp9utils` in files of their own. `ext/sctp/usrsctp` is not compiled |
 | libnice | 0.1.24 | 84 | `pseudotcp.c` (Google), `stuncrc32.c` (Brown) |
 | libnice-gstreamer | 0.1.24 | with libnice | nothing further: built from `gst/` of the libnice archive, only LGPL or MPL headers |
 | glib | 2.90.3 | 824 | `gio/kqueue` (Matveev), `gutils.c` (Red Hat), `gbsearcharray.h` (Janik), `gchecksum.c` (Plumb, Kuchling), `gdatetime.c` (Tondering), `valgrind.h` (Seward), c-utf8, and notes on GNU libc and gettext code |
