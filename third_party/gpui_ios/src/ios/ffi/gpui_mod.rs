@@ -124,6 +124,7 @@ pub extern "C" fn gpui_ios_will_resign_active(_app_ptr: *mut c_void) {
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_ios_did_enter_background(_app_ptr: *mut c_void) {
     log::info!("GPUI iOS: Did enter background");
+    gpui_ios_suspend_text_input();
     if let Some(wrapper) = IOS_WINDOW_LIST.get() {
         unsafe {
             let windows = &*wrapper.0.get();
@@ -153,6 +154,23 @@ pub extern "C" fn gpui_ios_discard_touch_scroll() {
             }
         }
     }
+}
+
+/// Forget which modifiers of a hardware keyboard are held, in every window, embedded windows'
+/// included. For a host that reports the life cycle its own way: call it as the app resigns active,
+/// after which their release may not be heard. Main thread only.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_ios_forget_modifiers() {
+    super::super::window::forget_modifiers();
+}
+
+/// Empty every window's native text input, embedded windows' included. Text that arrives after this
+/// call is dropped until the window's next frame, so frames have to follow for its fields to take text
+/// again. For a host that reports the life cycle its own way: call it as the app goes to the
+/// background, where no frame follows. Main thread only.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_ios_suspend_text_input() {
+    super::super::window::suspend_text_input();
 }
 
 #[unsafe(no_mangle)]

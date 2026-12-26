@@ -11,17 +11,22 @@ use super::register::register_text_input_view_class;
 use super::register::register_view_controller_class;
 #[cfg(target_os = "ios")]
 use super::register::register_window_class;
+use super::text_input_view::{TextView, keyboard_type as ui_keyboard_type};
 use super::touch::ReentrancyGuard;
 use super::types::{PinchState, TouchStateMap};
 use crate::momentum::{MomentumScroller, ScrollCoalescer, VelocityTracker};
 use crate::native::{DynamicTypeCategory, IosSceneMetrics, SizeClass};
 use crate::platform_view::NativePlatformViewHost;
+use crate::text_field::{
+    Current, TextSession, TextTarget, backspace_in_marked, draw_if_dirty_event,
+    expect_secure_text_input_source, takes_text_after,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
-    px, size,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputStateChange,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
+    WindowVisibility, px, size,
 };
 use gpui_wgpu::WgpuRenderer;
 #[cfg(target_os = "ios")]
@@ -82,6 +87,12 @@ pub(crate) struct IosWindow {
     pub(super) view: *mut Object,
     /// The hidden text input view for keyboard input
     pub(super) text_input_view: *mut Object,
+    /// What `text_input_view` is set up for, and every edit from it
+    pub(super) text_session: TextSession,
+    /// The field the input handler is for takes text, as of the last draw
+    pub(super) accepts_text: Cell<bool>,
+    /// GPUI is drawing a frame: it takes no event or edit
+    pub(in super::super) drawing: Cell<bool>,
     /// Current bounds in pixels
     pub(super) bounds: Cell<Bounds<Pixels>>,
     /// Scale factor
@@ -101,7 +112,8 @@ pub(crate) struct IosWindow {
     /// `pub(super)` so the foreign-parent constructor (sibling module) can
     /// build the window literal.
     pub(super) input_dispatching: Cell<bool>,
-    pub(super) pending_input_events: RefCell<VecDeque<PlatformInput>>,
+    /// With the focus generation each was made in.
+    pub(super) pending_input_events: RefCell<VecDeque<(u64, PlatformInput)>>,
     /// Callback for active status changes
     pub(super) active_status_callback: StatusCallback,
     /// Callback for hover status changes (not really applicable on iOS)
@@ -180,6 +192,8 @@ unsafe impl Sync for IosWindow {}
 
 impl Drop for IosWindow {
     fn drop(&mut self) {
+        let this = self as *const Self;
+        LIVE_WINDOWS.with(|windows| windows.borrow_mut().retain(|window| *window != this));
         self.unregister_keyboard_observers();
         unsafe {
             for touch in self.pending_touches.get_mut().drain(..) {
@@ -211,6 +225,8 @@ impl Drop for IosWindow {
             if !self.text_input_view.is_null() {
                 (*self.text_input_view).set_ivar(GPUI_WINDOW_IVAR, std::ptr::null::<c_void>());
             }
+            self.text_session
+                .close(&TextView::new(self.text_input_view));
         }
     }
 }
@@ -315,6 +331,7 @@ impl IosWindow {
                 msg_send![text_input_view, initWithFrame: text_input_frame];
             let _: () = msg_send![text_input_view, setAlpha: 0.01_f64];
             let _: () = msg_send![text_input_view, setUserInteractionEnabled: YES];
+            super::text_input_view::configure(text_input_view);
             let _: () = msg_send![view, addSubview: text_input_view];
 
             // UIKit may resolve the actual scene size only after the window is
@@ -355,6 +372,9 @@ impl IosWindow {
                 view_controller,
                 view,
                 text_input_view,
+                text_session: TextSession::new(handle.window_id()),
+                accepts_text: Cell::new(false),
+                drawing: Cell::new(false),
                 bounds: Cell::new(initial_bounds),
                 scale_factor: Cell::new(initial_metrics.scale_factor),
                 input_handler: RefCell::new(None),
@@ -444,6 +464,7 @@ impl IosWindow {
             let window_ptr = self as *const Self as *mut std::ffi::c_void;
             (*self.view).set_ivar(GPUI_WINDOW_IVAR, window_ptr);
             (*self.text_input_view).set_ivar(GPUI_WINDOW_IVAR, window_ptr);
+            LIVE_WINDOWS.with(|windows| windows.borrow_mut().push(self));
             log::info!(
                 "GPUI iOS: Set window pointer {:p} on view {:p} and text input {:p}",
                 window_ptr,
@@ -562,28 +583,98 @@ impl IosWindow {
 
     pub(super) fn dispatch_input(&self, input: PlatformInput) -> DispatchEventResult {
         if self.input_dispatching.replace(true) {
-            self.pending_input_events.borrow_mut().push_back(input);
+            self.pending_input_events
+                .borrow_mut()
+                .push_back((self.text_session.stamp(), input));
             return DispatchEventResult::default();
         }
         let _dispatch_guard = ReentrancyGuard(&self.input_dispatching);
+        or_abort(|| self.deliver_all(input))
+    }
 
-        let mut first_result = None;
-        let mut next_input = Some(input);
-        while let Some(input) = next_input {
-            let mut callback = self.input_callback.borrow_mut().take();
-            let result = callback
-                .as_mut()
-                .map_or_else(DispatchEventResult::default, |callback| callback(input));
-
-            if self.input_callback.borrow().is_none() {
-                *self.input_callback.borrow_mut() = callback;
-            }
-
-            first_result.get_or_insert(result);
-            next_input = self.pending_input_events.borrow_mut().pop_front();
+    /// Hand `input` to GPUI, then what had to wait meanwhile.
+    fn deliver_all(&self, input: PlatformInput) -> DispatchEventResult {
+        let result = self.deliver_input(input, None);
+        loop {
+            let pending = self.pending_input_events.borrow_mut().pop_front();
+            let Some((stamp, input)) = pending else {
+                return result;
+            };
+            self.deliver_input(input, Some(stamp));
         }
+    }
 
-        first_result.unwrap_or_default()
+    /// Hand `input` to GPUI. A key that types is for the field that had focus when it was pressed
+    /// (`stamp`: the focus generation then, if it had to wait), in the form the person saw.
+    fn deliver_input(&self, input: PlatformInput, stamp: Option<u64>) -> DispatchEventResult {
+        if types_text(&input) {
+            self.call_input_callback(PlatformInput::ModifiersChanged(draw_if_dirty_event()));
+            if !self.text_session.takes_key(stamp) {
+                return DispatchEventResult::default();
+            }
+        }
+        self.call_input_callback(input)
+    }
+
+    fn call_input_callback(&self, input: PlatformInput) -> DispatchEventResult {
+        let mut callback = self.input_callback.borrow_mut().take();
+        let result = callback
+            .as_mut()
+            .map_or_else(DispatchEventResult::default, |callback| callback(input));
+
+        if self.input_callback.borrow().is_none() {
+            *self.input_callback.borrow_mut() = callback;
+        }
+        result
+    }
+
+    /// Run `call` on the focused field's input handler, if there is one. The handler is out of its
+    /// place meanwhile, so a call back into the window finds none rather than a borrowed one.
+    fn with_input_handler(&self, call: impl FnOnce(&mut PlatformInputHandler)) -> bool {
+        let Some(mut handler) = self.input_handler.borrow_mut().take() else {
+            return false;
+        };
+        or_abort(|| call(&mut handler));
+        let mut place = self.input_handler.borrow_mut();
+        if place.is_none() {
+            *place = Some(handler);
+        }
+        true
+    }
+
+    /// Backspace in an ordinary field's marked text, which stays marked as it does in the native
+    /// view. A secure field does not give its text, so there it is a key.
+    fn delete_in_marked_text(&self) -> bool {
+        let mut deleted = false;
+        self.with_input_handler(|handler| {
+            let left = handler.marked_text_range().and_then(|marked| {
+                let selected = handler.selected_text_range(false)?.range;
+                if !selected.is_empty() {
+                    return None;
+                }
+                let caret = selected.start.checked_sub(marked.start)?;
+                backspace_in_marked(&handler.text_for_range(marked, &mut None)?, caret)
+            });
+            if let Some((text, caret)) = left {
+                handler.replace_and_mark_text_in_range(None, &text, Some(caret..caret));
+                deleted = true;
+            }
+        });
+        deleted
+    }
+
+    /// After a frame: the native text input follows the focused field.
+    pub(crate) fn sync_text_input(&self) {
+        self.text_session
+            .sync(&TextView::new(self.text_input_view), self);
+    }
+
+    /// The native text input keeps nothing and takes no edit until the next frame. The hardware
+    /// keyboard's modifiers are forgotten: their release may not be heard.
+    pub(crate) fn suspend_text_input(&self) {
+        self.modifiers.set(Modifiers::default());
+        self.text_session
+            .suspend(&TextView::new(self.text_input_view));
     }
 
     /// Mark the window for a forced render on the next display-link tick.
@@ -664,15 +755,7 @@ impl IosWindow {
     pub fn show_keyboard_with_type(&self, keyboard_type: crate::KeyboardType) {
         log::info!("GPUI iOS: Showing keyboard (type={:?})", keyboard_type);
         unsafe {
-            use crate::KeyboardType;
-            let kb_type: isize = match keyboard_type {
-                KeyboardType::Default => 0,      // UIKeyboardTypeDefault
-                KeyboardType::EmailAddress => 7, // UIKeyboardTypeEmailAddress
-                KeyboardType::Phone => 5,        // UIKeyboardTypePhonePad
-                KeyboardType::NumberPad => 4,    // UIKeyboardTypeNumberPad
-                KeyboardType::URL => 3,          // UIKeyboardTypeURL
-                KeyboardType::Decimal => 8,      // UIKeyboardTypeDecimalPad
-            };
+            let kb_type = ui_keyboard_type(keyboard_type);
             log::info!(
                 "GPUI iOS: text_input_view={:p}, setKeyboardType: {}",
                 self.text_input_view,
@@ -739,104 +822,12 @@ impl IosWindow {
         }
     }
 
-    /// Handle text input from the software keyboard
+    /// Handle text a host passes on itself, as typed.
     pub fn handle_text_input(&self, text: *mut Object) {
-        if text.is_null() {
-            return;
+        if let Some(text) = ns_string_to_string(text) {
+            self.text_session
+                .insert(&TextView::new(self.text_input_view), self, &text, || {});
         }
-
-        if let Some(text_str) = ns_string_to_string(text) {
-            log::info!("GPUI iOS: Text input: {:?}", text_str);
-
-            // Try the global text input callback (for our TextInput components).
-            // The text is captured in PENDING_TEXT regardless of whether we also
-            // send key events below.
-            let dispatched = crate::dispatch_text_input(&text_str);
-
-            // Try the input handler (for GPUI's built-in text fields)
-            if !dispatched && let Some(handler) = self.input_handler.borrow_mut().as_mut() {
-                handler.replace_text_in_range(None, &text_str);
-                return;
-            }
-
-            // Send key events through GPUI's input callback.
-            // Even if dispatch_text_input captured the text, we still send key
-            // events so GPUI triggers a re-render cycle (which runs
-            // drain_pending_text and updates the UI).
-            //
-            // We send the *entire* composed string as a single KeyDown event
-            // rather than one event per codepoint, so grapheme clusters
-            // (e.g. emoji with ZWJ, combining characters) stay intact.
-            let keystroke = gpui::Keystroke {
-                modifiers: Modifiers::default(),
-                key: text_str.clone(),
-                key_char: Some(text_str),
-            };
-
-            let event = PlatformInput::KeyDown(gpui::KeyDownEvent {
-                keystroke,
-                is_held: false,
-                prefer_character_input: true,
-            });
-
-            self.dispatch_input(event);
-        }
-    }
-
-    /// Mirror an in-progress UIKit marked-text session into GPUI.
-    pub fn handle_marked_text(
-        &self,
-        text: *mut Object,
-        selected_location: usize,
-        selected_length: usize,
-    ) {
-        if text.is_null() {
-            return;
-        }
-        if let Some(text) = ns_string_to_string(text)
-            && let Some(handler) = self.input_handler.borrow_mut().as_mut()
-        {
-            let selection = super::super::text_input::clamp_utf16_selection(
-                &text,
-                selected_location,
-                selected_length,
-            );
-            handler.replace_and_mark_text_in_range(None, &text, Some(selection));
-        }
-    }
-
-    /// Finish the active UIKit marked-text session.
-    pub fn handle_unmark_text(&self) {
-        if let Some(handler) = self.input_handler.borrow_mut().as_mut() {
-            handler.unmark_text();
-        }
-    }
-
-    /// Handle the delete-backward action from the software keyboard.
-    ///
-    /// This is called by the `GPUITextInputView` when the user taps the
-    /// backspace key.  We dispatch a special sentinel ("\x08") through the
-    /// global text input callback so the active TextInput component can
-    /// remove the last character.
-    pub fn handle_delete_backward(&self) {
-        log::info!("GPUI iOS: deleteBackward");
-
-        // Try the global callback first (backspace = "\x08")
-        crate::dispatch_text_input("\x08");
-
-        // Always send a Backspace KeyDown event through GPUI to trigger
-        // a re-render cycle (which runs drain_pending_text).
-        let keystroke = gpui::Keystroke {
-            modifiers: Modifiers::default(),
-            key: "backspace".to_string(),
-            key_char: None,
-        };
-        let event = PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke,
-            is_held: false,
-            prefer_character_input: false,
-        });
-        self.dispatch_input(event);
     }
 
     /// Handle a key event from an external keyboard
@@ -855,23 +846,15 @@ impl IosWindow {
     ) {
         use super::super::text_input::{
             key_code_to_key_down, key_code_to_key_down_with_characters, key_code_to_key_up,
-            key_code_to_string, modifier_flags_to_modifiers,
+            modifier_flags_to_modifiers,
         };
 
-        let key = key_code_to_string(key_code);
         let modifiers = modifier_flags_to_modifiers(modifier_flags);
         self.modifiers.set(modifiers);
 
         if matches!(key_code, 0xE0..=0xE7) {
             return;
         }
-
-        log::info!(
-            "GPUI iOS: Key event - key: {:?}, modifiers: {:?}, down: {}",
-            key,
-            modifiers,
-            is_key_down
-        );
 
         // On key-down, dispatch cursor-movement control codes through the
         // global text input callback so TextField-based components receive them.
@@ -912,9 +895,13 @@ impl IosWindow {
     /// foreground and background states.
     pub fn notify_active_status_change(&self, is_active: bool) {
         log::info!("GPUI iOS: Window active status changed to: {}", is_active);
+        if !is_active {
+            // Their release may not be heard.
+            self.modifiers.set(Modifiers::default());
+        }
 
         if let Some(callback) = self.active_status_callback.borrow_mut().as_mut() {
-            callback(is_active);
+            or_abort(|| callback(is_active));
         }
         if is_active {
             self.focus_hardware_keyboard_view();
@@ -983,13 +970,126 @@ impl IosWindow {
         // Fire the resize callback so GPUI re-layouts at the new size.
         let cb = self.resize_callback.borrow_mut().take();
         if let Some(mut cb) = cb {
-            cb(new_size, new_scale);
+            or_abort(|| cb(new_size, new_scale));
             // Restore the callback for future resize events.
             let mut slot = self.resize_callback.borrow_mut();
             if slot.is_none() {
                 *slot = Some(cb);
             }
         }
+    }
+}
+
+/// Hand GPUI a frame, an event, a text edit or a change of the window. If it panics the app ends here, below everything that
+/// would still use the window. The log line says only that it happened: no log has text from a field.
+pub(crate) fn or_abort<R>(run: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        log::error!("GPUI iOS: a panic inside GPUI; the app ends");
+        std::process::abort()
+    })
+}
+
+fn types_text(input: &PlatformInput) -> bool {
+    matches!(input, PlatformInput::KeyDown(event) if event.keystroke.key_char.is_some())
+}
+
+impl TextTarget for IosWindow {
+    fn make_current(&self) -> Current {
+        let current = Current::while_gpui(self.drawing.get(), self.input_dispatching.get());
+        if current == Current::Busy {
+            return current;
+        }
+        self.dispatch_input(PlatformInput::ModifiersChanged(draw_if_dirty_event()));
+        current
+    }
+
+    fn handler_focus(&self) -> Option<gpui::FocusId> {
+        self.input_handler
+            .borrow()
+            .as_ref()
+            .and_then(PlatformInputHandler::focus_id)
+    }
+
+    fn accepts_text(&self) -> bool {
+        self.accepts_text.get() && self.input_handler.borrow().is_some()
+    }
+
+    fn insert(&self, text: &str) {
+        // The global text input callback (for TextInput components) captures the text, but still
+        // needs the key event below, to render.
+        let captured = crate::dispatch_text_input(text);
+        if !captured && self.with_input_handler(|handler| handler.replace_text_in_range(None, text))
+        {
+            return;
+        }
+        // The *entire* composed string as a single KeyDown event rather than one per codepoint, so
+        // grapheme clusters (e.g. emoji with ZWJ, combining characters) stay intact.
+        self.dispatch_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: Modifiers::default(),
+                key: text.to_owned(),
+                key_char: Some(text.to_owned()),
+            },
+            is_held: false,
+            prefer_character_input: true,
+        }));
+    }
+
+    fn replace_all(&self, text: &str) {
+        self.with_input_handler(|handler| {
+            handler.replace_text_in_range(Some(0..usize::MAX), text);
+        });
+    }
+
+    fn mark(&self, text: &str, selected: std::ops::Range<usize>) {
+        self.with_input_handler(|handler| {
+            handler.replace_and_mark_text_in_range(None, text, Some(selected));
+        });
+    }
+
+    fn unmark(&self) {
+        self.with_input_handler(PlatformInputHandler::unmark_text);
+    }
+
+    fn delete_backward(&self) {
+        // Backspace, for the global text input callback.
+        crate::dispatch_text_input("\x08");
+        if self.delete_in_marked_text() {
+            return;
+        }
+        // And as a key, which every other field takes.
+        self.dispatch_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: Modifiers::default(),
+                key: "backspace".to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }));
+    }
+}
+
+thread_local! {
+    /// Every window, embedded ones included (they are not in `ffi::IOS_WINDOW_LIST`). Main thread.
+    static LIVE_WINDOWS: RefCell<Vec<*const IosWindow>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The hardware keyboard's modifiers are forgotten in every window: their release may not be heard.
+pub(crate) fn forget_modifiers() {
+    let windows = LIVE_WINDOWS.with(|windows| windows.borrow().clone());
+    for window in windows {
+        // SAFETY: as in `suspend_text_input`.
+        unsafe { (*window).modifiers.set(Modifiers::default()) };
+    }
+}
+
+/// Every window's native text input keeps nothing and takes no edit until its next frame.
+pub(crate) fn suspend_text_input() {
+    let windows = LIVE_WINDOWS.with(|windows| windows.borrow().clone());
+    for window in windows {
+        // SAFETY: a window takes itself out as it is dropped, on this, the main thread.
+        unsafe { (*window).suspend_text_input() };
     }
 }
 
@@ -1096,7 +1196,13 @@ impl PlatformWindow for IosWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        expect_secure_text_input_source();
         *self.input_handler.borrow_mut() = Some(input_handler);
+    }
+
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        self.accepts_text
+            .set(takes_text_after(change, self.accepts_text.get()));
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {

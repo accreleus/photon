@@ -85,6 +85,13 @@ pub struct IosAccessibilityNode {
     pub children: Vec<IosAccessibilityNode>,
 }
 
+const SECURE_TEXT_FIELD: &str = "secure text field";
+
+/// The label of a secure text field as an assistive app is given it.
+pub(crate) fn secure_label(label: &str) -> String {
+    format!("{label}, {SECURE_TEXT_FIELD}")
+}
+
 impl IosAccessibilityNode {
     pub fn new(id: impl Into<String>, role: IosAccessibilityRole) -> Self {
         Self {
@@ -139,9 +146,9 @@ impl IosAccessibilityNode {
     pub fn spoken_label(&self) -> Option<String> {
         match (self.role, self.label.as_deref()) {
             (IosAccessibilityRole::SecureTextField, Some(label)) if !label.is_empty() => {
-                Some(format!("{label}, secure text field"))
+                Some(secure_label(label))
             }
-            (IosAccessibilityRole::SecureTextField, _) => Some("secure text field".to_owned()),
+            (IosAccessibilityRole::SecureTextField, _) => Some(SECURE_TEXT_FIELD.to_owned()),
             (_, label) => label.map(str::to_owned),
         }
     }

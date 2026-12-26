@@ -11,7 +11,7 @@ pub(super) fn handle_presses(
     presses: *mut Object,
     _event: *mut Object,
     is_down: bool,
-    _phase_name: &'static str,
+    phase: &'static str,
 ) {
     unsafe {
         let window_ptr: *mut std::ffi::c_void = *view.get_ivar(GPUI_WINDOW_IVAR);
@@ -22,37 +22,13 @@ pub(super) fn handle_presses(
 
         let all: *mut Object = msg_send![presses, allObjects];
         let count: usize = msg_send![all, count];
-        #[cfg(target_os = "ios")]
-        if register::input_diag_enabled() {
-            let event_type: i64 = msg_send![_event, type];
-            let event_subtype: i64 = msg_send![_event, subtype];
-            let event_modifiers: usize = msg_send![_event, modifierFlags];
-            let button_mask: isize = msg_send![_event, buttonMask];
-            register::input_diag_log(|| {
-                format!(
-                    "presses {_phase_name} count={count} event_type={event_type} subtype={event_subtype} modifiers=0x{event_modifiers:x} button_mask=0x{button_mask:x}"
-                )
-            });
-        }
-
         for i in 0..count {
             let press: *mut Object = msg_send![all, objectAtIndex: i];
-            let press_type: i64 = msg_send![press, type];
             let key: *mut Object = msg_send![press, key];
             if !key.is_null() {
                 let key_code: usize = msg_send![key, keyCode];
                 let modifier_flags: usize = msg_send![key, modifierFlags];
                 let characters: *mut Object = msg_send![key, characters];
-                #[cfg(target_os = "ios")]
-                if register::input_diag_enabled() {
-                    let press_phase: i64 = msg_send![press, phase];
-                    let force: f64 = msg_send![press, force];
-                    register::input_diag_log(|| {
-                        format!(
-                            "press[{i}] phase={press_phase} type={press_type} force={force:.3} key_code=0x{key_code:x} key_modifiers=0x{modifier_flags:x}"
-                        )
-                    });
-                }
                 window.handle_key_event_with_characters(
                     key_code as u32,
                     modifier_flags as u32,
@@ -64,8 +40,13 @@ pub(super) fn handle_presses(
 
             #[cfg(target_os = "tvos")]
             {
+                let press_type: i64 = msg_send![press, type];
                 window.handle_press(press_type, is_down);
             }
+        }
+        if phase == "cancelled" {
+            // Their release is not heard any more.
+            window.modifiers.set(gpui::Modifiers::default());
         }
     }
 }
