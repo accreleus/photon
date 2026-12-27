@@ -287,79 +287,68 @@ pub fn sparkline(
 }
 
 /// One of the HUD's line icons (`glyphs.rs`), `size` points square, its strokes `stroke` points
-/// wide, in `rgba`: vector paths, scaled from the glyph's 18-unit box.
+/// wide, in `rgba`. It is painted as a mask that the toolkit draws once and keeps, not as a path: one
+/// path in a frame costs a pass over the whole window (#512).
 pub fn glyph(glyph: crate::glyphs::Glyph, size: f32, stroke: f32, rgba: u32) -> gpui::Div {
-    use crate::glyphs::{Mark, BOX};
-    use gpui::{ParentElement as _, PathBuilder, Styled as _};
+    use gpui::{ParentElement as _, Styled as _};
     let ink: Hsla = color(rgba).into();
     let stroke = scaled(stroke);
     let painter = canvas(
         |_, _, _| (),
-        move |bounds, (), window, _| {
-            let unit = f32::from(bounds.size.width) / BOX;
-            let at = |x: f32, y: f32| {
-                Point::new(
-                    bounds.origin.x + px(x * unit),
-                    bounds.origin.y + px(y * unit),
-                )
-            };
-            let radii = |r: f32| Point::new(px(r * unit), px(r * unit));
-            for mark in glyph.marks() {
-                let mut path = match mark {
-                    Mark::Dot(..) | Mark::Solid(..) => PathBuilder::fill(),
-                    _ => PathBuilder::stroke(px(stroke)),
-                };
-                match *mark {
-                    Mark::Line(points) | Mark::Shape(points) => {
-                        let mut points = points.iter();
-                        if let Some(&(x, y)) = points.next() {
-                            path.move_to(at(x, y));
-                        }
-                        for &(x, y) in points {
-                            path.line_to(at(x, y));
-                        }
-                        if matches!(mark, Mark::Shape(_)) {
-                            path.close();
-                        }
-                    }
-                    Mark::RoundRect(x, y, w, h, r) => {
-                        path.move_to(at(x + r, y));
-                        path.line_to(at(x + w - r, y));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x + w, y + r));
-                        path.line_to(at(x + w, y + h - r));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x + w - r, y + h));
-                        path.line_to(at(x + r, y + h));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x, y + h - r));
-                        path.line_to(at(x, y + r));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x + r, y));
-                        path.close();
-                    }
-                    Mark::Ring(x, y, r) | Mark::Dot(x, y, r) => {
-                        path.move_to(at(x - r, y));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x + r, y));
-                        path.arc_to(radii(r), px(0.0), false, true, at(x - r, y));
-                        path.close();
-                    }
-                    Mark::Cradle(x, y, r) => {
-                        path.move_to(at(x - r, y));
-                        path.arc_to(radii(r), px(0.0), false, false, at(x + r, y));
-                    }
-                    Mark::Curve((x, y), curves) | Mark::Solid((x, y), curves) => {
-                        path.move_to(at(x, y));
-                        for &[a, b, to] in curves {
-                            path.cubic_bezier_to(at(to.0, to.1), at(a.0, a.1), at(b.0, b.1));
-                        }
-                        path.close();
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, ink);
-                }
+        move |bounds, (), window, cx| {
+            let unit = f32::from(bounds.size.width) / crate::glyphs::BOX;
+            if unit <= 0.0 {
+                return;
             }
+            // Round the box, in whole pixels, for the tips that lie outside it.
+            let scale = window.scale_factor();
+            let margin = (GLYPH_MARGIN * unit * scale).ceil() / scale;
+            let (name, svg) = glyph_mask(glyph, stroke / unit, margin / unit);
+            // Fails only for a drawing that does not parse, and a test parses every one.
+            let _ = window.paint_svg(
+                bounds.dilate(px(margin)),
+                name,
+                Some(svg.as_bytes()),
+                gpui::TransformationMatrix::unit(),
+                ink,
+                cx,
+            );
         },
     )
     .size_full();
     gpui::div().flex_none().size(len(size)).child(painter)
+}
+
+/// The least margin round a glyph's box in its mask, in the box's units: a stroke's outer half and
+/// the tip of a sharp corner reach over the box.
+const GLYPH_MARGIN: f32 = 2.0;
+
+/// A glyph's drawing with strokes `stroke` wide and `margin` round its box, both in the box's units,
+/// and the name the toolkit keeps its mask by. Written once for each, since a frame may show many
+/// icons. Both widths go in steps of a 64th: the toolkit never drops a mask, and the couch layout's
+/// scale takes any value while its window is resized.
+fn glyph_mask(
+    glyph: crate::glyphs::Glyph,
+    stroke: f32,
+    margin: f32,
+) -> (SharedString, SharedString) {
+    const STEPS: f32 = 64.0;
+    type Key = (crate::glyphs::Glyph, [u16; 2]);
+    type Masks = std::collections::HashMap<Key, (SharedString, SharedString)>;
+    thread_local! {
+        static MASKS: std::cell::RefCell<Masks> = std::cell::RefCell::default();
+    }
+    let steps = [stroke, margin].map(|width| (width * STEPS).round() as u16);
+    MASKS.with_borrow_mut(|masks| {
+        masks
+            .entry((glyph, steps))
+            .or_insert_with(|| {
+                let [stroke, margin] = steps.map(|width| f32::from(width) / STEPS);
+                let name = format!("photon-glyph/{glyph:?}/{stroke}/{margin}");
+                (name.into(), glyph.svg(stroke, margin).into())
+            })
+            .clone()
+    })
 }
 
 /// A [`glyph`] where a character of text would stand: `size` is the text's, and it grows with the
@@ -1490,6 +1479,23 @@ pub fn load_fonts(cx: &mut App) {
     }
 }
 
+/// Set "↵" once in the body face, before the palette's foot needs it. The platform's face has no such
+/// character on a Mac, and to find a face that has it costs 2 ms the first time. The palette's first
+/// frame has little to spare: with that it can come one refresh later (#512).
+pub fn warm_return_sign(window: &gpui::Window) {
+    let sign = SharedString::from("↵");
+    let run = gpui::TextRun {
+        len: sign.len(),
+        font: gpui::Font::default(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = text_len(tokens::T_XS);
+    let _ = window.text_system().shape_line(sign, size, &[run], None);
+}
+
 /// The kit's colour theme in `appearance` with the system's `contrast`, every field from a
 /// design token.
 ///
@@ -1679,6 +1685,93 @@ mod tests {
         let largest = f32::from(text_len(metrics::FIELD_TEXT));
         set_layout(Layout::DESKTOP);
         assert!((largest - 18.9).abs() < 1e-4, "{largest}");
+    }
+
+    /// The toolkit draws every glyph's mask, and nothing of it is cut off: the mask's edge is empty,
+    /// also with a stroke thicker than any that is used. `glyph` says nothing when it cannot draw.
+    #[test]
+    fn every_glyph_is_drawn_as_a_mask() {
+        use crate::glyphs::{Glyph, BOX};
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        let side = ((BOX + 2.0 * super::GLYPH_MARGIN) * 2.0) as usize;
+        for glyph in crate::glyphs::tests::ALL {
+            for stroke in [1.0, super::hud::ICON_STROKE, 2.0] {
+                let (name, svg) = super::glyph_mask(glyph, stroke, super::GLYPH_MARGIN);
+                let image = renderer
+                    .render_single_frame(svg.as_bytes(), 1.0)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let pixels = image.as_bytes(0).expect("one frame");
+                assert_eq!(pixels.len(), side * side * 4, "{name}");
+                let alpha = |x: usize, y: usize| pixels[(y * side + x) * 4 + 3];
+                let inked = (0..side * side)
+                    .filter(|at| pixels[at * 4 + 3] > 200)
+                    .count();
+                assert!((20..side * side / 2).contains(&inked), "{name}: {inked}");
+                let mut edge =
+                    (0..side).flat_map(|at| [(at, 0), (at, side - 1), (0, at), (side - 1, at)]);
+                assert!(edge.all(|(x, y)| alpha(x, y) == 0), "{name}");
+            }
+        }
+        let name = |stroke, margin| super::glyph_mask(Glyph::Close, stroke, margin).0;
+        assert_ne!(name(1.5, 2.0), name(1.75, 2.0));
+        assert_ne!(name(1.5, 2.0), name(1.5, 2.25));
+        assert_eq!(name(1.5, 2.0), name(1.501, 1.999), "no mask of its own");
+    }
+
+    /// The marks lie where the glyph's geometry has them: a point of ink and a point of none for each
+    /// kind that a slip could mirror, fill or empty.
+    #[test]
+    fn a_mask_has_its_glyphs_marks_in_place() {
+        use crate::glyphs::{Glyph, BOX};
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        let side = BOX + 2.0 * super::GLYPH_MARGIN;
+        for (glyph, ink, none) in [
+            // The cradle hangs below the microphone.
+            (Glyph::Mic, (12.54, 12.54), (12.54, 5.46)),
+            (Glyph::ChevronLeft, (7.0, 9.0), (11.0, 9.0)),
+            (Glyph::ChevronRight, (11.0, 9.0), (7.0, 9.0)),
+            (Glyph::Search, (13.6, 13.6), (7.8, 7.8)),
+            (Glyph::HeartFull, (9.0, 9.0), (2.0, 15.0)),
+            (Glyph::Heart, (2.8, 7.0), (9.0, 9.0)),
+            (Glyph::Input, (12.0, 8.2), (9.0, 9.0)),
+        ] {
+            let svg = super::glyph_mask(glyph, 1.5, super::GLYPH_MARGIN).1;
+            let image = renderer.render_single_frame(svg.as_bytes(), 1.0).unwrap();
+            let pixels = image.as_bytes(0).expect("one frame");
+            let alpha = |(x, y): (f32, f32)| {
+                let at = |v: f32| ((v + super::GLYPH_MARGIN) * 2.0) as usize;
+                pixels[(at(y) * (side * 2.0) as usize + at(x)) * 4 + 3]
+            };
+            assert!(alpha(ink) > 200, "{glyph:?}: no ink at {ink:?}");
+            assert_eq!(alpha(none), 0, "{glyph:?}: ink at {none:?}");
+        }
+    }
+
+    /// One path in a frame costs a pass over the whole window (#512), so Photon paints nothing but
+    /// the statistics' curves as one. The kit's own spinner and progress ring are not looked at.
+    #[test]
+    fn only_the_sparkline_paints_paths() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let needle = concat!("paint", "_path(");
+        let mut folders = vec![src.clone()];
+        let mut found = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("a source folder") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|end| end == "rs") {
+                    let count = std::fs::read_to_string(&path)
+                        .expect("source")
+                        .matches(needle)
+                        .count();
+                    if count > 0 {
+                        found.push((path.strip_prefix(&src).expect("below").to_owned(), count));
+                    }
+                }
+            }
+        }
+        assert_eq!(found, [(std::path::PathBuf::from("theme.rs"), 2)]);
     }
 
     #[test]
