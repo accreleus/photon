@@ -465,6 +465,7 @@ impl PhotonView {
         // The menu bar's window items (U11): app-wide handlers, so the items are live whatever
         // has focus; they act on this window.
         window_actions(cx);
+        window.on_next_frame(|window, _| photon::theme::warm_return_sign(window));
         // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
         let palette_escape = view::install_palette_escape(window, cx);
         let bounds = cx.observe_window_bounds(window, |view, window, cx| {
