@@ -11,7 +11,8 @@ it builds nothing and takes about two seconds. A file with tests that no module 
 - A gate is a workflow in `.github/workflows` or the Mac's `check-photon-macos.sh`, with every script
   in `scripts/check` that one of them starts. A script that nothing starts is no gate.
 - Its commands are the `cargo test` and `rustc --test` lines in those files, read as written: folder,
-  packages, features, `--lib`, `--test`, name filters, `--skip`, and the system of the job.
+  packages, features, `--lib`, `--test`, name filters, `--skip`, and the system of the job. A
+  `rustc --test` in a `for name in …; do` loop is one command for each name.
 - Known exceptions are in `tests-without-a-gate.txt` beside this file, each with its reason and its
   number of tests. Any other number fails the check, so an exception cannot hide a new test. Only
   upstream's own tests in a vendored crate can stand there without a number.
@@ -84,7 +85,7 @@ def gates_in(root, file, system, found, seen):
         return
     seen.add((file, system))
     yaml, folder, usual = file.endswith(".yml"), ".", None
-    names = {"REPO_ROOT": ".", "repo_root": "."}
+    names, loops = {"REPO_ROOT": ".", "repo_root": "."}, {}
     lines = logical_lines((root / file).read_text(), yaml)
     for at, line in enumerate(lines):
         if yaml and re.match(r"  [\w-]+:\s*$", line):
@@ -105,6 +106,9 @@ def gates_in(root, file, system, found, seen):
             folder = m[1]  # under the job's `defaults`; a step's own is read above
         elif m := re.match(r"\s*(\w+)=(\"[^\"]*\"|[\w./,$-]+)\s*$", line):
             names[m[1]] = m[2].strip('"')
+            loops.pop(m[1], None)
+        elif m := re.match(r"\s*(?:for (\w+) in ([\w$ -]+);\s*do\s*$|for\b|while\b|until\b|done\b)", line):
+            loops = {m[1]: expand(m[2], names).split()} if m[1] else {}
         starts = r"(?:^\s*|\brun: |\bbash \"?(?:\$\w+/)?)(scripts/check/[\w-]+\.sh)"
         for script in re.findall(starts, line):
             if script != file and (root / script).exists():
@@ -117,8 +121,13 @@ def gates_in(root, file, system, found, seen):
                 found.append(Gate(file, system, place, tuple(expand(w, names) for w in words)))
         elif re.search(r"\brustc\b.*\s--test\b", line):
             source = next(w for w in shlex.split(line) if w.endswith(".rs"))
-            path = Path(expand(source, names)).as_posix()
-            found.append(Gate(file, system, ".", ("rustc", path)))
+            # In a loop over names (`for name in $files; do`): one command for each of them.
+            looped = [(k, v) for k, v in loops.items() if re.search(rf"\$\{{?{k}\b", source)]
+            for more in [{k: value} for k, v in looped for value in v] or [{}]:
+                path = Path(expand(source, names | more)).as_posix()
+                if not (root / path).is_file():
+                    raise Unreadable(f"{file}: which file is {source}, in `rustc --test`?")
+                found.append(Gate(file, system, ".", ("rustc", path)))
 
 
 def all_gates(root):

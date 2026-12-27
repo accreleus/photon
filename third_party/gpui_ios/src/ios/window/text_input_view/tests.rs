@@ -1,7 +1,8 @@
 //! Over a real `GPUITextInputView`, on the simulator (`PHOTON.md`, item 5, has the command).
 //!
 //! UIKit wants the main thread and libtest runs every test off it, so the checks run in this test
-//! binary's initialiser, on the main thread before `main`, and each `#[test]` reports its own.
+//! binary's initialiser, on the main thread before `main`, and each `#[test]` reports its own. They are
+//! written out, not made by a macro: `check-tests-have-a-gate.py` counts tests by reading.
 
 use super::super::register::register_text_input_view_class;
 use super::*;
@@ -14,30 +15,93 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-macro_rules! on_main_thread {
-    ($($check:ident),+ $(,)?) => {
-        const CHECKS: &[(&str, fn())] = &[$((stringify!($check), $check)),+];
+const CHECKS: &[(&str, fn())] = &[
+    (
+        "a_field_gives_the_view_its_traits_and_its_name",
+        a_field_gives_the_view_its_traits_and_its_name,
+    ),
+    (
+        "no_field_has_the_system_write_on_its_own",
+        no_field_has_the_system_write_on_its_own,
+    ),
+    (
+        "every_way_of_writing_leaves_a_secure_view_empty",
+        every_way_of_writing_leaves_a_secure_view_empty,
+    ),
+    (
+        "an_ordinary_field_starts_empty_and_keeps_only_its_own_text",
+        an_ordinary_field_starts_empty_and_keeps_only_its_own_text,
+    ),
+    (
+        "composition_is_not_native_in_a_secure_field",
+        composition_is_not_native_in_a_secure_field,
+    ),
+    (
+        "a_suspended_view_is_empty_and_stays_so",
+        a_suspended_view_is_empty_and_stays_so,
+    ),
+    (
+        "the_session_ends_an_ordinary_views_composition",
+        the_session_ends_an_ordinary_views_composition,
+    ),
+    (
+        "the_view_offers_no_edit_actions_where_it_keeps_no_text",
+        the_view_offers_no_edit_actions_where_it_keeps_no_text,
+    ),
+    (
+        "a_shortcut_is_told_from_the_edit_menu",
+        a_shortcut_is_told_from_the_edit_menu,
+    ),
+];
 
-        mod reported {
-            $(#[test]
-            fn $check() {
-                super::report(stringify!($check));
-            })+
-        }
-    };
+mod reported {
+    use super::report;
+
+    #[test]
+    fn a_field_gives_the_view_its_traits_and_its_name() {
+        report("a_field_gives_the_view_its_traits_and_its_name");
+    }
+
+    #[test]
+    fn no_field_has_the_system_write_on_its_own() {
+        report("no_field_has_the_system_write_on_its_own");
+    }
+
+    #[test]
+    fn every_way_of_writing_leaves_a_secure_view_empty() {
+        report("every_way_of_writing_leaves_a_secure_view_empty");
+    }
+
+    #[test]
+    fn an_ordinary_field_starts_empty_and_keeps_only_its_own_text() {
+        report("an_ordinary_field_starts_empty_and_keeps_only_its_own_text");
+    }
+
+    #[test]
+    fn composition_is_not_native_in_a_secure_field() {
+        report("composition_is_not_native_in_a_secure_field");
+    }
+
+    #[test]
+    fn a_suspended_view_is_empty_and_stays_so() {
+        report("a_suspended_view_is_empty_and_stays_so");
+    }
+
+    #[test]
+    fn the_session_ends_an_ordinary_views_composition() {
+        report("the_session_ends_an_ordinary_views_composition");
+    }
+
+    #[test]
+    fn the_view_offers_no_edit_actions_where_it_keeps_no_text() {
+        report("the_view_offers_no_edit_actions_where_it_keeps_no_text");
+    }
+
+    #[test]
+    fn a_shortcut_is_told_from_the_edit_menu() {
+        report("a_shortcut_is_told_from_the_edit_menu");
+    }
 }
-
-on_main_thread!(
-    a_field_gives_the_view_its_traits_and_its_name,
-    no_field_has_the_system_write_on_its_own,
-    every_way_of_writing_leaves_a_secure_view_empty,
-    an_ordinary_field_starts_empty_and_keeps_only_its_own_text,
-    composition_is_not_native_in_a_secure_field,
-    a_suspended_view_is_empty_and_stays_so,
-    the_session_ends_an_ordinary_views_composition,
-    the_view_offers_no_edit_actions_where_it_keeps_no_text,
-    a_shortcut_is_told_from_the_edit_menu,
-);
 
 /// What each check said: its panic message, or nothing.
 static OUTCOMES: Mutex<Vec<(&str, Option<String>)>> = Mutex::new(Vec::new());

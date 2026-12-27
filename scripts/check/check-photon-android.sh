@@ -75,8 +75,11 @@ for file in "$backend"/*.rs; do
             exit 1
             ;;
     esac
+done
+# check-tests-have-a-gate.py reads this loop.
+for name in $alone; do
     echo "$name"
-    rustc "+$TOOLCHAIN" --edition 2024 --test "$file" -o "$tests/$name"
+    rustc "+$TOOLCHAIN" --edition 2024 --test "$backend/$name.rs" -o "$tests/$name"
     "$tests/$name" --quiet
 done
 
