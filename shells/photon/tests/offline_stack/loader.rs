@@ -53,6 +53,68 @@ fn the_loader_steps_come_in_order_and_hand_off_to_the_stream() {
     rig.model.quit_handle().quit();
 }
 
+/// The host's sound is held from the engine's attach until every step has come, and released then. From
+/// the events alone, so a launch that is over in one look shows it too.
+#[test]
+fn the_sound_is_held_from_the_attach_until_every_step_has_come() {
+    for scenario in [
+        json!({"launch": "slow_steps", "step_ms": 300}),
+        json!({"launch": "ok"}),
+    ] {
+        let fake = fake();
+        fake.set_scenario(&scenario).unwrap();
+        let mut rig = Rig::new();
+        rig.ok(json!({"cmd": "events", "subscribe": true}));
+        rig.sign_in(&fake);
+        let app = fake.app_ids()[0].clone();
+        rig.ok(json!({"cmd": "act", "kind": "play", "app_id": app}));
+        rig.ok(json!({"cmd": "wait_for", "predicate": {"event": "loader.revealed"}, "timeout_ms": 20000}));
+        let released = |rig: &Rig| {
+            rig.lines
+                .iter()
+                .rfind(|line| line["event"] == json!("audio_hold"))
+                .is_some_and(|line| line["held"] == json!(false))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !released(&rig) && std::time::Instant::now() < deadline {
+            rig.ok(json!({"cmd": "state"}));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let position = |rig: &Rig, want: &dyn Fn(&Value) -> bool| {
+            rig.lines
+                .iter()
+                .position(want)
+                .unwrap_or_else(|| panic!("{scenario}: not there: {:?}", rig.lines))
+        };
+        let held = position(&rig, &|line| {
+            line["event"] == json!("audio_hold") && line["held"] == json!(true)
+        });
+        assert_eq!(rig.lines[held]["attached"], json!(true), "{scenario}");
+        // Never an engine that is there and does not hold, not even for one publish.
+        let open = rig.lines[..held]
+            .iter()
+            .find(|line| line["event"] == json!("audio_hold") && line["attached"] == json!(true));
+        assert_eq!(open, None, "{scenario}: held from the attach");
+        let ends: Vec<&Value> = rig.lines[held..]
+            .iter()
+            .filter(|line| line["event"] == json!("audio_hold") && line["held"] == json!(false))
+            .collect();
+        assert_eq!(ends.len(), 1, "{scenario}: released once: {ends:?}");
+        assert_eq!(ends[0]["attached"], json!(true), "{scenario}");
+        assert_eq!(ends[0]["engine"], json!(false), "{scenario}");
+        // The model lets go when it hands over, after the last step came.
+        let ready = position(&rig, &|line| line["event"] == json!("signal.input_open"));
+        // An event said late has its own time in `source_t_ms`.
+        let own = |line: &Value| {
+            let own = line["source_t_ms"].as_i64();
+            own.or(line["t_ms"].as_i64()).unwrap()
+        };
+        let (end, ready) = (own(ends[0]), own(&rig.lines[ready]));
+        assert!(end >= ready, "{scenario}: {end} before {ready}");
+        rig.model.quit_handle().quit();
+    }
+}
+
 #[test]
 fn a_session_that_fails_after_playing_holds_its_card_with_the_log_tail() {
     let fake = fake();
@@ -115,5 +177,18 @@ fn cancel_mid_load_releases_the_session_and_returns_to_the_library() {
         rig.ok(json!({"cmd": "state"}));
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // It ended with the sound held. The next launch still says its own hold.
+    fake.set_scenario(&json!({"launch": "ok"})).unwrap();
+    let before = rig.lines.len();
+    rig.ok(json!({"cmd": "act", "kind": "play", "app_id": app}));
+    rig.ok(
+        json!({"cmd": "wait_for", "predicate": {"event": "loader.revealed"}, "timeout_ms": 20000}),
+    );
+    let held = rig.lines[before..].iter().find(|line| {
+        line["event"] == json!("audio_hold")
+            && line["held"] == json!(true)
+            && line["session_id"] != json!(session)
+    });
+    assert!(held.is_some(), "{:?}", &rig.lines[before..]);
     rig.model.quit_handle().quit();
 }
