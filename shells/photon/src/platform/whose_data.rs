@@ -2,8 +2,8 @@
 //!
 //! A debug build started by a test or a script would read the saved servers and the keychain
 //! entries of the person logged in. So one that is told nothing does not start: it says in one line
-//! what to set, and ends. That is the first thing `main` does ([`settle`]), before a file, a window,
-//! the keychain or a connection.
+//! what to set, and ends. `main` does that ([`settle`]) once it has read the command line, before a
+//! file, a window, the keychain or a connection.
 //!
 //! - `PHOTON_DATA=mine`: the person's own data. For a person only: no test, script or CI job may set
 //!   it (`scripts/check/check-photon-starts.py`).
@@ -108,8 +108,8 @@ pub fn folder() -> Option<&'static Path> {
     FOLDER.get().map(PathBuf::as_path)
 }
 
-/// Settle whose data this process uses, or end it. The first thing that `main` does, after the answer
-/// to `--version`: it may change the environment, which nothing else may be reading yet.
+/// Settle whose data this process uses, or end it. The first thing that `main` does, once it has read
+/// the command line: it may change the environment, which nothing else may be reading yet.
 pub fn settle() {
     let var = |name: &str| std::env::var_os(name);
     match decide(&var, &account_home) {
