@@ -79,6 +79,8 @@ struct World {
     looks: AtomicUsize,
     /// What the engine was told, in order.
     told: Mutex<Vec<String>>,
+    /// The calls into the codec, in the order they began.
+    calls: Mutex<Vec<Call>>,
     /// What must never happen.
     violations: Mutex<Vec<String>>,
 }
@@ -133,6 +135,7 @@ struct Script {
 impl Session {
     /// Every call into the codec begins here.
     fn call(&self, call: Call) {
+        lock(&self.world.calls).push(call);
         // Whoever holds the lock holds it for a moment, unless it is this very thread.
         let from = Instant::now();
         while self.decoder.side.try_lock().is_err() {
@@ -605,13 +608,34 @@ fn a_frame_with_nothing_behind_it_wakes_the_thread() {
     }
 }
 
-/// While the thread is in a call, a unit waits for the rest of that call and not for a second one.
+/// While the thread is in a call, a unit waits for the rest of that call and not for a second one, nor
+/// for the thread's next look. Told by the calls: how long one takes is the machine's affair.
 #[test]
 fn a_unit_that_comes_during_a_call_waits_for_that_call_alone() {
     let rig = Rig::playing();
-    *lock(&rig.world().slow) = Some((Call::Show, ms(8)));
-    let busy = hand_over(&rig, Duration::ZERO);
-    assert!(busy < ms(8 + 5), "{busy:?}");
+    let world = rig.world();
+    let queued = || lock(&world.queued).len();
+    let discarded = || {
+        let calls = lock(&world.calls);
+        calls.iter().filter(|call| **call == Call::Discard).count()
+    };
+    for _ in 0..20 {
+        // A frame that is out goes before a unit, so none may be but the one whose call is held.
+        until("no frame is out", || {
+            queued() == lock(&world.shown).len() + discarded()
+        });
+        world.hang(Call::Show);
+        assert_eq!(rig.delta(), Fed::Held);
+        until("the call", || world.hanging.load(Ordering::SeqCst));
+        let (units, calls) = (queued(), lock(&world.calls).len());
+        assert_eq!(rig.delta(), Fed::Held);
+        let from = Instant::now();
+        world.hang(None);
+        until("queued", || queued() > units);
+        assert!(from.elapsed() < LOOK_EVERY / 2, "{:?}", from.elapsed());
+        assert_eq!(lock(&world.calls)[calls], Call::Queue, "the next call");
+    }
+    assert!(world.is_clean(), "{:?}", world.violations);
 }
 
 #[test]
