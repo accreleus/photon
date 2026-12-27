@@ -119,10 +119,12 @@ tarball URL and hash, and each patch's path and hash. The *resulting* dylib's ha
 not pinned — the linker records paths and timestamps, so the build is not reproducible byte for
 byte, and pinning an artifact hash would fail the next rebuild for no security benefit.
 
-`generate-gstreamer-sbom.sh` detects a staged plugin whose bytes differ from the bottle's — by
-comparing hashes, not by trusting the staging flag — and records it in the SBOM as a
-Photon-patched build with a pointer to the patch directory and the build script, so the shipped
-manifest never describes a modified binary as Homebrew's.
+`generate-gstreamer-sbom.sh` compares the code of each staged plugin with the bottle's
+(`mach_o_same_code.py`), without trusting the staging flag. It cannot compare the whole files, because
+staging rewrites the load commands of every plugin. An `applemedia` with other code is recorded in the
+SBOM as a Photon-patched build with a pointer to the patch directory and the build script, so the
+shipped manifest never describes a modified binary as Homebrew's. Any other plugin with other code
+stops the build, because Photon patches no other.
 
 `gstreamer-macos-release-lock.json` pins the Apple Silicon runner family, exact Xcode version/build,
 Homebrew/core commit, and top-level bottle digests. The release job disables Homebrew API installs
