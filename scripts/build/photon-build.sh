@@ -15,7 +15,8 @@
 #   macos  scripts/build/photon-macos-app.sh. The default is a development bundle, which takes
 #          whatever GStreamer Homebrew has; --release insists on the exact pinned runtime
 #          (docs/licenses/gstreamer-macos-runtime.tsv) and refuses anything else. --install copies
-#          the app to ~/Applications.
+#          the app to ~/Applications, where it uses your own servers and sign-ins: for a person,
+#          never for a test or a script.
 #   linux  packaging/flatpak/photon-flatpak.sh: build, then --install for this user, --bundle for
 #          a single-file .flatpak to copy elsewhere.
 #   tvos   shells/photon/apple-mobile/build.sh, signed for a paired device and installed on it
@@ -208,21 +209,18 @@ build_macos() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --release) args+=(--release) ;;
-            --install) install=1 ;;
+            --install)
+                args+=(--install)
+                install=1
+                ;;
             *) usage ;;
         esac
         shift
     done
     bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" ${args[@]+"${args[@]}"}
-    local app
-    app="$(bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" ${args[@]+"${args[@]}"} --print-path)"
-    if [[ "$install" == 1 ]]; then
-        mkdir -p "$HOME/Applications"
-        rm -rf "$HOME/Applications/Photon.app"
-        ditto "$app" "$HOME/Applications/Photon.app"
-        echo "==> installed: $HOME/Applications/Photon.app"
-    else
-        echo "==> built: $app (open it, or pass --install to copy it to ~/Applications)"
+    if [[ "$install" == 0 ]]; then
+        echo "==> to use it: pass --install (a copy in ~/Applications), or start it once with"
+        echo "    scripts/build/photon-macos-app.sh ${args[*]+"${args[*]} "}--run"
     fi
 }
 

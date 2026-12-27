@@ -117,12 +117,20 @@ pub fn naming() -> VaultNaming {
     )
 }
 
-/// Open the app's storage: this build's Keychain services and its server list file.
+/// Open the app's storage: this build's Keychain services and its server list file. A debug build that
+/// was given a folder of its own keeps its secrets in memory and never asks the Keychain, which may
+/// not follow the folder (`platform::whose_data`).
 pub fn open() -> Result<AppStorage, StoreError> {
     let naming = naming();
+    let list = AnyList::new(FileListStore::in_app_dir(&naming)?);
+    #[cfg(all(debug_assertions, any(photon_macos, photon_linux)))]
+    if crate::platform::whose_data::folder().is_some() {
+        let vault = crate::platform::memory_vault::secure_vault(naming);
+        return Ok(Storage::open(AnyVault::new(vault), list));
+    }
     Ok(Storage::open(
         AnyVault::new(crate::platform::secure_vault(naming)),
-        AnyList::new(FileListStore::in_app_dir(&naming)?),
+        list,
     ))
 }
 

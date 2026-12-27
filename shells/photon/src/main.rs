@@ -63,6 +63,9 @@ fn main() {
         WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
     };
 
+    // First statement of a debug build: whose data it uses, or it ends here.
+    #[cfg(debug_assertions)]
+    photon::platform::whose_data::settle();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
     let line = command_line();
@@ -137,6 +140,10 @@ mod scroll_synth;
 fn main() {
     use std::rc::Rc;
 
+    // First statement of a debug build: whose data it uses, or it ends here, before a later statement
+    // makes a cache folder in the home folder.
+    #[cfg(debug_assertions)]
+    photon::platform::whose_data::settle();
     // Before anything opens a file or starts a thread.
     photon::platform::macos::open_files::raise_limit();
     // Next (MED-13): inside Photon.app, point GStreamer at the bundled plugins and
@@ -166,6 +173,10 @@ fn main() {
     #[cfg(debug_assertions)]
     #[allow(clippy::print_stdout)] // the command-line report this flag exists to print
     if line.forget_dev_keychain {
+        if photon::platform::whose_data::folder().is_some() {
+            println!("photon: a folder of its own has no Keychain items; nothing was deleted");
+            std::process::exit(2);
+        }
         let mut failed = false;
         let report = photon::storage::forget_dev_keychain();
         if report.is_empty() {

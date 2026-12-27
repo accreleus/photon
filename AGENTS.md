@@ -62,6 +62,19 @@ engine (ADR-0002); the libwebrtc comparator is retired.
 Mac: fmt, clippy, tests with and without `snapshots`, the offscreen snapshots and a dev `Photon.app`).
 `shells/photon` is its own Cargo workspace, so `cargo test --workspace` at the root does not build it.
 
+**Starting a debug build of the app** (macOS, Linux): it ends at once unless it is told whose data to
+use. An agent, a test and a script always give it a new folder and a time limit:
+
+```
+PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=600 shells/photon/target/debug/photon
+```
+
+`PHOTON_DATA=mine` uses the saved servers and the keychain of the person logged in. It is for that
+person only, as are `photon-macos-app.sh --run` without `PHOTON_DATA`, `--install`, and the copy in
+`~/Applications`. A release build does not ask, so do not start one on a person's machine.
+`scripts/check/check-photon-starts.py` fails on a new place that does any of this;
+`shells/photon/README.md`, "Whose data a debug build uses", has the rest.
+
 ## Live test rigs (NCR-02/NCR-04/NCR-17)
 
 The `qses`/`qstack`/`qnv`/`qnetem` rig skills referenced by earlier versions of this doc are
@@ -142,7 +155,7 @@ hand, `rig-dev-login.sh`'s output feeds a dev-only auto-login path in the shell 
 a release build never contains it. See `shells/photon/README.md`, "Dev sign-in".
 
 ```
-eval "$(scripts/dev/rig-dev-login.sh lab-host --ttl 2h)" &&   PHOTON_DEV_API=$QUASAR_API PHOTON_DEV_TOKEN=$QUASAR_TOKEN PHOTON_DEV_TLS_SHA256=$QUASAR_TLS_SHA256   scripts/build/photon-macos-app.sh --run
+eval "$(scripts/dev/rig-dev-login.sh lab-host --ttl 2h)" &&   PHOTON_DEV_API=$QUASAR_API PHOTON_DEV_TOKEN=$QUASAR_TOKEN PHOTON_DEV_TLS_SHA256=$QUASAR_TLS_SHA256   PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=7200   scripts/build/photon-macos-app.sh --run
 ```
 
 `rig-dev-login.sh` also prints `QUASAR_TLS_SHA256=<lowercase hex>` — the SHA-256 of the DER

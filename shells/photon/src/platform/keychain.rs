@@ -272,8 +272,17 @@ pub struct Forgotten {
 /// be listed.
 #[cfg(debug_assertions)]
 pub fn forget_dev_keychain() -> Vec<Result<Forgotten, (String, VaultError)>> {
-    use quasar_client_core::storage::{BuildFlavor, ServerSecret, PHOTON_APP_ID};
-    let naming = VaultNaming::new(PHOTON_APP_ID, BuildFlavor::Development);
+    forget_dev_keychain_of(quasar_client_core::storage::PHOTON_APP_ID)
+}
+
+/// [`forget_dev_keychain`] for the app named `app_id`: a test names one of its own, so it neither
+/// lists nor deletes what the development app has.
+#[cfg(debug_assertions)]
+pub fn forget_dev_keychain_of(
+    app_id: &'static str,
+) -> Vec<Result<Forgotten, (String, VaultError)>> {
+    use quasar_client_core::storage::{BuildFlavor, ServerSecret};
+    let naming = VaultNaming::new(app_id, BuildFlavor::Development);
     let any_server = uuid::Uuid::nil();
     let mut report = Vec::new();
     let kinds = std::iter::once(VaultItem::DeviceKey).chain(
