@@ -48,8 +48,21 @@ fn answer_version() {
 fn command_line() -> photon::command_line::CommandLine {
     photon::command_line::CommandLine::parse(std::env::args_os().skip(1)).unwrap_or_else(|error| {
         eprintln!("photon: {error}");
+        #[cfg(photon_macos)]
+        say_in_the_systems_log(&format!("photon: {error}"));
         std::process::exit(2);
     })
+}
+
+/// Say it in macOS's own log too: nobody sees what an app prints that `open` started.
+/// `log show --predicate 'process == "Photon"'` finds it. macOS's log service writes it, not this app.
+#[cfg(photon_macos)]
+fn say_in_the_systems_log(line: &str) {
+    let Ok(line) = std::ffi::CString::new(line) else {
+        return;
+    };
+    // SAFETY: the format is fixed and takes one string, and both outlive the call.
+    unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), line.as_ptr()) };
 }
 
 /// Where the automation driver is served: `asked`, in a build that has one.

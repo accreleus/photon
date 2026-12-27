@@ -247,6 +247,52 @@ fn an_unknown_argument_ends_it_before_it_touches_anything() {
     assert_eq!(home.files(), Vec::<PathBuf>::new());
 }
 
+/// An app that `open` started prints to nobody, so the line is in macOS's log as well: word for word,
+/// without the value, and from inside the same sandbox.
+#[test]
+fn an_unknown_argument_is_in_the_systems_log() {
+    let home = Folder::new();
+    // A name that no other run has: small letters only, or it would be called by its place.
+    let once: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .bytes()
+        .take(24)
+        .map(|b| char::from(b'a' + (b % 16)))
+        .collect();
+    let app = &mut sandboxed(Path::new(APP), &home.0, false, &[]);
+    let output = finish(app.arg(format!("--{once}=secret")));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        said.contains(&format!("unknown argument: --{once};")),
+        "{said}"
+    );
+    let limit = Instant::now() + Duration::from_secs(40);
+    let logged = loop {
+        let log = finish(
+            Command::new("/usr/bin/log")
+                .args(["show", "--last", "2m", "--style", "compact", "--predicate"])
+                .arg(format!(
+                    "process == \"photon\" AND eventMessage CONTAINS \"{once}\""
+                )),
+        );
+        assert!(
+            log.status.success(),
+            "`log show` needs an administrator's account: {log:?}"
+        );
+        let found = String::from_utf8_lossy(&log.stdout).into_owned();
+        // The whole line: `log` also repeats what it was asked for.
+        if found.contains(said.trim_end()) {
+            break found;
+        }
+        assert!(Instant::now() < limit, "not in the log: {found}");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(!logged.contains("secret"), "{logged}");
+    assert_eq!(home.files(), Vec::<PathBuf>::new());
+}
+
 /// Without this, the tests above would also pass in a sandbox that stops nothing.
 #[test]
 fn the_sandbox_kills_what_it_is_there_for() {

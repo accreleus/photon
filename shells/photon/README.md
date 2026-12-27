@@ -561,7 +561,8 @@ them. The iOS, tvOS and Android apps have a container of their own.
 an answer to that question. An argument that the app does not know ends it with status 2 and one line
 that names it (a flag without its value, anything else by its place), before it touches anything. What
 macOS and Xcode add for AppKit is left alone: `-NS…`, `-Apple…` and `-com.apple.…` with a value, and
-`-psn_…`.
+`-psn_…`. On macOS the line for a refused argument is in the system log too, for an app that `open`
+started: `log show --last 5m --predicate 'process == "Photon"'` (an administrator's account).
 
 The app prints `photon: window number N` on stderr, for `screencapture -l N`.
 
