@@ -2777,36 +2777,6 @@ impl Worker {
             self.shot(run, "00-play");
         }
 
-        // The hold with the engine attached and the loader still covering the picture, sampled
-        // when the session starts waiting for its first frame. It is the evidence for
-        // `loader_audio_held` when the loader's steps all land in one publish (a warm relaunch
-        // connects and presents within one heartbeat), so the loader is gone by the time the
-        // first step can be sampled. The events are read again from here for the steps.
-        let mark = run.cursor;
-        let waiting = self.wait_event(run, step_timeout, |event| {
-            if event["event"] == json!("phase")
-                && event["phase"] == json!("waiting_for_first_frame")
-            {
-                Some(true)
-            } else if event["event"] == json!("loader.revealed")
-                || (event["event"] == json!("problem") && event["kind"] != json!("none"))
-            {
-                Some(false)
-            } else {
-                None
-            }
-        });
-        let hold_while_waiting = if waiting == Some(true) {
-            let state = self.state(run)?;
-            Some(json!({
-                "audio_hold": state["audio_hold"].clone(),
-                "loader_up": state["loader"].is_object(),
-            }))
-        } else {
-            None
-        };
-        run.cursor = mark;
-
         // Each loader step, in order, with a picture; a problem ends the wait.
         let mut problem: Option<Value> = None;
         let mut step_ms: Vec<Option<i64>> = Vec::new();
@@ -2836,37 +2806,6 @@ impl Worker {
             let reached = match seen {
                 Some(Ok(t_ms)) => {
                     self.shot(run, &format!("{:02}-{step}", index + 1));
-                    // The engine is attached from the socket's opening: under the loader the
-                    // host's sound is held (the web client's holdAudio).
-                    if index == 0 {
-                        let state = self.state(run)?;
-                        let at_step = json!({
-                            "audio_hold": state["audio_hold"].clone(),
-                            "loader_up": state["loader"].is_object(),
-                        });
-                        // The loader already handed over when the first step was seen: judge the
-                        // sample taken under it while the session waited for its first frame.
-                        let (sample, observed) = match &hold_while_waiting {
-                            Some(waiting) if !state["loader"].is_object() => (
-                                waiting.clone(),
-                                json!({"at_first_step": at_step, "while_waiting": waiting}),
-                            ),
-                            _ => (at_step.clone(), at_step),
-                        };
-                        let hold = &sample["audio_hold"];
-                        run.criterion(
-                            "loader_audio_held",
-                            Some(
-                                sample["loader_up"] == json!(true)
-                                    && hold["held"] == json!(true)
-                                    && hold["engine"] != json!(false),
-                            ),
-                            observed,
-                            json!(
-                                "held while the loader covers the picture, sampled in the waiting-for-first-frame phase"
-                            ),
-                        );
-                    }
                     Some(t_ms)
                 }
                 Some(Err(event)) => {
@@ -2897,6 +2836,27 @@ impl Worker {
                 json!("signaling_open <= pc_connected <= first_frame <= input_open"),
             );
         }
+        // Under the loader the host's sound is held (the web client's holdAudio), from the events: a
+        // fast host is through every step before a look at the state could be taken.
+        let launch = since(&run.seen, play_t_ms);
+        // Said in different looks of the app, so either may come first; with the last step's signal
+        // every change of the hold before it has been said too.
+        for name in ["loader.revealed", "signal.input_open"] {
+            self.wait_seen(run, launch, Duration::from_secs(5), |event| {
+                (event["event"] == json!(name) || is_problem(event)).then_some(())
+            });
+        }
+        let sound = sound_hold(&run.seen[launch..]);
+        if let (None, Some(why)) = (sound.pass, &sound.note) {
+            run.notes
+                .push(format!("loader_audio_held was not measured: {why}"));
+        }
+        run.criterion(
+            "loader_audio_held",
+            sound.pass,
+            sound.observed,
+            json!("no engine attached without the hold until every step of the loader has come"),
+        );
         if let Some(problem) = &problem {
             run.observed.insert("problem".into(), problem.clone());
             self.shot(run, "problem");
@@ -4410,6 +4370,96 @@ fn launch_reveal(seen: &[Value], since: usize) -> Option<usize> {
         .find(|(_, event)| event["event"] == json!("loader.revealed"))
         .map(|(at, _)| at)
 }
+
+fn is_problem(event: &Value) -> bool {
+    event["event"] == json!("problem") && event["kind"] != json!("none")
+}
+
+/// Where the launch began in `seen`: the first event at or after `t_ms`, when its Play arrived.
+fn since(seen: &[Value], t_ms: i64) -> usize {
+    seen.iter()
+        .position(|event| event["t_ms"].as_i64().is_some_and(|at| at >= t_ms))
+        .unwrap_or(seen.len())
+}
+
+/// What [`sound_hold`] found: `pass` is `None` when there was nothing to measure, and `note` why.
+struct SoundHold {
+    pass: Option<bool>,
+    observed: Value,
+    note: Option<&'static str>,
+}
+
+/// Whether the host's sound was held under this launch's loader, from its events alone (`seen` from
+/// Play on). An engine is told to hold before it is first seen attached, so none may be attached
+/// without the hold (`audio_hold`) until every step the loader waits for has come
+/// (`signal.input_open`); the model lets the sound go when it hands over, and that is later. That it does
+/// is `audio_released_at_handoff`. A connection lost under the loader detaches the engine, and the next
+/// attach says the hold again: that is no fault.
+fn sound_hold(seen: &[Value]) -> SoundHold {
+    // A launch that fails takes the engine away too.
+    let problem = seen.iter().position(is_problem);
+    let seen = &seen[..problem.unwrap_or(seen.len())];
+    let unmeasured = |observed: Value, note: &'static str| SoundHold {
+        pass: None,
+        observed,
+        note: Some(note),
+    };
+    if !seen.iter().any(|event| {
+        event["event"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("loader."))
+    }) {
+        return unmeasured(Value::Null, "no loader was shown");
+    }
+    // Their own times: `t_ms` is later for an event that was said after a later one.
+    let at = |event: &Value| {
+        let own = event["source_t_ms"].as_i64();
+        own.or(event["t_ms"].as_i64()).unwrap_or(0)
+    };
+    let when = |name: &str| {
+        seen.iter()
+            .find(|event| event["event"] == json!(name))
+            .map(at)
+    };
+    let revealed = when("loader.revealed");
+    let ready = when("signal.input_open").or(revealed);
+    let holds: Vec<&Value> = seen
+        .iter()
+        .filter(|event| event["event"] == json!("audio_hold"))
+        .collect();
+    let held = |event: &&&Value| event["held"] == json!(true);
+    let open = holds.iter().any(|event| {
+        !held(&event)
+            && event["attached"] == json!(true)
+            && ready.is_none_or(|ready| at(event) < ready)
+    });
+    let refused = holds
+        .iter()
+        .filter(held)
+        .any(|event| event["engine"] == json!(false));
+    let ever = holds.iter().any(|event| held(&event));
+    let observed = json!({"holds": holds, "ready_ms": ready, "revealed_ms": revealed});
+    if open || refused {
+        return SoundHold {
+            pass: Some(false),
+            observed,
+            note: None,
+        };
+    }
+    match (revealed, problem) {
+        (Some(_), _) => SoundHold {
+            pass: Some(ever),
+            observed,
+            note: None,
+        },
+        (None, Some(_)) => unmeasured(observed, "the launch failed under its loader"),
+        (None, None) => unmeasured(observed, "the loader was still up"),
+    }
+}
+
+#[cfg(test)]
+#[path = "worker_hold_tests.rs"]
+mod hold_tests;
 
 /// The index of the last `act` in `seen`: the launching press for [`launch_reveal`].
 fn last_act(seen: &[Value]) -> usize {

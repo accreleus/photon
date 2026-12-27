@@ -1226,6 +1226,7 @@ mod unclaimed_rig {
                     starts_finished: 0,
                     at: Instant::now(),
                     steps_at: Default::default(),
+                    audio_holds: Default::default(),
                     advertised: None,
                 }),
                 starts_sent: Default::default(),

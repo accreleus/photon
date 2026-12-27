@@ -350,6 +350,10 @@ pub struct Published {
     /// out (as a paint lights them, `loader::steps_signalled`): the signal each step's paint
     /// answers (the automation driver's `signal.*` events). `None`: not done yet.
     pub steps_at: [Option<Instant>; STEP_COUNT],
+    /// The hold of the host's sound over the session's launch and what follows it, one entry for each
+    /// publish that changed it (the automation driver's `audio_hold` events): a reader that looks
+    /// less often than the worker publishes misses none.
+    pub audio_holds: AudioHolds,
     /// The codecs the last capability report advertised (the engine's answer: HEVC only with the
     /// patched plugin, #116). `None` until a report has been built.
     pub advertised: Option<quasar_client_core::capability::CodecMap>,
@@ -382,6 +386,46 @@ impl StepStamps {
             at.get_or_insert(now);
         }
         self.at
+    }
+}
+
+/// One publish that changed whether the host's sound is held, or whether an engine is there to play it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioHold {
+    pub at: Instant,
+    /// Core's `stream_audio_held`.
+    pub held: bool,
+    /// Core's `Player::engine_attached`. Without one core counts nothing as held, and the next attach
+    /// says the hold again.
+    pub attached: bool,
+}
+
+/// The changes of [`AudioHold`] since a launch began ([`Published::audio_holds`]). A new launch or no
+/// session starts them over, as with [`StepStamps`].
+#[derive(Debug, Clone, Default)]
+pub struct AudioHolds {
+    pub launch: Option<u64>,
+    pub changes: Vec<AudioHold>,
+}
+
+impl AudioHolds {
+    /// Follow `state`, published at `at` with or without an engine attached.
+    pub fn follow(&mut self, state: &PlayerState, attached: bool, at: Instant) {
+        let launch = state
+            .session
+            .as_ref()
+            .map(|session| session.progress.launch);
+        if self.launch != launch {
+            *self = AudioHolds {
+                launch,
+                changes: Vec::new(),
+            };
+        }
+        let held = state.stream_audio_held;
+        let same = |last: &AudioHold| (last.held, last.attached) == (held, attached);
+        if launch.is_some() && !self.changes.last().is_some_and(same) {
+            self.changes.push(AudioHold { at, held, attached });
+        }
     }
 }
 
@@ -630,6 +674,7 @@ impl PlayerRuntime {
             starts_finished: 0,
             at: Instant::now(),
             steps_at: [None; STEP_COUNT],
+            audio_holds: AudioHolds::default(),
             advertised: None,
         }));
         let wake: Arc<Mutex<Option<Wake>>> = Arc::default();
@@ -885,7 +930,7 @@ fn run_worker(
 ) {
     let started = Instant::now();
     let stamps = RefCell::new(StepStamps::default());
-    let publish = |state: PlayerState, starts_finished: u64| {
+    let publish = |state: PlayerState, starts_finished: u64, attached: bool| {
         {
             let now = Instant::now();
             let steps_at = stamps.borrow_mut().follow(&state, now);
@@ -893,6 +938,7 @@ fn run_worker(
             if *slot.state != state {
                 slot.changes += 1;
             }
+            slot.audio_holds.follow(&state, attached, now);
             slot.state = Arc::new(state);
             slot.publishes += 1;
             slot.starts_finished = starts_finished;
@@ -923,7 +969,7 @@ fn run_worker(
         match job {
             Ok(Job::Dispatch(action)) => {
                 let state = player.dispatch(*action);
-                publish(state, player.starts_finished());
+                publish(state, player.starts_finished(), player.engine_attached());
             }
             Ok(Job::ReportCapabilities(facts, decoders)) => {
                 let capabilities = decoders.report(
@@ -941,12 +987,16 @@ fn run_worker(
                     .advertised = Some(capabilities.codecs());
                 let state =
                     player.dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities)));
-                publish(state, player.starts_finished());
+                publish(state, player.starts_finished(), player.engine_attached());
             }
             Ok(Job::AttachSurface(surface)) => player.attach_surface(surface),
             Ok(Job::WithPlayer(job)) => {
                 job(&mut player);
-                publish(player.state().clone(), player.starts_finished());
+                publish(
+                    player.state().clone(),
+                    player.starts_finished(),
+                    player.engine_attached(),
+                );
             }
             // Only ever sent after `begin_shutdown`, which the check above has seen.
             Ok(Job::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -960,7 +1010,7 @@ fn run_worker(
                         .unwrap_or(u64::MAX),
                     now_unix_ms: unix_ms(),
                 });
-                publish(state, player.starts_finished());
+                publish(state, player.starts_finished(), player.engine_attached());
             }
         }
     }
@@ -968,9 +1018,12 @@ fn run_worker(
 
 /// End and release any session with core's teardown rule (`Player::teardown`: re-send until
 /// released, bounded), publishing each step.
-fn teardown(player: &mut Player, publish: &impl Fn(PlayerState, u64)) {
+fn teardown(player: &mut Player, publish: &impl Fn(PlayerState, u64, bool)) {
     let starts_finished = player.starts_finished();
-    let outcome = player.teardown(|state| publish(state.clone(), starts_finished));
+    // An engine that still holds the sound is still there; whether another one is, nobody asks now.
+    let outcome = player.teardown(|state| {
+        publish(state.clone(), starts_finished, state.stream_audio_held);
+    });
     if !outcome.settled {
         crate::log_line!(
             "photon: the session could not be ended within {}s and may still be running on the \
@@ -987,6 +1040,54 @@ pub fn unix_ms() -> i64 {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod audio_hold_tests {
+    use super::*;
+
+    /// Every publish that changed the hold keeps its own time, however late somebody looks.
+    #[test]
+    fn each_change_of_the_hold_keeps_its_publish() {
+        let mut holds = AudioHolds::default();
+        let mut state = PlayerState::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        holds.follow(&state, false, at(0));
+        assert!(holds.changes.is_empty(), "no session, nothing to follow");
+
+        let mut session = crate::model::fixture::active_session(uuid::Uuid::from_u128(1));
+        session.progress.launch = 1;
+        state.session = Some(session);
+        holds.follow(&state, false, at(1));
+        holds.follow(&state, true, at(2));
+        state.stream_audio_held = true;
+        holds.follow(&state, true, at(3));
+        holds.follow(&state, true, at(4));
+        state.stream_audio_held = false;
+        holds.follow(&state, false, at(5));
+        let entry = |ms, held, attached| AudioHold {
+            at: at(ms),
+            held,
+            attached,
+        };
+        let all = [
+            entry(1, false, false),
+            entry(2, false, true),
+            entry(3, true, true),
+            entry(5, false, false),
+        ];
+        assert_eq!(holds.changes, all);
+
+        if let Some(session) = state.session.as_mut() {
+            session.progress.launch = 2;
+        }
+        holds.follow(&state, false, at(6));
+        assert_eq!(holds.changes, [entry(6, false, false)], "a new launch");
+        state.session = None;
+        holds.follow(&state, false, at(7));
+        assert!(holds.changes.is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -4345,6 +4345,12 @@ impl Player {
         }
     }
 
+    /// Whether an engine is attached for the session: only then can the host's sound be heard
+    /// ([`PlayerState::stream_audio_held`]). Not part of [`PlayerState`]: a shell draws nothing by it.
+    pub fn engine_attached(&self) -> bool {
+        self.media_attached
+    }
+
     /// Whether a release burst has a host to go to: an engine attached for the session, or a
     /// signaling-only recovery whose peer connections still carry input. Anywhere else (the
     /// library, a launch that has not attached, a full drop, an ended session) there is nothing to

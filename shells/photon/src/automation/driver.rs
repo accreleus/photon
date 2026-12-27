@@ -21,6 +21,7 @@ use super::protocol::{
 };
 use crate::elements::{self, ElementKind, Target};
 use crate::model::AppModel;
+use crate::runtime::AudioHolds;
 use crate::screens::Screen;
 
 /// How long an act may go without the screen changing before `act_no_change`.
@@ -206,6 +207,8 @@ pub struct Driver {
     problem: Option<Value>,
     /// The lifecycle's named state as last reported (`lifecycle` events, U9).
     life: Option<Value>,
+    /// The launch whose `audio_hold` events were said, and how many.
+    audio_holds: (Option<u64>, usize),
     /// The window as AppKit last reported it: key (receives keys) and visible (some of it is on
     /// screen). `None` until reported.
     window_key: Option<bool>,
@@ -276,6 +279,52 @@ fn frames_reply(
             log.drain(..cut);
             dropped += cut;
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_hold_tests {
+    use super::*;
+    use crate::runtime::AudioHold;
+
+    /// Every change is said once, with its own time; a launch that replaced another one between two
+    /// looks starts over, also when it has as many changes.
+    #[test]
+    fn each_change_of_the_hold_is_said_once_for_its_launch() {
+        let origin = Instant::now();
+        let mut driver = Driver::new(origin);
+        let holds = |launch: u64, changes: &[(u64, bool)]| AudioHolds {
+            launch: Some(launch),
+            changes: changes
+                .iter()
+                .map(|(ms, held)| AudioHold {
+                    at: origin + Duration::from_millis(*ms),
+                    held: *held,
+                    attached: true,
+                })
+                .collect(),
+        };
+        driver.follow_audio_hold(&holds(1, &[(10, true)]));
+        driver.follow_audio_hold(&holds(1, &[(10, true), (20, false), (30, true)]));
+        driver.follow_audio_hold(&holds(1, &[(10, true), (20, false), (30, true)]));
+        driver.follow_audio_hold(&holds(2, &[(40, true), (50, false), (60, true)]));
+        let said: Vec<(u64, bool)> = driver
+            .events()
+            .filter(|event| event["event"] == json!("audio_hold"))
+            .map(|event| {
+                let (at, held) = (event["t_ms"].as_u64(), event["held"].as_bool());
+                (at.unwrap(), held.unwrap())
+            })
+            .collect();
+        let all = [
+            (10, true),
+            (20, false),
+            (30, true),
+            (40, true),
+            (50, false),
+            (60, true),
+        ];
+        assert_eq!(said, all);
     }
 }
 
@@ -374,6 +423,7 @@ impl Driver {
             pad_moved: false,
             timeline: BTreeMap::new(),
             session: SessionTrack::default(),
+            audio_holds: (None, 0),
             loader: PaintedLoader::default(),
             paints: 0,
             launch_requested: None,
@@ -1405,6 +1455,7 @@ impl Driver {
         let state = snapshot.as_ref().map(|published| &*published.state);
         self.follow_session(state, now);
         if let Some(published) = &snapshot {
+            self.follow_audio_hold(&published.audio_holds);
             self.follow_signals(&published.state, published.at, &published.steps_at);
         }
         self.follow_problem(model, state, now);
@@ -1478,6 +1529,34 @@ impl Driver {
                     ("phase", json!(snake_case(session.phase.name()))),
                     ("session_id", session_id.clone()),
                     ("app_id", json!(session.app_id.to_string())),
+                ]),
+            );
+        }
+    }
+
+    /// An `audio_hold` event for each publish that changed the hold of the host's sound, or whether an
+    /// engine is attached to play it, stamped when the worker published it: also for those that came
+    /// and went between two polls.
+    fn follow_audio_hold(&mut self, holds: &AudioHolds) {
+        if self.audio_holds.0 != holds.launch {
+            self.audio_holds = (holds.launch, 0);
+        }
+        let session_id = json!(self.session.session_id.map(|id| id.to_string()));
+        let seen = std::mem::replace(&mut self.audio_holds.1, holds.changes.len());
+        for (index, change) in holds.changes.iter().enumerate().skip(seen) {
+            // The fake says what it does now, which is the latest change.
+            let latest = index + 1 == holds.changes.len();
+            let engine = (latest && change.attached)
+                .then(engine_audio_held)
+                .flatten();
+            self.emit(
+                "audio_hold",
+                change.at,
+                fields([
+                    ("held", json!(change.held)),
+                    ("attached", json!(change.attached)),
+                    ("engine", json!(engine)),
+                    ("session_id", session_id.clone()),
                 ]),
             );
         }
