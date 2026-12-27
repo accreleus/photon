@@ -557,6 +557,9 @@ A dev `Photon.app` that is opened from the Finder without an answer says so in a
 Release builds, the Flatpak among them, have none of this: they use the data of the person who opens
 them. The iOS, tvOS and Android apps have a container of their own.
 
+`photon --version`, alone on the command line, prints the version and ends, in every build and without
+an answer to that question. Another argument that the app does not know is ignored.
+
 The app prints `photon: window number N` on stderr, for `screencapture -l N`.
 
 Target size: a worktree's `target/` can reach tens of GB. Two settings keep it down. Dependencies

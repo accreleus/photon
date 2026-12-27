@@ -1,6 +1,7 @@
 //! The `photon` binary's command line, read once: every flag of every build, the debug-only ones
 //! too, so none is scanned for a second time and what one build ignores another reads the same
-//! way. Reading it does nothing; the binary (`main.rs`) acts on what it asks for.
+//! way. Reading it does nothing; the binary (`main.rs`) acts on what it asks for. `--version` alone
+//! is answered there, before this.
 //!
 //! An argument this app does not know is left alone (the system adds its own). One that is not
 //! text is an error, and no error repeats an argument.
