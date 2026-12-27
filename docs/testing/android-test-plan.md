@@ -49,9 +49,9 @@ start a debug build with them: debug builds are not for distribution.
 | Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
 
 **Where the launch stops.** Create, poll and end go to the server over HTTPS. The fake engine then
-stands in for the media engine, which Android does not have yet (A5): it makes up its numbers, draws
-nothing and never opens the signalling WebSocket. `fake-quasar` serves no signalling either. So no
-WebSocket, WebRTC or WebTransport connection has been made on Android.
+stands in for the media engine: it makes up its numbers, draws nothing and never opens the signalling
+WebSocket. `fake-quasar` serves no signalling either. So none of the rows above made a WebSocket, WebRTC or
+WebTransport connection. The real engine has a section of its own.
 
 **After a restart.** The server list is a file. The device key, the sign-in, a remembered password and
 the certificate the person trusted are kept too, each in a file sealed by an Android Keystore key
@@ -164,9 +164,9 @@ are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
 
 ### The video surface
 
-Whether a `SurfaceView` behind GPUI's window shows at all is not proven. The steps, with a probe that
-needs no server, are in [`walk-video-surface.md`](../../shells/photon/android/tests/walk-video-surface.md),
-on Android 15 and then on Android 9.
+A `SurfaceView` behind GPUI's window shows on the Android 15 emulator: a test clip, and the real engine's
+picture (below). The walk has not been run on Android 9. The steps, with a probe that needs no server, are in
+[`walk-video-surface.md`](../../shells/photon/android/tests/walk-video-surface.md).
 
 | Step | Expect |
 |---|---|
@@ -261,19 +261,43 @@ activity; `bounds_origin_is_zero`, `debug_format_contains_dimensions`, `display_
 `headless_display_geometry` and `logical_size_divides_by_scale` expect a size that the toolkit's
 headless display ignores.
 
+## The real engine on the emulator
+
+Run once, on 2026-12-27, on the Android 15 emulator, at the head of #496 (`72bac258e`, merged by rebase): a
+debug APK built with `photon-build.sh android --gstreamer`, `fake-quasar` for the sign-in and the launch, and a
+stand-in host on the same Mac for the stream. That host is a test program of its own and not in this
+repository. The decoders were the emulator's, `c2.goldfish.h264.decoder` and `c2.android.hevc.decoder`, not a
+phone's hardware decoder. The run was before #500 was repaired, so each stream still kept memory and open
+files. Every row but the last is from that one APK.
+
+| What | Seen |
+|---|---|
+| H.264 and H.265 at 1280x720 and 30 frames a second, H.264 at 1920x1080 and 60 | the picture moves |
+| Home and back, 21 times | the picture is back each time |
+| Screen off and on, 6 times; the lock screen, 20 times | the picture is back each time |
+| 55 short sessions in a row | a picture in each |
+| 110 decoders opened and closed in all | no crash; the slowest took 19 ms to close |
+| The host dropped in a stream | the picture is back after 31 s |
+| A decoder that fails its trial (another APK, changed to refuse every trial until told otherwise) | the card says that the video decoder failed; Try again brings the picture once a trial passes |
+
+**Open from that run:** in 3 of this APK's 10 streams that ran longer than 3 s, sound and picture stopped for 3 to 5 s
+soon after the start. The same host with the Mac's engine showed no stop longer than 1 s in 12 streams of about
+10 s, so the emulator's network is looked at next. Not checked: whether the
+sound is heard, frames that come late, the microphone (not built), and any real server or device.
+
 ## Needs a real Quasar server
 
 - Signing in with a real account, with a public certificate and with a self-signed one.
 - The signalling WebSocket over TLS, with a pinned certificate.
-- WebRTC (ICE, DTLS, SRTP) and WebTransport, and everything of a stream after "Connecting".
+- WebRTC with a real host's offer, over a real network. WebTransport, which has not been tried on Android.
 - The capability report: it is sent now that the device key is kept, and must claim only what the
-  device decodes (A5). A run with `photon.fake_engine` claims more, one more reason never to use it
+  device decodes. A run with `photon.fake_engine` claims more, one more reason never to use it
   with a real server.
 - Airplane mode, and Wi-Fi to mobile data and back, under a stream; leaving the app during one and coming
   back, with the server's own session record beside it (`walk-lifecycle.md` 5.6 to 5.9).
 - A large real library, and artwork over a real network.
 
-An emulator reaches a server on the local network; none of this has been tried.
+An emulator reaches a server on the local network; none of this has been tried with a real one.
 
 ## Needs a physical device
 

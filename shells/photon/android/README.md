@@ -32,9 +32,11 @@ Every session of that build is played by core's fake engine. For the real one, o
 scripts/build/photon-build.sh android --gstreamer path/to/libgstreamer_android.so
 ```
 
-It plays video and sound, without the microphone yet, and has run on nothing so far. The library goes into the
-APK as it is. Such an APK must not leave the machine before the licence check has passed on that very file
-(#374).
+It plays video and sound, without the microphone yet. It has run on the emulator against a stand-in host, not
+against a real server and not on a device
+([`android-test-plan.md`](../../../docs/testing/android-test-plan.md#the-real-engine-on-the-emulator)).
+`photon-build.sh` says at its end which engine the APK has. The library goes into the APK as it is. Such an APK
+must not leave the machine before the licence check has passed on that very file (#374).
 
 The NDK is r29 (`29.0.14206865`), the one GStreamer's Android binaries are built with, for the Rust
 build, Gradle and CI alike.

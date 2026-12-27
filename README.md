@@ -37,7 +37,7 @@ platform. `doctor` installs nothing; it checks and prints the fix for anything m
 | Linux | Linux (any distro with Flatpak) | `scripts/build/photon-build.sh linux --install` | Flatpak `com.accreleus.Photon` |
 | tvOS | Apple Silicon Mac + Apple TV | `scripts/build/photon-build.sh tvos` | installed and launched on the paired Apple TV |
 | iOS / iPadOS | Apple Silicon Mac + iPhone/iPad | `scripts/build/photon-build.sh ios` | installed and launched on the connected device |
-| Android (early: no video yet) | macOS or Linux + an arm64 Android emulator | `scripts/build/photon-build.sh android` | debug APK, installed and launched on the running emulator |
+| Android (early: emulator only) | macOS or Linux + an arm64 Android emulator | `scripts/build/photon-build.sh android` | debug APK, installed and launched on the running emulator |
 
 The `protocol/` submodule (the Quasar API contract) is not public yet. You don't need it to
 build or run the apps: the generated API code is committed. Only some of the test suites read it.
@@ -148,8 +148,10 @@ on the device after the first install: **Settings → General → VPN & Device M
 
 ### Android (early)
 
-Android has the app and its screens, but no video, audio, controllers or saved sign-ins yet
-([ADR-0008](docs/adr/0008-android-client-route.md)). Only the emulator is supported.
+Android has the app and its screens, and on the emulator controllers and saved sign-ins work
+([ADR-0008](docs/adr/0008-android-client-route.md)). Video and sound need a build with the real media
+engine, which is not given out yet; the build below has a stand-in that shows no picture, and offers a
+session only with `--fake-quasar` or a seed. Only the emulator is supported.
 
 ```sh
 scripts/build/photon-build.sh doctor android  # the JDK, SDK, NDK, Rust target and emulator it needs
