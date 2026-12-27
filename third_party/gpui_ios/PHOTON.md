@@ -28,8 +28,13 @@ from Zed directly.
 - **Compared and not counted**, because they share only UIKit calls, trait signatures or field names:
   `src/haptics.rs`, `src/ios/text_system/tests.rs`, `src/ios/window/{ios_raw_handles,misc}.rs` and
   `src/platform_view/{native_platform_view_host,swift_platform_view_factory}.rs`. In `window/misc.rs`
-  that is the `UIEdgeInsets` struct and the `safeAreaInsets` call. The other 21 files under `src/`
-  have nothing recognisable from it.
+  that is the `UIEdgeInsets` struct and the `safeAreaInsets` call. The other 21 files that were under
+  `src/` then have nothing recognisable from it.
+- **Added by Photon since**, compared with the derived files here and not counted either:
+  `src/ios/window/text_input_view.rs`, which has the table of UIKit's keyboard types that was in
+  `ios_window.rs` and overrides four of UIKit's text methods that `register.rs` did, with bodies of its
+  own; and `src/accessibility/text_change.rs`, `src/text_field.rs`, `src/text_field/tests.rs` and
+  `src/ios/window/text_input_view/tests.rs`, which have nothing recognisable from them.
 - **The Zed layer.** gpui-mobile's `src/ios/` follows Zed pull request 43655 ("gpui: Add iOS platform
   support", head `2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c`), whose text system is adapted from Zed's
   macOS one. That code is in the files above under `src/ios/`. `src/ios/keychain.rs` derives from
@@ -212,8 +217,8 @@ they are there.
    of sums and no Writing Tools (each where the system has the setting). The content type is left
    unspecified. The view's accessible name is the field's, followed by "secure text field" for a
    secure one: UIKit has no public trait for it. In GPUI's own tree
-   (`src/accessibility.rs`; an embedded window's is not given to UIKit) a password field has its own
-   role, spoken the same way, and a mask for a value; an element with no value has an empty one.
+   (`src/accessibility.rs`, `src/accessibility/accesskit_bridge.rs`; an embedded window's is not given to
+   UIKit) a password field has its own role, spoken the same way, and a mask for a value; an element with no value has an empty one.
 
    Logging: no line of this crate is written because a key was typed or a field was edited,
    `GPUI_IOS_INPUT_DIAG`'s included.
@@ -225,9 +230,9 @@ they are there.
    The fields of an app that never calls `set_focused_text_field` are told apart by GPUI's focus, and
    its host sets the keyboard, all but secure entry.
 
-   Tests, from `shells/photon`: the rules on any Mac (`text_field::tests`, and over real GPUI fields in
-   `apple-mobile/tests/text_fields.rs`), and the view on a booted simulator
-   (`ios::window::text_input_view::tests`):
+   Tests, from `shells/photon`: the rules on any Mac (`src/text_field/tests.rs`, and over real GPUI fields
+   in `apple-mobile/tests/text_fields.rs`), and the view on a booted simulator
+   (`src/ios/window/text_input_view/tests.rs`):
 
    ```sh
    cargo test --locked -p gpui-ios --lib
@@ -236,7 +241,7 @@ they are there.
      -p gpui-ios --target aarch64-apple-ios-sim --lib
    ```
 
-5. **A label, hint or value that goes away is taken off the element (2026-12-27).** When a node
+6. **A label, hint or value that goes away is taken off the element (2026-12-27).** When a node
    changed, `IosWindow::refresh_accessibility` (`src/ios/window/accessibility.rs`) wrote a text only
    if there was a new one, so the element kept the old one: the value of a field that had been
    emptied, for example. It now writes `nil` (`TextChange`, `src/accessibility/text_change.rs`, a new
