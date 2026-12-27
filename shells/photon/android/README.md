@@ -268,8 +268,9 @@ volume of the engine's "Media" stream). The rules are in `../src/platform/androi
 |---|---|
 | A stream starts to play | It asks, once. A drop that core recovers from and a quick switch are the same stream and ask for nothing |
 | **Refused at the start** | The stream starts all the same. *Delayed* (the focus is locked, by a call): silent until Android grants it. *Failed*: the sound plays, since no word from Android would ever end a silence. It asks again after 1, 2, 3, 4 and 5 s, as iOS does, and anew when the app comes to the front; never off screen |
-| Lost for a while: a call, an alarm | Silent; picture, input and session go on. The sound comes back with the focus |
-| **Lost for good**: another app plays | Silent, and Android gives nothing back by itself. A notice says so, and the session's menu, Controller & input, has "Play the sound here", which asks anew. If the sound does not come, the stream stays silent, the notice shows again and the button stays |
+| Lost for a while: a call, an alarm, a voice chat | Silent; picture, input and session go on. The sound comes back with the focus. Meanwhile the session's menu, Controller & input, says that another app has the sound, with "Play the sound here" |
+| **Lost for good**: another app plays | Silent, and Android gives nothing back by itself. A notice says so, and the menu has the same button |
+| "Play the sound here" | A new request, each time. If the sound does not come, a notice says so and the button stays. A request that fails leaves the one before in force, so a call that ends still gives the sound back |
 | **May duck**: a notification, a navigation voice | Nothing. Android lowers the volume itself, from Android 8 on, for sound that is not speech ([Automatic ducking](https://developer.android.com/media/optimize/audio-focus#automatic-ducking)) |
 | **It comes back in the background** | Behind the notification shade the picture goes on, and the sound comes back at once. Off screen there is nothing to come back: the media is gone and the focus given back. The return rejoins the session and asks anew, also after a loss for good: the person came back to the game, so it takes the sound back |
 | The stream ends, or another replaces it, meanwhile | The silence ends with it. The next stream asks for itself, and what Android still says of the old request changes nothing |
@@ -277,6 +278,8 @@ volume of the engine's "Media" stream). The rules are in `../src/platform/androi
 
 - **The silence** is the one of the launch loader and the quick switch, core's `HoldStreamAudio`; one function
   decides it (`model::audio::stream_audio_held`), so the end of one reason does not end another's.
+- **Known: "multi audio focus".** With this hidden setting of Android's a request of the same app may be granted
+  without being listed, so a later call might not silence the game (by reading, Android 12 and 15).
 - **The sink matters to ducking.** Android does not duck a player of AAudio (`PlaybackActivityMonitor`,
   `UNDUCKABLE_PLAYER_TYPES`, read in Android 9, 12 and 14). The engine's sink is OpenSL ES; with an AAudio sink the
   app would have to lower the volume itself.

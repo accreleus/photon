@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use quasar_client_core::control_http::TransportFailure;
 use quasar_client_core::input::InputEvent;
@@ -21,6 +21,7 @@ use quasar_client_core::player::{
     PlayerProblem, PlayerState, ProblemKind, SessionToken, TokenExpiry,
 };
 use quasar_client_core::storage::{Attempt, SignInPort, Storage};
+use quasar_client_core::sync::Mutex;
 use uuid::Uuid;
 
 use super::super::android_audio_focus::{Answer, FocusApi, FocusAudio};

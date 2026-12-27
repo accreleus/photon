@@ -2276,12 +2276,12 @@ fn base_fixtures() -> Vec<Fixture> {
             ),
             Focused::Element(crate::elements::HUD_MIC_SETTINGS),
         ),
-        // Another app took the sound (Android): the reason and the button in Controller & input.
+        // Another app has the sound (Android): the reason and the button in Controller & input.
         fixture(
             "hud-sound-taken",
             hud_screen(
                 crate::model::hud::HudView {
-                    sound_taken: true,
+                    sound_elsewhere: true,
                     // Android's: no microphone there yet, so no card of its own above this one.
                     controls: crate::model::hud::HudControls::of(crate::device::Form::Pad, false),
                     ..hud_at(Level::Shelf, Some(HudTab::Input), Dock::Bottom)

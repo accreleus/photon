@@ -108,7 +108,7 @@ fn after_a_loss_for_good_only_a_press_asks_again() {
 }
 
 #[test]
-fn a_press_that_fails_leaves_the_stream_silent_and_can_be_made_again() {
+fn a_press_that_fails_after_a_loss_for_good_can_be_made_again() {
     let (system, audio) = focus(&[Answer::Granted, Answer::Failed, Answer::Granted]);
     audio.follow_stream(stream(1, true), true, 0);
     audio.changed(1, LOSS);
@@ -119,6 +119,94 @@ fn a_press_that_fails_leaves_the_stream_silent_and_can_be_made_again() {
     assert_eq!(audio.take_sound_back(60_000), HERE);
     assert_eq!(calls(&system), [Call::Ask(3)]);
     assert_eq!(audio.follow_stream(stream(1, true), true, 60_000), HERE);
+}
+
+/// During a call or a voice chat. The request that was lost for a while stays in force when the new one
+/// fails, so the sound still comes by itself.
+#[test]
+fn a_press_during_a_loss_for_a_while_loses_nothing() {
+    for (answer, place, in_force, over) in [
+        (Answer::Failed, AWAY, 1, 2),
+        (Answer::Delayed, AWAY, 2, 1),
+        (Answer::Granted, HERE, 2, 1),
+    ] {
+        let (system, audio) = focus(&[Answer::Granted, answer]);
+        audio.follow_stream(stream(1, true), true, 0);
+        audio.changed(1, LOSS_TRANSIENT);
+        assert_eq!(audio.take_sound_back(0), place, "{answer:?}");
+        assert_eq!(calls(&system), [Call::Ask(1), Call::Ask(2)]);
+        audio.changed(over, if place == HERE { LOSS } else { GAIN });
+        assert_eq!(audio.follow_stream(stream(1, true), true, 60_000), place);
+        audio.changed(in_force, GAIN);
+        assert_eq!(audio.follow_stream(stream(1, true), true, 60_000), HERE);
+        assert!(calls(&system).is_empty(), "nothing by itself: {answer:?}");
+    }
+}
+
+/// A stream that lost the sound for a while, and a press that has no answer yet.
+fn pressed() -> AudioFocus {
+    let mut rules = AudioFocus::default();
+    rules.follow(stream(1, true), true, 0);
+    rules.answered(1, Answer::Granted, 0);
+    rules.changed(1, Change::LostForAWhile);
+    assert_eq!(rules.take_back(), Some(Call::Ask(2)));
+    rules
+}
+
+#[test]
+fn a_press_asks_nothing_while_the_one_before_has_no_answer() {
+    let mut rules = pressed();
+    assert_eq!(rules.take_back(), None);
+    rules.answered(2, Answer::Failed, 0);
+    assert_eq!(rules.take_back(), Some(Call::Ask(3)));
+}
+
+#[test]
+fn two_presses_that_fail_still_leave_the_first_request_in_force() {
+    let mut rules = pressed();
+    rules.answered(2, Answer::Failed, 0);
+    assert_eq!(rules.take_back(), Some(Call::Ask(3)));
+    rules.answered(3, Answer::Failed, 0);
+    assert_eq!(rules.place(), AWAY);
+    rules.changed(2, Change::Gained);
+    assert_eq!(rules.place(), AWAY, "request 2 failed");
+    rules.changed(1, Change::Gained);
+    assert_eq!(rules.place(), HERE);
+}
+
+/// The request before is lost for good while the press is being answered, to the new one or to another
+/// app: the answer says which.
+#[test]
+fn a_loss_that_comes_while_a_press_is_answered_leaves_the_word_to_the_answer() {
+    for (answer, place) in [
+        (Answer::Granted, HERE),
+        (Answer::Delayed, TAKEN),
+        (Answer::Failed, TAKEN),
+    ] {
+        let mut rules = pressed();
+        rules.changed(1, Change::Lost);
+        rules.answered(2, answer, 0);
+        assert_eq!(rules.place(), place, "{answer:?}");
+        if answer == Answer::Delayed {
+            rules.changed(2, Change::Gained);
+            assert_eq!(rules.place(), HERE);
+        }
+    }
+}
+
+/// The call ends while the press is being answered.
+#[test]
+fn a_gain_that_comes_while_a_press_is_answered_is_not_lost() {
+    for (answer, place) in [
+        (Answer::Failed, HERE),
+        (Answer::Granted, HERE),
+        (Answer::Delayed, AWAY),
+    ] {
+        let mut rules = pressed();
+        rules.changed(1, Change::Gained);
+        rules.answered(2, answer, 0);
+        assert_eq!(rules.place(), place, "{answer:?}");
+    }
 }
 
 #[test]
@@ -256,9 +344,11 @@ fn a_stream_that_ends_silent_leaves_nothing_to_the_next() {
         audio.changed(1, lost);
         assert_eq!(audio.follow_stream(stream(2, true), true, 0), HERE);
         assert_eq!(calls(&system), [Call::Ask(2)]);
-        // Replaced with nothing in between: the new request takes the old one's place.
-        assert_eq!(audio.follow_stream(stream(3, true), true, 0), HERE);
-        assert_eq!(calls(&system), [Call::Ask(3)]);
+        // Replaced with nothing in between: given back, then asked for anew.
+        for _ in 0..2 {
+            assert_eq!(audio.follow_stream(stream(3, true), true, 0), HERE);
+        }
+        assert_eq!(calls(&system), [Call::GiveBack, Call::Ask(3)]);
     }
 }
 

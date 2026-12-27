@@ -1,5 +1,5 @@
-//! The stream's sound among other apps' on the model: what holds it, and the notice and the button
-//! that a loss for good shows. The platform's own rules are `platform::android_audio_focus`'s.
+//! The stream's sound among other apps' on the model: what holds it, the button while it is away, and
+//! the notice of a loss for good. The platform's own rules are `platform::android_audio_focus`'s.
 
 use super::*;
 use crate::elements;
@@ -44,7 +44,7 @@ fn button(rig: &Rig) -> bool {
         .into_iter()
         .find(|element| element.id == elements::HUD_SOUND_HERE);
     let hud = hud_of(rig);
-    assert_eq!(listed.is_some(), hud.sound_taken);
+    assert_eq!(listed.is_some(), hud.sound_elsewhere);
     assert_eq!(
         listed.is_some(),
         hud.shelf_rows()
@@ -67,16 +67,37 @@ fn open_input_section(rig: &mut Rig) {
 }
 
 #[test]
-fn a_loss_for_a_while_is_silent_and_says_nothing() {
+fn a_loss_for_a_while_is_silent_and_shows_the_button_without_a_notice() {
     let store = Store::new();
     let (mut rig, runtime) = sound_rig(&store, "android");
     open_input_section(&mut rig);
     sound_at(&mut rig, SoundPlace::Away);
     assert_eq!(held(&runtime), Some(true));
-    assert!(!notice(&rig) && !button(&rig));
+    assert!(!notice(&rig) && button(&rig));
     assert!(rig.model.stream_playing(), "the stream goes on");
     sound_at(&mut rig, SoundPlace::Here);
     assert_eq!(held(&runtime), Some(false));
+    assert!(!notice(&rig) && !button(&rig));
+}
+
+/// A press during a call that did not bring the sound says so; the call's end still brings it, and the
+/// notice goes then.
+#[test]
+fn a_press_that_fails_during_a_call_says_so_and_the_sound_still_comes_by_itself() {
+    let store = Store::new();
+    let (mut rig, runtime) = sound_rig(&store, "android");
+    open_input_section(&mut rig);
+    sound_at(&mut rig, SoundPlace::Away);
+    rig.model
+        .activate(elements::HUD_SOUND_HERE)
+        .expect("the press");
+    rig.model.tick();
+    assert_eq!(rig.audio.read().taken_back, 1);
+    assert_eq!(held(&runtime), Some(true));
+    assert!(notice(&rig) && button(&rig));
+    sound_at(&mut rig, SoundPlace::Here);
+    assert_eq!(held(&runtime), Some(false));
+    assert!(!notice(&rig) && !button(&rig));
 }
 
 #[test]
@@ -145,7 +166,7 @@ fn nothing_of_it_shows_on_any_other_platform() {
             let android = backend == "android";
             let lost = android && place == SoundPlace::Taken;
             assert_eq!(notice(&rig), lost, "{backend} {place:?}");
-            assert_eq!(button(&rig), lost, "{backend} {place:?}");
+            assert_eq!(button(&rig), android, "{backend} {place:?}");
             assert_eq!(held(&runtime) == Some(true), android, "{backend} {place:?}");
             assert_eq!(rig.audio.read().followed.is_some(), android, "{backend}");
         }

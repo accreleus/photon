@@ -38,12 +38,13 @@ music() { adb shell cmd media_session dispatch "$1"; }                        # 
 | 1.1 | Music plays. Photon's library, a game's page, five seconds each | the music goes on; no `audio focus` line | log |
 | 1.2 | Play | the music stops when the stream plays; one request, `Granted`; `focus` shows Photon with `USAGE_GAME`. The volume keys move "Media", and the stream with it (**heard**) | log, `focus`, recording |
 | 1.3 | End session | `given back`, once. `focus` has no Photon | log, `focus` |
-| 1.4 | Session. `adb emu gsm call 5551234`, let it ring 10 s, `adb emu gsm cancel 5551234` | `change -2`, no sound (**heard**), the picture goes on and no notice shows. Then `change 1` and the sound. No new request | log, recording |
+| 1.4 | Session. `adb emu gsm call 5551234`, let it ring 10 s, `adb emu gsm cancel 5551234` | `change -2`, no sound (**heard**), the picture goes on and no notice shows; the session's menu, Controller & input, has the row "Sound" with **Play the sound here**. Then `change 1`, the sound, and the row is gone. No new request | log, recording |
 | 1.5 | As 1.4 with an alarm of the clock app that goes off, then is dismissed | the same | log, recording |
-| 1.6 | Session with the music paused behind it. `music play` | `change -1`, no sound of the game (**heard**), the picture goes on, "Another app took the sound" for 10 s | log, recording |
+| 1.6 | Session with the music paused behind it. `music play` | `change -1`, no sound of the game (**heard**), the picture goes on, "Another app took the sound" for 10 s. From Android 12 on the system fades the game out first, and `change -1` comes about 2 s after the music | log, recording |
 | 1.7 | After 1.6: the session's menu, Controller & input, **Play the sound here** | a new request, `Granted`; the music stops, the game is heard, the row is gone and the focus is on the section's button | log, recording |
-| 1.8 | 1.6, then a call that is accepted (2.1), back to Photon, **Play the sound here** | no sound, and the notice again. The call ended: the sound by itself | log, recording |
-| 1.9 | 1.6 and 1.7 with a controller alone, then with TalkBack | the button is reached and pressed; TalkBack says "Play the sound here, button" | recording |
+| 1.8 | 1.6, then a call that is accepted (2.1), back to Photon, **Play the sound here** | no sound, and the notice again. `Delayed`: the call ended, the sound by itself. `Failed`: it stays silent until the next press, since nothing is left to come back | log, recording |
+| 1.9 | 1.4, and **Play the sound here** while it rings or during the accepted call | `Delayed` in the log (by Android's source; `Failed` is not expected during a call, so only the tests cover a failed press): no sound and the notice. The call ended: the sound by itself. `Granted`: the sound at once | log, recording |
+| 1.10 | 1.6 and 1.7 with a controller alone, then with TalkBack | the button is reached and pressed; TalkBack says "Play the sound here, button" | recording |
 
 ## 2. The other cases
 

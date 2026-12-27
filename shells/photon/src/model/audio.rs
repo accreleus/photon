@@ -16,8 +16,8 @@
 //! choice is kept, and used again when the device comes back.
 //!
 //! **Among other apps' sound.** On Android one app at a time has the audio focus
-//! ([`has_sound_focus`]). While another one has it the stream is silent and goes on; when it was
-//! taken for good, a notice and a button in Controller & input say so and bring it back
+//! ([`has_sound_focus`]). While another one has it the stream is silent and goes on, and Controller &
+//! input says so, with a button that asks for it. When it was taken for good a notice says so too
 //! ([`SoundPlace`]).
 //!
 //! Nothing here is GPUI or a platform API: the platform supplies [`Audio`]; tests and the offline
@@ -93,7 +93,7 @@ pub enum SoundPlace {
     /// Heard. Always so where the platform has no such rule ([`has_sound_focus`]).
     #[default]
     Here,
-    /// Another app has it for a while (a call, an alarm). It comes back by itself.
+    /// Another app has it for a while (a call, an alarm, a voice chat). It comes back by itself.
     Away,
     /// Another app took it for good. It comes back when the person asks for it.
     Taken,
@@ -101,7 +101,7 @@ pub enum SoundPlace {
 
 /// Whether the platform layer called `backend` (`platform::NAME`) hands the sound from app to app
 /// and leaves the silence to the app that lost it. Nowhere else is a stream's sound ever away, so
-/// nowhere else can the notice and the button of [`SoundPlace::Taken`] show.
+/// nowhere else can its notice and its button show.
 pub fn has_sound_focus(backend: &str) -> bool {
     backend == "android"
 }
@@ -124,13 +124,14 @@ impl StreamSound {
     }
 }
 
-/// The notice when another app took the sound ([`SoundPlace::Taken`]).
+/// The notice when another app took the sound for good ([`SoundPlace::Taken`]), and after a press on
+/// the button that did not bring it.
 pub const TAKEN_TITLE: &str = "Another app took the sound";
 pub const TAKEN_BODY: &str =
     "The game goes on without sound. To hear it again, open the session's \
                               menu, then Controller & input.";
 /// Why there is no sound, in Controller & input.
-pub const SOUND_TAKEN: &str = "Another app took the sound. The game goes on without it.";
+pub const SOUND_ELSEWHERE: &str = "Another app has the sound. The game goes on without it.";
 /// What the button beside it says.
 pub const SOUND_HERE: &str = "Play the sound here";
 
@@ -173,7 +174,7 @@ pub trait Audio: Send + Sync {
     fn follow_stream(&self, _: Option<StreamSound>, _in_front: bool, _now_ms: u64) -> SoundPlace {
         SoundPlace::Here
     }
-    /// The person wants the sound here, after another app took it. Where it is now.
+    /// The person wants the sound here, while another app has it. Where it is now.
     fn take_sound_back(&self, _now_ms: u64) -> SoundPlace {
         SoundPlace::Here
     }
