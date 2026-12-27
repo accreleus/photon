@@ -8,7 +8,8 @@
 //! `android/README.md` ("Sound").
 //!
 //! Each request has a number, never used twice. A new one replaces the one before it, whose late
-//! messages are then nobody's.
+//! messages are then nobody's; one that fails leaves the one before it in force, so what that was
+//! waiting for still comes.
 
 use std::sync::{Arc, MutexGuard, PoisonError};
 
@@ -68,7 +69,7 @@ impl Change {
 /// What to do at the system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
-    /// Make this request in place of the one before, if there is one.
+    /// Make this request. It takes the place of the one before, if there is one, unless it fails.
     Ask(i32),
     GiveBack,
 }
@@ -89,7 +90,7 @@ enum Stand {
     Waiting {
         after_loss: bool,
     },
-    /// Lost for good. Only a person's press asks again.
+    /// Lost for good. Nothing comes by itself.
     Taken,
 }
 
@@ -98,8 +99,12 @@ enum Stand {
 pub struct AudioFocus {
     /// The stream the focus was asked for.
     stream: Option<(Option<Uuid>, u64)>,
-    /// The number of the last request.
+    /// The request in force: the last one made, or the one before it if that failed. 0: none.
     request: i32,
+    /// The one that was in force when `request` was made.
+    before: i32,
+    /// The number given out last.
+    given_out: i32,
     /// The last request has no answer yet, and nothing else was heard of it.
     asking: bool,
     stand: Stand,
@@ -127,16 +132,16 @@ impl AudioFocus {
         self.in_front = in_front;
         let same = stream.filter(|stream| self.stream == Some(stream.key()));
         if same.is_none() {
-            let had_one = self.stream.take().is_some();
             self.stand = Stand::None;
             self.asking = false;
-            return match stream.filter(|stream| stream.playing) {
-                Some(stream) => {
-                    self.stream = Some(stream.key());
-                    Some(self.ask())
-                }
-                None => had_one.then_some(Call::GiveBack),
-            };
+            self.request = 0;
+            // The next stream's own request follows with the next refresh.
+            if self.stream.take().is_some() {
+                return Some(Call::GiveBack);
+            }
+            let stream = stream.filter(|stream| stream.playing)?;
+            self.stream = Some(stream.key());
+            return Some(self.ask());
         }
         let Stand::Refused { failed, again_ms } = &mut self.stand else {
             return None;
@@ -149,15 +154,22 @@ impl AudioFocus {
         Some(self.ask())
     }
 
-    /// A person wants the sound here.
+    /// A person wants the sound here: also while it would come by itself, since an app may keep it for
+    /// a whole conversation.
     pub fn take_back(&mut self) -> Option<Call> {
+        // One request at a time: its answer decides which one is in force.
+        if self.asking {
+            return None;
+        }
         let wanting = self.stream.is_some() && !matches!(self.stand, Stand::None | Stand::Held);
         wanting.then(|| self.ask())
     }
 
     fn ask(&mut self) -> Call {
+        self.before = self.request;
         // Android's side takes an `int`; it never gets near the end.
-        self.request = self.request.wrapping_add(1);
+        self.given_out = self.given_out.wrapping_add(1);
+        self.request = self.given_out;
         self.asking = true;
         Call::Ask(self.request)
     }
@@ -167,32 +179,36 @@ impl AudioFocus {
         if request != self.request || !std::mem::take(&mut self.asking) {
             return;
         }
-        self.stand = match (answer, self.stand, self.place()) {
-            (Answer::Granted, ..) => Stand::Held,
-            (Answer::Delayed, _, place) => Stand::Waiting {
-                after_loss: place == SoundPlace::Taken,
+        self.stand = match (answer, self.stand) {
+            (Answer::Granted, _) => Stand::Held,
+            (Answer::Delayed, _) => Stand::Waiting {
+                after_loss: self.place() == SoundPlace::Taken,
             },
             // Nothing took the sound, and after a refusal nothing would ever end a silence.
-            (Answer::Failed, stand, SoundPlace::Here) => {
-                let failed = match stand {
-                    Stand::Refused { failed, .. } => failed + 1,
-                    _ => 1,
-                };
-                Stand::Refused {
-                    failed,
-                    again_ms: (failed <= RETRIES)
-                        .then(|| now_ms + u64::from(failed) * RETRY_STEP_MS),
-                }
+            (Answer::Failed, Stand::None) => self.refused(1, now_ms),
+            (Answer::Failed, Stand::Refused { failed, .. }) => self.refused(failed + 1, now_ms),
+            // The one before is still in force: a call that ends gives the sound back all the same.
+            (Answer::Failed, stand) => {
+                self.request = self.before;
+                stand
             }
-            (Answer::Failed, ..) => Stand::Taken,
         };
     }
 
+    fn refused(&self, failed: u32, now_ms: u64) -> Stand {
+        Stand::Refused {
+            failed,
+            again_ms: (failed <= RETRIES).then(|| now_ms + u64::from(failed) * RETRY_STEP_MS),
+        }
+    }
+
     pub fn changed(&mut self, request: i32, change: Change) {
-        if self.stream.is_none() || request != self.request {
+        // The one before counts until its successor has an answer, which may be that it failed.
+        let before = self.asking && request == self.before;
+        if self.stream.is_none() || !(request == self.request || before) {
             return;
         }
-        self.asking = false;
+        self.asking = before;
         self.stand = match change {
             Change::Gained => Stand::Held,
             Change::Lost => Stand::Taken,
@@ -205,9 +221,9 @@ impl AudioFocus {
 
 /// The system's audio focus, as the host reaches it.
 pub trait FocusApi: Send + Sync {
-    /// Make request `request`, in place of the one before.
+    /// Make request `request`. Unless it fails, it takes the place of the one before.
     fn ask(&self, request: i32) -> Answer;
-    /// Give the last request back.
+    /// Give the request in force back.
     fn give_back(&self);
 }
 

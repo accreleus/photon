@@ -20,13 +20,14 @@ public final class SoundFocus {
     private SoundFocus() {}
 
     /**
-     * Make request {@code number} in place of the one before: one of {@code AUDIOFOCUS_REQUEST_*}.
+     * Make request {@code number}: one of {@code AUDIOFOCUS_REQUEST_*}. It takes the place of the one
+     * before, which is given back only now; if it failed, the one before stays in force.
      *
      * <p>{@code USAGE_GAME} has the volume of the "Media" stream, which the engine's sink plays on. No
      * content type: only speech would matter, which the system does not lower by itself.
      */
     public static synchronized int request(Context context, int number) {
-        giveBack(context);
+        AudioManager manager = manager(context);
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
@@ -34,9 +35,15 @@ public final class SoundFocus {
                 .setAcceptsDelayedFocusGain(true)
                 .setOnAudioFocusChangeListener(change -> nativeChanged(number, change))
                 .build();
-        int answer = manager(context).requestAudioFocus(request);
+        int answer = manager.requestAudioFocus(request);
+        // A failed one too, or the manager would keep its listener.
+        AudioFocusRequest over = request;
         if (answer != AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+            over = current;
             current = request;
+        }
+        if (over != null) {
+            manager.abandonAudioFocusRequest(over);
         }
         return answer;
     }

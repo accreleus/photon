@@ -518,7 +518,7 @@ pub fn hud_view() -> super::hud::HudView {
         display_notes: Default::default(),
         pads: 0,
         swap_ab: false,
-        sound_taken: false,
+        sound_elsewhere: false,
         outputs: Vec::new(),
         region_w: None,
         controls: super::hud::HudControls::ALL,

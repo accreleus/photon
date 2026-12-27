@@ -1103,7 +1103,7 @@ impl AppModel {
             region_w: self.last_region().map(|region| region.width),
             controls: hud::HudControls::of(self.form(), self.audio_platform.can_capture()),
             below: false,
-            sound_taken: self.sound_place() == super::audio::SoundPlace::Taken,
+            sound_elsewhere: self.sound_place() != super::audio::SoundPlace::Here,
             // What plays now is the selected row: System default while a chosen device is gone.
             outputs: {
                 let playing = self.audio_effective().uid();

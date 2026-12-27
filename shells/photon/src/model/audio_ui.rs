@@ -104,7 +104,7 @@ impl AppModel {
         self.sound_is(if ending { self.audio.place } else { said })
     }
 
-    /// The sound is at `place`: the notice comes with the loss, and goes with it.
+    /// The sound is at `place`: the notice comes with a loss for good, and goes when the sound is here.
     fn sound_is(&mut self, place: SoundPlace) -> bool {
         let before = std::mem::replace(&mut self.audio.place, place);
         if before == place {
@@ -112,7 +112,7 @@ impl AppModel {
         }
         if place == SoundPlace::Taken {
             self.say_sound_taken();
-        } else if before == SoundPlace::Taken
+        } else if place == SoundPlace::Here
             && matches!(&self.audio.toast, Some((toast, _)) if toast.title == audio::TAKEN_TITLE)
         {
             self.audio.toast = None;
@@ -145,7 +145,7 @@ impl AppModel {
     /// Play the sound here. If it did not come, the notice says so again; if it did, the next refresh
     /// lets it out. The button goes then, so the focus moves to its section's.
     pub(super) fn take_sound_back(&mut self) {
-        if self.audio_platform.take_sound_back(self.now_ms()) == SoundPlace::Taken {
+        if self.audio_platform.take_sound_back(self.now_ms()) != SoundPlace::Here {
             self.say_sound_taken();
         }
         self.want_focus = Some(FocusTarget::Element(elements::hud_tab(HudTab::Input)));

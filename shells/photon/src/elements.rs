@@ -331,7 +331,7 @@ pub const HUD_CAPTURE: &str = "hud.capture";
 pub const HUD_MIC: &str = "hud.mic";
 /// Controller & input's Open System Settings, while macOS has the microphone denied (U12).
 pub const HUD_MIC_SETTINGS: &str = "hud.mic.settings";
-/// Controller & input's Play the sound here, while another app has taken the sound (Android).
+/// Controller & input's Play the sound here, while another app has the sound (Android).
 pub const HUD_SOUND_HERE: &str = "hud.sound.here";
 
 /// A sound output in the HUD's Controller & input section (U12): `hud.output.<slug>`

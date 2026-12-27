@@ -1429,7 +1429,7 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             .min_w_0();
         audio = Some(card().child(mic));
     }
-    if hud.sound_taken {
+    if hud.sound_elsewhere {
         let here = item(
             elements::HUD_SOUND_HERE,
             crate::model::audio::SOUND_HERE,
@@ -1441,7 +1441,7 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         .self_start();
         let sound = info_row(
             "Sound",
-            crate::model::audio::SOUND_TAKEN,
+            crate::model::audio::SOUND_ELSEWHERE,
             Some(here),
             ui,
             cx,
