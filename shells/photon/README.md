@@ -170,7 +170,7 @@ dialog:
   (that would mint one such token per launch). The sign-in lasts for the run, and the sign-in
   screen and the library say so.
 
-To start clean, run `./target/debug/photon --forget-dev-keychain`: it deletes every item of the
+To start clean, run `PHOTON_DATA=mine ./target/debug/photon --forget-dev-keychain`: it deletes every item of the
 `.dev` services (dialogs off, release services never named) and exits. A rebuilt `photon` was
 observed to delete the device key an earlier `photon` build had written, although it cannot read
 it; a different program (the `keychain` test binary) was refused with `errSecInvalidOwnerEdit`
@@ -204,10 +204,10 @@ stable identity do not have any of this. The `PHOTON_DEV_*` sign-in touches no s
   this app has its own services and registers as its own device. Migrating them is a later
   decision.
 
-Real-Keychain round trip (debug build, `.dev` services only, every item deleted at the end):
-`cargo +1.100.0 test --locked --test keychain -- --ignored --test-threads=1`. It also runs
-`--forget-dev-keychain`'s deletion, which removes every `.dev` item the test binary may delete;
-items the app created are refused to it (-25244), left and reported.
+Real-Keychain round trip (debug build, every item deleted at the end):
+`cargo +1.100.0 test --locked --test keychain -- --ignored --test-threads=1`. It uses services of its
+own (`com.quasar.photon.gpui.keychain-test.<kind>.dev`), for `--forget-dev-keychain`'s deletion too, so
+it neither lists nor deletes what the app keeps.
 
 ## How it is wired
 
@@ -412,8 +412,8 @@ The `photon` binary (`main.rs`, `app.rs`, `scroll_synth.rs`) is the macOS window
 the macOS backend (and its host glue, `platform::macos::*`) to the model. On Linux the same binary
 is the Linux host (`main.rs`, `linux_app.rs`): one transparent GPUI window on Wayland (or X11),
 the session's picture in a subsurface below it, with client-side decorations (the app's title
-strip drags it, its edges resize it) and `screens::Chrome::desktop`. `cargo run --locked` in
-`shells/photon` opens it; the offline stack runs as on the Mac (`--features
+strip drags it, its edges resize it) and `screens::Chrome::desktop`. `PHOTON_DATA=mine cargo run
+--locked` in `shells/photon` opens it; the offline stack runs as on the Mac (`--features
 fake-engine,automation -- --automation "$D/pilot.sock"`; the driver's `screenshot` and traces are
 not there yet). The fake engine presents nothing; in a debug offline build
 `PHOTON_DEV_LOCAL_VIDEO=<file.mp4>` (H.264) plays a local file on the session's subsurface instead,
@@ -513,8 +513,56 @@ Homebrew and how to go back. Another 1.28.x builds, but the gate refuses it.
 ```sh
 cd shells/photon
 cargo +1.100.0 build --locked   # target/debug/photon
-./target/debug/photon          # closing the window quits (and ends any session first)
+PHOTON_DATA=mine ./target/debug/photon   # closing the window quits (and ends any session first)
 ```
+
+### Whose data a debug build uses
+
+A debug build of the macOS and Linux app does not start until it is told. Otherwise a test or a script
+that starts it reads the saved servers and the keychain of whoever is logged in. Without an answer it
+ends with status 2 and this line, before it touches a file, a window, the keychain or the network
+(`src/platform/whose_data.rs`; `tests/whose_data.rs` measures that in a sandbox):
+
+```
+photon: not started: nobody said whose data to use; set PHOTON_DATA=mine to use your own data (a person only), or PHOTON_DATA=<a folder made for this run> PHOTON_TIME_LIMIT_S=<seconds> for a test or a script
+```
+
+- `PHOTON_DATA=mine`: your own servers and sign-ins. For a person at the keyboard only: no test, script
+  or CI job may set it (`scripts/check/check-photon-starts.py`), and it does not belong in a shell
+  profile, where every script would inherit it. `photon-macos-app.sh --run` sets it for that one start,
+  if it runs in a terminal, and `--install` in the copy that it puts into `~/Applications`. An agent
+  uses neither, also when its shell looks like a terminal: it names a folder.
+- `PHOTON_DATA=<folder>` with `PHOTON_TIME_LIMIT_S=<seconds>`: for a test, a script or an agent, e.g.
+  `PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=600`. The folder has to exist; it becomes `HOME`, so
+  the server list, the preferences and the caches are in it. Secrets stay in memory and the keychain is
+  not asked. macOS or Linux ends the process at the limit (SIGALRM), even if it hangs. The account's
+  own home folder is refused.
+
+A run with a folder starts a game from `--launch` itself: it passes it to no other Photon, which may be
+yours. If one already runs in the same folder, the second ends with status 1. What a folder does not
+cover:
+
+- AppKit's few window settings, which macOS keeps in the account's
+  `~/Library/Preferences/com.quasar.photon.gpui.dev.plist` whatever `HOME` is. Nothing of Photon's is in
+  there.
+- `PHOTON_DEV_*` in the caller's shell: the run signs in to that server ("Dev sign-in").
+- What macOS keeps for an app by its bundle id: a permission for the microphone given to one dev
+  `Photon.app` holds for the others that are signed with the same certificate. The clipboard is the account's.
+- The other direction: your own `--launch` in a dev `Photon.app` can go to a test's that is running.
+- Paths that the caller names: `PHOTON_PREFERENCES_FILE`, `PHOTON_ART_CACHE_DIR`,
+  `PHOTON_VIDEO_DUMP_DIR`, the socket of `--automation`.
+- Programs that the app starts, such as GStreamer's plugin scanner: the time limit is the app's alone.
+
+A dev `Photon.app` that is opened from the Finder without an answer says so in a window.
+Release builds, the Flatpak among them, have none of this: they use the data of the person who opens
+them. The iOS, tvOS and Android apps have a container of their own.
+
+`photon --version`, alone on the command line, prints the version and ends, in every build and without
+an answer to that question. An argument that the app does not know ends it with status 2 and one line
+that names it (a flag without its value, anything else by its place), before it touches anything. What
+macOS and Xcode add for AppKit is left alone: `-NS…`, `-Apple…` and `-com.apple.…` with a value, and
+`-psn_…`. On macOS the line for a refused argument is in the system log too, for an app that `open`
+started: `log show --last 5m --predicate 'process == "Photon"'` (an administrator's account).
 
 The app prints `photon: window number N` on stderr, for `screencapture -l N`.
 
@@ -529,13 +577,14 @@ workspace members and `quasar-client-core` keep full debug info). The gate and m
 
 ```sh
 scripts/build/photon-macos-app.sh            # build/photon-macos-dev/Photon.app (from the repo root)
-scripts/build/photon-macos-app.sh --run -- …  # build, then exec it with these arguments
+scripts/build/photon-macos-app.sh --run -- …  # build, then exec it with these arguments, on your own data
+scripts/build/photon-macos-app.sh --install  # build, then copy it to ~/Applications, for your own data
 scripts/build/photon-macos-app.sh --release  # build/photon-macos/Photon.app
 ```
 
 A self-contained bundle: `scripts/build/stage-gstreamer-macos.sh` copies the curated GStreamer
 plugins, their libraries and the plugin scanner in and rewrites every Homebrew path to `@rpath`;
-the first statement of `main` points GStreamer at them (`prepare_media_runtime`). The script then
+`main` points GStreamer at them before it starts any thread (`prepare_media_runtime`). The script then
 signs it and runs `Photon --probe-media-runtime`, which builds every decode branch (H.264, H.265,
 AV1, Opus, the Metal tail) from the bundled runtime and fails the build if one does not.
 
@@ -628,6 +677,7 @@ PHOTON_DEV_API=https://<server>:<port> \
 PHOTON_DEV_TOKEN=<bearer token> \
 PHOTON_DEV_TLS_SHA256=<sha-256 of the server's leaf, from your own openssl s_client; self-signed servers only> \
 PHOTON_DEV_APP_ID=<app uuid, optional: launched once the library loads> \
+PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=3600 \
 ./target/debug/photon          # after `cargo +1.100.0 build --locked`
 ```
 
@@ -638,7 +688,7 @@ contains none of this (`#[cfg(debug_assertions)]`).
 
 ### Input trace (debug builds only)
 
-`PHOTON_INPUT_TRACE=1 ./target/debug/photon` prints every routed key, mouse and pad event, every
+`PHOTON_INPUT_TRACE=1 PHOTON_DATA=mine ./target/debug/photon` prints every routed key, mouse and pad event, every
 wire event handed to core and every capture change to stderr (`photon-input:` lines), only while
 core's input gate is open (a session is playing). It is a keystroke log, so `input_trace.rs`
 compiles it out unless `debug_assertions` is on: in a release build `enabled()` is a constant
@@ -657,7 +707,8 @@ Feature `automation`, off by default. A build with it and without `debug_asserti
 carries it. The dev bundle (profile `dev-app`, `debug_assertions` on) can:
 
 ```sh
-D=$(mktemp -d)   # a private (0700) directory for the socket
+D=$(mktemp -d)   # a private (0700) directory for the socket, and the app's data
+export PHOTON_DATA="$D" PHOTON_TIME_LIMIT_S=3600
 scripts/build/photon-macos-app.sh --features automation --run -- --automation "$D/pilot.sock"
 # or, unbundled:
 cd shells/photon && cargo +1.100.0 run --locked --features automation -- --automation "$D/pilot.sock"
@@ -801,8 +852,8 @@ Needs a kit change upstream (an `accessibility_id` pass-through). The frame adds
 
 ### Events and timings
 
-Every `t_ms` is milliseconds since the `Instant` `main` takes (after `prepare_media_runtime`,
-its first statement), and never goes backwards in the order events are sent. An event whose own
+Every `t_ms` is milliseconds since the `Instant` `main` takes (after
+`prepare_media_runtime`), and never goes backwards in the order events are sent. An event whose own
 time is earlier than one already sent (an `act` is stamped when the socket thread read it, an
 `art_paint` when the hook was called) goes out with the stream's time as `t_ms` and its own as
 `source_t_ms`.
@@ -1050,6 +1101,7 @@ shells/photon/target/debug/fake-quasar > "$TMPDIR/fake-quasar.json" &
 until [ -s "$TMPDIR/fake-quasar.json" ]; do sleep 0.2; done
 eval "$(python3 -I -c 'import json, sys; print("export PHOTON_DEV_API=%(api)s PHOTON_DEV_TOKEN=%(token)s PHOTON_DEV_TLS_SHA256=%(tls_sha256)s" % json.load(open(sys.argv[1])))' "$TMPDIR/fake-quasar.json")"
 D=$(mktemp -d)
+export PHOTON_DATA="$D" PHOTON_TIME_LIMIT_S=3600
 scripts/build/photon-macos-app.sh --features automation,fake-engine --run -- --automation "$D/pilot.sock"
 ```
 

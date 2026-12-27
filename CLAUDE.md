@@ -36,3 +36,19 @@ Same branching model as `accreleus/quasar` (owner, 2026-11-14):
 
 `quasar-protocol` contract changes still require their own explicit sign-off and must land there
 before Photon bumps its submodule revision.
+
+## Starting the app
+
+**Starting a debug build of the app** (macOS, Linux): it ends at once unless it is told whose data to
+use. An agent, a test and a script always give it a new folder and a time limit:
+
+```
+PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=600 shells/photon/target/debug/photon
+```
+
+`PHOTON_DATA=mine` uses the saved servers and the keychain of the person logged in. It is for that
+person only, as are `photon-macos-app.sh --run` without `PHOTON_DATA`, `--install`, and the copy in
+`~/Applications`. An agent never uses those, also when its shell looks like a terminal. A release
+build does not ask, so do not start one on a person's machine.
+`scripts/check/check-photon-starts.py` fails on a new place that does any of this;
+`shells/photon/README.md`, "Whose data a debug build uses", has the rest.

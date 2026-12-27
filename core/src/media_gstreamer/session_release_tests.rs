@@ -48,7 +48,11 @@ fn in_its_own_process(name: &str, body: impl FnOnce()) {
     assert!(output.status.success(), "{name}: {}\n{said}", output.status);
     let ran = said.contains("test result: ok. 1 passed");
     assert!(ran, "{name} did not run:\n{said}");
-    let told = |line: &&str| line.starts_with("SKIP") || line.starts_with("PAD");
+    let told = |line: &&str| {
+        ["SKIP", "PAD", "LEFT"]
+            .iter()
+            .any(|told| line.starts_with(told))
+    };
     for line in said.lines().filter(told) {
         crate::log_line!("{line}");
     }
@@ -444,11 +448,95 @@ fn a_session_leaves_nothing_of_its_pipelines() {
             }],
         );
         let fourth = probe.peers()[6..].to_vec();
-        assert!(!kept(&fourth).is_empty());
+        let receiving = |(name, _): &(String, _)| name.contains("/TransportReceiveBin:");
+        let (receiving, rest): (Vec<_>, Vec<_>) = parts(&fourth).into_iter().partition(receiving);
         candidate.execute(CandidateCommand::Stop).unwrap();
-        // Not every element: now and then webrtcbin's receiving side of a transport stays, by itself, when
-        // the session ends this early. Seen with GStreamer 1.28.10; why is not known.
         wait_until_released("ended in the middle of an offer", &fourth);
+        assert_released("ended in the middle of an offer", &rest);
+        // Now and then webrtcbin's receiving side of a transport stays when a session ends this early
+        // (GStreamer 1.28.10). A likely cause, read and not run: webrtcbin stops it first and closes the ICE
+        // agent after that. If this changes the ICE state, the bin blocks its pad once more
+        // (`transportreceivebin.c`), and that block holds the bin and is never taken away.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let left = || receiving.iter().any(|(_, part)| part.upgrade().is_some());
+        while left() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for (name, part) in &receiving {
+            if let Some(element) = part.upgrade().and_downcast::<gst::Element>() {
+                crate::log_line!("LEFT {name}, {:?}", element.current_state());
+            }
+        }
+    });
+}
+
+extern "C" {
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
+}
+
+/// How many files this process has open: sockets, pipes and event queues too.
+fn open_files() -> usize {
+    const PROC_PIDLISTFDS: i32 = 1;
+    // `struct proc_fdinfo`: a descriptor and its kind.
+    let mut list = vec![[0i32; 2]; 4096];
+    let size = i32::try_from(std::mem::size_of_val(&list[..])).unwrap();
+    let pid = i32::try_from(std::process::id()).unwrap();
+    // SAFETY: the buffer has `size` bytes, and any bytes are integers.
+    let bytes = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size) };
+    assert!(bytes > 0 && bytes < size, "{bytes}");
+    usize::try_from(bytes).unwrap() / std::mem::size_of::<[i32; 2]>()
+}
+
+/// Twelve sessions one after another: neither pipelines nor open files become more. Before #500 each left
+/// two pipelines and twelve files, and an app may have few.
+#[test]
+fn many_sessions_leave_no_more_open_files() {
+    let name = "many_sessions_leave_no_more_open_files";
+    in_its_own_process(name, || {
+        skip_without_element!(
+            "many_sessions_leave_no_more_open_files",
+            "webrtcbin",
+            "nicesrc",
+            "h264parse",
+            "rtph264pay",
+            "opusenc",
+            "rtpopuspay",
+            "audiotestsrc",
+        );
+        if skip_without_hardware_decode(name) || skip_without_audio_output(name).is_none() {
+            return;
+        }
+        let probe = EngineProbe::watch_this_thread();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = sending_host(&runtime, &BOTH);
+        // A session's runtime ends on a thread of its own, after its pipelines: the fewest files of a while.
+        let settled = |enough: usize, limit: Duration| {
+            let deadline = Instant::now() + limit;
+            let mut fewest = open_files();
+            while fewest > enough && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                fewest = fewest.min(open_files());
+            }
+            fewest
+        };
+        let mut allowed = usize::MAX;
+        for number in 1..=12 {
+            let mut candidate = lifecycle_candidate(port);
+            wait_until_whole(&mut candidate);
+            candidate.execute(CandidateCommand::Stop).unwrap();
+            drop(candidate);
+            wait_until_released(&format!("session {number}"), &probe.peers());
+            // The first ones open what stays for the process. After that, less than one file a session: twice
+            // GStreamer may keep a receiving side with its two files (see the test above), and no more.
+            if number == 2 {
+                allowed = settled(0, Duration::from_secs(1)) + 5;
+            }
+            let files = settled(allowed, RELEASE_LIMIT);
+            assert!(
+                files <= allowed,
+                "session {number}: {files} open files, {allowed} allowed"
+            );
+        }
     });
 }
 

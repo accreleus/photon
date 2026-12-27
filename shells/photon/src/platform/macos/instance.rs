@@ -65,7 +65,8 @@ pub fn start(request: Option<LaunchRequest>) -> Start {
             let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
             // The id may be another program's by now.
             let ours = app.bundleIdentifier().is_some_and(|id| id == bundle_id);
-            ours.then(|| give(&app, request))
+            // `open` goes by the bundle's path, so it could reach another process than this one.
+            ours.then(|| may_ask_another() && give(&app, request))
         },
         || {
             std::thread::sleep(LOOK_EVERY);
@@ -84,18 +85,35 @@ pub fn start(request: Option<LaunchRequest>) -> Start {
 /// Give `request` to another Photon that is up, else start here with `lock`.
 fn give_to_running(bundle_id: &NSString, request: LaunchRequest, lock: Option<StartLock>) -> Start {
     let own = i32::try_from(std::process::id()).unwrap_or(-1);
-    let running: Option<Retained<NSRunningApplication>> =
+    let running = || -> Option<Retained<NSRunningApplication>> {
         NSRunningApplication::runningApplicationsWithBundleIdentifier(bundle_id)
             .iter()
             // Not one that is still deciding this itself.
             .find(|app| {
                 app.processIdentifier() != own && !app.isTerminated() && app.isFinishedLaunching()
-            });
-    match running {
+            })
+    };
+    match beside(running) {
         None => Start::Here(lock),
         Some(app) if give(&app, request) => Start::HandedOver,
         Some(_) => Start::Failed,
     }
+}
+
+/// Whether this process may give its request to another Photon. Not a debug build with a folder in
+/// place of the person's own data: one with the same bundle id, or started from the same bundle, may
+/// be the person's, with their servers.
+fn may_ask_another() -> bool {
+    #[cfg(debug_assertions)]
+    let own_folder = crate::platform::whose_data::folder().is_some();
+    #[cfg(not(debug_assertions))]
+    let own_folder = false;
+    !own_folder
+}
+
+/// The Photon that `running` finds beside this one, looked for only when this one may ask it.
+pub fn beside<T>(running: impl FnOnce() -> Option<T>) -> Option<T> {
+    may_ask_another().then(running).flatten()
 }
 
 /// Give `request` to `app`, as the link macOS would deliver to it. Blocks until `open` has
@@ -125,6 +143,12 @@ mod tests {
     fn a_quitting_photon_is_outwaited() {
         let quit = crate::local_jobs::QuitBudget::MACOS;
         assert!(super::WAIT_MAX > quit.storage + quit.sessions);
+    }
+
+    /// This process has no folder of its own; `tests/whose_data.rs` asks one that has.
+    #[test]
+    fn a_photon_on_the_persons_own_data_looks_for_another() {
+        assert_eq!(super::beside(|| Some(7)), Some(7));
     }
 
     /// Only a release bundle claims `photon://`: a dev or e2e build beside it must not compete

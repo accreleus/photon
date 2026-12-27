@@ -135,6 +135,8 @@ run "test filter self-test" bash "$REPO_ROOT/scripts/check/test-some-tests.sh"
 run "every test has a gate (self-test)" python3 -B "$REPO_ROOT/scripts/check/test_check_tests_have_a_gate.py"
 run "every test has a gate" python3 -B "$REPO_ROOT/scripts/check/check-tests-have-a-gate.py"
 run "third_party records" python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
+run "no test or script uses a person's own data (self-test)" python3 -B "$REPO_ROOT/scripts/check/test_check_photon_starts.py"
+run "no test or script uses a person's own data" python3 -B "$REPO_ROOT/scripts/check/check-photon-starts.py"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
 run "clippy (snapshots)" cargo_photon clippy --locked --all-targets --features snapshots -- -D warnings
@@ -287,6 +289,7 @@ check_shell_scripts() {
         scripts/check/check-photon-secure-fields.sh \
         scripts/check/test-some-tests.sh scripts/lib/some-tests.sh \
         scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
+        scripts/lib/macos-untouched-start.sh \
         scripts/dev/photon-snapshots-regen.sh)
 }
 run "shellcheck" check_shell_scripts

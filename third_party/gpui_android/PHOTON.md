@@ -369,18 +369,17 @@ that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in
 
 ## Checking it
 
-It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/font_weight.rs`, `src/insets.rs`, `src/key_layout.rs`, `src/lifecycle.rs`, `src/raw_input.rs`,
-`src/reader_cursor.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`scripts/build/photon-build.sh android` compiles it. `scripts/check/check-photon-android.sh`, which CI runs
+too, runs the tests of the files that stand alone, on the machine it is on: `event_stages`, `font_weight`,
+`insets`, `key_layout`, `lifecycle`, `raw_input`, `reader_cursor` and `text_input`. For one of them:
 
 ```sh
-for f in event_stages font_weight insets key_layout lifecycle raw_input reader_cursor text_input; do
-    rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
-done
+f=text_input; rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 ```
 
-The rest build only for Android. `docs/testing/android-test-plan.md` has the commands that run them
-on an emulator, ten of them ignored (item 13).
+The other tests need crates that Cargo has for Android only: the script compiles them, and
+`docs/testing/android-test-plan.md` has the commands that run them on an emulator, ten of them ignored
+(item 13).
 
 ## Upstream
 

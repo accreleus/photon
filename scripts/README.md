@@ -6,7 +6,7 @@ Everything is run from anywhere; each script finds the repo root itself.
 
 | I want to… | Run |
 | --- | --- |
-| Build and run the macOS app | `scripts/build/photon-macos-app.sh --run` |
+| Build and run the macOS app, on your own servers and sign-ins (for a person, in a terminal) | `scripts/build/photon-macos-app.sh --run` |
 | Build Photon on macOS, Linux, tvOS, iOS or Android | `scripts/build/photon-build.sh doctor`, then `photon-build.sh <platform>` |
 | Check the macOS app (fmt, clippy, tests, snapshots, bundle) | `scripts/check/check-photon-macos.sh` |
 | Check the design tokens | `scripts/check/check-design-tokens.sh` |
@@ -24,7 +24,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 
 | Script | What it does |
 | --- | --- |
-| `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
+| `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch, `--install` to copy it to `~/Applications`. The last two use your own data: for a person, never for a script or an agent. `--run` with a folder of its own is in `shells/photon/README.md`, "Whose data a debug build uses". |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `fetch-android-gstreamer.sh` | Downloads GStreamer's official Android archive, as `docs/licenses/gstreamer-android-lock.json` pins it, and unpacks the listed arm64 libraries. |
@@ -55,10 +55,12 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `test-install-locked-gstreamer.sh` | Self-test of `install-locked-gstreamer.sh --yes` against a stand-in Homebrew. Installs nothing. |
 | `test-some-tests.sh` | Self-test of `lib/some-tests.sh`, which fails a test step whose name filter matched no test. Builds nothing. |
 | `check-photon-mobile-sim.sh` | `ios` or `tvos`: builds the simulator app, boots a headless simulator and checks that the app signs in and shows the library against `fake-quasar`. Heavy; run by hand. |
+| `check-photon-ios-text-fields.sh` | On an iPhone and an iPad simulator: each text field keeps its own native text and a secure field keeps none (gpui-ios unit tests, then an XCUITest over fixtures). Heavy; run by hand. |
 | `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with its debug features, with none and with the media engine, and of core's tests with that engine. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
 | `check-tests-have-a-gate.py` | Every Rust test is compiled and picked by a command of `ci.yml`, `photon-portable.yml` or `check-photon-macos.sh`, or stands in `tests-without-a-gate.txt` with a reason. Reads the source, builds nothing; its docstring says what it cannot see (`test_check_tests_have_a_gate.py` tests it). Needs Python 3.11. |
-| `check-photon-secure-fields.sh` | Every unit test of the vendored kit and macOS backend, and what a secure text field guarantees: the web backend's rules for its hidden text element and the code that asks each rule. No window, no browser. Run by `check-photon-macos.sh`. |
+| `check-photon-starts.py` | Every place in our code that starts the app, installs it, or sets `PHOTON_DATA=mine` (a person's own data) stands in its list with a reason; no test, script or CI job may set that. Reads the source; `test_check_photon_starts.py` tests it. |
+| `check-photon-secure-fields.sh` | Every unit test of the vendored kit and macOS backend, and what a secure text field guarantees: the web backend's rules for its hidden text element, the iOS backend's for its native text input and the code that asks each rule. No window, no browser, no simulator. Run by `check-photon-macos.sh`. |
 | `check-web-clock.sh` | Nothing that `/play` is built from names std's clock, which panics in a browser. Run by `check-core-wasm.sh`. |
 | `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |

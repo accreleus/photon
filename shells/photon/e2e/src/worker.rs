@@ -3394,32 +3394,7 @@ impl Worker {
             json!({"open": opening, "close": closing}),
         );
 
-        // Escape (a real key through the window) steps back and never ends the session: shelf
-        // to bar, bar to rest.
-        let session_before = self.state(run)?["session_id"].clone();
-        if !matches!(level(&self.state(run)?).as_str(), "bar" | "shelf") {
-            self.act(run, json!({"kind": "hud"}))?;
-        }
-        if level(&self.state(run)?) != "shelf" {
-            self.act(run, json!({"target": "hud.tab.stats", "kind": "click"}))?;
-        }
-        let mut steps = Vec::new();
-        for _ in 0..ESCAPE_STEPS {
-            self.act(run, json!({"kind": "escape"}))?;
-            self.wait_for(run, json!({"frame_painted": true}), PAINT_TIMEOUT)?;
-            steps.push(json!(level(&self.state(run)?)));
-        }
-        let state = self.state(run)?;
-        run.criterion(
-            "hud_escape_steps_back",
-            Some(
-                steps == vec![json!("bar"), json!("pill")]
-                    && state["session_id"] == session_before
-                    && state["phase"] == json!("playing"),
-            ),
-            json!({"steps": steps, "session": state["session_id"], "phase": state["phase"]}),
-            json!("bar, then pill; the same session still playing"),
-        );
+        self.hud_escape(run)?;
 
         // Close: back to rest. The picture is whole again once it has moved back.
         if level(&self.state(run)?) != "pill" && self.act(run, json!({"kind": "hud"})).is_ok() {
@@ -3443,6 +3418,52 @@ impl Worker {
         );
         run.observed.insert("video_closed".into(), video);
         self.shot(run, "hud-10-closed");
+        Ok(())
+    }
+
+    /// Escape (a real key through the window) steps back and never ends the session: shelf to bar,
+    /// bar to rest.
+    fn hud_escape(&mut self, run: &mut Run) -> Result<(), String> {
+        let level = |state: &Value| {
+            let hud = &state["screen"]["props"]["hud"];
+            hud["level"].as_str().unwrap_or("").to_owned()
+        };
+        let session_before = self.state(run)?["session_id"].clone();
+        let from = run.seen.len();
+        if !matches!(level(&self.state(run)?).as_str(), "bar" | "shelf") {
+            self.act(run, json!({"kind": "hud"}))?;
+        }
+        if level(&self.state(run)?) != "shelf" {
+            self.act(run, json!({"target": "hud.tab.stats", "kind": "click"}))?;
+            // A person sees the section before they press Escape, so the first one waits until it
+            // is painted (the `hud` event is stamped at paint). Sent in the very frame that opens
+            // the menu, the key is lost: a known fault (#511), which this scenario met on a hosted
+            // Mac (`["shelf", "bar"]`). `tests/frame_keys.rs` holds that case.
+            let painted = self.wait_seen(run, from, PAINT_TIMEOUT, |event| {
+                (event["event"] == json!("hud") && event["level"] == json!("shelf")).then_some(())
+            });
+            if painted.is_none() {
+                run.notes
+                    .push("no painted hud event for the section before Escape".into());
+            }
+        }
+        let mut steps = Vec::new();
+        for _ in 0..ESCAPE_STEPS {
+            self.act(run, json!({"kind": "escape"}))?;
+            self.wait_for(run, json!({"frame_painted": true}), PAINT_TIMEOUT)?;
+            steps.push(json!(level(&self.state(run)?)));
+        }
+        let state = self.state(run)?;
+        run.criterion(
+            "hud_escape_steps_back",
+            Some(
+                steps == vec![json!("bar"), json!("pill")]
+                    && state["session_id"] == session_before
+                    && state["phase"] == json!("playing"),
+            ),
+            json!({"steps": steps, "session": state["session_id"], "phase": state["phase"]}),
+            json!("bar, then pill; the same session still playing"),
+        );
         Ok(())
     }
 
@@ -4465,33 +4486,39 @@ mod launch_reveal_tests {
     }
 }
 
+/// A scenario's run that writes into `dir`, for tests.
+#[cfg(test)]
+fn run_in(dir: &std::path::Path) -> Run {
+    let file = |name: &str| File::create(dir.join(name)).unwrap();
+    Run {
+        visible_at_start: true,
+        key_at_start: true,
+        start: 0,
+        retried: None,
+        dir: dir.to_path_buf(),
+        events: file("events.jsonl"),
+        timeline: file("timeline.jsonl"),
+        metrics: file("metrics.jsonl"),
+        seen: Vec::new(),
+        cursor: 0,
+        stats: Vec::new(),
+        criteria: Vec::new(),
+        sessions: BTreeSet::new(),
+        screenshots: Vec::new(),
+        notes: Vec::new(),
+        observed: Map::new(),
+        verdict: None,
+        started_at_ms: 0,
+    }
+}
+
+#[cfg(test)]
+#[path = "worker_escape_tests.rs"]
+mod escape_tests;
+
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
-
-    fn run_in(dir: &std::path::Path) -> Run {
-        let file = |name: &str| File::create(dir.join(name)).unwrap();
-        Run {
-            visible_at_start: true,
-            key_at_start: true,
-            start: 0,
-            retried: None,
-            dir: dir.to_path_buf(),
-            events: file("events.jsonl"),
-            timeline: file("timeline.jsonl"),
-            metrics: file("metrics.jsonl"),
-            seen: Vec::new(),
-            cursor: 0,
-            stats: Vec::new(),
-            criteria: Vec::new(),
-            sessions: BTreeSet::new(),
-            screenshots: Vec::new(),
-            notes: Vec::new(),
-            observed: Map::new(),
-            verdict: None,
-            started_at_ms: 0,
-        }
-    }
 
     /// `fetch_verdict(run, None)` (a hold whose session id never arrived): the verdict criterion
     /// is not judged rather than failed, no verdict is kept, and the note says why.

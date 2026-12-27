@@ -192,6 +192,33 @@ class Commands(Repository):
         self.gate("cargo test --workspace", "rustc --test core/src/rules.rs -o rules")
         self.says("no gate runs 1 test(s) of core/src/rules.rs", "elsewhere")
 
+    def test_a_loop_over_names_is_one_command_for_each(self):
+        self.write(LIB, test_fn("plain") + '#[cfg(target_family = "wasm")]\nmod rules;\n#[cfg(target_family = "wasm")]\nmod more;\n')
+        for name in ("rules", "more"):
+            self.write(f"core/src/{name}.rs", test_fn(name))
+        loop = """#!/usr/bin/env bash
+place=core/src
+alone="{}"
+for name in $alone; do
+    rustc --test "$place/$name.rs" -o "$tests/$name"
+done
+"""
+        self.gate("cargo test --workspace", "scripts/check/alone.sh")
+        self.write("scripts/check/alone.sh", loop.format("rules more"))
+        self.is_green()
+        self.write("scripts/check/alone.sh", loop.format("rules"))
+        self.says("no gate runs 1 test(s) of core/src/more.rs")
+        # Not after the loop, not in another one, and not with another value.
+        command = '    rustc --test "$place/$name.rs" -o "$tests/$name"\n'
+        for instead in (
+            "done\n" + command + "while true; do\n",
+            "done\nfor name in *.rs; do\n" + command,
+            "    name=other\n" + command,
+        ):
+            self.write("scripts/check/alone.sh", loop.format("rules more").replace(command, instead))
+            with self.assertRaisesRegex(mod.Unreadable, "alone.sh: which file is"):
+                mod.check(self.root)
+
     def test_a_package_the_check_cannot_name_is_refused(self):
         self.gate("cargo test -p $pkg --lib")
         with self.assertRaisesRegex(mod.Unreadable, r"ci\.yml: no package \$pkg .*-p \$pkg --lib"):
