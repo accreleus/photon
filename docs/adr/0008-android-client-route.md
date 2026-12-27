@@ -159,7 +159,8 @@ private-file vault with a warning until then. Lists and settings: the app's file
 Status words: **works** (seen on the emulator), **built** (compiles, not verified), **missing**.
 This is the state when the ADR was written. The present one is the Android column of
 [`docs/platform-parity.md`](../platform-parity.md): since 2026-12-27 slices A0 to A4 and most of A6 are in
-`integration/0.6.9`, and A5, the media engine, is missing.
+`integration/0.6.9`. Of A5, the media engine for video and sound is in `integration/0.6.10`; the microphone and
+GStreamer's licence notices in the build are missing.
 
 | Feature (iOS/iPadOS) | Android today | Slice |
 |---|---|---|
