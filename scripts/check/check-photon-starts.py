@@ -53,7 +53,10 @@ RULES = {
         # program in there, as Chrome's.
         r"\bContents\W{1,12}(?:join\W{1,4})?MacOS\b(?!/(?!Photon\b)[A-Z])",
         r"target/(?:[\w.${}-]+/)+photon" + WORD_END,
-        r"photon-macos-app\.sh" + REST + r"\s--run\b",
+        r"photon-macos-app\.sh" + REST + r"[\s\"']--run\b",
+        r"photon-flatpak\.sh\"?" + REST + r"[\s\"']run\b",
+        # A flag kept for later: `args+=(--run)`.
+        r"\w\+?=\([^)\n]*(?<![\w-])--run(?![\w-])",
         r"\bflatpak" + REST + r"\brun\b(?!" + REST + r"--command)" + REST
         + r"(?:com\.accreleus\.Photon|\$\{?APP_ID)\b",
         r"\bopen\b" + REST + r"(?:Photon\.app|com\.quasar\.photon\.gpui)",
@@ -66,6 +69,7 @@ RULES = {
     "installed": (
         r"photon-build\.sh\"?" + REST + r"\bmacos\b" + REST + r"--install\b",
         r"photon-macos-app\.sh\"?" + REST + r"--install\b",
+        r"\w\+?=\([^)\n]*(?<![\w-])--install(?![\w-])",
         # Also in parts: `.join("Applications").join("Photon.app")`.
         r"Applications\W{1,12}(?:join\W{1,4})?Photon\.app",
         # By its name, or by a link that it claims: macOS picks the copy.
@@ -93,13 +97,19 @@ KNOWN = {
         1, "`use_no_ones_data` gives it a folder and a limit, with a unit test"
     ),
     ("scripts/build/photon-macos-app.sh", "start"): (
-        5, "the paths; the media probe, in a folder of its own with a limit; and --run, for a person"
+        5, "the paths; the media probe, in a folder of its own with a limit; and --run, for a person "
+           "in a terminal"
     ),
     ("scripts/build/photon-macos-app.sh", "installed"): (1, "--install, for a person"),
-    ("scripts/build/photon-macos-app.sh", "mine"): (2, "--install and --run, for a person"),
+    ("scripts/build/photon-macos-app.sh", "mine"): (
+        3, "--install and --run, for a person; and the refusal of --run without a terminal"
+    ),
     ("shells/photon/src/platform/whose_data.rs", "installed"): (1, FOR_A_PERSON),
     ("shells/photon/src/platform/whose_data.rs", "mine"): (2, FOR_A_PERSON),
     ("scripts/build/photon-build.sh", "start"): (1, FOR_A_PERSON),
+    ("scripts/build/photon-build.sh", "installed"): (
+        2, "a person's --install, handed on: the macOS app, and an app on an iPhone or iPad"
+    ),
     (".github/workflows/alpha-release.yml", "start"): (
         1, "text for a person"
     ),

@@ -64,8 +64,15 @@ after each rebuild. The underlying script is
 [`scripts/build/photon-macos-app.sh`](scripts/build/photon-macos-app.sh).
 
 A development build has to be told whose data to use, so that no test or script ends up in your own
-servers and sign-ins. `--install` writes that into the copy it installs. To start one yourself, say
-`PHOTON_DATA=mine`; a test or a script uses a folder of its own and a time limit instead:
+servers and sign-ins. `--install` writes that into the copy it installs. To build one and start it once
+yourself, on your own data, from a terminal:
+
+```sh
+scripts/build/photon-macos-app.sh --run
+```
+
+A test, a script or an agent uses a folder of its own and a time limit instead. The two answers for a
+binary built with `cargo build` in `shells/photon`:
 
 ```sh
 PHOTON_DATA=mine shells/photon/target/debug/photon
