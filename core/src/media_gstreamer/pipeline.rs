@@ -580,10 +580,7 @@ impl PeerPipeline {
                     });
                     telemetry.event(CandidateEvent::DecoderObserved {
                         factory: platform::video_decoder_name(codec).into(),
-                        // The platform adapter refuses to build a software decoder for a
-                        // certified profile, so a branch that attached at all attached on
-                        // hardware.
-                        hardware: true,
+                        hardware: platform::video_decoder_is_hardware(codec),
                     });
                 }
                 Ok(())

@@ -305,6 +305,14 @@ pub(crate) fn video_decoder_name(codec: VideoCodec) -> &'static str {
     name
 }
 
+/// Counterpart: `linux::video_decoder_is_hardware`; here it may be software, in a debug build on an
+/// emulator.
+pub(crate) fn video_decoder_is_hardware(codec: VideoCodec) -> bool {
+    unit_codec(codec)
+        .and_then(claim)
+        .is_some_and(|claim| claim.hardware)
+}
+
 // --- the present path ----------------------------------------------------------------------------
 
 /// Where a session's video goes.
