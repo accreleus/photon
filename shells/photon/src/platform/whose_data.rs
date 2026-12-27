@@ -108,8 +108,8 @@ pub fn folder() -> Option<&'static Path> {
     FOLDER.get().map(PathBuf::as_path)
 }
 
-/// Settle whose data this process uses, or end it. The first statement of `main`: it may change the
-/// environment, which nothing else may be reading yet.
+/// Settle whose data this process uses, or end it. The first thing that `main` does, after the answer
+/// to `--version`: it may change the environment, which nothing else may be reading yet.
 pub fn settle() {
     let var = |name: &str| std::env::var_os(name);
     match decide(&var, &account_home) {

@@ -100,6 +100,9 @@ KNOWN = {
         5, "the paths; the media probe, in a folder of its own with a limit; and --run, for a person "
            "in a terminal"
     ),
+    ("scripts/lib/macos-untouched-start.sh", "start"): (
+        1, "in a sandbox that allows no window and no data, with an empty home folder and a limit"
+    ),
     ("scripts/build/photon-macos-app.sh", "installed"): (1, "--install, for a person"),
     ("scripts/build/photon-macos-app.sh", "mine"): (
         3, "--install and --run, for a person; and the refusal of --run without a terminal"

@@ -26,6 +26,21 @@ fn main() {
     std::process::exit(2);
 }
 
+/// `photon --version`, and nothing else on the command line: say it and end. First in every build, so
+/// it touches nothing and a debug build does not ask whose data to use.
+#[cfg(any(photon_macos, photon_linux))]
+fn answer_version() {
+    use std::io::Write as _;
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        let _ = writeln!(
+            std::io::stdout(),
+            "photon {}",
+            quasar_client_core::CLIENT_BUILD_VERSION
+        );
+        std::process::exit(0);
+    }
+}
+
 /// The command line (`photon::command_line`), or its error said and exit code 2, before any
 /// window exists.
 #[cfg(any(photon_macos, photon_linux))]
@@ -63,7 +78,8 @@ fn main() {
         WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
     };
 
-    // First statement of a debug build: whose data it uses, or it ends here.
+    answer_version();
+    // Then, in a debug build: whose data it uses, or it ends here.
     #[cfg(debug_assertions)]
     photon::platform::whose_data::settle();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
@@ -140,8 +156,9 @@ mod scroll_synth;
 fn main() {
     use std::rc::Rc;
 
-    // First statement of a debug build: whose data it uses, or it ends here, before a later statement
-    // makes a cache folder in the home folder.
+    answer_version();
+    // Then, in a debug build: whose data it uses, or it ends here, before a later statement makes a
+    // cache folder in the home folder.
     #[cfg(debug_assertions)]
     photon::platform::whose_data::settle();
     // Before anything opens a file or starts a thread.

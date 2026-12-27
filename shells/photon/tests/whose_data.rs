@@ -4,8 +4,9 @@
 //!
 //! "Before it touches anything" is measured, not read from the code: the start runs in a sandbox that
 //! kills the process (SIGKILL) as soon as it reads anything below the account's home folder or its own
-//! `HOME`, writes a file anywhere, connects, or asks for the keychain, the window server, the clipboard
-//! or the settings service. A refused start ends by itself with status 2, so it did none of that.
+//! `HOME`, writes a file anywhere, connects, starts another process, or asks for the keychain, the window
+//! server, the clipboard or the settings service. A refused start ends by itself with status 2, so it did
+//! none of that.
 //! `the_sandbox_kills_what_it_is_there_for` is the control.
 //!
 //! What the sandbox lets through: the binary's own folder, and that the folders above it are there;
@@ -106,6 +107,7 @@ fn rules(home: &Path, own: bool) -> String {
 (deny file-write* (subpath "/") (with send-signal SIGKILL))
 (allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))
 (deny network* (with send-signal SIGKILL))
+(deny process-fork (with send-signal SIGKILL))
 (deny mach-lookup
   (global-name "com.apple.SecurityServer")
   (global-name-regex #"^com\.apple\.(sec|trustd|windowserver|pasteboard|cfprefsd|coreservices|CoreServices)")
@@ -192,7 +194,7 @@ fn a_start_that_is_told_nothing_ends_before_it_touches_anything() {
         (&[][..], &["--probe-media-runtime"][..]),
         (half, &["--probe-media-runtime"]),
         (&[], &["--no-such-argument"]),
-        (&[], &["--version"]),
+        (&[], &["--version", "--no-such-argument"]),
         (&[], &[]),
     ] {
         let app = &mut sandboxed(Path::new(APP), &home.0, false, told);
@@ -211,7 +213,20 @@ fn a_start_that_is_told_nothing_ends_before_it_touches_anything() {
     assert_eq!(home.files(), Vec::<PathBuf>::new());
 }
 
-/// Without this, the test above would also pass in a sandbox that stops nothing.
+/// What everybody types first: the answer, in the same sandbox, with no question about the data.
+#[test]
+fn the_version_is_said_and_nothing_is_touched() {
+    let home = Folder::new();
+    let output = finish(sandboxed(Path::new(APP), &home.0, false, &[]).arg("--version"));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = String::from_utf8(output.stdout).unwrap();
+    let version = quasar_client_core::CLIENT_BUILD_VERSION;
+    assert_eq!(said, format!("photon {version}\n"));
+    assert!(output.stderr.is_empty());
+    assert_eq!(home.files(), Vec::<PathBuf>::new());
+}
+
+/// Without this, the tests above would also pass in a sandbox that stops nothing.
 #[test]
 fn the_sandbox_kills_what_it_is_there_for() {
     let home = Folder::new();

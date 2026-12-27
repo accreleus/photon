@@ -274,6 +274,7 @@ check_shell_scripts() {
         scripts/check/test-gstreamer-lock.sh scripts/lib/gstreamer-lock.sh \
         scripts/check/test-install-locked-gstreamer.sh \
         scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
+        scripts/lib/macos-untouched-start.sh \
         scripts/dev/photon-snapshots-regen.sh)
 }
 run "shellcheck" check_shell_scripts
