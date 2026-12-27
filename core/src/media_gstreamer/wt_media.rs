@@ -783,7 +783,7 @@ impl Branches {
         }
         ctx.telemetry.event(CandidateEvent::DecoderObserved {
             factory: apple::video_decoder_name(codec).to_owned(),
-            hardware: true,
+            hardware: apple::video_decoder_is_hardware(codec),
         });
         self.video = Some((src, ack.video.codec.clone()));
         Ok(())

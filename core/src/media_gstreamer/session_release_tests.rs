@@ -265,10 +265,10 @@ fn wait_for_events(
     }
 }
 
-/// Every pad was added on both peers, the input channel is open, the microphone branch is built and a
-/// picture was shown.
+/// Every pad was added on both peers, the video's decoder was reported as this platform's, the input
+/// channel is open, the microphone branch is built and a picture was shown.
 fn wait_until_whole(candidate: &mut GstreamerCandidate) {
-    let whole: [fn(&CandidateEvent) -> bool; 5] = [
+    let whole: [fn(&CandidateEvent) -> bool; 6] = [
         |event| {
             matches!(
                 event,
@@ -283,6 +283,14 @@ fn wait_until_whole(candidate: &mut GstreamerCandidate) {
                 CandidateEvent::TrackReady {
                     track: TrackKind::Audio
                 }
+            )
+        },
+        |event| {
+            matches!(
+                event,
+                CandidateEvent::DecoderObserved { factory, hardware }
+                    if factory == platform::video_decoder_name(VideoCodec::H264)
+                        && *hardware == platform::video_decoder_is_hardware(VideoCodec::H264)
             )
         },
         |event| matches!(event, CandidateEvent::InputChannelReady { .. }),

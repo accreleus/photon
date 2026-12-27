@@ -330,6 +330,12 @@ pub(crate) fn video_decoder_name(codec: VideoCodec) -> &'static str {
         .unwrap_or("none")
 }
 
+/// Whether that decoder is hardware: [`make_video_decoder`] builds no other, so a branch that
+/// attached is on hardware.
+pub(crate) fn video_decoder_is_hardware(_codec: VideoCodec) -> bool {
+    true
+}
+
 // --- decoder choice by present tail ----------------------------------------------------------
 
 /// The present tail a decoder feeds, which decides what its frames must be importable by.

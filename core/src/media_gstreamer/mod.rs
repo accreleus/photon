@@ -3446,6 +3446,15 @@ pub(crate) mod tests {
         );
     }
 
+    /// Only Android may open a software decoder, and only in a debug build.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_decoder_is_reported_as_hardware_on_every_platform_but_android() {
+        for codec in [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1] {
+            assert!(platform::video_decoder_is_hardware(codec), "{codec:?}");
+        }
+    }
+
     /// Build a negotiable offer from a wire fixture: the fixtures capture Quasar's *semantics*
     /// (codecs, feedback, extensions) and deliberately omit the per-session DTLS/ICE credentials,
     /// which webrtcbin requires before it will answer.

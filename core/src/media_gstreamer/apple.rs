@@ -538,6 +538,12 @@ pub(crate) fn video_decoder_name(_codec: VideoCodec) -> &'static str {
     }
 }
 
+/// What is reported of that decoder. `vtdec_hw` refuses to fall back to software, so a branch that
+/// attached is on hardware. The simulator's `vtdec` is reported as hardware too, though it may not be.
+pub(crate) fn video_decoder_is_hardware(_codec: VideoCodec) -> bool {
+    true
+}
+
 /// GStreamer device-provider class for one half of the audio path.
 pub(crate) fn audio_device_class(direction: AudioDirection) -> &'static str {
     match direction {
