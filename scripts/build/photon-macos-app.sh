@@ -33,7 +33,8 @@
 # WHOSE DATA A DEV BUNDLE USES (shells/photon/src/platform/whose_data.rs)
 #   A dev bundle starts only when it is told: PHOTON_DATA=mine for the person's own servers and
 #   sign-ins, or PHOTON_DATA=<folder> with PHOTON_TIME_LIMIT_S=<seconds> for a test or a script.
-#   --run and --install are for a person, so they say `mine`: --run for that one start, --install in
+#   --run and --install are for a person, so they say `mine`: --run for that one start and in a
+#   terminal only (without one it needs the folder, and with --release it does not run), --install in
 #   the installed copy's Info.plist, which macOS hands to an app opened from the Finder or the Dock.
 #   No test, script or CI job may call either (scripts/check/check-photon-starts.py). The bundle in
 #   the build folder says nothing. A release bundle has none of this, and this script checks that.
@@ -134,6 +135,15 @@ EXECUTABLE="$APP_BUNDLE/Contents/MacOS/Photon"
 if [[ "$PRINT_PATH" == 1 ]]; then
     echo "$APP_BUNDLE"
     exit 0
+fi
+
+# On a person's own data only that person starts it: with a terminal at both ends. Before the build,
+# and before anything is started. A release build asks nobody, so there is no folder to give it.
+if [[ "$RUN" == 1 && ! ( -t 0 && -t 1 ) ]] && [[ "$MODE" == release || "${PHOTON_DATA:-mine}" == mine ]]; then
+    echo "ERROR: --run uses the data of the person logged in, so it needs a terminal. A test, a script" >&2
+    echo "  or an agent runs a dev build, with PHOTON_DATA=<a folder made for this run> and" >&2
+    echo "  PHOTON_TIME_LIMIT_S=<seconds>" >&2
+    exit 2
 fi
 
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] \

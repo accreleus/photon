@@ -115,9 +115,7 @@ pub fn settle() {
     match decide(&var, &account_home) {
         Ok(Data::Mine) => {}
         Ok(Data::Folder { folder, limit_s }) => {
-            // SAFETY: plain call. The signal it sends ends the process: nothing here handles it, and
-            // no thread that hangs can hold it up.
-            unsafe { libc::alarm(limit_s) };
+            end_after(limit_s);
             std::env::set_var("HOME", &folder);
             for base in [
                 "XDG_CONFIG_HOME",
@@ -137,6 +135,20 @@ pub fn settle() {
             }
             std::process::exit(2);
         }
+    }
+}
+
+/// Have the system end this process after `seconds`. Nothing here handles the signal, and no thread
+/// that hangs can hold it up. A parent that ignored or blocked it would have passed that on.
+fn end_after(seconds: u32) {
+    // SAFETY: plain calls on a signal set of this frame, before any other thread exists.
+    unsafe {
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        let mut alarm = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut alarm);
+        libc::sigaddset(&mut alarm, libc::SIGALRM);
+        libc::sigprocmask(libc::SIG_UNBLOCK, &alarm, std::ptr::null_mut());
+        libc::alarm(seconds);
     }
 }
 

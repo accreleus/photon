@@ -71,7 +71,8 @@ PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=600 shells/photon/target/debug/ph
 
 `PHOTON_DATA=mine` uses the saved servers and the keychain of the person logged in. It is for that
 person only, as are `photon-macos-app.sh --run` without `PHOTON_DATA`, `--install`, and the copy in
-`~/Applications`. A release build does not ask, so do not start one on a person's machine.
+`~/Applications`. An agent never uses those, also when its shell looks like a terminal. A release
+build does not ask, so do not start one on a person's machine.
 `scripts/check/check-photon-starts.py` fails on a new place that does any of this;
 `shells/photon/README.md`, "Whose data a debug build uses", has the rest.
 

@@ -18,7 +18,7 @@
 #![cfg(all(photon_macos, debug_assertions))]
 #![allow(clippy::print_stderr)]
 
-use std::os::unix::process::ExitStatusExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -171,12 +171,16 @@ fn finish(command: &mut Command) -> Output {
 
 /// This test binary again, playing `part`.
 fn play(part: &str, home: &Path, own: bool, more: &[(&str, &str)]) -> Output {
+    finish(&mut playing(part, home, own, more))
+}
+
+fn playing(part: &str, home: &Path, own: bool, more: &[(&str, &str)]) -> Command {
     let mut env = vec![(PART, part)];
     env.extend_from_slice(more);
     let this = std::env::current_exe().unwrap().canonicalize().unwrap();
-    // One thread: the part runs on the main one, as `main` does.
-    let parts = ["--exact", "child", "--nocapture", "--test-threads=1"];
-    finish(sandboxed(&this, home, own, &env).args(parts))
+    let mut command = sandboxed(&this, home, own, &env);
+    command.args(["--exact", "child", "--nocapture", "--test-threads=1"]);
+    command
 }
 
 #[test]
@@ -254,8 +258,32 @@ fn the_time_limit_ends_a_process_that_hangs() {
         ("PHOTON_DATA", folder.0.to_str().unwrap()),
         ("PHOTON_TIME_LIMIT_S", "1"),
     ];
-    let output = play("hang", &folder.0, true, &told);
-    assert_eq!(output.status.signal(), Some(libc::SIGALRM), "{output:?}");
+    // Also under a parent that ignores the signal, or blocks it: the child begins with that.
+    for part in ["as it is", "ignored", "blocked"] {
+        let mut hang = playing("hang", &folder.0, true, &told);
+        // SAFETY: plain calls on a signal set of this frame, in the child before it becomes the
+        // sandbox's program; nothing in them takes a lock or memory.
+        unsafe {
+            hang.pre_exec(move || {
+                if part == "ignored" {
+                    libc::signal(libc::SIGALRM, libc::SIG_IGN);
+                }
+                if part == "blocked" {
+                    let mut alarm = std::mem::zeroed::<libc::sigset_t>();
+                    libc::sigemptyset(&mut alarm);
+                    libc::sigaddset(&mut alarm, libc::SIGALRM);
+                    libc::sigprocmask(libc::SIG_BLOCK, &alarm, std::ptr::null_mut());
+                }
+                Ok(())
+            });
+        }
+        let output = finish(&mut hang);
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGALRM),
+            "{part}: {output:?}"
+        );
+    }
 }
 
 /// Ask which display is the main one: the window server knows. It opens nothing.
@@ -276,6 +304,9 @@ fn store() {
     let app = VaultNaming::new(PHOTON_APP_ID, BuildFlavor::Development);
     let list = FileListStore::in_app_dir(&app).unwrap();
     list.write(b"[]").unwrap();
+    // A game asked for on the command line goes to no Photon outside the folder.
+    let looked = || -> Option<()> { panic!("it looked for another Photon") };
+    assert_eq!(photon::platform::macos::instance::beside(looked), None);
 }
 
 /// Not a test of its own: what the others start, one part each. Without a part it does nothing.

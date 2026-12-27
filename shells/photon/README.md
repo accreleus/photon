@@ -530,16 +530,30 @@ photon: not started: nobody said whose data to use; set PHOTON_DATA=mine to use 
 - `PHOTON_DATA=mine`: your own servers and sign-ins. For a person at the keyboard only: no test, script
   or CI job may set it (`scripts/check/check-photon-starts.py`), and it does not belong in a shell
   profile, where every script would inherit it. `photon-macos-app.sh --run` sets it for that one start,
-  and `--install` in the copy that it puts into `~/Applications`.
+  if it runs in a terminal, and `--install` in the copy that it puts into `~/Applications`. An agent
+  uses neither, also when its shell looks like a terminal: it names a folder.
 - `PHOTON_DATA=<folder>` with `PHOTON_TIME_LIMIT_S=<seconds>`: for a test, a script or an agent, e.g.
   `PHOTON_DATA="$(mktemp -d)" PHOTON_TIME_LIMIT_S=600`. The folder has to exist; it becomes `HOME`, so
   the server list, the preferences and the caches are in it. Secrets stay in memory and the keychain is
   not asked. macOS or Linux ends the process at the limit (SIGALRM), even if it hangs. The account's
   own home folder is refused.
 
-A folder does not cover AppKit's few window settings, which macOS keeps in the account's
-`~/Library/Preferences/com.quasar.photon.gpui.dev.plist` whatever `HOME` is. Nothing of Photon's is in
-there. A dev `Photon.app` that is opened from the Finder without an answer says so in a window.
+A run with a folder starts a game from `--launch` itself: it passes it to no other Photon, which may be
+yours. If one already runs in the same folder, the second ends with status 1. What a folder does not
+cover:
+
+- AppKit's few window settings, which macOS keeps in the account's
+  `~/Library/Preferences/com.quasar.photon.gpui.dev.plist` whatever `HOME` is. Nothing of Photon's is in
+  there.
+- `PHOTON_DEV_*` in the caller's shell: the run signs in to that server ("Dev sign-in").
+- What macOS keeps for an app by its bundle id: a permission for the microphone given to one dev
+  `Photon.app` holds for the others that are signed with the same certificate. The clipboard is the account's.
+- The other direction: your own `--launch` in a dev `Photon.app` can go to a test's that is running.
+- Paths that the caller names: `PHOTON_PREFERENCES_FILE`, `PHOTON_ART_CACHE_DIR`,
+  `PHOTON_VIDEO_DUMP_DIR`, the socket of `--automation`.
+- Programs that the app starts, such as GStreamer's plugin scanner: the time limit is the app's alone.
+
+A dev `Photon.app` that is opened from the Finder without an answer says so in a window.
 Release builds, the Flatpak among them, have none of this: they use the data of the person who opens
 them. The iOS, tvOS and Android apps have a container of their own.
 

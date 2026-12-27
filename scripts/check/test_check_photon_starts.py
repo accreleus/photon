@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Self-test of check-photon-starts.py: what each rule finds and leaves, and that a new place fails."""
 import importlib.util
+import os
+import platform
+import pty
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +31,8 @@ class Places(unittest.TestCase):
             "target/aarch64-apple-darwin/release/photon",
             "bash scripts/build/photon-macos-app.sh --features automation --run",
             'bash "$ROOT/scripts/build/photon-macos-app.sh" \\\n    --run -- --server x',
+            "args+=(--run)",
+            "bash packaging/flatpak/photon-flatpak.sh run",
             "flatpak run com.accreleus.Photon",
             'flatpak run --user "$APP_ID" "$@"',
             "open -n build/photon-macos-dev/Photon.app",
@@ -40,15 +47,22 @@ class Places(unittest.TestCase):
         for text in (
             'Command::new(env!("CARGO_BIN_EXE_photon"))',
             '.arg("--automation")',
+            '.arg("scripts/build/photon-macos-app.sh")\n    .args(["--features", "automation", "--run"])',
+            '.arg("scripts/build/photon-macos-app.sh")\n    .arg("--run")',
             'app.join("Contents").join("MacOS").join(name)',
         ):
             self.assertEqual(rules(text, "tests/a.rs"), ["start"], text)
+
+        listed = 'run(["bash", "scripts/build/photon-macos-app.sh", "--release", "--run"])'
+        self.assertEqual(rules(listed, "a.py"), ["start"])
 
     def test_what_starts_no_app_is_left(self):
         for text in (
             "target/debug/photon-snapshots --list",
             "target/debug/photon-e2e run plan.json",
             "scripts/build/photon-macos-app.sh --release",
+            "packaging/flatpak/photon-flatpak.sh build",
+            "args+=(--run-id 7)",
             "scripts/build/photon-macos-app.sh; other --run",
             'flatpak run --user --command=sh "$APP_ID" -c true',
             "flatpak run org.flatpak.Builder",
@@ -71,6 +85,7 @@ class Places(unittest.TestCase):
             'bash "$ROOT/scripts/build/photon-build.sh" macos --release --install',
             "scripts/build/photon-macos-app.sh --install",
             'ditto x "$HOME/Applications/Photon.app"',
+            "args+=(--install)",
             "open -a Photon",
             "open -g photon://launch/x",
         ):
@@ -113,6 +128,58 @@ class Places(unittest.TestCase):
     def test_the_line_is_named_across_joined_lines_and_comments(self):
         text = "# one\na \\\n  b\n\nPHOTON_DATA=mine x\n"
         self.assertEqual(starts.places("a.sh", text), [("mine", 5, "PHOTON_DATA=mine x")])
+
+
+class RunNeedsAPerson(unittest.TestCase):
+    """`photon-macos-app.sh --run` without a terminal. Nothing is built or started: the `cargo` that it
+    would call next is one that only ends."""
+
+    def said(self, arguments, data=None, terminal=False):
+        with tempfile.TemporaryDirectory() as folder:
+            cargo = Path(folder, "cargo")
+            cargo.write_text("#!/bin/sh\nexit 9\n")
+            cargo.chmod(0o755)
+            env = {"PATH": f"{folder}:/usr/bin:/bin", "HOME": folder, "BUILD_DIR": f"{folder}/build"}
+            if data:
+                env["PHOTON_DATA"] = data
+            ours, theirs = pty.openpty() if terminal else os.pipe()
+            try:
+                ends = {"stdin": theirs, "stdout": theirs} if terminal else {
+                    "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL
+                }
+                script = HERE.parent / "build" / "photon-macos-app.sh"
+                ran = subprocess.run(
+                    ["bash", str(script), *arguments], env=env, stderr=subprocess.PIPE, text=True,
+                    timeout=60, **ends,
+                )
+            finally:
+                os.close(ours)
+                os.close(theirs)
+        return ran.returncode, ran.stderr
+
+    def refused(self, *arguments, **more):
+        code, said = self.said(arguments, **more)
+        self.assertEqual(code, 2, said)
+        self.assertIn("it needs a terminal", said)
+
+    def goes_on(self, *arguments, **more):
+        code, said = self.said(arguments, **more)
+        # On Apple Silicon to the stand-in for `cargo`; elsewhere the script builds nothing.
+        here = (platform.system(), platform.machine()) == ("Darwin", "arm64")
+        self.assertEqual(code, 9 if here else 1, said)
+        self.assertNotIn("it needs a terminal", said)
+
+    def test_without_a_terminal_it_is_refused(self):
+        self.refused("--run")
+        self.refused("--run", data="mine")
+        self.refused("--release", "--run")
+        # A release build does not look at the folder.
+        self.refused("--release", "--run", data="/tmp/x")
+
+    def test_a_person_a_folder_and_a_build_go_on(self):
+        self.goes_on("--run", terminal=True)
+        self.goes_on("--run", data="/tmp/x")
+        self.goes_on()
 
 
 class Known(unittest.TestCase):
