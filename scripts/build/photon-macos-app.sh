@@ -5,6 +5,7 @@
 #   scripts/build/photon-macos-app.sh --release           release-profile bundle
 #   scripts/build/photon-macos-app.sh --features FEATURES
 #   scripts/build/photon-macos-app.sh --run [-- ARGS…]    build, then exec the app with ARGS
+#   scripts/build/photon-macos-app.sh --install           build, then copy it to ~/Applications
 #   scripts/build/photon-macos-app.sh --print-path        print the bundle path and exit
 #
 # What it makes: build/photon-macos-dev/Photon.app (or build/photon-macos/Photon.app with
@@ -28,6 +29,14 @@
 #                  scripts/release/package-macos.sh). Claims photon:// links, which a dev bundle
 #                  does not. Hardened runtime. Not notarized: that is
 #                  the release packaging step, not this script.
+#
+# WHOSE DATA A DEV BUNDLE USES (shells/photon/src/platform/whose_data.rs)
+#   A dev bundle starts only when it is told: PHOTON_DATA=mine for the person's own servers and
+#   sign-ins, or PHOTON_DATA=<folder> with PHOTON_TIME_LIMIT_S=<seconds> for a test or a script.
+#   --run and --install are for a person, so they say `mine`: --run for that one start, --install in
+#   the installed copy's Info.plist, which macOS hands to an app opened from the Finder or the Dock.
+#   No test, script or CI job may call either (scripts/check/check-photon-starts.py). The bundle in
+#   the build folder says nothing. A release bundle has none of this, and this script checks that.
 #
 # SIGNING IDENTITY, AND WHAT SURVIVES A REBUILD
 #   The identity is, in order: $PHOTON_SIGN_IDENTITY; else the first valid Apple-issued "Apple
@@ -63,12 +72,13 @@ source "$REPO_ROOT/scripts/lib/gstreamer-lock.sh"
 source "$REPO_ROOT/scripts/lib/macos-url-scheme.sh"
 
 usage() {
-    sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '4,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 MODE=dev
 RUN=0
+INSTALL=0
 PRINT_PATH=0
 FEATURES="${PHOTON_APP_FEATURES:-}"
 RUN_ARGS=()
@@ -81,6 +91,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --run) RUN=1 ;;
+        --install) INSTALL=1 ;;
         --print-path) PRINT_PATH=1 ;;
         --)
             shift
@@ -138,6 +149,18 @@ cargo_args=(+"$TOOLCHAIN" build --locked --profile "$PROFILE" --bin photon)
 BUILT="$SHELL_DIR/target/$TARGET_SUBDIR/photon"
 [[ -x "$BUILT" ]] || { echo "ERROR: cargo produced no $BUILT" >&2; exit 1; }
 
+# The question whose data to use is a debug build's alone: a dev binary names the variable, so the
+# search is known to find it, and a release binary does not.
+guarded=0
+LC_ALL=C grep -aq PHOTON_DATA "$BUILT" && guarded=1
+if [[ "$MODE" == release && "$guarded" == 1 ]]; then
+    echo "ERROR: the release binary asks whose data to use (PHOTON_DATA); a person's app must not" >&2
+    exit 1
+elif [[ "$MODE" == dev && "$guarded" == 0 ]]; then
+    echo "ERROR: the dev binary does not ask whose data to use (PHOTON_DATA)" >&2
+    exit 1
+fi
+
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | head -1)"
 [[ -n "$VERSION" ]] || { echo "ERROR: no version in core/Cargo.toml" >&2; exit 1; }
 
@@ -145,7 +168,10 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 # bundle left between the two is killed at launch ("Code Signature Invalid"), so any exit before
 # verification removes it.
 BUNDLE_VERIFIED=0
+SCRATCH="$(mktemp -d)"
+INSTALLING=""
 remove_unfinished_bundle() {
+    rm -rf "$SCRATCH" ${INSTALLING:+"$INSTALLING"}
     if [[ "$BUNDLE_VERIFIED" != 1 && -d "$APP_BUNDLE" ]]; then
         echo "==> build did not finish; removing the unsigned $APP_BUNDLE" >&2
         rm -rf "$APP_BUNDLE"
@@ -294,27 +320,35 @@ if [[ ${#nested_dirs[@]} -gt 0 ]]; then
         sign "${sign_args[@]}" "$nested"
     done < <(find "${nested_dirs[@]}" -type f | sort)
 fi
-sign "${sign_args[@]}" --identifier "$BUNDLE_ID" \
-    --entitlements "$SHELL_DIR/macos/Photon.entitlements" "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+# The bundle itself, after what is in it.
+sign_bundle() {
+    sign "${sign_args[@]}" --identifier "$BUNDLE_ID" \
+        --entitlements "$SHELL_DIR/macos/Photon.entitlements" "$1"
+    codesign --verify --deep --strict "$1"
+}
+sign_bundle "$APP_BUNDLE"
 
 echo "==> media runtime probe"
 photon_media_runtime_probe "$APP_BUNDLE"
-# The bundle's own GStreamer, loaded by the bundled executable: every decode branch builds.
+# The bundle's own GStreamer, loaded by the bundled executable: every decode branch builds. In an empty
+# home folder and for five minutes at most. A release bundle is told nothing about whose data to use,
+# as when a person opens it, and has to start all the same.
 echo "==> $EXECUTABLE --probe-media-runtime"
-probe_log="$(mktemp)"
-if ! "$EXECUTABLE" --probe-media-runtime >"$probe_log" 2>&1; then
+probe_log="$SCRATCH/probe.log"
+probe_home="$SCRATCH/home"
+mkdir "$probe_home"
+probe_env=(-u PHOTON_DATA -u PHOTON_TIME_LIMIT_S "HOME=$probe_home")
+if [[ "$MODE" == dev ]]; then
+    probe_env+=("PHOTON_DATA=$probe_home" PHOTON_TIME_LIMIT_S=300)
+fi
+if ! env "${probe_env[@]}" /usr/bin/perl -e 'alarm shift; exec @ARGV or die' 300 \
+    "$EXECUTABLE" --probe-media-runtime >"$probe_log" 2>&1; then
     sed 's/^/    /' "$probe_log" >&2
-    rm -f "$probe_log"
     echo "ERROR: the bundled media runtime probe failed" >&2
     exit 1
 fi
 grep -E '^ok:|curated plugin path|applemedia' "$probe_log" | sed 's/^/    /' || true
-if ! gstreamer_lock_probe "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json" "$probe_log"; then
-    rm -f "$probe_log"
-    exit 1
-fi
-rm -f "$probe_log"
+gstreamer_lock_probe "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json" "$probe_log" || exit 1
 BUNDLE_VERIFIED=1
 
 team="$(codesign -dv "$APP_BUNDLE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
@@ -327,7 +361,28 @@ else
     echo "    to this one (-25293). Use an Apple Development identity to keep them (header)."
 fi
 
+if [[ "$INSTALL" == 1 ]]; then
+    installed="$HOME/Applications/Photon.app"
+    mkdir -p "$HOME/Applications"
+    INSTALLING="$(mktemp -d "$HOME/Applications/.photon-install.XXXXXX")"
+    ditto "$APP_BUNDLE" "$INSTALLING/Photon.app"
+    if [[ "$MODE" == dev ]]; then
+        # Header, "Whose data". It changes the bundle's Info.plist, so the bundle is signed again.
+        for entry in ":LSEnvironment dict" ":LSEnvironment:PHOTON_DATA string mine"; do
+            /usr/libexec/PlistBuddy -c "Add $entry" "$INSTALLING/Photon.app/Contents/Info.plist"
+        done
+        sign_bundle "$INSTALLING/Photon.app"
+    fi
+    rm -rf "$installed"
+    mv "$INSTALLING/Photon.app" "$installed"
+    echo "==> installed: $installed"
+fi
+
 if [[ "$RUN" == 1 ]]; then
+    remove_unfinished_bundle
+    if [[ "$MODE" == dev ]]; then
+        export PHOTON_DATA="${PHOTON_DATA:-mine}"
+    fi
     # exec, not `open`: LaunchServices drops this shell's environment (PHOTON_DEV_*).
     exec "$EXECUTABLE" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}
 fi

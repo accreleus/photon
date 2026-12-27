@@ -127,6 +127,8 @@ fi
 run "the media runtime is the release lock's" check_gstreamer_lock
 run "GStreamer lock self-test" bash "$REPO_ROOT/scripts/check/test-gstreamer-lock.sh"
 run "GStreamer installer self-test" bash "$REPO_ROOT/scripts/check/test-install-locked-gstreamer.sh"
+run "no test or script uses a person's own data (self-test)" python3 -B "$REPO_ROOT/scripts/check/test_check_photon_starts.py"
+run "no test or script uses a person's own data" python3 -B "$REPO_ROOT/scripts/check/check-photon-starts.py"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
 run "clippy (snapshots)" cargo_photon clippy --locked --all-targets --features snapshots -- -D warnings

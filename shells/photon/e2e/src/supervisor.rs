@@ -408,6 +408,18 @@ fn features_for(mode: Mode) -> &'static str {
     }
 }
 
+/// Start the app with an empty home folder of the run's own, so it neither reads nor changes what the
+/// person at this Mac has: a debug build starts only when told whose data to use
+/// (`platform/whose_data.rs` in the app). The app's own time limit is the last resort, for a run whose
+/// supervisor was killed: past the worker's `budget`, with time to end the sessions and quit.
+fn use_no_ones_data(app: &mut Command, home: &Path, budget: Duration) {
+    // The app takes no more than a day.
+    let limit = (budget + Duration::from_secs(180)).min(Duration::from_secs(24 * 60 * 60));
+    app.env("HOME", home)
+        .env("PHOTON_DATA", home)
+        .env("PHOTON_TIME_LIMIT_S", limit.as_secs().to_string());
+}
+
 /// Build Photon.app for `mode` with `scripts/build/photon-macos-app.sh` into
 /// `build/photon-e2e-app/<mode>`, and return the bundle.
 fn build_app(repo: &Path, mode: Mode) -> Result<PathBuf, String> {
@@ -606,6 +618,10 @@ pub fn run(options: Options) -> Outcome {
     }
     // Every bound is known before anything is started.
     let budget = Duration::from_secs_f64(plan.budget_s() + 120.0);
+    let home = private.join("home");
+    if let Err(error) = fs::create_dir(&home) {
+        return usage(format!("no home folder for the app: {error}"));
+    }
     catch_signals();
     let started_at_ms = now_ms();
 
@@ -623,6 +639,7 @@ pub fn run(options: Options) -> Outcome {
     // Start the app, in its own process group, logging into the bundle.
     let log = fs::File::create(stage.join("app.log"));
     let mut command = Command::new(&executable);
+    use_no_ones_data(&mut command, &home, budget);
     command
         .arg("--automation")
         .arg(&socket)
@@ -980,4 +997,39 @@ fn assemble(
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app gets a folder and a limit, never a person's own data.
+    #[test]
+    fn the_app_is_started_with_no_ones_data() {
+        let vars = |budget: u64| {
+            let mut app = Command::new("photon");
+            use_no_ones_data(
+                &mut app,
+                Path::new("/run/home"),
+                Duration::from_secs(budget),
+            );
+            app.get_envs()
+                .map(|(name, value)| {
+                    let text = |text: &std::ffi::OsStr| text.to_str().unwrap().to_owned();
+                    (text(name), value.map(text).unwrap())
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let expected = |limit: &str| {
+            [
+                ("HOME", "/run/home"),
+                ("PHOTON_DATA", "/run/home"),
+                ("PHOTON_TIME_LIMIT_S", limit),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into()
+        };
+        assert_eq!(vars(240), expected("420"));
+        assert_eq!(vars(1_000_000), expected("86400"));
+    }
 }

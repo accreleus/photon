@@ -48,6 +48,10 @@ cargo +1.100.0 build --locked -p photon-e2e
   in a staging directory beside it, scrubbed, checked, and only then renamed into place. A bundle
   that fails the check is deleted and the run exits 2; a staging directory a dead run left is
   removed by the next run.
+- The app starts in an empty home folder of the run's own (`PHOTON_DATA`, `HOME`), with its secrets in
+  memory, so it neither reads nor changes this Mac's saved servers and sign-ins. macOS ends it at a
+  time limit (`PHOTON_TIME_LIMIT_S`: the plan's budget and five minutes), should the supervisor be
+  killed. GStreamer's plugin cache is in that folder too, so every run builds it anew.
 - The app's preferences file (`PHOTON_PREFERENCES_FILE`: Account > Appearance's theme, the A/B
   swap, Launch in full screen, the window) is the run's own, removed with it: every run starts from
   the defaults (Dark) and the Mac's own file is never touched. The supervisor seeds it before the

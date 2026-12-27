@@ -24,7 +24,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 
 | Script | What it does |
 | --- | --- |
-| `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch. |
+| `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch, `--install` to copy it to `~/Applications`. The last two use your own data: for a person, not for a script. |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
@@ -52,6 +52,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-photon-ios-text-fields.sh` | On an iPhone and an iPad simulator: each text field keeps its own native text and a secure field keeps none (gpui-ios unit tests, then an XCUITest over fixtures). Heavy; run by hand. |
 | `check-photon-android.sh` | `cargo check` of the Android app (`shells/photon/android`) for arm64, with and without its debug features. Builds no APK. Run it after a change to code the shells share; the macOS gate does not compile that crate. |
 | `check-design-tokens.sh` | Generated tokens current, no colour or size literal in the GPUI views. |
+| `check-photon-starts.py` | Every place in our code that starts the app, installs it, or sets `PHOTON_DATA=mine` (a person's own data) stands in its list with a reason; no test, script or CI job may set that. Reads the source; `test_check_photon_starts.py` tests it. |
 | `check-photon-secure-fields.sh` | Secure text fields: the unit tests of the vendored kit's input, the macOS backend's secure event input guard, the web backend's rules for its hidden text element and the iOS backend's for its native text input. No window, no browser, no simulator. |
 | `check-web-glyphs.py` | Every character of the app's own text is in a font that the browser build ships. Run by `check-photon-web.sh`. |
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
