@@ -382,6 +382,17 @@ pub fn shown(chord: Chord) -> &'static str {
         .as_str()
 }
 
+/// `keystroke` ("shift-tab") as a log may say it: one that moves or presses by name, any other as
+/// "key", since it may be typed text.
+pub fn loggable(keystroke: &str) -> &str {
+    let key = keystroke.rsplit('-').next().unwrap_or_default();
+    match key {
+        "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "tab"
+        | "enter" | "escape" | "select" | "menu" => keystroke,
+        _ => "key",
+    }
+}
+
 /// Text with this platform's chord labels in it, made once per call site (a `&'static str`, so a
 /// view that held a literal keeps its types): `chord_text!("Menu ({})", HudSummon)`. With chords
 /// not shown ([`show_chords`]) a chord in parentheses goes with them ([`without_chords`]).
@@ -449,6 +460,17 @@ mod tests {
                 let label = label(chord, os).unwrap_or_default();
                 assert!(label.is_ascii(), "{chord:?} on {os:?}: {label}");
             }
+        }
+    }
+
+    /// A log names a key that moves, and never one that types.
+    #[test]
+    fn a_log_names_only_keys_that_type_nothing() {
+        for named in ["tab", "shift-tab", "enter", "escape", "down"] {
+            assert_eq!(loggable(named), named);
+        }
+        for typed in ["a", "shift-a", "7", "-", "cmd-v", "space", "\u{e9}", ""] {
+            assert_eq!(loggable(typed), "key");
         }
     }
 

@@ -15,6 +15,7 @@
 //!   assertion. Secure storage is `platform::keychain`, shared with iOS and tvOS.
 //! - `instance`: another Photon running or starting, and handing it a launch link
 //!   (`platform::start_lock`).
+//! - `open_files`: how many files the app may have open.
 //! - The menu bar: GPUI's `set_menus`, which AppKit draws.
 //! - `pyrowave`: the PyroWave decoder piece, core's Metal decoder on the WebTransport path.
 
@@ -31,6 +32,7 @@ pub mod instance;
 pub mod mac_audio;
 pub mod mac_device;
 pub mod macos_input;
+pub mod open_files;
 pub mod pyrowave;
 pub mod video_host;
 

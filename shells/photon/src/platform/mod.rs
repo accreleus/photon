@@ -93,9 +93,14 @@ pub mod apple_gamepad;
 #[cfg(photon_stub)]
 pub mod portable_fs;
 
-/// The in-memory vault: the stub's secure storage.
-#[cfg(photon_stub)]
+/// The in-memory vault: the stub's secure storage, and a debug build's that was given a folder of its
+/// own ([`whose_data`]).
+#[cfg(any(photon_stub, all(debug_assertions, any(photon_macos, photon_linux))))]
 pub mod memory_vault;
+
+/// Whose data a debug build of the macOS and Linux app uses. Not in a release build.
+#[cfg(all(debug_assertions, any(photon_macos, photon_linux)))]
+pub mod whose_data;
 
 #[cfg(any(photon_apple_mobile, photon_android, photon_linux, photon_stub))]
 mod tint;

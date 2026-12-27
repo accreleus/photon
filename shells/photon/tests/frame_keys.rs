@@ -4917,6 +4917,18 @@ mod end_ring {
             self.up(key);
         }
 
+        /// The model changes, and no frame is drawn after it yet.
+        pub fn model_alone(&mut self, act: &dyn Fn(&mut AppModel)) {
+            let view = self.view.clone();
+            self.cx.update(|app| {
+                view.update(app, |view, cx| {
+                    act(&mut view.model);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+        }
+
         /// An input with no frame asked for after it.
         pub fn input_alone(&mut self, event: gpui::PlatformInput) {
             self.input(event);
@@ -5696,6 +5708,80 @@ fn a_key_with_no_frame_after_the_menu_changes_still_counts() {
                     assert_eq!(session.ends(), 0);
                 }
             }
+        },
+    );
+}
+
+/// A KNOWN FAULT, #511: the menu opens and a key follows before the next frame, as a pilot sends them,
+/// while the focus is on the picture, where it rests once the game has had the input. The key is
+/// lost: Escape closes nothing, and an arrow or Tab leaves the focus on the menu's first control,
+/// where the host puts it after that frame. The case passes while that is so, and fails when a key
+/// counts, so that nobody forgets to turn it round.
+///
+/// With one frame between them the same steps count, which is what `photon-e2e`'s `hud` scenario
+/// waits for.
+fn a_key_in_the_frame_that_opens_the_menu_is_lost_a_known_fault() {
+    use end_ring::{each, Kind, Session};
+    use photon::model::hud::HudTab;
+    let cases = [
+        ("the menu", "escape"),
+        ("the menu", "right"),
+        ("the menu", "tab"),
+        ("its Stats section", "escape"),
+        ("its Stats section, one frame before the key", "escape"),
+    ];
+    each(
+        "a_key_in_the_frame_that_opens_the_menu_is_lost_a_known_fault",
+        &cases,
+        |&(opens, key)| {
+            let mut session = Session::open(Kind::Desktop);
+            session.close_menu();
+            session.capture(true);
+            session.capture(false);
+            session.rest();
+            assert_eq!(
+                session.focus_drawn_on().as_deref(),
+                Some(elements::SESSION_VIDEO),
+                "the focus rests on the picture"
+            );
+            let stats = elements::hud_tab(HudTab::Stats);
+            let open = |model: &mut photon::model::AppModel| {
+                model.hud_summon().unwrap();
+                if opens != "the menu" {
+                    model.activate(&stats).unwrap();
+                }
+            };
+            if opens.ends_with("one frame before the key") {
+                session.model_alone(&open);
+                session.one_frame();
+                assert_eq!(session.level(), "shelf");
+                for level in ["bar", "pill"] {
+                    session.key(key);
+                    session.rest();
+                    assert_eq!(
+                        session.level(),
+                        level,
+                        "with a frame between, Escape counts"
+                    );
+                }
+                return;
+            }
+            session.at_once(&open, key);
+            session.rest();
+            let (level, focus) = (session.level(), session.focus_drawn_on());
+            println!("{opens}, {key}: {level}, the focus on {focus:?}");
+            let opened = if opens == "the menu" { "bar" } else { "shelf" };
+            let first = elements::hud_tab(HudTab::Games);
+            let lost = level == opened && (key == "escape" || focus.as_deref() == Some(&*first));
+            assert!(
+                lost,
+                "THE KNOWN FAULT #511 IS GONE, or has changed: {key} in the frame that opens {opens} \
+                 counted ({level}, the focus on {focus:?}). If it is repaired, say here that the \
+                 key counts, drop \"a known fault\" from the name, take the wait before the first \
+                 Escape out of `hud_escape` in `e2e/src/worker.rs`, and let the stand-in in \
+                 `e2e/src/worker_escape_tests.rs` count a key before a frame has shown the menu."
+            );
+            assert_eq!(session.ends(), 0);
         },
     );
 }
@@ -6979,6 +7065,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_key_with_no_frame_after_the_menu_changes_still_counts",
         a_key_with_no_frame_after_the_menu_changes_still_counts,
+    ),
+    (
+        "a_key_in_the_frame_that_opens_the_menu_is_lost_a_known_fault",
+        a_key_in_the_frame_that_opens_the_menu_is_lost_a_known_fault,
     ),
     (
         "a_key_one_frame_after_the_menu_opens_counts",

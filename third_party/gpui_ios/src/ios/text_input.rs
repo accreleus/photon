@@ -2,6 +2,7 @@
 
 //! iOS text input handling — key code mapping for external keyboards.
 
+use crate::text_field::TextKey;
 use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -98,6 +99,17 @@ pub fn key_code_to_key_down(key_code: u32, modifier_flags: u32) -> PlatformInput
     key_code_to_key_down_with_characters(key_code, modifier_flags, None)
 }
 
+/// A key that the on-screen keyboard gives as text, as a hardware keyboard sends it.
+pub(crate) fn text_key_down(key: TextKey) -> PlatformInput {
+    key_code_to_key_down(
+        match key {
+            TextKey::Enter => 0x28,
+            TextKey::Tab => 0x2B,
+        },
+        0,
+    )
+}
+
 pub fn key_code_to_key_down_with_characters(
     key_code: u32,
     modifier_flags: u32,
@@ -156,6 +168,18 @@ mod tests {
         let key = key_code_to_string(0xFF);
         assert_eq!(key, "unknown-ff");
         assert!(matches!(key, Cow::Owned(_)), "unknown codes must allocate");
+    }
+
+    #[test]
+    fn return_and_tab_as_text_are_the_hardware_keys() {
+        for (key, name) in [(TextKey::Enter, "enter"), (TextKey::Tab, "tab")] {
+            let PlatformInput::KeyDown(event) = text_key_down(key) else {
+                panic!("a key goes down");
+            };
+            assert_eq!(event.keystroke.key, name);
+            assert_eq!(event.keystroke.key_char, None, "it types nothing");
+            assert_eq!(event.keystroke.modifiers, Modifiers::default());
+        }
     }
 
     #[test]

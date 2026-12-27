@@ -37,6 +37,7 @@ pub(super) fn accessibility_traits_for_node(
             }
             IosAccessibilityRole::StaticText => UIAccessibilityTraitStaticText,
             IosAccessibilityRole::TextField
+            | IosAccessibilityRole::SecureTextField
             | IosAccessibilityRole::Container
             | IosAccessibilityRole::None => 0,
         };
@@ -168,8 +169,8 @@ impl IosWindow {
                 let id = super::super::ns_string_from_str(&node.id);
                 let _: () = msg_send![element, setAccessibilityIdentifier: id];
 
-                if let Some(label) = node.label.as_deref() {
-                    let label = super::super::ns_string_from_str(label);
+                if let Some(label) = node.spoken_label() {
+                    let label = super::super::ns_string_from_str(&label);
                     let _: () = msg_send![element, setAccessibilityLabel: label];
                 }
                 if let Some(hint) = node.hint.as_deref() {
@@ -205,7 +206,8 @@ impl IosWindow {
 
                 // A new element has none of these texts. This one keeps what it was given until it
                 // is given another one, or none.
-                let label = TextChange::of(changes.label_changed, node.label.as_deref());
+                let label = changes.label_changed.then(|| node.spoken_label()).flatten();
+                let label = TextChange::of(changes.label_changed, label.as_deref());
                 if let Some(label) = text_to_write(label) {
                     let _: () = msg_send![element, setAccessibilityLabel: label];
                 }

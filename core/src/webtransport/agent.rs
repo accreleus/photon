@@ -107,6 +107,8 @@ impl AgentScript {
 #[derive(Debug, Clone, Default)]
 pub struct AgentLog {
     pub connections: u32,
+    /// Where each connection came from.
+    pub clients: Vec<SocketAddr>,
     pub hellos: Vec<Value>,
     pub inputs: Vec<Value>,
     pub input_datagrams: Vec<Value>,
@@ -130,7 +132,7 @@ pub struct FakeAgent {
 }
 
 impl FakeAgent {
-    /// `https://127.0.0.1:<port>/wt`.
+    /// `https://127.0.0.1:<port>/wt`, or the address it was started at.
     pub fn url(&self) -> String {
         format!("https://{}/wt", self.addr)
     }
@@ -165,7 +167,10 @@ impl Drop for FakeAgent {
     }
 }
 
-fn identity() -> Result<(Identity, [u8; 32]), String> {
+/// A certificate with its key, and the leaf's SHA-256.
+type Shown = (Identity, [u8; 32]);
+
+fn identity() -> Result<Shown, String> {
     let key =
         rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
     let mut params =
@@ -190,14 +195,32 @@ pub fn start(
     script: AgentScript,
     port: u16,
 ) -> Result<FakeAgent, String> {
-    let (identity, cert_sha256) = identity()?;
+    start_at(runtime, script, (Ipv4Addr::LOCALHOST, port).into())
+}
+
+/// [`start`], listening on `at`.
+pub fn start_at(
+    runtime: &tokio::runtime::Handle,
+    script: AgentScript,
+    at: SocketAddr,
+) -> Result<FakeAgent, String> {
+    start_as(runtime, script, at, identity()?)
+}
+
+/// [`start_at`], showing the certificate `shown`.
+pub(super) fn start_as(
+    runtime: &tokio::runtime::Handle,
+    script: AgentScript,
+    at: SocketAddr,
+    (identity, cert_sha256): Shown,
+) -> Result<FakeAgent, String> {
     let mut transport = wtransport::quinn::TransportConfig::default();
     if script.stall_control {
         // Room for the `hello` and little more: an unread stream runs dry in a second or two.
         transport.stream_receive_window(wtransport::quinn::VarInt::from_u32(2048));
     }
     let config = ServerConfig::builder()
-        .with_bind_address(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .with_bind_address(at)
         .with_custom_transport(identity, transport)
         .keep_alive_interval(Some(Duration::from_secs(1)))
         .build();
@@ -286,7 +309,11 @@ fn hello_ack(
 const OPUS_SILENCE_10MS: [u8; 3] = [0xf4, 0xff, 0xfe];
 
 async fn serve(conn: wtransport::Connection, script: &AgentScript, log: &Arc<Mutex<AgentLog>>) {
-    log.lock().unwrap().connections += 1;
+    {
+        let mut l = log.lock().unwrap();
+        l.connections += 1;
+        l.clients.push(conn.remote_address());
+    }
     let Ok((mut send, mut recv)) = conn.accept_bi().await else {
         return;
     };

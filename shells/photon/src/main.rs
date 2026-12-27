@@ -26,6 +26,21 @@ fn main() {
     std::process::exit(2);
 }
 
+/// `photon --version`, and nothing else on the command line: say it and end. First in every build, so
+/// it touches nothing and a debug build does not ask whose data to use.
+#[cfg(any(photon_macos, photon_linux))]
+fn answer_version() {
+    use std::io::Write as _;
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        let _ = writeln!(
+            std::io::stdout(),
+            "photon {}",
+            quasar_client_core::CLIENT_BUILD_VERSION
+        );
+        std::process::exit(0);
+    }
+}
+
 /// The command line (`photon::command_line`), or its error said and exit code 2, before any
 /// window exists.
 #[cfg(any(photon_macos, photon_linux))]
@@ -33,8 +48,21 @@ fn main() {
 fn command_line() -> photon::command_line::CommandLine {
     photon::command_line::CommandLine::parse(std::env::args_os().skip(1)).unwrap_or_else(|error| {
         eprintln!("photon: {error}");
+        #[cfg(photon_macos)]
+        say_in_the_systems_log(&format!("photon: {error}"));
         std::process::exit(2);
     })
+}
+
+/// Say it in macOS's own log too: nobody sees what an app prints that `open` started.
+/// `log show --predicate 'process == "Photon"'` finds it. macOS's log service writes it, not this app.
+#[cfg(photon_macos)]
+fn say_in_the_systems_log(line: &str) {
+    let Ok(line) = std::ffi::CString::new(line) else {
+        return;
+    };
+    // SAFETY: the format is fixed and takes one string, and both outlive the call.
+    unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), line.as_ptr()) };
 }
 
 /// Where the automation driver is served: `asked`, in a build that has one.
@@ -63,9 +91,14 @@ fn main() {
         WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
     };
 
+    answer_version();
+    // An argument that nobody knows ends it here. Nothing is opened yet.
+    let line = command_line();
+    // Then, in a debug build: whose data it uses, or it ends here.
+    #[cfg(debug_assertions)]
+    photon::platform::whose_data::settle();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
-    let line = command_line();
     if line.launch.is_some() {
         // TODO(Linux): `docs/design/frontend-integration.md`, "Registration".
         photon::log_line!("photon: launching a game from the command line is macOS only; ignored");
@@ -137,13 +170,21 @@ mod scroll_synth;
 fn main() {
     use std::rc::Rc;
 
-    // First statement (MED-13): inside Photon.app, point GStreamer at the bundled plugins and
+    answer_version();
+    // An argument that nobody knows ends it here. Nothing is opened yet, a launcher file neither.
+    let line = command_line();
+    // Then, in a debug build: whose data it uses, or it ends here, before a later statement makes a
+    // cache folder in the home folder.
+    #[cfg(debug_assertions)]
+    photon::platform::whose_data::settle();
+    // Before anything opens a file or starts a thread.
+    photon::platform::macos::open_files::raise_limit();
+    // Next (MED-13): inside Photon.app, point GStreamer at the bundled plugins and
     // scanner. It calls `setenv`, which races any concurrent `getenv`, so it runs before GPUI or
     // any Photon thread exists. A no-op outside a bundle.
     quasar_client_core::ffi_media::prepare_media_runtime();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
-    let line = command_line();
 
     // `--probe-media-runtime`: build every negotiated decode branch from the GStreamer this
     // process loads (the bundled one inside Photon.app), print `ok: …` or `error: …`, exit 0/1.
@@ -164,6 +205,10 @@ fn main() {
     #[cfg(debug_assertions)]
     #[allow(clippy::print_stdout)] // the command-line report this flag exists to print
     if line.forget_dev_keychain {
+        if photon::platform::whose_data::folder().is_some() {
+            println!("photon: a folder of its own has no Keychain items; nothing was deleted");
+            std::process::exit(2);
+        }
         let mut failed = false;
         let report = photon::storage::forget_dev_keychain();
         if report.is_empty() {
