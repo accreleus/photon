@@ -2232,6 +2232,7 @@ fn click(model: &mut AppModel, id: &'static str) -> Result<(), (String, Map<Stri
         | elements::HUD_CAPTURE
         | elements::HUD_MIC
         | elements::HUD_MIC_SETTINGS
+        | elements::HUD_SOUND_HERE
         | elements::HUD_FULLSCREEN
         | elements::HUD_CLOSE
         | elements::HUD_MENU

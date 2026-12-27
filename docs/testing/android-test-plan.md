@@ -285,6 +285,9 @@ soon after the start. The same host with the Mac's engine showed no stop longer 
 10 s, so the emulator's network is looked at next. Not checked: whether the
 sound is heard, frames that come late, the microphone (not built), and any real server or device.
 
+Not run either: the audio focus beside a second app that plays
+([`walk-sound.md`](../../shells/photon/android/tests/walk-sound.md)).
+
 ## Needs a real Quasar server
 
 - Signing in with a real account, with a public certificate and with a self-signed one.

@@ -1813,6 +1813,9 @@ pub struct HudView {
     pub display_notes: DisplayNotes,
     pub pads: usize,
     pub swap_ab: bool,
+    /// Another app took the sound for good (Android): Controller & input says so, with the button
+    /// that brings it back.
+    pub sound_taken: bool,
     /// The sound outputs (U12): System default and each device, the one in use selected.
     pub outputs: Vec<Choice>,
     /// The video region's width in points, when it is known: on a narrow window the bar drops
@@ -1958,6 +1961,7 @@ impl HudView {
             self.prefs_saving,
             self.outputs.len(),
             self.mic.unavailable.is_some(),
+            self.sound_taken,
             self.pads,
         )
             .hash(&mut content);
@@ -2096,6 +2100,9 @@ impl HudView {
                 }
                 if self.mic.state.offers_settings() {
                     rows.push(vec![elements::HUD_MIC_SETTINGS.to_owned()]);
+                }
+                if self.sound_taken {
+                    rows.push(vec![elements::HUD_SOUND_HERE.to_owned()]);
                 }
                 if !self.outputs.is_empty() {
                     rows.push(ids(&self.outputs));

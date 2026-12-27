@@ -9,10 +9,13 @@ use quasar_client_core::player::{ActiveSession, PlaybackPhase, PlayerAction, Pla
 use uuid::Uuid;
 
 use super::audio::{
-    self, Audio, Effective, MicPermission, MicPress, MicState, OutputDevice, OutputRow, SavedOutput,
+    self, Audio, Effective, MicPermission, MicPress, MicState, OutputDevice, OutputRow,
+    SavedOutput, SoundPlace, StreamSound,
 };
+use super::hud::{HudTab, SWITCH_PROBLEM_MS};
 use super::loader::{Toast, ToastVariant, TOAST_MS};
-use super::{AppModel, Event};
+use super::{AppModel, Event, FocusTarget};
+use crate::elements;
 use crate::epoch::Tagged;
 
 /// How often the output devices are read while anything shows or uses them.
@@ -57,6 +60,10 @@ pub(super) struct AudioUi {
     /// closed the device only on its next heartbeat, up to half a second later. Only for a
     /// session with an id: one without could not be told from the next.
     switching: Option<(Uuid, bool, u64)>,
+    /// Where the stream's sound is, among other apps' (Android).
+    place: SoundPlace,
+    /// The app is off screen: no sound is asked for.
+    pub(super) off_screen: bool,
 }
 
 impl AppModel {
@@ -67,6 +74,81 @@ impl AppModel {
     /// The output kept on this Mac, as preferences read it.
     pub(super) fn set_saved_output(&mut self, saved: Option<SavedOutput>) {
         self.audio.chosen = saved;
+    }
+
+    // --- among other apps' sound --------------------------------------------------------------
+
+    pub(super) fn sound_place(&self) -> SoundPlace {
+        self.audio.place
+    }
+
+    /// The refresh: tell the platform which stream is on screen, and take in where its sound is.
+    /// Before what holds the sound is followed (`follow_stream_audio`). Returns whether it moved.
+    pub(super) fn follow_sound_place(&mut self, state: &PlayerState) -> bool {
+        if !audio::has_sound_focus(self.audio_platform.backend()) {
+            return false;
+        }
+        let session = state.session_on_screen();
+        let stream = session
+            .filter(|session| !self.audio.off_screen && session.phase != PlaybackPhase::Stopping)
+            .map(|session| StreamSound {
+                session: session.id,
+                launch: session.progress.launch,
+                playing: session.phase == PlaybackPhase::Playing,
+            });
+        let said = self
+            .audio_platform
+            .follow_stream(stream, self.window_key, self.now_ms());
+        // On its way out, and given back already: what was silent stays so to its end.
+        let ending = stream.is_none() && session.is_some();
+        self.sound_is(if ending { self.audio.place } else { said })
+    }
+
+    /// The sound is at `place`: the notice comes with the loss, and goes with it.
+    fn sound_is(&mut self, place: SoundPlace) -> bool {
+        let before = std::mem::replace(&mut self.audio.place, place);
+        if before == place {
+            return false;
+        }
+        if place == SoundPlace::Taken {
+            self.say_sound_taken();
+        } else if before == SoundPlace::Taken
+            && matches!(&self.audio.toast, Some((toast, _)) if toast.title == audio::TAKEN_TITLE)
+        {
+            self.audio.toast = None;
+        }
+        true
+    }
+
+    fn say_sound_taken(&mut self) {
+        self.audio.toast = Some((
+            Toast {
+                variant: ToastVariant::Info,
+                title: audio::TAKEN_TITLE.to_owned(),
+                body: audio::TAKEN_BODY.to_owned(),
+                action: None,
+                detail: None,
+            },
+            self.now_ms() + SWITCH_PROBLEM_MS,
+        ));
+    }
+
+    /// The runtime goes, and its stream with it.
+    pub(super) fn forget_sound_place(&mut self) {
+        if audio::has_sound_focus(self.audio_platform.backend()) {
+            self.audio_platform
+                .follow_stream(None, self.window_key, self.now_ms());
+            self.sound_is(SoundPlace::Here);
+        }
+    }
+
+    /// Play the sound here. If it did not come, the notice says so again; if it did, the next refresh
+    /// lets it out. The button goes then, so the focus moves to its section's.
+    pub(super) fn take_sound_back(&mut self) {
+        if self.audio_platform.take_sound_back(self.now_ms()) == SoundPlace::Taken {
+            self.say_sound_taken();
+        }
+        self.want_focus = Some(FocusTarget::Element(elements::hud_tab(HudTab::Input)));
     }
 
     // --- the microphone ----------------------------------------------------------------------

@@ -15,11 +15,17 @@
 //! chosen device disappears the stream plays through the system default and a toast says so; the
 //! choice is kept, and used again when the device comes back.
 //!
+//! **Among other apps' sound.** On Android one app at a time has the audio focus
+//! ([`has_sound_focus`]). While another one has it the stream is silent and goes on; when it was
+//! taken for good, a notice and a button in Controller & input say so and bring it back
+//! ([`SoundPlace`]).
+//!
 //! Nothing here is GPUI or a platform API: the platform supplies [`Audio`]; tests and the offline
 //! stack supply [`FakeAudio`].
 
 use quasar_client_core::sync::Mutex;
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::device::Form;
 
@@ -74,10 +80,59 @@ pub struct OutputDevice {
 /// Whether the host's sound is held silent (core's `HoldStreamAudio`): while the launch loader
 /// covers the picture (`launching`: from Play until its handoff) and under the quick-switch
 /// screen (`swapping`), so nothing the app plays there (Steam's startup sound) is heard. The web
-/// client's `holdAudio` / `releaseAudio` (`SessionPage`, `sessionRuntime`).
-pub fn stream_audio_held(launching: bool, swapping: bool) -> bool {
-    launching || swapping
+/// client's `holdAudio` / `releaseAudio` (`SessionPage`, `sessionRuntime`). And while another app
+/// has the sound (`place`). The only place that decides it, so core hears one answer: one reason
+/// that ends does not end another's silence.
+pub fn stream_audio_held(launching: bool, swapping: bool, place: SoundPlace) -> bool {
+    launching || swapping || place != SoundPlace::Here
 }
+
+/// Where the stream's sound is, among the sounds of the system's other apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoundPlace {
+    /// Heard. Always so where the platform has no such rule ([`has_sound_focus`]).
+    #[default]
+    Here,
+    /// Another app has it for a while (a call, an alarm). It comes back by itself.
+    Away,
+    /// Another app took it for good. It comes back when the person asks for it.
+    Taken,
+}
+
+/// Whether the platform layer called `backend` (`platform::NAME`) hands the sound from app to app
+/// and leaves the silence to the app that lost it. Nowhere else is a stream's sound ever away, so
+/// nowhere else can the notice and the button of [`SoundPlace::Taken`] show.
+pub fn has_sound_focus(backend: &str) -> bool {
+    backend == "android"
+}
+
+/// A stream, as the platform's audio follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamSound {
+    pub session: Option<Uuid>,
+    /// core's launch number (`LaunchProgress::launch`): a resume is another stream, a drop that core
+    /// recovers from is not.
+    pub launch: u64,
+    /// It plays now.
+    pub playing: bool,
+}
+
+impl StreamSound {
+    /// Which stream it is.
+    pub fn key(&self) -> (Option<Uuid>, u64) {
+        (self.session, self.launch)
+    }
+}
+
+/// The notice when another app took the sound ([`SoundPlace::Taken`]).
+pub const TAKEN_TITLE: &str = "Another app took the sound";
+pub const TAKEN_BODY: &str =
+    "The game goes on without sound. To hear it again, open the session's \
+                              menu, then Controller & input.";
+/// Why there is no sound, in Controller & input.
+pub const SOUND_TAKEN: &str = "Another app took the sound. The game goes on without it.";
+/// What the button beside it says.
+pub const SOUND_HERE: &str = "Play the sound here";
 
 /// Whether to tell core's player `want` for the host's sound: when `told` (what runtime
 /// `runtime` was last told, by its identity) differs, a runtime never told anything counting as
@@ -108,6 +163,19 @@ pub trait Audio: Send + Sync {
     /// the system routes the sound (iOS, tvOS: Control Center, AirPlay) there is nothing to pick.
     fn picks_output(&self) -> bool {
         true
+    }
+    /// The platform layer this is, for [`has_sound_focus`].
+    fn backend(&self) -> &'static str {
+        crate::platform::NAME
+    }
+    /// The stream on screen now (`None`: none, or the app is off screen), and whether the app is in
+    /// front. Called on every refresh where [`has_sound_focus`]. Where its sound is.
+    fn follow_stream(&self, _: Option<StreamSound>, _in_front: bool, _now_ms: u64) -> SoundPlace {
+        SoundPlace::Here
+    }
+    /// The person wants the sound here, after another app took it. Where it is now.
+    fn take_sound_back(&self, _now_ms: u64) -> SoundPlace {
+        SoundPlace::Here
     }
 }
 
@@ -443,6 +511,13 @@ pub struct FakeAudioState {
     pub devices: Vec<OutputDevice>,
     pub prompts: u32,
     pub settings_opened: u32,
+    /// The platform layer it stands for.
+    pub backend: &'static str,
+    /// Where it says a stream's sound is.
+    pub place: SoundPlace,
+    /// What it was last told of the stream.
+    pub followed: Option<StreamSound>,
+    pub taken_back: u32,
 }
 
 impl Default for FakeAudioState {
@@ -455,6 +530,10 @@ impl Default for FakeAudioState {
             devices: fake_devices(),
             prompts: 0,
             settings_opened: 0,
+            backend: crate::platform::NAME,
+            place: SoundPlace::Here,
+            followed: None,
+            taken_back: 0,
         }
     }
 }
@@ -514,6 +593,17 @@ impl Audio for FakeAudio {
     }
     fn output_devices(&self) -> Vec<OutputDevice> {
         self.read().devices
+    }
+    fn backend(&self) -> &'static str {
+        self.read().backend
+    }
+    fn follow_stream(&self, stream: Option<StreamSound>, _: bool, _: u64) -> SoundPlace {
+        self.edit(|state| state.followed = stream);
+        stream.map_or(SoundPlace::Here, |_| self.read().place)
+    }
+    fn take_sound_back(&self, _: u64) -> SoundPlace {
+        self.edit(|state| state.taken_back += 1);
+        self.read().place
     }
 }
 

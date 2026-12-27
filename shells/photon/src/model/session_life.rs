@@ -109,6 +109,7 @@ impl AppModel {
     /// resumed on the next refresh within the grace, and reported ended after it
     /// ([`Self::follow_suspended`]).
     pub fn entering_foreground(&mut self) {
+        self.audio.off_screen = false;
         self.life.foreground();
     }
 

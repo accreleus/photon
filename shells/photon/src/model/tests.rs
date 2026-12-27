@@ -6895,6 +6895,9 @@ mod launch_followup_166_pin_tests;
 #[path = "account_tests.rs"]
 mod account_tests;
 
+#[path = "sound_focus_tests.rs"]
+mod sound_focus_tests;
+
 // --- the microphone and the sound output (U12) --------------------------------------------------
 
 /// The HUD's session with a microphone channel granted (a launch that asked for one).
