@@ -612,6 +612,7 @@ impl Rig {
                 starts_finished: 0,
                 at: Instant::now(),
                 steps_at: Default::default(),
+                audio_holds: Default::default(),
                 advertised: None,
             }),
             starts_sent: Cell::new(0),

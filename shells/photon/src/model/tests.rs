@@ -635,6 +635,7 @@ impl RuntimeFactory for ScriptedRuntimes {
                 starts_finished: 0,
                 at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
+                audio_holds: Default::default(),
                 advertised: None,
             }),
             jobs: RefCell::default(),
