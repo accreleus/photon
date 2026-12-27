@@ -25,14 +25,23 @@ fn a_hold_is_said_once_per_change_and_runtime() {
 }
 
 #[test]
-fn the_stream_is_held_under_the_loader_and_the_switch_screen_only() {
-    assert!(stream_audio_held(true, false), "under the loader");
+fn the_stream_is_held_under_the_loader_the_switch_screen_and_another_apps_sound_only() {
+    use SoundPlace::*;
+    assert!(stream_audio_held(true, false, Here), "under the loader");
     assert!(
-        stream_audio_held(false, true),
+        stream_audio_held(false, true, Here),
         "under the quick-switch screen"
     );
-    assert!(stream_audio_held(true, true));
-    assert!(!stream_audio_held(false, false), "the picture is showing");
+    assert!(stream_audio_held(true, true, Here));
+    assert!(
+        !stream_audio_held(false, false, Here),
+        "the picture is showing"
+    );
+    for away in [Away, Taken] {
+        for (launching, swapping) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(stream_audio_held(launching, swapping, away));
+        }
+    }
 }
 
 #[test]

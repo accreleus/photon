@@ -106,7 +106,8 @@ impl AppModel {
     /// Hold the host's sound while the screen covers the picture, as the web client does
     /// (`SessionPage`: `holdAudio` until the loader turns see-through, and under the quick-switch
     /// screen): from Play until the loader hands over to the stream, and while a switch is in
-    /// flight. Released the moment neither holds, with no fade (the web client sets `muted` and
+    /// flight; and while another app has the sound (Android). Released the moment none of them
+    /// holds, with no fade (the web client sets `muted` and
     /// plays on). Said to core once per change ([`super::audio::stream_audio_held`]).
     pub(super) fn follow_stream_audio(&self, runtime: &Rc<dyn Runtime>, state: &PlayerState) {
         let launching = self.launch_covered();
@@ -122,7 +123,7 @@ impl AppModel {
                 .is_some_and(|session| session.phase == PlaybackPhase::Swapping);
         self.live.hold_stream_audio(
             runtime,
-            super::audio::stream_audio_held(launching, swapping),
+            super::audio::stream_audio_held(launching, swapping, self.sound_place()),
         );
     }
 
@@ -549,6 +550,10 @@ impl AppModel {
             elements::HUD_MIC => return self.mic_press(&session),
             elements::HUD_MIC_SETTINGS => {
                 self.open_mic_settings();
+                return Ok(());
+            }
+            elements::HUD_SOUND_HERE => {
+                self.take_sound_back();
                 return Ok(());
             }
             elements::HUD_STATS_SIMPLE => {
@@ -1098,6 +1103,7 @@ impl AppModel {
             region_w: self.last_region().map(|region| region.width),
             controls: hud::HudControls::of(self.form(), self.audio_platform.can_capture()),
             below: false,
+            sound_taken: self.sound_place() == super::audio::SoundPlace::Taken,
             // What plays now is the selected row: System default while a chosen device is gone.
             outputs: {
                 let playing = self.audio_effective().uid();

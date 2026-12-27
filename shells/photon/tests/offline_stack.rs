@@ -96,6 +96,10 @@ impl Rig {
 
     /// `dev_login`: honour `PHOTON_DEV_*`, as the macOS app does.
     fn with(dev_login: bool) -> Rig {
+        Rig::with_audio(dev_login, photon::model::audio::FakeAudio::default())
+    }
+
+    fn with_audio(dev_login: bool, audio: photon::model::audio::FakeAudio) -> Rig {
         let model = AppModel::new(
             Platform {
                 host: Rc::new(InlineHost),
@@ -108,7 +112,7 @@ impl Rig {
                 lifecycle: Lifecycle::MACOS,
                 dev_login,
                 artwork: None,
-                audio: std::sync::Arc::new(photon::model::audio::FakeAudio::default()),
+                audio: Arc::new(audio),
                 present: Default::default(),
             },
             Err(StoreError("no storage in this test".into())),
@@ -600,3 +604,5 @@ fn home_follows_the_servers_custom_layout_end_to_end() {
 
 #[path = "offline_stack/loader.rs"]
 mod loader;
+#[path = "offline_stack/sound.rs"]
+mod sound;

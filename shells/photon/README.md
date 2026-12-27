@@ -809,7 +809,7 @@ selection), the launch options panel's `game.options.close`, `game.options.cance
 `game.options.default` (Set as default), `game.options.launch` (Play now), `game.retry` (over a
 library that failed), `game.missing` (Back to library),
 `session.end` (End session, on the HUD), `session.video` (click: capture input), the HUD's
-`hud.capture`, `hud.mic`, `hud.mic.settings` (U12: Controller & input's Open System Settings, while macOS has the microphone denied), `hud.fullscreen`, `hud.menu` (the pill's chevron), `hud.close` (the
+`hud.capture`, `hud.mic`, `hud.mic.settings` (U12: Controller & input's Open System Settings, while macOS has the microphone denied), `hud.sound.here` (Controller & input's Play the sound here, on Android while another app has taken the sound), `hud.fullscreen`, `hud.menu` (the pill's chevron), `hud.close` (the
 bar's), `hud.stats.simple`, `hud.stats.detailed`, `hud.stats.details`, `hud.input.capture`, `hud.input.swap-ab`, the loader's `loader.cancel`,
 `loader.keep-waiting`, `loader.details`, `loader.failure.back`, `loader.failure.retry`,
 `loader.failure.copy` and `loader.failure.details`, a taken-over card's `loader.failure.take-back`

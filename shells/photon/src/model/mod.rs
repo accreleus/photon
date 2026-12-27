@@ -1502,6 +1502,7 @@ impl AppModel {
     /// task.
     pub fn entered_background(&mut self) -> Backgrounding {
         let session_deadline = Instant::now() + self.lifecycle.background.session;
+        self.audio.off_screen = true;
         // A launch that waits would be sent from behind, by the refresh that finds nothing in its way:
         // a Play for the ended session to go, a link's for its library. Each ends here, as a
         // launch that went out does below.
@@ -2001,10 +2002,11 @@ impl AppModel {
         self.discover_tick();
         let loading = self.follow_loading(&published.state, published.starts_finished);
         let hud = self.follow_hud(&published.state, published.publishes);
+        let sound = self.follow_sound_place(&published.state);
         self.follow_stream_audio(&runtime, &published.state);
         let capture = self.follow_capture();
         let life = self.follow_life(&published);
-        let audio = self.audio_tick(&published.state);
+        let audio = self.audio_tick(&published.state) || sound;
         if resumed || loading || hud || capture || life || audio {
             self.edits += 1;
         }
@@ -2749,6 +2751,7 @@ impl AppModel {
         self.live.pacing.borrow_mut().disarm();
         self.live.on_screen.set(None);
         self.live.playing.set(false);
+        self.forget_sound_place();
         // Game input goes first, inside `retire_runtime`; the pad poll that fed it stops here.
         self.stop_gamepad_poll();
         self.stop_ui_pad_poll();

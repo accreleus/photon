@@ -331,6 +331,8 @@ pub const HUD_CAPTURE: &str = "hud.capture";
 pub const HUD_MIC: &str = "hud.mic";
 /// Controller & input's Open System Settings, while macOS has the microphone denied (U12).
 pub const HUD_MIC_SETTINGS: &str = "hud.mic.settings";
+/// Controller & input's Play the sound here, while another app has taken the sound (Android).
+pub const HUD_SOUND_HERE: &str = "hud.sound.here";
 
 /// A sound output in the HUD's Controller & input section (U12): `hud.output.<slug>`
 /// (`default` is System default; `model::audio::output_slug`).
@@ -551,6 +553,7 @@ pub const ALL_FIXED: &[&str] = &[
     HUD_CAPTURE,
     HUD_MIC,
     HUD_MIC_SETTINGS,
+    HUD_SOUND_HERE,
     HUD_FULLSCREEN,
     HUD_CLOSE,
     HUD_MENU,
@@ -901,6 +904,7 @@ fn hud_elements(hud: &crate::model::hud::HudView) -> Vec<Element> {
             HUD_CAPTURE | HUD_INPUT_CAPTURE => ("Capture".to_owned(), true),
             HUD_MIC => ("Microphone".to_owned(), hud.mic.state.pressable()),
             HUD_MIC_SETTINGS => (crate::model::audio::OPEN_SETTINGS.to_owned(), true),
+            HUD_SOUND_HERE => (crate::model::audio::SOUND_HERE.to_owned(), true),
             HUD_FULLSCREEN => ("Full screen".to_owned(), true),
             SESSION_END => (ActionId::SessionEnd.spec().label().to_owned(), true),
             HUD_CLOSE => ("Close the menu".to_owned(), true),

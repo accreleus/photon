@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use quasar_client_core::control_http::TransportFailure;
 use quasar_client_core::input::InputEvent;
@@ -23,6 +23,7 @@ use quasar_client_core::player::{
 use quasar_client_core::storage::{Attempt, SignInPort, Storage};
 use uuid::Uuid;
 
+use super::super::android_audio_focus::{Answer, FocusApi, FocusAudio};
 use super::super::android_input::{Feed, Raw};
 use super::super::android_pads::{key, tests::standard};
 use super::activity::{Activity, ActivityEvent, ActivityEvent::*, AppChange};
@@ -30,7 +31,7 @@ use super::*;
 use crate::awake::{AssertionApi, KeepAwake};
 use crate::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
 use crate::elements;
-use crate::model::audio::NoAudio;
+use crate::model::audio::{Audio, SoundPlace};
 use crate::model::fixture::{active_session, MemoryList, MemoryVault, TableReviewer};
 use crate::model::hud::Level;
 use crate::model::lifecycle::{State, REJOIN_GRACE_MS};
@@ -519,6 +520,26 @@ impl AssertionApi for Hold {
     fn release(&mut self, _: u32) {}
 }
 
+/// The system's audio focus: what it answers, and how often it was asked and given back.
+struct Focus {
+    answer: Mutex<Answer>,
+    asked: AtomicI64,
+    given_back: AtomicI64,
+}
+
+impl FocusApi for Focus {
+    fn ask(&self, request: i32) -> Answer {
+        assert_eq!(
+            self.asked.fetch_add(1, Ordering::SeqCst) + 1,
+            i64::from(request)
+        );
+        *self.answer.lock().unwrap()
+    }
+    fn give_back(&self) {
+        self.given_back.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 struct View {
     model: AppModel,
     awake: KeepAwake<Hold>,
@@ -569,6 +590,8 @@ struct Rig {
     leaving: Rc<RefCell<VecDeque<Leaving>>>,
     links: Rc<Cell<usize>>,
     input: Rc<Cell<bool>>,
+    focus: Arc<Focus>,
+    sound: Arc<FocusAudio>,
 }
 
 impl Rig {
@@ -619,6 +642,12 @@ impl Rig {
             rejoins: Cell::new(0),
             waits: RefCell::default(),
         });
+        let focus = Arc::new(Focus {
+            answer: Mutex::new(Answer::Granted),
+            asked: AtomicI64::new(0),
+            given_back: AtomicI64::new(0),
+        });
+        let sound = Arc::new(FocusAudio::new(Arc::clone(&focus) as Arc<dyn FocusApi>));
         let (jobs, links) = (Rc::new(Jobs::default()), Rc::new(Cell::new(0)));
         let mut model = AppModel::new(
             Platform {
@@ -632,7 +661,7 @@ impl Rig {
                 lifecycle: LIFECYCLE,
                 dev_login: false,
                 artwork: None,
-                audio: Arc::new(NoAudio),
+                audio: Arc::clone(&sound) as Arc<dyn Audio>,
                 present: Default::default(),
             },
             Ok(Storage::open(
@@ -668,6 +697,8 @@ impl Rig {
             leaving: Rc::default(),
             links,
             input,
+            focus,
+            sound,
         };
         // As the host does for a view made while the window has no focus yet.
         rig.view.model.window_key_changed(false);
@@ -792,6 +823,14 @@ impl Rig {
         }
     }
 
+    /// How often the audio focus was asked for, and given back.
+    fn focus_calls(&self) -> (i64, i64) {
+        (
+            self.focus.asked.load(Ordering::SeqCst),
+            self.focus.given_back.load(Ordering::SeqCst),
+        )
+    }
+
     fn life(&self) -> State {
         self.view.model.life().state
     }
@@ -849,6 +888,78 @@ fn home_keeps_the_session_and_drops_its_media() {
     assert_eq!(rig.ended(), 0, "the session was ended");
     rig.settle();
     rig.assert_quiet();
+}
+
+/// `AudioManager.AUDIOFOCUS_LOSS` and `AUDIOFOCUS_LOSS_TRANSIENT`.
+const LOSS: i32 = -1;
+const LOSS_TRANSIENT: i32 = -2;
+
+/// Behind the notification shade the stream goes on, and its sound with it, also when the focus comes
+/// back there. Off screen the focus is given back, and the return asks for it anew: also after a loss
+/// for good, since the person came back to the game.
+#[test]
+fn the_audio_focus_goes_with_the_screen() {
+    let mut rig = Rig::playing();
+    assert_eq!(rig.focus_calls(), (1, 0));
+    rig.android(&[FocusLost]);
+    rig.sound.changed(1, LOSS_TRANSIENT);
+    rig.settle();
+    assert_eq!(rig.sound.place(), SoundPlace::Away);
+    rig.sound.changed(1, 1);
+    rig.settle();
+    assert_eq!(rig.sound.place(), SoundPlace::Here);
+    rig.android(&[FocusGained]);
+    rig.settle();
+    assert_eq!(rig.focus_calls(), (1, 0));
+
+    rig.sound.changed(1, LOSS);
+    rig.settle();
+    assert_eq!(rig.sound.place(), SoundPlace::Taken);
+    rig.android(&HOME);
+    rig.settle();
+    assert_eq!(rig.focus_calls(), (1, 1));
+    rig.sound.changed(1, 1);
+    rig.settle();
+    assert_eq!(rig.focus_calls(), (1, 1), "asked for off screen");
+    rig.android(&FRONT);
+    rig.settle();
+    assert_eq!(rig.runtime.phase(), Some(PlaybackPhase::Playing));
+    assert_eq!(rig.focus_calls(), (2, 1));
+    assert_eq!(rig.sound.place(), SoundPlace::Here);
+}
+
+/// A refused focus is asked for again, and never off screen, even if the detach is late and the
+/// session is still there when the wait for it ends.
+#[test]
+fn no_retry_for_the_audio_focus_runs_off_screen() {
+    for late in [false, true] {
+        let mut rig = Rig::new();
+        *rig.focus.answer.lock().unwrap() = Answer::Failed;
+        assert!(rig.launch());
+        for _ in 0..12 {
+            while rig.runtime.work() {}
+            rig.runtime
+                .network(&[PlaybackPhase::Connecting], PlaybackPhase::Playing);
+            rig.advance(250);
+            rig.refresh();
+        }
+        let (asked, given_back) = rig.focus_calls();
+        assert!(asked >= 2, "no retry in front");
+        assert_eq!(given_back, 0);
+        rig.android(&HOME);
+        rig.run_tasks();
+        rig.advance(60_000);
+        assert!(if late {
+            rig.left_late()
+        } else {
+            rig.left().is_some()
+        });
+        for _ in 0..12 {
+            rig.advance(60_000);
+            rig.refresh();
+        }
+        assert_eq!(rig.focus_calls(), (asked, 1), "late: {late}");
+    }
 }
 
 /// The keyboard a person closed stays closed over a return, and one that was up is up again. One that

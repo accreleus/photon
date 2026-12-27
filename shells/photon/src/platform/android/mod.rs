@@ -16,6 +16,9 @@
 //!   reaches ([`secure_vault`], `platform::android_vault`);
 //! - the wake assertion: `FLAG_KEEP_SCREEN_ON` through the host's switch, held while a stream
 //!   plays ([`WakeAssertion`]);
+//! - the audio focus, held while a stream is on screen ([`audio`], `platform::android_audio_focus`):
+//!   the stream is silent while another app has it. Tested off the device only; no Android has run it
+//!   yet;
 //! - a video surface: a `SurfaceView` behind GPUI's window, and a display link on the display's
 //!   refreshes ([`Video`]). Unproven until its emulator walk has passed
 //!   (`android/tests/walk-video-surface.md`);
@@ -35,8 +38,7 @@
 //!   `media-gstreamer-android` alone (`photon-build.sh android --gstreamer`). Without it nothing
 //!   decodes ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine` run
 //!   that is seeded or was launched to use the fake engine, whose session has a black picture;
-//! - the microphone, with the engine too, and the audio focus: nobody asks for it, so a stream's sound
-//!   goes on beside another app's;
+//! - the microphone, with the engine too;
 //! - rumble, a controller's battery and its motion sensors; two fingers on a captured touchpad;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - split screen, and a window that changes form (a foldable opened or closed while the app runs,
@@ -301,6 +303,37 @@ impl crate::awake::AssertionApi for WakeAssertion {
     }
 }
 
+// --- sound ---------------------------------------------------------------------------------------
+
+use super::android_audio_focus::FocusAudio;
+pub use super::android_audio_focus::{Answer, FocusApi};
+
+static AUDIO: OnceLock<Arc<FocusAudio>> = OnceLock::new();
+
+/// The system's audio focus, as the host reaches it. The host calls it once, before the view is
+/// made; until then, or if it never does, nobody asks for the focus.
+pub fn set_audio_focus(api: Arc<dyn FocusApi>) {
+    let _ = AUDIO.set(Arc::new(FocusAudio::new(api)));
+}
+
+/// The system's word on request `request`, one of `AudioManager.AUDIOFOCUS_*`. On any thread.
+pub fn audio_focus_changed(request: i32, change: i32) {
+    if let Some(audio) = AUDIO.get() {
+        audio.changed(request, change);
+    }
+}
+
+/// The audio focus, held while a stream is on screen. No choice of a device and no microphone yet:
+/// the engine's sound goes where the system routes it.
+///
+/// TODO(Android, A5): the microphone.
+pub fn audio() -> Arc<dyn crate::model::audio::Audio> {
+    match AUDIO.get() {
+        Some(audio) => Arc::clone(audio) as Arc<dyn crate::model::audio::Audio>,
+        None => Arc::new(crate::model::audio::NoAudio),
+    }
+}
+
 // --- the person's settings ------------------------------------------------------------------------
 
 thread_local! {
@@ -328,13 +361,6 @@ pub fn system_text_scale() -> f32 {
 }
 
 // --- the rest: not yet --------------------------------------------------------------------------
-
-/// Audio and mic devices: no choice of either yet. The engine's sound goes where the system routes it.
-///
-/// TODO(Android, A5).
-pub fn audio() -> Arc<dyn crate::model::audio::Audio> {
-    Arc::new(crate::model::audio::NoAudio)
-}
 
 /// Menus: none; every action is reached in the window.
 pub fn install_menus(_: &mut gpui::App, _: Vec<gpui::Menu>) {}

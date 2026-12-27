@@ -1429,6 +1429,30 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             .min_w_0();
         audio = Some(card().child(mic));
     }
+    if hud.sound_taken {
+        let here = item(
+            elements::HUD_SOUND_HERE,
+            crate::model::audio::SOUND_HERE,
+            false,
+            true,
+            ui,
+            cx,
+        )
+        .self_start();
+        let sound = info_row(
+            "Sound",
+            crate::model::audio::SOUND_TAKEN,
+            Some(here),
+            ui,
+            cx,
+        )
+        .w_full()
+        .min_w_0();
+        audio = Some(match audio {
+            Some(card) => card.child(rule()).child(sound),
+            None => card().child(sound),
+        });
+    }
     // A choice of one is no choice: the picker shows with two outputs or more.
     if hud.outputs.len() > 1 {
         let mut choices = wrap_row().flex_1().min_w_0();

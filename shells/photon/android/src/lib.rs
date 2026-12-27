@@ -65,6 +65,7 @@ mod back;
 mod decoders;
 mod keystore;
 mod links;
+mod sound;
 mod taps;
 mod video;
 
@@ -171,6 +172,7 @@ fn android_main(app: AndroidApp) {
     // After `init_platform`, which is what makes the activity reachable through JNI.
     name_directories(&app);
     platform::set_keystore(Arc::new(keystore::AndroidKeystore));
+    platform::set_audio_focus(Arc::new(sound::AndroidFocus));
     let Some(shared) = host::shared_platform() else {
         photon::log_line!("photon-android: GPUI has no platform; nothing to run");
         return;

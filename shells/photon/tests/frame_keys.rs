@@ -2686,6 +2686,26 @@ fn hud_info_row_pin() {
         rig.seen.activated.borrow().as_slice(),
         [elements::HUD_MIC_SETTINGS; 2]
     );
+
+    fn hud_sound_taken() -> Screen {
+        fixture_screen("hud-sound-taken")
+    }
+    let mut rig = rig_on(hud_sound_taken);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::HUD_SOUND_HERE,
+        photon::model::audio::SOUND_HERE,
+        false,
+        false,
+    );
+    rig.focus(elements::HUD_SOUND_HERE);
+    rig.press("enter");
+    rig.click(elements::HUD_SOUND_HERE);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::HUD_SOUND_HERE; 2]
+    );
 }
 
 /// Site pin (`library_view::palette` result rows): a11y role/name/selected, arrow navigation moves

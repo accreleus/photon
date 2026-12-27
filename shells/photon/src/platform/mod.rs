@@ -31,7 +31,7 @@
 //! | backdrop glass | `blur_available`, `paint_glass` | Metal blur, tint and edge | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | not yet: the `glass-fallback` tint | no blur: the `glass-fallback` tint |
 //! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | core's router for touch, pads, and a hardware keyboard and mouse, with Android's pointer capture (`android_input`) | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
 //! | gamepad backend | `Gamepads::poll`, `connected_gamepads` | GameController (`apple_gamepad`) | GameController (`apple_gamepad`, shared); tvOS's UIKit navigation left to UIKit | the activity's `InputDevice`s, key and joystick events (`android_pads`) | gilrs over evdev (`linux::gamepad`) | none |
-//! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
+//! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | the audio focus (`FocusAudio`), no choice; mic not yet | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
 //! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | one file per item, sealed by an Android Keystore key (`android_vault`); refused without a Keystore | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
 //! | list file I/O | `fs::{open_list, open_named, create_private_dir, create_new_private, rename_exclusive, open_lock, Folder}` | `unix_fs` | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` | `portable_fs` (`std::fs`) |
 //! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | `FLAG_KEEP_SCREEN_ON` through the host's switch (counted holds); given back off screen | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
@@ -122,6 +122,10 @@ mod android_rules;
 /// What Android's activity life means for the app, tested on every target against the real model.
 #[cfg(any(photon_android, test))]
 mod android_lifecycle;
+
+/// Android's audio focus, less the calls themselves, tested on every target.
+#[cfg(any(photon_android, test))]
+mod android_audio_focus;
 
 /// Who a debug run on the fake engine claims decoders to, tested on every target.
 #[cfg(any(photon_android, test))]

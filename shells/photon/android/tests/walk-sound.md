@@ -1,0 +1,63 @@
+# Walk: a stream's sound among other apps', on the Android emulator
+
+For whoever next has the emulator (#473). The rules are tested on a host
+(`../../src/platform/android_audio_focus.rs`); the walk is for whether Android sends what they expect.
+**Nothing here has run yet.** The commands are from reading; one that does not work is a finding too.
+
+Use the T3 device tools for everything a person does with the screen (`ad` below, as in
+[`walk-lifecycle.md`](walk-lifecycle.md)), and `adb` for logs, calls and media keys. Run it on Android 15
+(API 35), then 1.1 to 1.5 on Android 9 (API 28): from Android 12 on the system also fades the loser out by
+itself; on older versions only the app does.
+
+## 0. Set up
+
+As in `walk-lifecycle.md` 0. The fake engine makes no sound, but asks for the focus as the real one does, so it
+is enough for what the log and the screen say. **What is heard needs the real engine** (`photon-build.sh
+android --gstreamer …` over the stand-in host), and a recording with the emulator's sound or somebody who
+listens: those steps say **heard**.
+
+The second app is a music player that goes on in the background, with a long file. Write down which one and its
+version. Start its music, leave it with Home, then open Photon.
+
+```sh
+focus() { adb shell dumpsys audio | sed -n '/Audio Focus stack/,/^$/p'; }     # who has it, and with which usage
+players() { adb shell dumpsys audio | grep AudioPlaybackConfiguration; }      # who plays
+music() { adb shell cmd media_session dispatch "$1"; }                        # play, pause
+```
+
+| Line in the log | Meaning |
+|---|---|
+| `photon: audio focus: request N, Granted` (`Delayed`, `Failed`) | asked for, and the answer |
+| `photon: audio focus: request N, change -1` | lost for good. `-2`: for a while. `1`: it is back. `-3`: may duck |
+| `photon: audio focus: given back` | the stream ended or the app left the screen |
+
+## 1. The four points of the issue
+
+| # | Do | Expect | Record |
+|---|---|---|---|
+| 1.1 | Music plays. Photon's library, a game's page, five seconds each | the music goes on; no `audio focus` line | log |
+| 1.2 | Play | the music stops when the stream plays; one request, `Granted`; `focus` shows Photon with `USAGE_GAME`. The volume keys move "Media", and the stream with it (**heard**) | log, `focus`, recording |
+| 1.3 | End session | `given back`, once. `focus` has no Photon | log, `focus` |
+| 1.4 | Session. `adb emu gsm call 5551234`, let it ring 10 s, `adb emu gsm cancel 5551234` | `change -2`, no sound (**heard**), the picture goes on and no notice shows. Then `change 1` and the sound. No new request | log, recording |
+| 1.5 | As 1.4 with an alarm of the clock app that goes off, then is dismissed | the same | log, recording |
+| 1.6 | Session with the music paused behind it. `music play` | `change -1`, no sound of the game (**heard**), the picture goes on, "Another app took the sound" for 10 s | log, recording |
+| 1.7 | After 1.6: the session's menu, Controller & input, **Play the sound here** | a new request, `Granted`; the music stops, the game is heard, the row is gone and the focus is on the section's button | log, recording |
+| 1.8 | 1.6, then a call that is accepted (2.1), back to Photon, **Play the sound here** | no sound, and the notice again. The call ended: the sound by itself | log, recording |
+| 1.9 | 1.6 and 1.7 with a controller alone, then with TalkBack | the button is reached and pressed; TalkBack says "Play the sound here, button" | recording |
+
+## 2. The other cases
+
+| # | Do | Expect | Record |
+|---|---|---|---|
+| 2.1 | `adb emu gsm call 5551234`, `adb emu gsm accept 5551234`, back to Photon with the call going on, Play | `Delayed`, a stream without sound. `adb emu gsm cancel 5551234`: `change 1` and the sound. If the answer is another one, write it down | log, recording |
+| 2.2 | Session. Something that may duck: a notification with a sound, or a navigation app's voice | the game is quieter and then as before (**heard**); no `audio focus` line. A line with `-3` changes nothing | log, `players` during it |
+| 2.3 | 1.4 with the notification shade down while the call ends | the sound is back with the shade still down | recording |
+| 2.4 | 1.6, then a switch of game in the session's menu, and once more under the loader of a launch | no sound comes out when the switch or the loader ends | log, recording |
+| 2.5 | 1.6, then Home, 5 s, back | `given back`; the session is rejoined and asks anew, `Granted`: the music stops. Unlike the shade, a return is a return to the game | log |
+| 2.6 | 1.6, then End session, then Play | silent until the end; the new session asks for itself and is heard | log |
+| 2.7 | Volume keys to zero, 1.4, volume up again | Android's volume stays as it was set throughout | recording |
+
+## Result
+
+Commit, image and date; every row as passed, failed or not run; the log and the recordings. A row that fails is a
+finding, not a reason to try another way round.
