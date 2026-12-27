@@ -1447,6 +1447,23 @@ pub fn load_fonts(cx: &mut App) {
     }
 }
 
+/// Set "↵" once in the body face, before the palette's foot needs it. The platform's face has no such
+/// character on a Mac, and to find a face that has it costs 2 ms the first time. The palette's first
+/// frame has little to spare: with that it can come one refresh later (#512).
+pub fn warm_return_sign(window: &gpui::Window) {
+    let sign = SharedString::from("↵");
+    let run = gpui::TextRun {
+        len: sign.len(),
+        font: gpui::Font::default(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = text_len(tokens::T_XS);
+    let _ = window.text_system().shape_line(sign, size, &[run], None);
+}
+
 /// The kit's colour theme in `appearance` with the system's `contrast`, every field from a
 /// design token.
 ///
