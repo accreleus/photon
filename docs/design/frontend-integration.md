@@ -69,8 +69,9 @@ Any web page or program can open a link, so a link may do only what a click on a
 
 The message is a toast on the signed-in pages, a line on the screens before them, and a timed
 banner over a playing stream; under the launch loader it waits until the loader goes. A bad command
-line, one with an argument that is not text included, prints to standard error and exits with code 2
-without opening a window; the message never repeats an argument.
+line, one with an argument that is not text or that Photon does not know included, prints to standard
+error and exits with code 2 without opening a window; the message names at most a flag, never a value.
+What macOS and Xcode add for AppKit (`-NS…`, `-Apple…`, `-com.apple.…`, `-psn_…`) is left alone.
 
 ## Photon already running
 

@@ -83,4 +83,7 @@ untouched_answers() {
     # The window server, the clipboard and the settings service have no stand-in.
     UNTOUCHED_FILES="" untouched_kills /usr/bin/security find-generic-password -s nobody.has.this || return 1
     untouched_answer "$app" "$scratch" 0 "photon $version" --version || return 1
+    untouched_answer "$app" "$scratch" 2 "photon: not started: unknown argument: --no-such-argument;\
+ it knows --launch <app-id> [--server <saved-server-id>], --launch-file <path>, and --version alone" \
+        --no-such-argument || return 1
 }

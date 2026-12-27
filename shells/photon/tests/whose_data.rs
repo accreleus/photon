@@ -193,8 +193,7 @@ fn a_start_that_is_told_nothing_ends_before_it_touches_anything() {
     for (told, args) in [
         (&[][..], &["--probe-media-runtime"][..]),
         (half, &["--probe-media-runtime"]),
-        (&[], &["--no-such-argument"]),
-        (&[], &["--version", "--no-such-argument"]),
+        (&[], &["-ApplePersistenceIgnoreState", "YES"]),
         (&[], &[]),
     ] {
         let app = &mut sandboxed(Path::new(APP), &home.0, false, told);
@@ -223,6 +222,28 @@ fn the_version_is_said_and_nothing_is_touched() {
     let version = quasar_client_core::CLIENT_BUILD_VERSION;
     assert_eq!(said, format!("photon {version}\n"));
     assert!(output.stderr.is_empty());
+    assert_eq!(home.files(), Vec::<PathBuf>::new());
+}
+
+/// One line that names it, in the same sandbox, and no question about the data.
+#[test]
+fn an_unknown_argument_ends_it_before_it_touches_anything() {
+    let home = Folder::new();
+    let knows = "it knows --launch <app-id> [--server <saved-server-id>], --launch-file <path>, \
+                 and --version alone";
+    for (args, what) in [
+        (&["--no-such-argument"][..], "--no-such-argument"),
+        (&["--token=secret"], "--token"),
+        (&["--probe-media-runtime", "secret"], "number 2"),
+    ] {
+        let output = finish(sandboxed(Path::new(APP), &home.0, false, &[]).args(args));
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("photon: not started: unknown argument: {what}; {knows}\n")
+        );
+        assert!(output.stdout.is_empty());
+    }
     assert_eq!(home.files(), Vec::<PathBuf>::new());
 }
 

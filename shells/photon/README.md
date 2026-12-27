@@ -558,7 +558,10 @@ Release builds, the Flatpak among them, have none of this: they use the data of 
 them. The iOS, tvOS and Android apps have a container of their own.
 
 `photon --version`, alone on the command line, prints the version and ends, in every build and without
-an answer to that question. Another argument that the app does not know is ignored.
+an answer to that question. An argument that the app does not know ends it with status 2 and one line
+that names it (a flag without its value, anything else by its place), before it touches anything. What
+macOS and Xcode add for AppKit is left alone: `-NS…`, `-Apple…` and `-com.apple.…` with a value, and
+`-psn_…`.
 
 The app prints `photon: window number N` on stderr, for `screencapture -l N`.
 

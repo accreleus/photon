@@ -79,12 +79,13 @@ fn main() {
     };
 
     answer_version();
+    // An argument that nobody knows ends it here. Nothing is opened yet.
+    let line = command_line();
     // Then, in a debug build: whose data it uses, or it ends here.
     #[cfg(debug_assertions)]
     photon::platform::whose_data::settle();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
-    let line = command_line();
     if line.launch.is_some() {
         // TODO(Linux): `docs/design/frontend-integration.md`, "Registration".
         photon::log_line!("photon: launching a game from the command line is macOS only; ignored");
@@ -157,6 +158,8 @@ fn main() {
     use std::rc::Rc;
 
     answer_version();
+    // An argument that nobody knows ends it here. Nothing is opened yet, a launcher file neither.
+    let line = command_line();
     // Then, in a debug build: whose data it uses, or it ends here, before a later statement makes a
     // cache folder in the home folder.
     #[cfg(debug_assertions)]
@@ -169,7 +172,6 @@ fn main() {
     quasar_client_core::ffi_media::prepare_media_runtime();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
     let started = quasar_client_core::timing::Instant::now();
-    let line = command_line();
 
     // `--probe-media-runtime`: build every negotiated decode branch from the GStreamer this
     // process loads (the bundled one inside Photon.app), print `ok: …` or `error: …`, exit 0/1.
