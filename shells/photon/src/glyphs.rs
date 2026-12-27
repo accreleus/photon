@@ -1,6 +1,6 @@
 //! The HUD's line icons as vector geometry (U8), after `docs/design/hud-v3-reference.html`'s
-//! inline SVGs: an 18-unit box, 1.5-unit strokes, round ends. GPUI-free data; `theme::glyph`
-//! paints a glyph at a size and stroke width taken from the tokens (`hud-icon`,
+//! inline SVGs: an 18-unit box, 1.5-unit strokes, square ends. GPUI-free data; `theme::glyph`
+//! paints a glyph's [`Glyph::svg`] at a size and stroke width taken from the tokens (`hud-icon`,
 //! `hud-icon-stroke`). No icon font.
 
 /// The side of the box every glyph is drawn in.
@@ -28,7 +28,7 @@ pub enum Mark {
 }
 
 /// The HUD's glyphs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Glyph {
     /// Switch game: a 2×2 grid of games.
     Games,
@@ -234,13 +234,70 @@ impl Glyph {
             ],
         }
     }
+
+    /// The glyph as an SVG drawing: its box with `margin` round it, strokes `stroke` wide, all in the
+    /// box's units. Opaque where there is ink: it is used as a mask.
+    pub fn svg(self, stroke: f32, margin: f32) -> String {
+        use std::fmt::Write as _;
+        let (from, side) = (-margin, BOX + 2.0 * margin);
+        let mut out = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{from} {from} {side} {side}" fill="none" stroke="black" stroke-width="{stroke}">"#
+        );
+        for mark in self.marks() {
+            // Writing into a `String` cannot fail.
+            let _ = match *mark {
+                Mark::Line(points) => write!(out, r#"<polyline points="{}"/>"#, list(points)),
+                Mark::Shape(points) => write!(out, r#"<polygon points="{}"/>"#, list(points)),
+                Mark::RoundRect(x, y, w, h, r) => write!(
+                    out,
+                    r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}"/>"#
+                ),
+                Mark::Ring(x, y, r) => write!(out, r#"<circle cx="{x}" cy="{y}" r="{r}"/>"#),
+                Mark::Dot(x, y, r) => write!(
+                    out,
+                    r#"<circle cx="{x}" cy="{y}" r="{r}" fill="black" stroke="none"/>"#
+                ),
+                Mark::Cradle(x, y, r) => write!(
+                    out,
+                    r#"<path d="M{} {y}A{r} {r} 0 0 0 {} {y}"/>"#,
+                    x - r,
+                    x + r
+                ),
+                Mark::Curve(from, curves) => {
+                    write!(out, r#"<path d="{}"/>"#, closed(from, curves))
+                }
+                Mark::Solid(from, curves) => write!(
+                    out,
+                    r#"<path d="{}" fill="black" stroke="none"/>"#,
+                    closed(from, curves)
+                ),
+            };
+        }
+        out.push_str("</svg>");
+        out
+    }
+}
+
+/// `points` as SVG lists them.
+fn list(points: &[(f32, f32)]) -> String {
+    let points: Vec<String> = points.iter().map(|(x, y)| format!("{x},{y}")).collect();
+    points.join(" ")
+}
+
+/// A closed curve as SVG path data.
+fn closed((x, y): (f32, f32), curves: &[[(f32, f32); 3]]) -> String {
+    let curves: String = curves
+        .iter()
+        .map(|curve| format!("C{}", list(curve)))
+        .collect();
+    format!("M{x},{y}{curves}Z")
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const ALL: [Glyph; 24] = [
+    pub(crate) const ALL: [Glyph; 24] = [
         Glyph::Games,
         Glyph::Input,
         Glyph::Stats,
