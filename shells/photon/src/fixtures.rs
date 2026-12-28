@@ -1907,7 +1907,7 @@ fn base_fixtures() -> Vec<Fixture> {
         ),
         // The narrowest window (720 pt): the app's name and the codec chip go first, every
         // control stays on screen, the focus on the last of them (Close the menu, its name and
-        // chord whole in the hint slot).
+        // chord whole beside the bar).
         fixture(
             "hud-bar-w720",
             hud_screen(narrow(hud_at(Level::Bar, None, Dock::Bottom)), false),
@@ -1921,7 +1921,7 @@ fn base_fixtures() -> Vec<Fixture> {
             ),
             Focused::Element("hud.tab.stats"),
         ),
-        // A refused change's notice holds the hint slot over the focused control's name.
+        // A refused change's notice stands beside the bar in place of the focused control's name.
         fixture(
             "hud-bar-notice",
             hud_screen(

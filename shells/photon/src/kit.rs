@@ -1756,7 +1756,7 @@ pub fn readout_chip(text: impl Into<SharedString>) -> gpui::Div {
         .text_color(color(tokens::TEXT_2))
 }
 
-/// Compact HUD glass label chip (side-dock hint chip and HUD tooltips). Non-interactive.
+/// Compact HUD glass label chip (the label beside the bar and the HUD's tooltips). Non-interactive.
 pub fn glass_chip(text: impl Into<SharedString>, tone: Option<NoticeTone>) -> gpui::Div {
     let ink = tone.map_or(tokens::TEXT, |t| notice_palette(t).ink);
     theme::glass(

@@ -1289,13 +1289,13 @@ the drawing in `hud_view.rs`.
   beam's edge form along the screen-edge side (§1.1); on a side dock the bar is a 39 pt column of
   glyphs. Pill, bar and shelf are one glass surface (`theme::glass`, HUD level: the picture
   blurred behind it, `glass-hud-tint` over that; "Glass" below), and so are the alert banners,
-  the side dock's hint label and the tooltips. The bar's controls are 22 pt pills (a 28 pt slot,
+  the label beside the bar and the tooltips. The bar's controls are 22 pt pills (a 28 pt slot,
   `hud-icon-button`, less the beam's offset, so a focused glyph's ring stays inside the bar and
   clear of the beam's edge line: council round 2) with 16 pt line glyphs, each with an accessible name that carries its shortcut and a tooltip that names it. The
-  four sections are glyphs on every dock. The hint slot (the bar's own trailing line on a top or
-  bottom dock, a small glass label on the bar's inward side on a side dock) holds a refused
-  change's notice for as long as it lasts (an alert), else the focused control's name and
-  shortcut (its tooltip, for keyboard and controller focus), else the chord reminder. On a narrow
+  four sections are glyphs on every dock. A small glass label on the bar's inward side holds a
+  refused change's notice for as long as it lasts (an alert), else the focused control's name and
+  shortcut (its tooltip, for keyboard and controller focus); in the bar it would move the buttons
+  as it comes and goes (#414). A top or bottom bar ends in the chord reminder. On a narrow
   window the readout and the hint give way first; the controls never shrink (`hud-bar-w720`).
 - **Compact** (owner review, 2026-11-25; fitted, council round 2). The bar is one row at a fixed
   depth (`hud-bar-h`, 36 pt; never wrapped, its hint line cut short first). On a top or bottom
