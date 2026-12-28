@@ -742,9 +742,7 @@ impl Render for MobileView {
             });
         }
         let mut ring = view::ring(&self.model, &screen, window, cx);
-        if view::menu_follows_focus(&mut self.model, &ring) {
-            cx.notify();
-        }
+        view::menu_follows_focus(&mut self.model, &ring, window);
         // A TV has no pointer: the focused control always wears the ring, from the first frame,
         // not only after a key (`last_input_was_keyboard`) or a controller's move.
         if self.tvos {
