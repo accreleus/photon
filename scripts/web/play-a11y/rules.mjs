@@ -4,8 +4,8 @@
 /** The recorded screens of docs/evidence/a11y-tree, each a fixture of the same name. */
 export const SCREENS = [
   "account-appearance", "account-profile", "account-save-failed", "account-signout-confirm", "add-server-empty", "couch-leave",
-  "frame-account-menu", "frame-toast", "game-loaded", "home-loaded", "hud-bar", "library-loaded", "library-palette",
-  "loader-failure", "loader-step-2", "options-default", "servers-list", "sign-in-empty",
+  "frame-account-menu", "frame-toast", "game-loaded", "home-loaded", "hud-bar", "hud-captured", "hud-pill-bottom",
+  "library-loaded", "library-palette", "loader-failure", "loader-step-2", "options-default", "servers-list", "sign-in-empty",
 ];
 
 /** The character that stands in for each one of a password (`secure_mirror.rs`, STAND_IN). */
@@ -29,6 +29,7 @@ export function outline(nodes) {
         .sort();
       const value = node.value?.value;
       if (value !== undefined && value !== "") states.push(`value=${value}`);
+      if (node.description?.value) states.push(`description=${node.description.value}`);
       found.push({ depth, role, name: node.name?.value ?? "", states });
     }
     for (const id of node.childIds ?? []) if (byId.has(id)) walk(byId.get(id), depth + (shown ? 1 : 0));
@@ -43,7 +44,7 @@ export const write = (found) =>
 const SAME_ROLE = {
   Button: "button", Navigation: "navigation", ListItem: "listitem", Region: "region", Alert: "alert", Video: "image", Status: "status",
   UrlInput: "textbox", Toolbar: "toolbar", TextInput: "textbox", PasswordInput: "textbox", EmailInput: "textbox", List: "list",
-  Image: "image", CheckBox: "checkbox",
+  Image: "image", CheckBox: "checkbox", Group: "group",
 };
 
 /** The nodes of a macOS dump (`<name>.native.txt`) as "role name", in reading order; the window left out. */

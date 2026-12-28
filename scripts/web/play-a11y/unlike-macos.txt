@@ -28,6 +28,18 @@ hud-bar
   + button Full screen
   - button Close the menu (⌃⌥⇧Q)
   + button Close the menu (Ctrl+Alt+Shift+Q)
+hud-captured
+  + textbox Photon
+  - group Input captured. ⌃⌥⇧Z releases it.
+hud-pill-bottom
+  + textbox Photon
+  - group Playing Rally Forever. The game does not have the keyboard and mouse. ⌃⌥⇧Q opens the session menu.
+  - button Capture input (⌃⌥⇧Z)
+  + button Capture input (Ctrl+Alt+Shift+Z)
+  - button Full screen (⌃⌘F)
+  + button Full screen
+  - button Open the menu (⌃⌥⇧Q)
+  + button Open the menu (Ctrl+Alt+Shift+Q)
 library-loaded
   + textbox Photon
 library-palette

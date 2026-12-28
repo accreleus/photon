@@ -24,7 +24,7 @@ reader yet**; what needs one is listed at the end. `core:` is gpui core,
   (`shells/photon-web/web/play.html`), and the hidden, unnamed `<textarea>` for text input
   (`gpui_web/src/ime_mirror.rs:91`), which takes focus as the page opens.
 
-What the shared UI already declares (`docs/evidence/a11y-tree/*.native.txt`, 18 screens, macOS):
+What the shared UI already declares (`docs/evidence/a11y-tree/*.native.txt`, 18 screens then, macOS):
 
 | | |
 |---|---|
@@ -159,7 +159,7 @@ screens, against `fake-quasar`:
 
 - **off:** no element and no tree before the switch is pressed, nor after it is turned off again. The
   switch is the first thing a keyboard or a screen reader comes to.
-- **screens:** the tree of each of the 18 recorded screens, compared with the committed one in
+- **screens:** the tree of each recorded screen of `docs/evidence/a11y-tree`, compared with the committed one in
   `scripts/web/play-a11y/`. `unlike-macos.txt` there has every difference from the macOS dump.
 - **press, focus:** a press on an element acts on its control. Tab moves the page's focus with gpui's.
 - **password:** signs in by name and looks after each key: no piece of the password and no sign of its
