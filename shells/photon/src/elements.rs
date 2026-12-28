@@ -1674,12 +1674,20 @@ pub fn focus_map(screen: &Screen) -> FocusMap {
         };
     }
     let mut spots = Vec::new();
+    let mut in_menu = 0u16;
     for (col, element) in bar_elements(frame)
         .into_iter()
         .filter(|element| element.enabled)
         .enumerate()
     {
-        spots.push(Spot::bar(element.id, col as u16));
+        let menu_item = [FRAME_ACCOUNT_SETTINGS, FRAME_CHANGE_SERVER, FRAME_SIGN_OUT]
+            .contains(&element.id.as_str());
+        if menu_item {
+            spots.push(Spot::menu(element.id, in_menu));
+            in_menu += 1;
+        } else {
+            spots.push(Spot::bar(element.id, col as u16));
+        }
     }
     let mut row = 0u16;
     if frame.not_remembered.is_some() {
@@ -1726,6 +1734,7 @@ pub fn focus_map(screen: &Screen) -> FocusMap {
         side_entry,
         side_exits,
         side_leading,
+        menu_from: frame.account_menu.then(|| FRAME_ACCOUNT.to_owned()),
     }
 }
 
@@ -2552,7 +2561,8 @@ mod tests {
         assert!(chrome_map
             .spots
             .iter()
-            .any(|spot| spot.region == Region::Bar && spot.id == FRAME_SIGN_OUT));
+            .any(|spot| spot.region == Region::Menu && spot.id == FRAME_SIGN_OUT));
+        assert_eq!(chrome_map.menu_from.as_deref(), Some(FRAME_ACCOUNT));
         assert!(chrome_map
             .spots
             .iter()

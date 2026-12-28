@@ -585,11 +585,8 @@ impl Render for PhotonView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        if self.model.account_menu_open() {
-            self.model.account_menu_focus_moved(ring.focused.as_deref());
-            if !self.model.account_menu_open() {
-                cx.notify();
-            }
+        if view::menu_follows_focus(&mut self.model, &ring) {
+            cx.notify();
         }
         let key_input = Rc::clone(&self.input);
         let key_up_input = Rc::clone(&self.input);

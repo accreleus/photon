@@ -18,6 +18,9 @@
 //!   end of a content row enters it at its entry spot, Left from it goes to the content spot it
 //!   names for that spot (the first tile of the letter's section), and Up from its top goes to
 //!   the bar.
+//! - An open menu (the account menu under its avatar) is a region of its own, one column: Down
+//!   from what opened it goes in, Up and Down walk it, Up from its top goes back, and nothing else
+//!   leads out of it. With nothing focused a move starts in it.
 
 /// An arrow, or a d-pad or stick direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,13 +31,14 @@ pub enum Direction {
     Right,
 }
 
-/// Where a spot sits: the frame's bar (nav items, identity, sign out), the page under it, or a
-/// column at the page's side (the A–Z index).
+/// Where a spot sits: the frame's bar (nav items, identity), the page under it, a column at the
+/// page's side (the A–Z index), or a menu that is open over both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Region {
     Bar,
     Content,
     Side,
+    Menu,
 }
 
 /// One focusable element, by its stable element id.
@@ -74,6 +78,16 @@ impl Spot {
             col: 0,
         }
     }
+
+    /// The open menu's spot at `row`.
+    pub fn menu(id: impl Into<String>, row: u16) -> Self {
+        Spot {
+            id: id.into(),
+            region: Region::Menu,
+            row,
+            col: 0,
+        }
+    }
 }
 
 /// Every focusable element of a screen, and where the bar is entered.
@@ -90,6 +104,8 @@ pub struct FocusMap {
     /// from the start of a content row enters it, Right from it leaves, and Down from the bar
     /// lands on its entry.
     pub side_leading: bool,
+    /// The spot that opened the menu whose spots are here.
+    pub menu_from: Option<String>,
 }
 
 impl FocusMap {
@@ -98,11 +114,19 @@ impl FocusMap {
     pub fn step(&self, from: Option<&str>, direction: Direction) -> Option<&str> {
         let here = from.and_then(|id| self.spots.iter().find(|spot| spot.id == id));
         let Some(here) = here else {
+            if let Some(menu) = self.menu() {
+                return Some(menu);
+            }
             return match direction {
                 Direction::Down | Direction::Right => self.first_content().or_else(|| self.entry()),
                 Direction::Up | Direction::Left => self.entry().or_else(|| self.first_content()),
             };
         };
+        if direction == Direction::Down && self.menu_from.as_deref() == Some(here.id.as_str()) {
+            if let Some(menu) = self.menu() {
+                return Some(menu);
+            }
+        }
         let same_region = || self.spots.iter().filter(|spot| spot.region == here.region);
         let found = match direction {
             Direction::Left => same_region()
@@ -131,6 +155,10 @@ impl FocusMap {
         }
         match (here.region, direction) {
             (Region::Content | Region::Side, Direction::Up) => self.entry(),
+            (Region::Menu, Direction::Up) => self
+                .menu_from
+                .as_deref()
+                .filter(|id| self.spots.iter().any(|spot| spot.id == *id)),
             (Region::Bar, Direction::Down) if self.side_leading => {
                 self.side().or_else(|| self.first_content())
             }
@@ -152,6 +180,15 @@ impl FocusMap {
                 .or_else(|| self.first_content()),
             _ => None,
         }
+    }
+
+    /// The open menu's first spot.
+    fn menu(&self) -> Option<&str> {
+        self.spots
+            .iter()
+            .filter(|spot| spot.region == Region::Menu)
+            .min_by_key(|spot| spot.row)
+            .map(|spot| spot.id.as_str())
     }
 
     /// The side column's entry spot, when it is on this screen.
@@ -299,6 +336,7 @@ mod tests {
                 ("index.M".into(), "m".into()),
             ],
             side_leading: false,
+            ..FocusMap::default()
         };
         assert_eq!(map.step(Some("b"), Right), Some("index.A"));
         assert_eq!(map.step(Some("m"), Right), Some("index.A"));
@@ -306,6 +344,41 @@ mod tests {
         assert_eq!(map.step(Some("index.M"), Left), Some("m"));
         assert_eq!(map.step(Some("index.A"), Up), Some("library"));
         assert_eq!(map.step(Some("index.M"), Right), None);
+    }
+
+    /// The account menu, open under its avatar: the arrows stay in it, and Up from its first item is
+    /// the way back to the avatar. Closed, the avatar is a spot of the bar as any other.
+    #[test]
+    fn an_open_menu_keeps_the_arrows() {
+        let mut open = map();
+        open.spots.push(Spot::menu("settings", 0));
+        open.spots.push(Spot::menu("server", 1));
+        open.spots.push(Spot::menu("leave", 2));
+        open.menu_from = Some("sign-out".into());
+        assert_eq!(open.step(Some("sign-out"), Down), Some("settings"));
+        assert_eq!(open.step(Some("settings"), Down), Some("server"));
+        assert_eq!(open.step(Some("server"), Down), Some("leave"));
+        assert_eq!(open.step(Some("leave"), Down), None, "not to the page");
+        assert_eq!(open.step(Some("leave"), Up), Some("server"));
+        assert_eq!(open.step(Some("settings"), Up), Some("sign-out"));
+        for id in ["settings", "server", "leave"] {
+            for direction in [Left, Right] {
+                assert_eq!(open.step(Some(id), direction), None, "{id} {direction:?}");
+            }
+        }
+        for direction in [Up, Down, Left, Right] {
+            assert_eq!(
+                open.step(None, direction),
+                Some("settings"),
+                "{direction:?}"
+            );
+        }
+        assert_eq!(open.step(Some("sign-out"), Left), Some("search"));
+        assert_eq!(
+            map().step(Some("sign-out"), Down),
+            Some("dismiss"),
+            "closed"
+        );
     }
 
     /// The Account page: the section list leads the card. Left from a row's start enters it at
@@ -329,6 +402,7 @@ mod tests {
                 ("section.devices".into(), "rename".into()),
             ],
             side_leading: true,
+            ..FocusMap::default()
         };
         assert_eq!(map.step(Some("rename"), Left), Some("section.devices"));
         assert_eq!(map.step(Some("trusted"), Left), Some("section.devices"));

@@ -1507,6 +1507,16 @@ fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
             })
 }
 
+/// Focus left the open account menu (Tab past its items, an arrow to the side of its avatar): the
+/// menu closes, on the next frame. Whether it did. Every host asks with the frame's ring.
+pub fn menu_follows_focus(model: &mut AppModel, ring: &Ring) -> bool {
+    if !model.account_menu_open() {
+        return false;
+    }
+    model.account_menu_focus_moved(ring.focused.as_deref());
+    !model.account_menu_open()
+}
+
 /// The focus ring for this frame: on the focused element of `screen`'s focus map, after a key
 /// press or a controller's move (not after a click).
 ///
