@@ -7,6 +7,9 @@ RootWebArea "Quasar" [focused=true]
     button "Library"
   button "Search"
   button "Account"
+  button "Account settings" [focused=true]
+  button "Change server"
+  button "Sign out"
   button "Play Rally Forever"
   button "Details for Rally Forever"
   button "Rally Forever, Most played. Show details"
@@ -28,6 +31,3 @@ RootWebArea "Quasar" [focused=true]
   button "Rally Forever"
   button "Play Rally Forever"
   button "Browse the library"
-  button "Account settings" [focused=true]
-  button "Change server"
-  button "Sign out"
