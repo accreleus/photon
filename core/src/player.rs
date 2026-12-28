@@ -4712,12 +4712,17 @@ impl Player {
     ///
     /// During a session they are held back until it is over: its offers are checked against the report
     /// it was launched with, and so is a new attach on another host. Only the first report of a run
-    /// counts at once.
+    /// counts at once. A launch takes what is held ([`Self::launch`]): it posts that report if the server
+    /// does not have it.
     fn set_decoders(&mut self, capabilities: &Capabilities) {
         if self.decodable.is_some() && self.session_is_live() {
             self.held_decoders = Some(capabilities.clone());
             return;
         }
+        self.count_decoders(capabilities);
+    }
+
+    fn count_decoders(&mut self, capabilities: &Capabilities) {
         self.decodable = Some(capabilities.codecs());
         self.decode_heights = capabilities.decode_heights();
         if let ProfilesState::Ready(profiles) = &mut self.state.profiles {
@@ -5412,6 +5417,11 @@ impl Player {
                 ));
             }
             TokenExpiry::Fresh => {}
+        }
+        // A launch in place of a session that was lost comes within one action (#487), so the held
+        // report has not counted yet; the server is about to choose by it.
+        if let Some(held) = self.held_decoders.take() {
+            self.count_decoders(&held);
         }
         self.refresh_stale_capability_report();
         if let Some(codec) = intent

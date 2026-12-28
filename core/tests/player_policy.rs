@@ -1991,6 +1991,40 @@ fn a_report_that_shrinks_during_a_launch_counts_after_the_session() {
     }
 }
 
+/// A resume that cannot be reached is launched again within one action (#487). The new launch posts the
+/// report that came meanwhile, so its offers are checked against that one.
+#[test]
+fn a_report_that_grows_during_a_lost_resume_counts_for_the_launch_in_its_place() {
+    use quasar_client_core::advertised_codecs::AdvertisedCodecs;
+    let mut control = running_control();
+    control.listed = vec![record(ServerSessionState::Running)];
+    let (mut rig, _) = rig_without_decoders(control);
+    rig.player.dispatch(PlayerAction::DiscoverSessions);
+    rig.player.dispatch(PlayerAction::ReattachTo(session_id()));
+    update(&mut rig, capabilities());
+    assert!(rig.player.supported_launch_codecs().is_empty(), "held");
+
+    let mut now = 1_000;
+    while rig.control.lock().unwrap().launches.is_empty() {
+        now += 10_000;
+        assert!(now < 2_000_000, "the resume is never given up");
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        rig.tick(now);
+    }
+    let sent = rig.control.lock().unwrap().last_capabilities.clone();
+    assert_eq!(sent.unwrap()["codecs"]["h264"], true);
+    assert_eq!(rig.player.supported_launch_codecs().len(), 2);
+    rig.tick(now + 100);
+    let grown = AdvertisedCodecs::from_report(Some(capabilities().codecs()));
+    assert_eq!(attached_codecs(&rig).last(), Some(&grown));
+    offer_h264(&mut rig, now + 200);
+    assert!(launch_failure(&rig).is_none());
+    assert_eq!(rig.phase(), PlaybackPhase::Signaling, "the offer is taken");
+}
+
 /// The same for the new attach on another host, and for a report that grows.
 #[test]
 fn a_report_that_changes_while_playing_does_not_reach_a_failover() {
