@@ -76,6 +76,10 @@ pub(super) struct HudState {
     /// closing are the game's, also where the menu was opened a second time with no click
     /// between. Never cleared by a closing menu; gone with the session.
     played: bool,
+    /// The last session that was `played`. Kept while no session is on screen: one that another
+    /// device took, or that was left, comes back under its own id, and core does not give the
+    /// game the input by itself a second time (#492).
+    played_session: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,7 +158,7 @@ impl AppModel {
             // Core's summon releases capture and zeroes the pads; the request it leaves is this.
             self.live.input.summon_hud();
             self.live.input.take_hud_request();
-            self.hud.played = true;
+            self.note_played();
             self.hud_open(Some(Open::Bar));
         } else {
             let next = hud::summon(self.hud.open);
@@ -171,11 +175,19 @@ impl AppModel {
         }
         // Also with the menu open already: the game had the input a moment ago, though no
         // refresh may have seen it.
-        self.hud.played = true;
+        self.note_played();
         if self.hud.open.is_none() {
             self.hud_open(Some(Open::Bar));
         }
         true
+    }
+
+    /// The game has had the input in the session on screen.
+    fn note_played(&mut self) {
+        self.hud.played = true;
+        if self.hud.session.is_some() {
+            self.hud.played_session = self.hud.session;
+        }
     }
 
     fn hud_open(&mut self, open: Option<Open>) {
@@ -284,7 +296,7 @@ impl AppModel {
         }
         if self.captured() {
             self.live.input.release();
-            self.hud.played = true;
+            self.note_played();
         }
         let next = hud::press_tab(self.hud.open, HudTab::Stats);
         self.hud_open(next);
@@ -442,7 +454,7 @@ impl AppModel {
             }
             (true, None) => {
                 self.capture_since = Some((now, false));
-                self.hud.played = true;
+                self.note_played();
                 let desktop = self.form().is_desktop();
                 if desktop {
                     self.want_focus = Some(super::FocusTarget::Element(
@@ -979,6 +991,8 @@ impl AppModel {
         let old = std::mem::take(&mut self.hud);
         self.hud = HudState {
             session,
+            played: session.is_some() && session == old.played_session,
+            played_session: old.played_session,
             prefs_seq: old.prefs_seq,
             display_seq: old.display_seq,
             swap_seq: old.swap_seq,
