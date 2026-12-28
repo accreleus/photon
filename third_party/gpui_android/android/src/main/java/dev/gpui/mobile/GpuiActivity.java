@@ -90,6 +90,8 @@ public class GpuiActivity extends NativeActivity {
     // connection number. Nothing of it is held here.
     private static native boolean nativeHasTextField();
     private static native long nativeOpenConnection(int[] options);
+    private static native String nativeInitialText(long connection, int[] selection);
+    private static native boolean nativeTextCursor(int[] selection);
     private static native void nativeSuspendTextInput();
     private static native void nativeKeyboardShown(boolean shown);
     private static native boolean nativeCommitText(long connection, String text, int cursor);
@@ -362,6 +364,11 @@ public class GpuiActivity extends NativeActivity {
      */
     public void gpuiRestartInput() {
         runOnUiThread(() -> inputView.restartInput());
+    }
+
+    /** Called by Rust when a hardware key moved the cursor of an open connection. */
+    public void gpuiTellTextCursor() {
+        runOnUiThread(() -> inputView.tellTextCursor());
     }
 
     /** Called by Rust: where the text cursor is, in the window's pixels. */
@@ -914,6 +921,17 @@ public class GpuiActivity extends NativeActivity {
             return manager;
         }
 
+        /** As Android's own fields after a key: the input method then asks for the text. */
+        void tellTextCursor() {
+            InputMethodManager manager = (InputMethodManager)
+                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            int[] selection = new int[2];
+            if (manager != null && nativeTextCursor(selection)) {
+                // -1: no word is being composed.
+                manager.updateSelection(this, selection[0], selection[1], -1, -1);
+            }
+        }
+
         @Override
         public boolean onCheckIsTextEditor() {
             return nativeHasTextField();
@@ -935,8 +953,16 @@ public class GpuiActivity extends NativeActivity {
             }
             attributes.inputType = options[0];
             attributes.imeOptions = options[1];
-            attributes.initialSelStart = 0;
-            attributes.initialSelEnd = 0;
+            // Of a password and of a field not drawn yet: no text, and 0.
+            int[] selection = new int[2];
+            String text = nativeInitialText(connection, selection);
+            attributes.initialSelStart = selection[0];
+            attributes.initialSelEnd = selection[1];
+            // It goes by the type and the selection set above. An Android before 11 has
+            // no such thing: there the input method asks its connection for the text.
+            if (text != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                attributes.setInitialSurroundingText(text);
+            }
             return new GpuiInputConnection(this, connection);
         }
     }

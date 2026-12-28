@@ -249,6 +249,10 @@ the Android 15 emulator ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md) sa
   the next is a step back from the field, which keeps its text. A hardware keyboard's Escape in a
   field is the field's (it clears a search), and a Back held down is one step. In a session it opens
   the session's menu.
+- **What a text field tells the keyboard.** The keyboard gets the text that stands in a field, and where the
+  cursor is, as soon as the field has the focus, as from every ordinary field of Android's: suggestions,
+  corrections and capitals go by it (#436). That is meant for a server's address and an e-mail address too.
+  Of a password it gets nothing, neither the text nor its length; Photon has no switch that shows one.
 - **The display** stays on while a stream plays (`FLAG_KEEP_SCREEN_ON`).
 - **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
   by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).

@@ -177,6 +177,8 @@ fn android_main(app: AndroidApp) {
         photon::log_line!("photon-android: GPUI has no platform; nothing to run");
         return;
     };
+    // Before a window opens. The kit says which field is a password (its `input/secure.rs` has the rule).
+    gpui_android::set_secure_text_input_source(screens::kit::secure_text_input);
     Application::with_platform(shared.into_rc()).run(|cx: &mut App| {
         load_faces(cx);
         photon::theme::install(cx);

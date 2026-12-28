@@ -1558,6 +1558,8 @@ impl Drop for AndroidWindow {
 pub struct AndroidPlatformWindow {
     window: Arc<AndroidWindow>,
     display: Option<Rc<dyn PlatformDisplay>>,
+    /// GPUI's name for it.
+    id: gpui::WindowId,
     input_handler: Arc<Mutex<MainThreadInputHandler>>,
     drawing: Arc<Drawing>,
     title: String,
@@ -1571,7 +1573,9 @@ pub struct AndroidPlatformWindow {
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
 }
 
-struct MainThreadInputHandler(Option<PlatformInputHandler>);
+/// The handler that GPUI installed last, and whether its field said then that it is a
+/// password ([`crate::secure_text_input`]).
+struct MainThreadInputHandler(Option<PlatformInputHandler>, Option<bool>);
 
 // SAFETY: AndroidWindow invokes request-frame callbacks only on the native
 // GPUI main thread. Other threads can queue plain edits in TEXT_INPUT but never
@@ -1614,6 +1618,15 @@ impl Target for TextTarget<'_> {
 
     fn field(&mut self) -> Option<(Self::Field, FieldState)> {
         self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
+    }
+
+    fn is_password(&mut self) -> Option<bool> {
+        self.slot.lock().1
+    }
+
+    fn text(&mut self) -> Option<String> {
+        self.with_handler(|handler| handler.text_for_range(0..usize::MAX, &mut None))
+            .flatten()
     }
 
     fn edit(&mut self, event: ImeEvent, word: Word) -> Word {
@@ -1822,7 +1835,11 @@ impl MainThreadFnOnce {
 
 impl AndroidPlatformWindow {
     /// Create a new `AndroidPlatformWindow` wrapping an existing `AndroidWindow`.
-    pub fn new(window: Arc<AndroidWindow>, display: Option<Rc<dyn PlatformDisplay>>) -> Self {
+    pub fn new(
+        window: Arc<AndroidWindow>,
+        display: Option<Rc<dyn PlatformDisplay>>,
+        id: gpui::WindowId,
+    ) -> Self {
         // No-op input callback used until on_input is called.
         let noop_input_cb: Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send> =
             Box::new(|_| DispatchEventResult::default());
@@ -1830,7 +1847,8 @@ impl AndroidPlatformWindow {
         Self {
             window,
             display,
-            input_handler: Arc::new(Mutex::new(MainThreadInputHandler(None))),
+            id,
+            input_handler: Arc::new(Mutex::new(MainThreadInputHandler(None, None))),
             drawing: Arc::default(),
             title: String::new(),
             momentum,
@@ -1938,7 +1956,9 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.input_handler.lock().0 = Some(input_handler);
+        // In the same drawing in which the field said what it is.
+        let password = crate::secure_text_input(self.id);
+        *self.input_handler.lock() = MainThreadInputHandler(Some(input_handler), password);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -2171,8 +2191,12 @@ impl PlatformWindow for AndroidPlatformWindow {
                 });
             });
             *after_frame.lock() = Some(after);
+            // A new connection says itself where the cursor is.
+            let moved = crate::TEXT_INPUT.lock().take_moved();
             if after.restart {
                 crate::android::jni::restart_text_input();
+            } else if moved {
+                crate::android::jni::tell_text_cursor();
             }
             if after.again {
                 crate::android::jni::wake_for_text();
