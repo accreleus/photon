@@ -82,6 +82,9 @@ pub(super) struct HudState {
     played_session: Option<Uuid>,
 }
 
+/// Why the session's menu does not open while a game switch shows its scene.
+const SWITCH_ON_SCREEN: &str = "a game switch is on screen";
+
 #[derive(Debug, Clone, Copy)]
 struct PendingPrefs {
     shown: HudPrefs,
@@ -154,6 +157,9 @@ impl AppModel {
         if self.hud_session().is_none() {
             return Err("no session on screen".into());
         }
+        if self.switch_scene_up() {
+            return Err(SWITCH_ON_SCREEN.into());
+        }
         if self.captured() {
             // Core's summon releases capture and zeroes the pads; the request it leaves is this.
             self.live.input.summon_hud();
@@ -170,6 +176,9 @@ impl AppModel {
     /// Game input asked for the HUD (⌃⌥⇧Q while captured, a pad's Start hold): open the bar.
     /// The view asks on every frame; whether anything changed.
     pub fn take_hud_request(&mut self) -> bool {
+        if self.refuse_request_in_switch() {
+            return false;
+        }
         if !self.live.input.take_hud_request() || self.hud_session().is_none() {
             return false;
         }
@@ -178,6 +187,29 @@ impl AppModel {
         self.note_played();
         if self.hud.open.is_none() {
             self.hud_open(Some(Open::Bar));
+        }
+        true
+    }
+
+    /// A game switch shows its scene over the picture. The menu is not drawn then, so nothing opens
+    /// it: it would stand over the new game, which would have no input (#412).
+    fn switch_scene_up(&self) -> bool {
+        self.hud
+            .swap
+            .as_ref()
+            .is_some_and(|swap| swap.view.is_some())
+    }
+
+    /// Game input asked for the menu while a switch shows its scene: the request is dropped.
+    /// Core has released the input for it already, so the game gets back what it had, and the new
+    /// one starts with it. Whether there was one.
+    fn refuse_request_in_switch(&mut self) -> bool {
+        if !self.switch_scene_up() || !self.live.input.take_hud_request() {
+            return false;
+        }
+        // What the last refresh saw: the release that came with the request is not in it.
+        if self.capture_since.is_some() {
+            self.live.input.engage();
         }
         true
     }
@@ -293,6 +325,9 @@ impl AppModel {
     pub(super) fn hud_show_stats(&mut self) -> Result<(), String> {
         if self.hud_session().is_none() {
             return Err("no session on screen".into());
+        }
+        if self.switch_scene_up() {
+            return Err(SWITCH_ON_SCREEN.into());
         }
         if self.captured() {
             self.live.input.release();
@@ -445,6 +480,8 @@ impl AppModel {
     /// desktop the focus rests there anyway.
     pub(super) fn follow_capture(&mut self) -> bool {
         let now = self.now_ms();
+        // Before the release that a request came with is seen here.
+        self.refuse_request_in_switch();
         let recalled = self.live.input.take_hint_recall();
         match (self.captured(), self.capture_since) {
             // Not over a summoned HUD: it says the chords itself.
@@ -956,6 +993,12 @@ impl AppModel {
         if let Some(swap) = self.hud.swap.as_mut() {
             let update = swap.switch.observe(Some(&session), now);
             changed |= self.apply_switch(update);
+            // The scene steps aside while the stream reconnects, and the menu can be opened then.
+            // It is not left open under the scene when that is back.
+            if self.hud.open.is_some() && self.switch_scene_up() {
+                self.hud_open(None);
+                changed = true;
+            }
         }
         if self
             .hud
