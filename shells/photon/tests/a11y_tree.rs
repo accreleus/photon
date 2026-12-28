@@ -45,7 +45,7 @@ use photon::screens::{self, Actions, Focus, Screen, Ui};
 /// The key screens: the forms before the frame, Home, the library, a game page and its launch
 /// options, Account (a section, Appearance, a refused save, a confirm dialog), the layers over the
 /// frame (the palette, the account menu, a toast, the couch prompt), the loader, its failure card,
-/// and the HUD's bar.
+/// the HUD's bar, and a session with its menu closed, without and with the input.
 const KEY: &[&str] = &[
     "add-server-empty",
     "sign-in-empty",
@@ -65,6 +65,8 @@ const KEY: &[&str] = &[
     "loader-step-2",
     "loader-failure",
     "hud-bar",
+    "hud-pill-bottom",
+    "hud-captured",
 ];
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/evidence/a11y-tree");
@@ -186,6 +188,40 @@ fn native_order(json: &str) -> Vec<Native> {
         }
     }
     order
+}
+
+/// The words that a screen reader is given where the focus rests in a session: with the focus on the
+/// picture, the native tree's focus is a node that says them, and it offers no press (#493).
+fn focus_at_rest(cx: &mut HeadlessAppContext, screen: &Screen) -> serde_json::Value {
+    let screen = screen.clone();
+    let handle = cx
+        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+            let ui = Ui {
+                actions: Actions::inert(),
+                focus: Focus::new(app),
+                chrome: screens::Chrome::macos(),
+                form: photon::device::Form::Mac,
+                ring: photon::screens::Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            app.new(|_| View { screen, ui })
+        })
+        .expect("open the window");
+    let any: AnyWindowHandle = handle.into();
+    let json = cx
+        .update_window(any, |_, window, app| {
+            let picture = gpui_ui_kit::Button::focus_handle_for(elements::SESSION_VIDEO, app);
+            window.focus(&picture, app);
+            let _ = window.draw(app);
+            let json = window.debug_a11y_tree_json();
+            window.remove_window();
+            json
+        })
+        .expect("draw")
+        .expect("gpui built a native tree (GPUI_A11Y_ACTIVE=1)");
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("the native tree's JSON");
+    tree["nodes"][tree["gpui_focus"].as_str().expect("a focus")].clone()
 }
 
 /// One line a native node, indented by its depth: its role, its name and its id.
@@ -576,6 +612,26 @@ fn main() {
                     ));
                 }
             }
+        }
+    }
+    for (name, says) in [
+        (
+            "hud-pill-bottom",
+            "The game does not have the keyboard and mouse.",
+        ),
+        ("hud-captured", "Input captured."),
+    ] {
+        let fixture = fixtures.iter().find(|fixture| fixture.name == name);
+        let node = focus_at_rest(&mut cx, &fixture.expect("a fixture").screen);
+        let id = node["element_id"].as_str().unwrap_or_default();
+        let label = node["aria"]["label"].as_str().unwrap_or_default();
+        if !id.contains(elements::SESSION_PLACE) || !label.contains(says) {
+            problems.push(format!("{name}: the focus at rest is on {node}"));
+        }
+        if node.to_string().contains("Click") {
+            problems.push(format!(
+                "{name}: the place of the focus offers a press: {node}"
+            ));
         }
     }
     if !problems.is_empty() {

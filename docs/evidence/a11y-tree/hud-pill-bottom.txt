@@ -1,0 +1,5 @@
+button     "Capture input (⌃⌥⇧Z)"  #hud.capture
+button     "Microphone not available in this session"  #hud.mic  [disabled]
+button     "Full screen (⌃⌘F)"  #hud.fullscreen
+button     "End session"  #session.end
+button     "Open the menu (⌃⌥⇧Q)"  #hud.menu

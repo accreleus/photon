@@ -23,6 +23,11 @@ test("Chrome's tree is read in its order, without what it left out", () => {
   assert.equal(write(outline(nodes)), 'RootWebArea "Quasar"\n  navigation "Primary"\n  button "Home" [focused=true]\n');
 });
 
+test("a node's description is written with it", () => {
+  const nodes = [ax("1", "image", "Rally Forever", [], { description: { value: "Playing." } })];
+  assert.equal(write(outline(nodes)), 'image "Rally Forever" [description=Playing.]\n');
+});
+
 test("each recorded screen has a macOS dump that can be read, and there is no other", () => {
   const names = readdirSync(dumps).filter((name) => name.endsWith(".native.txt")).map((name) => name.replace(".native.txt", ""));
   assert.deepEqual(names.sort(), [...SCREENS].sort());

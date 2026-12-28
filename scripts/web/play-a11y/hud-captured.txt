@@ -1,0 +1,5 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon" [focused=true]
+  image "Rally Forever" [description=Input captured. Ctrl+Alt+Shift+Z releases it.]

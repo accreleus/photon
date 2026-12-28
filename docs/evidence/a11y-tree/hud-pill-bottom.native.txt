@@ -1,0 +1,10 @@
+Window       ""  #
+  Video        "Rally Forever"  #session.video
+    Group        "Playing Rally Forever. The game does not have the keyboard and mouse. ⌃⌥⇧Q opens the session menu."  #session.place
+  Toolbar      "Session menu"  #hud
+    Image        "Connection is excellent"  #hud-signal
+    Button       "Capture input (⌃⌥⇧Z)"  #hud.capture
+    Button       "Microphone not available in this session"  #hud.mic
+    Button       "Full screen (⌃⌘F)"  #hud.fullscreen
+    Button       "End session"  #session.end
+    Button       "Open the menu (⌃⌥⇧Q)"  #hud.menu

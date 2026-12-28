@@ -320,6 +320,8 @@ pub fn nav_destination(id: &str) -> Option<Destination> {
 pub const SESSION_END: &str = "session.end";
 /// The picture: a primary click on it captures input.
 pub const SESSION_VIDEO: &str = "session.video";
+/// Where the focus stands in the picture, in a desktop window. Not a control: nothing presses it.
+pub const SESSION_PLACE: &str = "session.place";
 
 // --- the HUD (U8) -----------------------------------------------------------------------------
 /// The HUD itself (a plain div: carries the accessibility id).

@@ -1,0 +1,3 @@
+Window       ""  #
+  Video        "Rally Forever"  #session.video
+    Group        "Input captured. ⌃⌥⇧Z releases it."  #session.place

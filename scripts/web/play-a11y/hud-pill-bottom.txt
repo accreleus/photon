@@ -1,0 +1,12 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon" [focused=true]
+  image "Rally Forever" [description=Playing Rally Forever. The game does not have the keyboard and mouse. Ctrl+Alt+Shift+Q opens the session menu.]
+  toolbar "Session menu"
+    image "Connection is excellent"
+    button "Capture input (Ctrl+Alt+Shift+Z)"
+    button "Microphone not available in this session" [disabled=true]
+    button "Full screen"
+    button "End session"
+    button "Open the menu (Ctrl+Alt+Shift+Q)"

@@ -4661,6 +4661,33 @@ fn page_title(title: impl Into<SharedString>) -> gpui::Div {
     theme::type_role(theme::TypeRole::PageTitle, title)
 }
 
+/// What a screen reader says where the focus rests in a session, on the picture (#493): that a
+/// session is on screen, whether the game has the keyboard and mouse (a controller is its own, also
+/// while those are released), and the shortcut that goes on from there.
+/// None while something else has the focus or says it: the loader, a failure's card, a game
+/// switch's scene, the open menu.
+fn picture_words(screen: &Session) -> Option<String> {
+    use crate::model::hud::Level;
+    use crate::platform::keys::{shown, Chord};
+    let hud = screen.hud.as_ref()?;
+    if screen.loader.is_some()
+        || screen.failure.is_some()
+        || hud.swap.is_some()
+        || matches!(hud.level, Level::Bar | Level::Shelf)
+    {
+        return None;
+    }
+    Some(if screen.captured {
+        format!("Input captured. {} releases it.", shown(Chord::Release))
+    } else {
+        format!(
+            "Playing {}. The game does not have the keyboard and mouse. {} opens the session menu.",
+            screen.app_name,
+            shown(Chord::HudSummon)
+        )
+    })
+}
+
 /// Just after a capture: what releases it, one line on glass at the picture's top edge, fading in
 /// (at once under reduced motion: gpui draws a one-shot at its end). The model drops it after
 /// `RELEASE_HINT_MS`, leaving the picture with no chrome (§6); the Stream menu keeps the chord.
@@ -4789,6 +4816,7 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
     // captured no click reaches the UI at all: the event monitor routes them to the game first
     // (`macos_input.rs`).
     let engage = Rc::clone(&actions.engage);
+    let words = picture_words(screen);
     let region = div()
         .id(elements::SESSION_VIDEO)
         .role(gpui::Role::Video)
@@ -4806,13 +4834,27 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         // In a desktop window a click on the picture is the game's and leaves the focus where
         // it is, and the picture is no stop for a screen reader: its focus stands on a place of no
         // size in it, for a frame that draws nothing else the focus is on (`view::ring`). The
-        // session's shortcuts reach its context from there.
+        // session's shortcuts reach its context from there. That place says where the person is
+        // (`picture_words`), and offers no press.
         .map(|region| {
             let focus = Button::focus_handle_for(elements::SESSION_VIDEO, cx);
             if !crate::platform::desktop_window() || ui.chrome.tap_blurs {
-                region.track_focus(&focus)
+                let region = region.track_focus(&focus);
+                match words.filter(|_| crate::platform::keys::chords_shown()) {
+                    Some(words) => region.aria_description(words),
+                    None => region,
+                }
             } else {
-                region.child(div().absolute().size_0().track_focus(&focus))
+                let place = div().absolute().size_0().track_focus(&focus);
+                region.child(match words {
+                    Some(words) => place
+                        .id(elements::SESSION_PLACE)
+                        .role(gpui::Role::Group)
+                        .aria_label(words)
+                        .accessibility_id(elements::SESSION_PLACE)
+                        .into_any_element(),
+                    None => place.into_any_element(),
+                })
             }
         })
         .child(picture);
@@ -5015,6 +5057,58 @@ mod tests {
             4,
             "a loader, a card, a menu and a rest: {seen:?}"
         );
+    }
+
+    /// The place where the focus rests in a session says where the person is, and only then (#493).
+    #[test]
+    fn the_picture_says_where_the_person_is_while_the_focus_rests_on_it() {
+        use crate::model::hud::Level;
+        use crate::platform::keys::{shown, Chord};
+        let mut seen = std::collections::BTreeSet::new();
+        for fixture in crate::fixtures::all() {
+            let name = fixture.name;
+            let Screen::Session(session) = &fixture.screen else {
+                continue;
+            };
+            let words = picture_words(session);
+            let open = session
+                .hud
+                .as_ref()
+                .is_some_and(|hud| matches!(hud.level, Level::Bar | Level::Shelf));
+            let switching = session.hud.as_ref().is_some_and(|hud| hud.swap.is_some());
+            let covered = session.loader.is_some() || session.failure.is_some();
+            if open || switching || covered || session.hud.is_none() {
+                assert_eq!(words, None, "{name}");
+                seen.insert(match (covered, switching, open) {
+                    (true, ..) => "covered",
+                    (_, true, _) => "a switch",
+                    (.., true) => "the menu",
+                    _ => "no menu yet",
+                });
+                continue;
+            }
+            let words = words.unwrap_or_else(|| panic!("{name}: words"));
+            let (says, chord) = if session.captured {
+                ("Input captured.", Chord::Release)
+            } else {
+                ("does not have the keyboard and mouse.", Chord::HudSummon)
+            };
+            assert!(words.contains(says), "{name}: {words}");
+            assert!(words.contains(shown(chord)), "{name}: {words}");
+            assert_eq!(
+                words.contains(&session.app_name),
+                !session.captured,
+                "{name}: {words}"
+            );
+            seen.insert(if session.captured {
+                "captured"
+            } else {
+                "at rest"
+            });
+        }
+        for case in ["covered", "a switch", "the menu", "captured", "at rest"] {
+            assert!(seen.contains(case), "no fixture is {case}: {seen:?}");
+        }
     }
 
     /// A focus that is on nothing drawn is given a place on a session that plays, and the place

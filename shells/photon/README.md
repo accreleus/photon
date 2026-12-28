@@ -841,7 +841,8 @@ launch options panel is modal the same way: only its `game.options.*` ids.
 
 Accessibility identifiers (`AXIdentifier`): set only where this shell builds the element itself.
 gpui at this rev exposes an AccessKit tree on macOS, and a stateful div can carry an identifier
-(`.accessibility_id(id)`, AccessKit's `author_id`). `session.video` and
+(`.accessibility_id(id)`, AccessKit's `author_id`). `session.video`,
+`session.place` (where the focus rests in it, in a desktop window) and
 `alert.not-remembered.dismiss` are such divs and carry their id (with a role and a label), and so
 do the frame's bar items (`nav.*`, `frame.*`): built by the shell, each is a button with its
 label, the lit nav item `selected`, the back button absent when there is nothing to go back
@@ -2549,7 +2550,8 @@ element ids drawn are the ids `elements()` lists) and `tests/a11y_tree.rs` (Voic
 **VoiceOver evidence** (`tests/a11y_tree.rs`, council round 1; design language §6): the key screens
 (the forms, Home, the library, a game page and its launch options, Account's Profile, Appearance
 and a refused save, the layers over the frame (the palette, the account menu, a toast, the couch
-prompt), the loader and its failure card, the HUD's bar) are drawn offscreen and the
+prompt), the loader and its failure card, the HUD's bar, and a session with its menu closed, without
+and with the input) are drawn offscreen and the
 accessibility tree the toolkit registered is dumped in the order it was built to
 `docs/evidence/a11y-tree/<name>.txt` (role, name, id, states, politeness), and the native tree gpui
 hands VoiceOver for the same frame, depth first (VoiceOver's reading order), to `<name>.native.txt`

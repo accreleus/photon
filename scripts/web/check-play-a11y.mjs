@@ -245,6 +245,8 @@ const PARTS = {
     await page.until(`${inPage.nodes} === 0`, "game: no element for a node once the game has started");
     await own.shortcut("Z");
     await own.has("button", "Capture input (Ctrl+Alt+Shift+Z)");
+    const at = await page.evaluate("document.activeElement.getAttribute('aria-description') ?? ''");
+    if (!at.includes("Ctrl+Alt+Shift+Q opens the session menu")) faults.push(`game: where the focus rests does not say how to go on, but "${at}"`);
     const video = (await own.tree()).find(({ role }) => role === "Video");
     if (video) faults.push(`game: the video element is there beside the app's own picture: "${video.name}"`);
     await own.press("button", "Capture input (Ctrl+Alt+Shift+Z)");
