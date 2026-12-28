@@ -305,7 +305,7 @@ The licence files here:
    one that holds a text had the caret at the start. The question asks for no frame, so that
    stayed until something else asked for one. `src/input.rs`, the entity's `render`:
    - with the focus and no edit, the field is drawn as the edit will begin: the owner's value, the
-     caret at its end, no placeholder. Nothing else changes: when an edit begins, what the owner
+     caret at its end (or where item 18 has it), no placeholder. Nothing else changes: when an edit begins, what the owner
      is told, and what the platform is answered. No frame is asked for.
    - an empty line stands beside the caret of an empty field. The caret alone is lower than a line
      of text, so the field lost height when its placeholder went: 2 to 5 px at the usual text size,
@@ -421,6 +421,20 @@ The licence files here:
    Tests: `src/input/size_tests.rs` (new, registered in `src/input.rs`), and cases at 135 % in
    `src/input/scroll_tests.rs` and `src/input/caret_tests.rs`. In the shell, `tests/field_size.rs`
    with every kind of field the app has, in its font. Meant for upstream.
+
+18. **`Input`: the caret is where it was after the window was left (2026-12-28, issue #385).** When a
+   window is left, gpui tells its focused field that the focus is out, and the field ended its edit
+   as if another one had taken the focus. The next letter then began an edit at the end of the text. In
+   the browser that is every change of the tab.
+
+   The edit still ends, and its owner still gets the value. The field keeps the caret and the
+   selection (positions and the text's length, no text), and the next edit begins with them if the text
+   is as long as it was. Until then the field is drawn with them too, so a letter never replaces a
+   selection that is not in sight. They are forgotten when a frame draws the field without the
+   focus or with a text of another length, and when the field closes. A click sets the caret
+   itself, as before. The history for undo still goes.
+
+   Tests: `src/input/close_tests.rs`. Meant for upstream.
 
 ## Dropping it
 
