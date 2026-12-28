@@ -6792,6 +6792,29 @@ fn a_swap_core_refused_ends_with_its_words() {
     assert!(banner(&rig).is_none(), "then goes");
 }
 
+/// Every host that draws the focus ring lets the open account menu close when the focus leaves it.
+#[test]
+fn every_host_closes_the_account_menu_that_the_focus_left() {
+    for (host, source) in [
+        ("macOS", include_str!("../app.rs")),
+        ("the desktop", include_str!("../linux_app.rs")),
+        ("Android", include_str!("../../android/src/lib.rs")),
+        (
+            "iOS and tvOS",
+            include_str!("../../apple-mobile/src/lib.rs"),
+        ),
+        (
+            "the browser",
+            include_str!("../../../photon-web/src/live.rs"),
+        ),
+    ] {
+        let rings = source.matches("view::ring(").count();
+        assert_eq!(rings, 1, "{host}");
+        let asks = source.matches("view::menu_follows_focus(").count();
+        assert_eq!(asks, rings, "{host}");
+    }
+}
+
 /// While a game switch shows its scene the session's menu is not drawn, and nothing opens it unseen
 /// (#412): not the shortcut, not Show Stats, not game input that asks for it. Core releases the
 /// input with such a request, so the game gets it back if it had it.

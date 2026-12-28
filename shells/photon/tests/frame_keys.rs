@@ -1415,9 +1415,15 @@ mod unclaimed_rig {
     }
 
     impl Render for LiveView {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             photon::theme::forget_placed();
             let screen = Rc::new(self.model.screen());
+            if self.model.account_menu_open() {
+                let ring = view::ring(&self.model, &screen, window, cx);
+                if view::menu_follows_focus(&mut self.model, &ring) {
+                    cx.notify();
+                }
+            }
             let ui = Ui {
                 actions: view::actions(&self.model, &screen, cx),
                 focus: self.focus.clone(),
@@ -1712,6 +1718,47 @@ fn an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page() {
         assert!(rig.escape(), "{opener}");
         assert_eq!(rig.route(), Route::Home, "{opener}: then the page before");
     }
+}
+
+/// The arrow keys stay in the open account menu, and go back to the avatar over it (#424): Down went
+/// from any of its items to the page behind it. To the side of the avatar the focus leaves, and the
+/// menu closes, as it does for Tab past its last item.
+fn the_arrows_stay_in_the_open_account_menu() {
+    use unclaimed_rig::*;
+    let mut rig = Rig::signed_in();
+    let window = rig.window;
+    rig.model(|model| model.activate(elements::FRAME_ACCOUNT))
+        .unwrap();
+    rig.focus(elements::FRAME_ACCOUNT_SETTINGS);
+    let mut walk = |keys: &[(&str, &str)]| {
+        for (index, (key, on)) in keys.iter().enumerate() {
+            palette_rig::press(&mut rig.cx, window, key);
+            assert!(
+                touched::focused(&mut rig.cx, window, on),
+                "press {index}, {key}: not on {on}"
+            );
+            assert!(rig.model(|model| model.account_menu_open()), "{key}");
+        }
+    };
+    walk(&[
+        ("down", elements::FRAME_CHANGE_SERVER),
+        ("down", elements::FRAME_SIGN_OUT),
+        ("down", elements::FRAME_SIGN_OUT),
+        ("right", elements::FRAME_SIGN_OUT),
+        ("up", elements::FRAME_CHANGE_SERVER),
+        ("left", elements::FRAME_CHANGE_SERVER),
+        ("up", elements::FRAME_ACCOUNT_SETTINGS),
+        ("up", elements::FRAME_ACCOUNT),
+        ("down", elements::FRAME_ACCOUNT_SETTINGS),
+        ("up", elements::FRAME_ACCOUNT),
+    ]);
+    palette_rig::press(&mut rig.cx, window, "left");
+    assert!(touched::focused(
+        &mut rig.cx,
+        window,
+        elements::FRAME_SEARCH
+    ));
+    assert!(!rig.model(|model| model.account_menu_open()), "it closes");
 }
 
 /// The control that has focus may have gone with the page before, as a tile does once a tap on it
@@ -7068,6 +7115,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page",
         an_unclaimed_escape_closes_the_top_layer_and_keeps_the_page,
+    ),
+    (
+        "the_arrows_stay_in_the_open_account_menu",
+        the_arrows_stay_in_the_open_account_menu,
     ),
     (
         "an_unclaimed_escape_goes_back_from_a_control_no_longer_drawn",

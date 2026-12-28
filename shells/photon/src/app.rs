@@ -1849,12 +1849,8 @@ impl Render for PhotonView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        // Focus left the open account menu (Tab past its items): it closes on the next frame.
-        if self.model.account_menu_open() {
-            self.model.account_menu_focus_moved(ring.focused.as_deref());
-            if !self.model.account_menu_open() {
-                cx.notify();
-            }
+        if view::menu_follows_focus(&mut self.model, &ring) {
+            cx.notify();
         }
         self.paint_now.drew();
         self.drawn_revision = Some(self.model.revision());
