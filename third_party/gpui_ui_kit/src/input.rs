@@ -626,8 +626,7 @@ impl InputEntity {
     fn ensure_editing_state(&mut self) {
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            *state = EditState::begin(self.props.value.as_ref(), self.props.password);
-            state.clear_selection();
+            state.begin_again(self.props.value.as_ref(), self.props.password);
         }
     }
 
@@ -684,7 +683,8 @@ impl InputEntity {
         }
         if self.focus_handle.is_focused(window) {
             self.ensure_editing_state();
-            let range = replace_all.then(|| 0..self.edit_state.borrow().text.encode_utf16().count());
+            let range =
+                replace_all.then(|| 0..self.edit_state.borrow().text.encode_utf16().count());
             EntityInputHandler::replace_text_in_range(self, range, text, window, cx);
             return;
         }
@@ -1480,11 +1480,7 @@ impl InputEntity {
 
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            state.set_secure(self.props.password);
-            state.load_text(self.props.value.as_ref());
-            state.editing = true;
-            state.cursor = state.text.chars().count();
-            state.clear_selection();
+            state.begin_again(self.props.value.as_ref(), self.props.password);
         }
         // Release the borrow: each key group below re-borrows on entry so
         // `&mut self` handlers never alias a live edit borrow.
@@ -1910,14 +1906,16 @@ impl Render for InputEntity {
 
         // Get display state from edit_state
         // Photon delta 14 (#427): with the focus and no edit yet, the field is drawn as the edit
-        // will begin (`ensure_editing_state`): the owner's value, the caret at its end. The edit
-        // begins when the platform first asks for the selection, or at the first key, and
-        // nothing on screen may depend on that: a question asks for no frame.
+        // will begin (`ensure_editing_state`): the owner's value, the caret at its end or where
+        // it was when the window was left (delta 18). The edit begins when the platform first
+        // asks for the selection, or at the first key, and nothing on screen may depend on that:
+        // a question asks for no frame.
         let state = self.edit_state.borrow();
         let (cursor_pos, selection_anchor) = if state.editing {
             (state.cursor, state.selection_anchor.filter(|_| editing))
         } else {
-            (props.value.chars().count(), None)
+            let (cursor, anchor) = state.begins_at(&props.value);
+            (cursor, anchor.filter(|_| editing))
         };
         let marked = state.marked_range;
         // A secure text field's edit text is not copied to be drawn: only its mask is.
@@ -2209,8 +2207,10 @@ impl Render for InputEntity {
                 } else {
                     CaretAt::EndOf(pieces.len())
                 };
+                let selection_debug_id = format!("{}-selection", props.id);
                 pieces.push(
                     div()
+                        .debug_selector(move || selection_debug_id)
                         .bg(selection_bg)
                         .child(Self::drawn_piece(sel_start, selected, &mut drawn))
                         .into_any_element(),
@@ -2431,6 +2431,10 @@ impl RenderOnce for Input {
                     }
                     if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
+                            // Photon delta 18: the person comes back to the same place.
+                            if still_focused {
+                                model.edit_state.borrow_mut().note_rest();
+                            }
                             model.commit_edit(window, cx);
                         });
                     }
@@ -2452,6 +2456,7 @@ impl RenderOnce for Input {
             {
                 let mut state = edit_state.borrow_mut();
                 state.set_secure(self.password);
+                state.forget_rest_unless(focus_handle.is_focused(window), &self.value);
                 state.sync_external_value(&model.props.value, &self.value);
             }
             model.props = self;

@@ -12,7 +12,8 @@
 //! - A field that comes back (a new entity under the same id) continues an edit only if it is
 //!   an ordinary field that kept focus all the while and whose owner still gives the value it
 //!   gave when the field was last drawn: that is a field scrolled out of a list and back in.
-//!   In every other case the edit ended with the field that went away.
+//!   In every other case the edit ended with the field that went away. The place of the caret that
+//!   is kept when a window is left (Photon delta 18) goes by the same rule.
 //!
 //! - An owner may end a field's edit itself ([`close_input_edit`]).
 //!
@@ -91,7 +92,7 @@ pub(super) fn note_drawn(
     let Ok(mut state) = state.try_borrow_mut() else {
         return;
     };
-    if state.editing {
+    if state.editing || state.has_rest() {
         let unchanged = previous
             .is_some_and(|previous| !previous.secure && previous.owner_value == owner_value);
         if !continues(secure, focused, unchanged) {

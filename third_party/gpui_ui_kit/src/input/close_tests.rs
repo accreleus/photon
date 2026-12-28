@@ -4,7 +4,8 @@ use super::super::{EDIT_STATES, INPUT_ENTITIES, Input, InputEntity, secure_text_
 use super::{close_input_edit, continues};
 use gpui::prelude::*;
 use gpui::{
-    Context, ElementId, FocusHandle, SharedString, TestAppContext, VisualTestContext, Window, div,
+    Bounds, Context, ElementId, FocusHandle, Pixels, SharedString, TestAppContext,
+    VisualTestContext, Window, div,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -124,6 +125,23 @@ impl<'a> Rig<'a> {
         self.draw();
     }
 
+    /// Where the caret of the field `id` is drawn, or else its selection.
+    fn drawn(&mut self, id: &str) -> (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
+        // `debug_bounds` takes a name that lives as long as the program.
+        let mut find = |part: &str| self.cx.debug_bounds(format!("{id}-{part}").leak());
+        (find("cursor"), find("selection"))
+    }
+
+    /// The caret's place is kept for the field `id`, for when the window is back.
+    fn has_rest(&self, id: &'static str) -> bool {
+        EDIT_STATES.with(|states| {
+            states
+                .borrow()
+                .get(&ElementId::Name(SharedString::from(id)))
+                .is_some_and(|state| state.borrow().has_rest())
+        })
+    }
+
     /// The edit kept for the field `id`: whether one is open, and its text.
     fn kept(&self, id: &'static str) -> (bool, String) {
         EDIT_STATES.with(|states| {
@@ -226,9 +244,150 @@ fn a_secure_field_keeps_nothing_in_a_window_that_is_not_active(cx: &mut TestAppC
     rig.type_text("made-up");
     rig.cx.deactivate_window();
     rig.draw();
+    assert!(
+        rig.has_rest(SECRET),
+        "the caret's place, for when it is back"
+    );
 
     rig.show(false, |_, _, _| {});
     assert_eq!(rig.kept(SECRET), (false, String::new()));
+    assert!(!rig.has_rest(SECRET));
+}
+
+/// A form that closes while the window is away, and is there again with a text as long as the
+/// one before: the caret is at the end of a text the person has not been in.
+#[gpui::test]
+fn the_carets_place_goes_with_the_form(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for (id, pick, value) in [
+        (
+            NAME,
+            (|form| &form.name) as fn(&Form) -> &FocusHandle,
+            (|owner| &owner.name) as fn(&Owner) -> &RefCell<String>,
+        ),
+        (SECRET, |form| &form.secret, |owner| &owner.secret),
+    ] {
+        rig.focus(pick);
+        rig.type_text("abc");
+        rig.cx.simulate_keystrokes("left left");
+        rig.draw();
+        rig.cx.deactivate_window();
+        rig.draw();
+        assert!(rig.has_rest(id));
+
+        rig.show(false, |_, _, _| {});
+        let owner = Rc::clone(&rig.owner);
+        rig.show(true, |_, _, _| {
+            "new".clone_into(&mut value(&owner).borrow_mut())
+        });
+        assert!(!rig.has_rest(id));
+        rig.cx.update(|window, _| window.activate_window());
+        rig.draw();
+        rig.type_text("x");
+        assert_eq!(*value(&rig.owner).borrow(), "newx");
+    }
+}
+
+/// Leave the window and come back, each with a frame.
+fn leave_and_return(rig: &mut Rig<'_>) {
+    rig.cx.deactivate_window();
+    rig.draw();
+    rig.cx.update(|window, _| window.activate_window());
+    rig.draw();
+}
+
+/// Another tab or window, and back (#385): the person types on where the caret was.
+#[gpui::test]
+fn the_caret_is_where_it_was_after_the_window_was_left(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for (id, pick, value) in [
+        (
+            NAME,
+            (|form| &form.name) as fn(&Form) -> &FocusHandle,
+            (|owner| &owner.name) as fn(&Owner) -> &RefCell<String>,
+        ),
+        (SECRET, |form| &form.secret, |owner| &owner.secret),
+    ] {
+        rig.focus(pick);
+        rig.type_text("abcdef");
+        let at_the_end = rig.drawn(id);
+        rig.cx.simulate_keystrokes("left left left");
+        rig.draw();
+        let before = rig.drawn(id);
+        assert!(before.0.is_some() && before != at_the_end);
+        leave_and_return(&mut rig);
+        assert_eq!(rig.drawn(id), before, "the caret is drawn there");
+        rig.type_text("x");
+        assert_eq!(*value(&rig.owner).borrow(), "abcxdef");
+        // By a key too, and twice in a row with nothing typed between.
+        leave_and_return(&mut rig);
+        leave_and_return(&mut rig);
+        rig.cx.simulate_keystrokes("backspace");
+        rig.draw();
+        assert_eq!(*value(&rig.owner).borrow(), "abcdef");
+        // A selection is there again, in sight, and the next letter takes its place.
+        rig.cx.simulate_keystrokes("shift-right shift-right");
+        rig.draw();
+        let before = rig.drawn(id);
+        assert!(before.0.is_none() && before.1.is_some());
+        leave_and_return(&mut rig);
+        assert_eq!(rig.drawn(id), before, "the selection is drawn");
+        rig.type_text("y");
+        assert_eq!(*value(&rig.owner).borrow(), "abcyf");
+    }
+}
+
+/// The place is the window's leaving only: a field that lost the focus to another one begins at its
+/// end, and so does one whose owner gave it a text of another length meanwhile.
+#[gpui::test]
+fn the_caret_is_at_the_end_after_the_focus_was_elsewhere(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let into_the_middle = |rig: &mut Rig<'_>| {
+        rig.focus(|form| &form.name);
+        rig.cx.simulate_keystrokes("left left");
+        rig.draw();
+    };
+    rig.focus(|form| &form.name);
+    rig.type_text("abcd");
+    into_the_middle(&mut rig);
+    rig.focus(|form| &form.elsewhere);
+    rig.focus(|form| &form.name);
+    rig.type_text("1");
+    assert_eq!(*rig.owner.name.borrow(), "abcd1");
+
+    // The focus goes elsewhere while the window is away, and comes back to the field later.
+    into_the_middle(&mut rig);
+    rig.cx.deactivate_window();
+    rig.draw();
+    rig.focus(|form| &form.elsewhere);
+    rig.cx.update(|window, _| window.activate_window());
+    rig.draw();
+    rig.focus(|form| &form.name);
+    rig.type_text("2");
+    assert_eq!(*rig.owner.name.borrow(), "abcd12");
+
+    into_the_middle(&mut rig);
+    rig.cx.deactivate_window();
+    rig.draw();
+    let owner = Rc::clone(&rig.owner);
+    rig.show(true, |_, _, _| {
+        "new".clone_into(&mut owner.name.borrow_mut())
+    });
+    assert!(!rig.has_rest(NAME), "a text of another length");
+    rig.cx.update(|window, _| window.activate_window());
+    rig.draw();
+    rig.type_text("3");
+    assert_eq!(*rig.owner.name.borrow(), "new3");
+
+    // A sign-in that empties its password while the window is away.
+    rig.focus(|form| &form.secret);
+    rig.type_text("made-up");
+    rig.cx.deactivate_window();
+    rig.draw();
+    assert!(rig.has_rest(SECRET));
+    let owner = Rc::clone(&rig.owner);
+    rig.show(true, |_, _, _| owner.secret.borrow_mut().clear());
+    assert!(!rig.has_rest(SECRET));
 }
 
 #[gpui::test]

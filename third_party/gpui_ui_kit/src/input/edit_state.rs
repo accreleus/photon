@@ -63,6 +63,17 @@ pub struct EditState {
     /// text buffer is overwritten when the edit ends, when the text is replaced or outgrows
     /// the buffer, and when the state is removed (`discard`).
     secure: bool,
+    /// Where the caret was when the window was left with the focus still on the field
+    /// (Photon delta 18): the next edit begins there. No text.
+    rest: Option<Rest>,
+}
+
+/// The caret and the selection of an edit that ended, and how long its text was.
+#[derive(Clone, Copy, PartialEq)]
+struct Rest {
+    cursor: usize,
+    selection_anchor: Option<usize>,
+    chars: usize,
 }
 
 impl std::fmt::Debug for EditState {
@@ -81,6 +92,20 @@ impl std::fmt::Debug for EditState {
     }
 }
 
+/// Where in `text` the grapheme cluster begins that `char_idx` is in, both in characters. An
+/// index past the text's end is its end.
+fn grapheme_start(text: &str, char_idx: usize) -> usize {
+    let mut start = 0;
+    for grapheme in text.graphemes(true) {
+        let next = start + grapheme.chars().count();
+        if next > char_idx {
+            break;
+        }
+        start = next;
+    }
+    start
+}
+
 impl EditState {
     const MAX_UNDO_HISTORY: usize = 200;
     /// The room a secure state's buffer starts with, so that typing a password does not
@@ -94,6 +119,55 @@ impl EditState {
         state.load_text(value);
         state.cursor = state.text.chars().count();
         state
+    }
+
+    /// Where an edit of `value` begins in the field of this state, with the focus on it: the
+    /// caret and the selection's other end. At the end, or where they were when the window was
+    /// left, if the text is as long as it was then. The field is drawn by this too, before the
+    /// edit begins.
+    pub(super) fn begins_at(&self, value: &str) -> (usize, Option<usize>) {
+        let chars = value.chars().count();
+        self.rest
+            .filter(|rest| rest.chars == chars)
+            .map_or((chars, None), |rest| {
+                // Another text of the same length can have its letters elsewhere.
+                let anchor = rest.selection_anchor;
+                (
+                    grapheme_start(value, rest.cursor),
+                    anchor.map(|anchor| grapheme_start(value, anchor)),
+                )
+            })
+    }
+
+    /// A new edit of `value` in the field of this state ([`Self::begins_at`]).
+    pub(super) fn begin_again(&mut self, value: &str, secure: bool) {
+        let (cursor, selection_anchor) = self.begins_at(value);
+        *self = Self::begin(value, secure);
+        self.cursor = cursor;
+        self.selection_anchor = selection_anchor;
+    }
+
+    /// Where the caret is in an edit that is about to end because the window is left.
+    pub(super) fn note_rest(&mut self) {
+        if self.editing {
+            self.rest = Some(Rest {
+                cursor: self.cursor,
+                selection_anchor: self.selection_anchor,
+                chars: self.text.chars().count(),
+            });
+        }
+    }
+
+    /// The next edit begins as any other: the focus is elsewhere, or the owner has given a text
+    /// that is not as long as the one it was in (a sign-in that empties its password).
+    pub(super) fn forget_rest_unless(&mut self, focused: bool, value: &str) {
+        self.rest = self
+            .rest
+            .filter(|rest| focused && rest.chars == value.chars().count());
+    }
+
+    pub(super) fn has_rest(&self) -> bool {
+        self.rest.is_some()
     }
 
     /// Say whether this is a secure text field's state. Becoming one drops the history.
@@ -273,6 +347,7 @@ impl EditState {
     /// Discard an uncommitted edit without retaining its raw text or history.
     pub(super) fn abandon_edit(&mut self) {
         self.editing = false;
+        self.rest = None;
         self.marked_range = None;
         self.clear_selection();
         self.is_dragging = false;
@@ -297,6 +372,7 @@ impl EditState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             secure: false,
+            rest: None,
         }
     }
 
@@ -346,15 +422,7 @@ impl EditState {
     ///
     /// A `char_idx` already on a cluster boundary returns itself.
     pub(super) fn snap_to_grapheme(&self, char_idx: usize) -> usize {
-        let byte = self.char_index_to_byte(char_idx);
-        let mut char_pos = 0usize;
-        for (grapheme_byte, grapheme) in self.text.grapheme_indices(true) {
-            if grapheme_byte + grapheme.len() > byte {
-                return char_pos;
-            }
-            char_pos += grapheme.chars().count();
-        }
-        char_pos
+        grapheme_start(&self.text, char_idx)
     }
 
     /// Character index one grapheme cluster after `char_idx`.
@@ -776,6 +844,20 @@ impl EditState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_begins_where_the_caret_was_and_never_inside_a_letter() {
+        let mut state = EditState::begin("abcd", false);
+        state.cursor = 1;
+        state.selection_anchor = Some(3);
+        state.note_rest();
+        assert_eq!(state.begins_at("abcd"), (1, Some(3)));
+        assert_eq!(state.begins_at("abc"), (3, None), "another length");
+        // As long as it was, and its first letter is two characters.
+        assert_eq!(state.begins_at("e\u{301}xy"), (0, Some(3)));
+        state.begin_again("e\u{301}xy", false);
+        assert_eq!((state.cursor, state.selection_anchor), (0, Some(3)));
+    }
 
     #[test]
     fn grapheme_clusters_move_and_delete_as_units() {
