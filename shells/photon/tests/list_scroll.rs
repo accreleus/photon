@@ -25,6 +25,7 @@ use gpui::{
 use photon::device::Form;
 use photon::elements;
 use photon::model::account::{account_layout, AccountLayout};
+use photon::model::launch_options::OptionRow;
 use photon::model::touch::Posture;
 use photon::screens::{self, Actions, Chrome, Focus, Frame, Page, Palette, Ring, Screen, Ui};
 use photon::theme::Layout;
@@ -199,6 +200,14 @@ fn ring_in_view(list: &ScrollHandle, id: &str) -> bool {
         && ring.right() <= view.right()
         && view.top() <= ring.top()
         && ring.bottom() <= view.bottom()
+}
+
+/// Whether all of the row `id` lies inside `list`'s view, or its top where the view is lower.
+fn row_in_view(list: &ScrollHandle, id: &str) -> bool {
+    let row = photon::theme::placed(id).unwrap_or_else(|| panic!("{id} was not drawn"));
+    let view = list.bounds().dilate(px(1.0));
+    let top = view.top() <= row.top() && row.top() < view.bottom();
+    top && (row.bottom() <= view.bottom() || row.size.height > view.size.height)
 }
 
 /// The windows the palette is tried in: a phone held sideways, and a low window on a desktop.
@@ -597,31 +606,51 @@ fn account_sections_that_fit_do_not_scroll() {
     }
 }
 
+/// The launch options open over a game's page, their list, and each column's title and rows.
+fn launch_options(
+    form: Form,
+    window: (f32, f32),
+) -> (Rig, ScrollHandle, [(&'static str, Vec<OptionRow>); 3]) {
+    let screen = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "options-default")
+        .expect("the launch options' fixture")
+        .screen;
+    let Screen::Frame(frame) = &screen else {
+        panic!("not a frame");
+    };
+    let Page::Game(game) = &frame.page else {
+        panic!("not a game page");
+    };
+    let columns = &game.options.as_ref().expect("the options are open").columns;
+    let columns = [
+        ("Codec", columns.codec.clone()),
+        ("Frame rate", columns.fps.clone()),
+        ("Resolution", columns.resolution.clone()),
+    ];
+    let rig = rig(screen, form, window);
+    let list = rig.focus.options_scroll.clone();
+    (rig, list, columns)
+}
+
+/// The columns beside each other, each with the line before it, end where the tallest one does, and not
+/// above `at_least`.
+fn lines_go_all_the_way_down(columns: &[(&'static str, Vec<OptionRow>); 3], at_least: f32) {
+    let place = |id: String| photon::theme::placed(&id).unwrap_or_else(|| panic!("no {id}"));
+    let held = columns
+        .iter()
+        .map(|(title, _)| f32::from(place(elements::options_end(title)).bottom()))
+        .fold(at_least, f32::max);
+    for (title, _) in columns {
+        let line = f32::from(place(elements::options_column(title)).bottom());
+        assert!(line >= held - 1.0, "{title} ends at {line}, not at {held}");
+    }
+}
+
 /// The launch options beside each other in a window lower than they are, as on a large phone held
 /// sideways: every choice can be reached with the finger, and the lines between the columns go all the
 /// way down.
 fn every_launch_option_can_be_reached() {
-    let options = |form: Form, window: (f32, f32)| {
-        let screen = photon::fixtures::all()
-            .into_iter()
-            .find(|fixture| fixture.name == "options-default")
-            .expect("the launch options' fixture")
-            .screen;
-        let Screen::Frame(frame) = &screen else {
-            panic!("not a frame");
-        };
-        let Page::Game(game) = &frame.page else {
-            panic!("not a game page");
-        };
-        let columns = &game.options.as_ref().expect("the options are open").columns;
-        let last: Vec<String> = [&columns.codec, &columns.fps, &columns.resolution]
-            .into_iter()
-            .map(|rows| rows.last().expect("a row").id.clone())
-            .collect();
-        let rig = rig(screen, form, window);
-        let list = rig.focus.options_scroll.clone();
-        (rig, list, last)
-    };
     for low in [
         (Form::Phone, (914.0, 411.0)),
         (Form::Phone, (956.0, 440.0)),
@@ -629,25 +658,31 @@ fn every_launch_option_can_be_reached() {
         (Form::Phone, (411.0, 700.0)),
         (Form::Mac, (1120.0, 420.0)),
     ] {
-        let (mut rig, list, last) = options(low.0, low.1);
+        let (mut rig, list, columns) = launch_options(low.0, low.1);
         assert!(
             f32::from(list.max_offset().y) > 20.0,
             "{low:?}: room to scroll"
         );
-        for id in last {
+        // The narrower ones stack the columns.
+        if low.1 .0 > 900.0 {
+            lines_go_all_the_way_down(&columns, 0.0);
+        }
+        for (_, rows) in &columns {
+            let id = &rows.last().expect("a row").id;
             // As far down as it goes, or until the row shows (the figures may be under the rows).
             for _ in 0..200 {
-                if in_view(&list, &id) {
+                if in_view(&list, id) {
                     break;
                 }
                 rig.scroll(&list, 20.0);
             }
-            assert!(in_view(&list, &id), "{low:?}: {id} can be reached");
+            assert!(in_view(&list, id), "{low:?}: {id} can be reached");
             rig.scroll(&list, -10_000.0);
             assert_eq!(offset(&list), 0.0, "{low:?}: and back");
         }
     }
-    let (_, list, _) = options(Form::Mac, (1120.0, 900.0));
+    let (_, list, columns) = launch_options(Form::Mac, (1120.0, 900.0));
+    lines_go_all_the_way_down(&columns, f32::from(list.bounds().bottom()));
     assert_eq!(
         f32::from(list.max_offset().y),
         0.0,
@@ -655,7 +690,122 @@ fn every_launch_option_can_be_reached() {
     );
 }
 
+/// With a key or a controller, where focus is only ever on a choice (#402): the last row of a column
+/// brings the hint under it into view, and the first one its title, beside each other or stacked, in
+/// a low window, on a phone and on the TV.
+fn the_options_titles_and_hints_come_with_the_ring() {
+    for low in [
+        (Form::Phone, (914.0, 411.0)),
+        (Form::Phone, (411.0, 700.0)),
+        (Form::Mac, (1120.0, 420.0)),
+        (Form::Tv, (1280.0, 720.0)),
+        (Form::Tv, (1280.0, 560.0)),
+    ] {
+        let (mut rig, list, columns) = launch_options(low.0, low.1);
+        assert!(
+            f32::from(list.max_offset().y) > 20.0,
+            "{low:?}: room to scroll"
+        );
+        for (title, rows) in &columns {
+            let on: Vec<&str> = rows
+                .iter()
+                .filter(|row| row.enabled)
+                .map(|row| row.id.as_str())
+                .collect();
+            let (first, last) = (on[0], on[on.len() - 1]);
+            for (id, end) in [(last, "hint"), (first, "title"), (last, "hint again")] {
+                rig.ring_on(Some(id));
+                let place = |id: String| photon::theme::placed(&id).unwrap();
+                let row = place(id.to_owned());
+                let view = list.bounds();
+                assert!(row_in_view(&list, id), "{low:?}: {id} is shown");
+                // All of it, or as much as there is room for with the row (a column may end with
+                // choices this device cannot make).
+                let (part, seen) = if end == "title" {
+                    let title = place(elements::options_title(title));
+                    let room = row.bottom() - title.top() > view.size.height - px(1.0);
+                    let full = room && (row.bottom() - view.bottom()).abs() < px(24.0);
+                    (title, view.top() <= title.top() || full)
+                } else {
+                    let end = place(elements::options_end(title));
+                    let room = end.bottom() - row.top() > view.size.height - px(1.0);
+                    let full = room && (row.top() - view.top()).abs() < px(24.0);
+                    (end, end.bottom() <= view.bottom() || full)
+                };
+                assert!(
+                    seen,
+                    "{low:?}: {title}'s {end}: {part:?}, {row:?} in {view:?}"
+                );
+            }
+        }
+        // The figures and the verdict of a short panel are under the last of them.
+        let end = f32::from(list.offset().y + list.max_offset().y);
+        if low.0 == Form::Phone {
+            assert!(end.abs() < 1.0, "{low:?}: {end} left under the last row");
+        }
+    }
+}
+
+/// Where there is no room for a title or a hint beside its row, the row is what shows.
+fn a_very_low_list_shows_the_row() {
+    let (mut rig, list, columns) = launch_options(Form::Phone, (914.0, 310.0));
+    for (_, rows) in &columns {
+        for row in rows
+            .iter()
+            .chain(rows.iter().rev())
+            .filter(|row| row.enabled)
+        {
+            rig.ring_on(Some(&row.id));
+            assert!(row_in_view(&list, &row.id), "{} is shown", row.id);
+        }
+    }
+}
+
+/// A mouse gives a row the focus as its button goes down, with no ring in sight: a row in full view
+/// stays under the pointer, or the click would be lost.
+fn a_press_on_an_option_in_view_moves_nothing() {
+    for low in [
+        (Form::Phone, (914.0, 411.0)),
+        (Form::Phone, (411.0, 700.0)),
+        (Form::Mac, (1120.0, 420.0)),
+    ] {
+        let (mut rig, list, columns) = launch_options(low.0, low.1);
+        for (title, rows) in &columns {
+            for row in [rows.first().unwrap(), rows.last().unwrap()] {
+                let id = &row.id;
+                // Just in view: what is above or under it is not.
+                let first = id == &rows[0].id;
+                rig.ring_on(None);
+                rig.scroll(&list, if first { 10_000.0 } else { -10_000.0 });
+                for _ in 0..400 {
+                    if ring_in_view(&list, id) {
+                        break;
+                    }
+                    rig.scroll(&list, if first { -2.0 } else { 2.0 });
+                }
+                assert!(ring_in_view(&list, id), "{low:?}: {title}: {id} is in view");
+                let before = offset(&list);
+                rig.ring.borrow_mut().focused = Some(id.clone().into());
+                rig.draw();
+                assert_eq!(offset(&list), before, "{low:?}: {title}: {id} has moved");
+            }
+        }
+    }
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_very_low_list_shows_the_row",
+        a_very_low_list_shows_the_row,
+    ),
+    (
+        "a_press_on_an_option_in_view_moves_nothing",
+        a_press_on_an_option_in_view_moves_nothing,
+    ),
+    (
+        "the_options_titles_and_hints_come_with_the_ring",
+        the_options_titles_and_hints_come_with_the_ring,
+    ),
     (
         "every_launch_option_can_be_reached",
         every_launch_option_can_be_reached,
