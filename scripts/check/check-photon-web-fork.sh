@@ -96,6 +96,8 @@ asks() {
 # A composition: which input it began in, and whether a key, an edit or an update is still its own.
 asks events.rs "composition::key_is_the_compositions("
 asks events.rs "composition::is_shortcut("
+# A key press carries its character, also one of several bytes.
+asks events.rs "composition::key_is_a_character("
 asks events.rs "Composition::started(this.focused_text_input())" 2
 asks events.rs "composition::input_is_the_compositions(&event.input_type())" 2
 asks events.rs "this.composition.replace(Composition::Idle).applies()"

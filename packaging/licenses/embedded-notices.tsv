@@ -62,7 +62,7 @@
 #   microsoft-terminal-1283c0f5: the commit the comments in gpui name. The file has CRLF line
 #     endings; the notices carry it with LF.
 commit	*	https://github.com/pierreaubert/sotf-3rdparties	233ef4e2dccd42e50ed1d5d63c729cbfe8506722
-commit	*	https://github.com/accreleus/sotf-3rdparties	85a470da3ba3cded831f2d15c620f96f49e461e1
+commit	*	https://github.com/accreleus/sotf-3rdparties	34329a839350386a37e6eeb14603751fbbe28b8b
 commit	block	https://github.com/pierreaubert/sotf-3rdparties	5a4634af0916b5f53effa5ef6340efd90af32285
 commit	*	https://github.com/pierreaubert/gpui-toolkit	eb292cf5b114b190cd0bd053203d8fa9b44e75c6
 licence	sotf-collections	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/collections	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
