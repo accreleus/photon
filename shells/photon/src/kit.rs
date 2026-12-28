@@ -2290,6 +2290,10 @@ pub fn card() -> gpui_ui_kit::Card {
 /// set) so password managers and assistive technology identify form fields.
 pub use gpui_ui_kit::InputKind as FieldKind;
 
+/// Whether the text field with keyboard focus in a window is a password field, by the kit's rule. For
+/// a host's backend (`set_secure_text_input_source`).
+pub use gpui_ui_kit::secure_text_input;
+
 /// How Tab / Shift-Tab behaves when a [`Field`] has focus.
 ///
 /// Every enabled field is a Tab stop (`tab_stop(enabled)`; a disabled one is skipped). This controls only whether

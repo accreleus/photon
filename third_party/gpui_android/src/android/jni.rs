@@ -1880,6 +1880,15 @@ pub(crate) fn restart_text_input() {
     }
 }
 
+/// Have the input method told where the cursor is, in the connection that is open.
+pub(crate) fn tell_text_cursor() {
+    tell_activity(
+        jni::jni_str!("gpuiTellTextCursor"),
+        jni::jni_sig!("()V"),
+        &[],
+    );
+}
+
 /// Ask for the pointer capture (a mouse then moves without its cursor), or
 /// give it up. The answer comes as `raw_input::RawInput::PointerCapture`.
 pub fn set_pointer_capture(on: bool) {
@@ -2290,6 +2299,47 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOpenConnection(
         opened.connection
     } else {
         0
+    }
+}
+
+/// For `EditorInfo`: the text of the field that `connection` was just opened to, and
+/// in `selection` its start and end. Null where the text is not known, and always for
+/// a password.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInitialText(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    connection: i64,
+    selection: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    let initial = crate::TEXT_INPUT.lock().initial(connection);
+    let Some(initial) = initial else {
+        return std::ptr::null_mut();
+    };
+    if unsafe { answer_with(env, selection, &[initial.start, initial.end]) } {
+        unsafe { returned_string(env, &initial.text) }
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// In `selection`, where the open connection's is, for
+/// `InputMethodManager.updateSelection`. False when the input method is not to be
+/// told now ([`crate::text_input::TextInput::placed`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeTextCursor(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    selection: *mut std::ffi::c_void,
+) -> u8 {
+    let placed = crate::TEXT_INPUT.lock().placed();
+    match placed {
+        Some(placed) => u8::from(unsafe { answer_with(env, selection, &placed) }),
+        None => {
+            // It may have to open another connection after a frame.
+            wake_for_text();
+            0
+        }
     }
 }
 

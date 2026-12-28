@@ -94,6 +94,36 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
     }
 }
 
+thread_local! {
+    static SECURE_SOURCE: std::cell::Cell<Option<fn(gpui::WindowId) -> bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Say how this backend learns that the text input with keyboard focus in a window is a
+/// password field: the app passes the toolkit's `secure_text_input` before it opens a
+/// window (`gpui-ui-kit`'s `input/secure.rs` has the rule). Such a field is one to the
+/// input method, whatever keyboard was asked for, and its text is not asked for. On
+/// GPUI's thread.
+pub fn set_secure_text_input_source(source: fn(gpui::WindowId) -> bool) {
+    SECURE_SOURCE.set(Some(source));
+}
+
+/// What the source says of `window`, whose input handler is being installed. Without a
+/// source no field's text is asked for, which is an error of the app's.
+#[cfg(target_os = "android")]
+pub(crate) fn secure_text_input(window: gpui::WindowId) -> Option<bool> {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let source = SECURE_SOURCE.get();
+    if source.is_none() && !SAID.swap(true, Ordering::Relaxed) {
+        log::error!(
+            "gpui-android: no secure text input source is set (set_secure_text_input_source): \
+             the input method is told of no field's text"
+        );
+    }
+    debug_assert!(source.is_some(), "no secure text input source is set");
+    source.map(|secure| secure(window))
+}
+
 /// Dismiss the software keyboard: no text field has focus.
 pub fn hide_keyboard() {
     #[cfg(target_os = "android")]

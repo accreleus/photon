@@ -82,6 +82,8 @@ for name in $alone; do
     rustc "+$TOOLCHAIN" --edition 2024 --test "$backend/$name.rs" -o "$tests/$name"
     "$tests/$name" --quiet
 done
+echo "text_input, with a field that tells its text"
+GPUI_TEXT_KNOWN=1 "$tests/text_input" --quiet
 
 cd "$REPO_ROOT/shells/photon"
 echo "==> [photon-android 2] the debug APK's features"

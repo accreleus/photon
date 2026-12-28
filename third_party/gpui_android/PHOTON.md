@@ -105,9 +105,26 @@ The licence files here:
      `setComposingRegion`, and `replaceText`, by which Android 14 and later replace a word with a
      picked suggestion and which did nothing before), in checked UTF-16. Composing and committed text
      take the place of the composing text. Deleting around a selection leaves the selection.
+   - *What stands in the field* (#436). The view starts as the field's text and selection, which
+     `EditorInfo` has as well: `initialSelStart` and `initialSelEnd`, and from Android 11 (API 30) the
+     initial surrounding text; before that the input method gets the text when it asks its connection.
+     `open` runs on Android's UI thread and cannot read the field, so GPUI's thread keeps the text of its
+     last reading. A field that has just got focus is not known before it is drawn: a connection opened
+     by then starts empty, and if there is text, another follows after the frame. The text goes when the
+     focus does. View and field are compared when nothing waits, so a field that takes less than was
+     typed gets another connection too. A **password's** text is never asked of its field for this: the
+     connection says nothing of it, not its length either, and answers with stand-ins for what was typed
+     through it. What a password is, the drawn field says itself, by the toolkit's rule
+     (`third_party/gpui_ui_kit/src/input/secure.rs`): the app passes `gpui_ui_kit::secure_text_input` to the
+     new `set_secure_text_input_source` before it opens a window, and the window asks it when GPUI installs
+     an input handler. The keyboard that was asked for counts as well, so either is enough
+     (`TextInput::is_secret`, `wants_text`): a field that says it is a password is given to the input method
+     as one, though another keyboard was asked for. Without a source no field's text is asked for, and the
+     log says so once; a debug build stops.
    - *Queries.* Each takes one native call and answers from one moment: the text around the cursor
-     with its ranges, and a new connection with its own field's `EditorInfo`. An ended connection is
-     answered null.
+     with its ranges. A new connection takes two for its `EditorInfo`: the one that opens it has the
+     field's type and options, and a second the text with its selection, from one moment. An ended
+     connection is answered null.
    - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
      after a frame is drawn, to the field in that frame, and up to the first key that is pressed. An
      event of the native queue (`AndroidWindow::deliver_text`: a key, a touch, a mouse, a controller)
@@ -125,7 +142,11 @@ The licence files here:
      with what is queued: what is typed until the next one is open is refused.
      A key of the device's own that types, deletes, pastes or undoes is no such change: the input
      method goes on, and has another connection with the next frame, or after the word it has begun by
-     then. One that has typed nothing into its connection keeps it. What is composed for a region whose
+     then. One that has typed nothing into its connection keeps it, and is told where the cursor is now
+     (`gpuiTellTextCursor`, `InputMethodManager.updateSelection`), upon which it asks for the text, as with
+     Android's own fields. It is told of no place while an edit of its own waits or a word is under way,
+     which another connection ends; nor when the text is another and the cursor where it was, which
+     Android does not pass on: then it has another connection as well. What is composed for a region whose
      place is not known goes nowhere.
    - *No field.* The activity's view was a text editor at all times, so Android gave it the focus when the
      window opened, or at the first hardware key, and showed the keyboard over a page with no field; the
@@ -365,7 +386,9 @@ Not changed, and known: a captured touchpad moves the pointer with one finger an
 two; a mouse's click is always a single click to GPUI; the system's emoji font
 (COLR v1 from Android 13) is not drawn, since `swash` reads COLR v0 and bitmaps only, and the bitmap font
 that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in its system image;
-`InputMethodManager.updateSelection` is not called.
+the input method is not told of the cursor (`updateSelection`) after its own edits, as Android's own fields
+do, but only after a key of the device's own;
+an input method that asks to be kept up to date with the extracted text (`GET_EXTRACTED_TEXT_MONITOR`) is not.
 
 ## Checking it
 
@@ -376,6 +399,9 @@ too, runs the tests of the files that stand alone, on the machine it is on: `eve
 ```sh
 f=text_input; rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 ```
+
+With `GPUI_TEXT_KNOWN=1` the field tells its text in all of `text_input`'s tests, as every field but a password
+does on Android; the script runs them both ways.
 
 The other tests need crates that Cargo has for Android only: the script compiles them, and
 `docs/testing/android-test-plan.md` has the commands that run them on an emulator, ten of them ignored

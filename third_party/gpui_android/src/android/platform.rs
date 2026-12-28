@@ -1499,7 +1499,7 @@ impl Platform for AndroidPlatform {
 
     fn open_window(
         &self,
-        _handle: AnyWindowHandle,
+        handle: AnyWindowHandle,
         _options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         // Foreign editors stash their window ahead of `run()`; route to
@@ -1519,6 +1519,7 @@ impl Platform for AndroidPlatform {
             return Ok(Box::new(super::window::AndroidPlatformWindow::new(
                 pending.window,
                 display,
+                handle.window_id(),
             )));
         }
         // On Android the native window is created by the system via
@@ -1540,7 +1541,9 @@ impl Platform for AndroidPlatform {
             .map(|d| Rc::new(d.clone()) as Rc<dyn PlatformDisplay>);
 
         Ok(Box::new(super::window::AndroidPlatformWindow::new(
-            window, display,
+            window,
+            display,
+            handle.window_id(),
         )))
     }
 

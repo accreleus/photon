@@ -117,6 +117,7 @@ wired() {
 wired shells/photon/src/main.rs gpui_macos
 wired shells/photon-web/src/lib.rs gpui_web
 wired shells/photon/apple-mobile/src/lib.rs gpui_ios
+wired shells/photon/android/src/lib.rs gpui_android
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "==> [secure fields 4] the iOS backend's rules and the iOS app's text fields"

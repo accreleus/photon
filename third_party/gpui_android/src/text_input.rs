@@ -663,8 +663,16 @@ pub struct Opened {
 /// The one input connection a window has: the input method's view of the
 /// focused field, and the edits that have not reached the field yet.
 ///
-/// The view starts empty, whatever the field holds, and follows the input
-/// method's own edits. A password field's view is made of stand-ins only.
+/// The view starts as the field's text, with the selection where the field has it,
+/// and follows the input method's own edits. The text is what GPUI's thread read
+/// last: `open` is called on another, which cannot ask the field. Where it is not
+/// known, for a field that has not been drawn yet, the view starts empty, and the
+/// input method opens another connection once it is ([`TextInput::follow`]).
+///
+/// A password's text is never asked for: neither of a field that was given focus as
+/// one ([`TextInput::wants_text`]) nor of one that says so itself, whatever it was
+/// given focus as ([`TextInput::is_secret`]). Its view starts empty and is made of
+/// stand-ins only.
 ///
 /// Connections are numbered, and an edit is queued with the number of its
 /// connection. `F` is GPUI's identity of a field: an edit is delivered to the
@@ -675,7 +683,9 @@ pub struct Opened {
 /// view and with no edit by position, until the input method has opened another.
 /// When something changes its text, the input method's view is out of date: the
 /// connection ends there, and what is queued with it. A key the window was given
-/// is no such thing ([`hand_on`]).
+/// is no such thing ([`hand_on`]). An input method that has typed nothing into its
+/// connection keeps it then: its view takes up the field's text, and it is told where
+/// the cursor is, as by Android's own fields ([`TextInput::take_moved`]).
 pub struct TextInput<F> {
     keyboard: Option<KeyboardType>,
     opened: i64,
@@ -690,6 +700,17 @@ pub struct TextInput<F> {
     /// The field being edited and how it was left, once it has been drawn.
     field: Option<F>,
     state: Option<FieldState>,
+    /// The field's text when it was as `state` says. None where it is not known, and
+    /// for a password.
+    text: Option<Vec<u16>>,
+    /// The view is all of the field's text, and not only what was typed into it.
+    whole: bool,
+    /// The input method has changed the text through the open connection.
+    typed: bool,
+    /// How the field was when the input method was last told where the cursor is.
+    told: Option<FieldState>,
+    /// The cursor has moved since, and the view with it.
+    moved: bool,
     changing: Option<Changing>,
     /// A key changed the field, and the input method was composing nothing. It is
     /// given another connection with the next frame, or after the word that it has
@@ -735,6 +756,11 @@ impl<F> TextInput<F> {
             queue: VecDeque::new(),
             field: None,
             state: None,
+            text: None,
+            whole: false,
+            typed: false,
+            told: None,
+            moved: false,
             changing: None,
             stale: false,
             absent: false,
@@ -752,6 +778,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// ([`TextInput::drawn`]); no edit is delivered before that.
     pub fn focus(&mut self, keyboard: Option<KeyboardType>) {
         self.keyboard = keyboard;
+        self.text = None;
         self.stale = false;
         self.accent = 0;
         self.go_blind();
@@ -812,13 +839,55 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.view.clear();
         self.selection = 0..0;
         self.composing = None;
+        self.whole = false;
+        self.moved = false;
+    }
+
+    /// Whether anything waits that changes the text or the selection. A key may, which
+    /// shows once the window has it.
+    fn edits_wait(&self) -> bool {
+        let edit =
+            |event: &ImeEvent| !matches!(event, ImeEvent::FinishComposing | ImeEvent::Key(_));
+        self.queue.iter().any(|(_, event)| edit(event))
+    }
+
+    /// The field's text and selection, as far as they are known.
+    fn known(&self) -> Option<(&Vec<u16>, &Range<usize>)> {
+        let text = self.text.as_ref()?;
+        let selection = self.state.as_ref()?.selection.as_ref()?;
+        let within = selection.start <= selection.end && selection.end <= text.len();
+        within.then_some((text, selection))
+    }
+
+    /// What the view of a new connection starts as. One that is still good has what
+    /// waits in it already.
+    fn beginning(&self) -> Option<(Vec<u16>, Range<usize>)> {
+        if self.whole && !self.blind {
+            return Some((self.view.clone(), self.selection.clone()));
+        }
+        if self.changing.is_some() || self.edits_wait() {
+            return None;
+        }
+        let (text, selection) = self.known()?;
+        Some((text.clone(), selection.clone()))
     }
 
     /// Open a connection to the focused field, in place of the one before.
     /// Nothing without a field.
     pub fn open(&mut self) -> Option<Opened> {
         let options = editor_options(self.keyboard?);
+        let beginning = self.beginning();
         self.clear_view();
+        if let Some((text, selection)) = beginning {
+            self.told = self.state.as_ref().map(|state| FieldState {
+                text: state.text,
+                selection: Some(selection.clone()),
+            });
+            self.view = text;
+            self.selection = selection;
+            self.whole = true;
+        }
+        self.typed = false;
         // The same field, for all this knows: what was typed stays typed.
         self.finish();
         self.opened += 1;
@@ -910,7 +979,130 @@ impl<F: Copy + PartialEq> TextInput<F> {
 
     /// The edits taken last left the field like this.
     pub fn applied(&mut self, state: FieldState) {
-        self.state = Some(state);
+        self.now(state);
+    }
+
+    /// The field is as `state` says. Returns how it was.
+    fn now(&mut self, state: FieldState) -> Option<FieldState> {
+        if !self.has_text_of(&state) {
+            self.text = None;
+        }
+        self.state.replace(state)
+    }
+
+    /// Whether the text of `field`, which has just been read, is to be handed to
+    /// [`TextInput::learn`]. Never a password's: it is not to be taken from its field.
+    fn wants_text(&self, field: F) -> bool {
+        self.keyboard
+            .is_some_and(|keyboard| keyboard != KeyboardType::Password)
+            && self.changing.is_none()
+            && self.field == Some(field)
+            && self.state.is_some()
+            && self.text.is_none()
+    }
+
+    /// `field`, which was just read, says that it is a password. What it was given
+    /// focus as may be of another field, or late. From here on it is one, and an input
+    /// method that has a connection to it as anything else is given another.
+    fn is_secret(&mut self, field: F) {
+        let told = self
+            .keyboard
+            .is_none_or(|keyboard| keyboard == KeyboardType::Password);
+        if told || self.changing.is_some() || self.field != Some(field) {
+            return;
+        }
+        self.keyboard = Some(KeyboardType::Password);
+        self.text = None;
+        self.go_blind();
+        self.stale = false;
+        self.restart |= self.live;
+    }
+
+    /// The text of `field`, as it was just read.
+    fn learn(&mut self, field: F, text: &str) {
+        if self.wants_text(field) {
+            self.text = Some(text.encode_utf16().collect());
+        }
+    }
+
+    /// Have the open connection go by the field where the two differ. Nothing where
+    /// the field's text is not known, nor as long as an edit waits.
+    fn follow(&mut self) {
+        if !self.live || self.blind || self.edits_wait() {
+            return;
+        }
+        let Some((text, selection)) = self.known() else {
+            return;
+        };
+        if self.view == *text && self.selection == *selection {
+            if !self.whole {
+                self.whole = true;
+                self.told = self.state.clone();
+            }
+            return;
+        }
+        let word = self.composing.is_some() || self.word_at_last() != Word::None;
+        if self.whole && !self.typed && !word && !self.moves_unseen() {
+            let (text, selection) = (text.clone(), selection.clone());
+            self.view = text;
+            self.selection = selection;
+            self.moved = true;
+            return;
+        }
+        if self.is_writing() {
+            // After the word.
+            return;
+        }
+        self.go_blind();
+        self.stale = false;
+        self.restart = true;
+    }
+
+    /// Whether the text is another than the input method was told of and the cursor is
+    /// where it was, as after a deletion forwards. Android does not pass that on.
+    fn moves_unseen(&self) -> bool {
+        match (&self.told, &self.state) {
+            (Some(told), Some(state)) => {
+                told.text != state.text && told.selection == state.selection
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the input method is to be told where the cursor is now
+    /// ([`TextInput::placed`]).
+    pub fn take_moved(&mut self) -> bool {
+        let moved = std::mem::take(&mut self.moved) && self.live;
+        if moved {
+            self.told = self.state.clone();
+        }
+        moved
+    }
+
+    /// The selection that the input method is told of now, for
+    /// `InputMethodManager.updateSelection`. Called on the thread that its requests
+    /// come on. Nothing when it has typed or marked a word since the key: it is not
+    /// told of another place in the middle of that, and has another connection after
+    /// the word.
+    pub fn placed(&mut self) -> Option<[i32; 2]> {
+        if !self.live || !self.whole {
+            return None;
+        }
+        if self.typed || self.composing.is_some() {
+            self.stale = true;
+            return None;
+        }
+        let units = |position: usize| i32::try_from(position).ok();
+        Some([units(self.selection.start)?, units(self.selection.end)?])
+    }
+
+    /// What `EditorInfo` says of the text of new connection `connection`: all of it,
+    /// and the selection. Nothing where it is not known, and for a password.
+    pub fn initial(&self, connection: i64) -> Option<Surrounding> {
+        if !self.whole {
+            return None;
+        }
+        self.surrounding(connection, i32::MAX, i32::MAX)
     }
 
     /// A frame was drawn, with this field in it. Returns whether the input
@@ -923,7 +1115,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             let back = std::mem::take(&mut self.absent);
             if let Some(changing) = self.changing.take() {
                 let same_text = self.has_text_of(&state);
-                let known = self.state.replace(state);
+                let known = self.now(state);
                 self.field = Some(field);
                 if same && !same_text {
                     self.end();
@@ -973,7 +1165,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             return;
         }
         let same_text = self.has_text_of(&state);
-        let known = self.state.replace(state);
+        let known = self.now(state);
         if !same_text {
             self.end();
             return;
@@ -1051,7 +1243,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             return;
         }
         let same_text = self.has_text_of(&state);
-        let known = self.state.replace(state);
+        let known = self.now(state);
         // A character typed behind the composing text does not move it. Of
         // anything else (a deletion, a paste, an undo) that is not known.
         let behind = |place: &Range<usize>| {
@@ -1073,9 +1265,14 @@ impl<F: Copy + PartialEq> TextInput<F> {
         }
         self.go_by_the_field(self.opened, known);
         // An input method that has typed nothing into its connection has nothing
-        // that could be out of date: one connection does for many keys.
+        // that could be out of date, or is told where the cursor is now (`follow`):
+        // one connection does for many keys. A word that is under way, if only marked,
+        // is ended first, by another connection; and a view that counts on edits which
+        // still wait is not one of this text.
         let out_of_date = if self.blind {
             self.stale
+        } else if self.whole {
+            self.typed || self.composing.is_some() || self.edits_wait()
         } else {
             !self.view.is_empty()
         };
@@ -1111,6 +1308,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// connection ends once, and not again before the field is back.
     fn gone(&mut self) {
         self.lose();
+        self.text = None;
         if !std::mem::replace(&mut self.absent, true) {
             self.end();
         }
@@ -1360,6 +1558,19 @@ impl<F: Copy + PartialEq> TextInput<F> {
     }
 
     fn request_seeing(&mut self, request: Request) {
+        let changes_text = !matches!(
+            request,
+            Request::ComposeRegion { .. }
+                | Request::FinishComposing
+                | Request::Select { .. }
+                | Request::Key(_)
+        );
+        let queued = self.queue.len();
+        self.edit_view(request);
+        self.typed |= changes_text && self.queue.len() > queued;
+    }
+
+    fn edit_view(&mut self, request: Request) {
         match request {
             Request::Commit { text, cursor } => {
                 let (place, range) = self.composing_place();
@@ -1831,6 +2042,13 @@ pub trait Target {
     /// The field that takes text now, and how it is.
     fn field(&mut self) -> Option<(Self::Field, FieldState)>;
 
+    /// Whether that field says that it is a password. None when it cannot say: then its
+    /// text is not asked for either.
+    fn is_password(&mut self) -> Option<bool>;
+
+    /// The text of that field. Not called for a password.
+    fn text(&mut self) -> Option<String>;
+
     /// Do to that field, whose composing text is `word`, what [`field_edits`] says
     /// of `event`. Returns what the composing text is then.
     fn edit(&mut self, event: ImeEvent, word: Word) -> Word;
@@ -1932,9 +2150,24 @@ fn deliver(target: &mut impl Target) -> bool {
 }
 
 fn record(target: &mut impl Target, edited: bool) {
-    if edited && let Some((_, state)) = target.field() {
+    if edited && let Some((field, state)) = target.field() {
         target.input(|input| input.applied(state));
+        follow(target, field);
     }
+}
+
+/// The input method's view goes by `field`, which has just been read.
+fn follow<T: Target>(target: &mut T, field: T::Field) {
+    match target.is_password() {
+        Some(true) => target.input(|input| input.is_secret(field)),
+        Some(false) if target.input(|input| input.wants_text(field)) => {
+            if let Some(text) = target.text() {
+                target.input(|input| input.learn(field, &text));
+            }
+        }
+        _ => {}
+    }
+    target.input(TextInput::follow);
 }
 
 /// A key from a keyboard of the device's own. What was typed before it goes
@@ -2007,6 +2240,7 @@ pub fn hand_on(target: &mut impl Target, key: Key) {
         && let Some((field, state)) = target.field()
     {
         target.input(|input| input.keyed(field, key, state));
+        follow(target, field);
     }
 }
 
@@ -2062,7 +2296,12 @@ pub fn frame<T: Target>(
     if field.is_none() {
         target.input(TextInput::gone);
     }
-    let restart = target.input(|input| input.drawn(field));
+    let shown = field.as_ref().map(|(field, _)| *field);
+    let mut restart = target.input(|input| input.drawn(field));
+    if let Some(field) = shown {
+        follow(target, field);
+        restart |= target.input(|input| std::mem::take(&mut input.restart));
+    }
     let delivered = deliver(target);
     AfterFrame {
         drawn,
@@ -2248,6 +2487,26 @@ mod tests {
         acts: fn(&mut Field, Key),
         /// What [`escape_press`] said at each of them.
         escapes: Vec<Option<EscapePress>>,
+        /// The field tells its text, as every one on Android but a password. Off, the
+        /// tests are of a connection that begins without it.
+        tells: bool,
+        /// How often it was asked for that.
+        asked: usize,
+        /// The fields that say that they are a password; or none can say.
+        passwords: Option<Vec<u32>>,
+        /// It takes no more than that.
+        room: usize,
+    }
+
+    /// With `GPUI_TEXT_KNOWN=1` the field tells its text in all tests.
+    /// `check-photon-android.sh` runs them both ways.
+    fn text_is_known() -> bool {
+        std::env::var_os("GPUI_TEXT_KNOWN").is_some()
+    }
+
+    /// What the view holds: what was typed through the connection, or all of the field.
+    fn typed_or_all(typed: &'static str, all: &'static str) -> &'static str {
+        if text_is_known() { all } else { typed }
     }
 
     impl Target for Session {
@@ -2276,8 +2535,22 @@ mod tests {
             Some((self.id, FieldState { text, selection }))
         }
 
+        fn is_password(&mut self) -> Option<bool> {
+            Some(self.passwords.as_ref()?.contains(&self.id))
+        }
+
+        fn text(&mut self) -> Option<String> {
+            self.asked += 1;
+            self.tells.then(|| self.field.text())
+        }
+
         fn edit(&mut self, event: ImeEvent, word: Word) -> Word {
-            self.field.receive(event, word)
+            let word = self.field.receive(event, word);
+            if self.field.text.len() > self.room {
+                self.field.text.truncate(self.room);
+                self.field.selection = self.room..self.room;
+            }
+            word
         }
 
         fn dispatch(&mut self, key: Key) -> Option<String> {
@@ -2319,6 +2592,10 @@ mod tests {
 
     impl Session {
         fn on(keyboard: KeyboardType, field: Field) -> Self {
+            Session::telling(text_is_known(), keyboard, field)
+        }
+
+        fn telling(tells: bool, keyboard: KeyboardType, field: Field) -> Self {
             let mut session = Session {
                 input: TextInput::new(),
                 connection: 0,
@@ -2331,6 +2608,10 @@ mod tests {
                 nowhere: false,
                 acts: |_, _| (),
                 escapes: Vec::new(),
+                tells,
+                asked: 0,
+                passwords: Some(Vec::new()),
+                room: usize::MAX,
             };
             session.input.focus(Some(keyboard));
             session.draw();
@@ -2771,11 +3052,11 @@ mod tests {
             assert_eq!(session.draw().restart, reopened);
             assert_eq!(session.send(typed("x")), Outcome::Refused);
             session.reopen();
-            assert_eq!(session.all(), "");
+            assert_eq!(session.all(), typed_or_all("", "rally"));
             session.compose("s");
             session.commit("st");
             assert_eq!(session.field.text(), "rallyst");
-            assert_eq!(session.all(), "st");
+            assert_eq!(session.all(), typed_or_all("st", "rallyst"));
         }
     }
 
@@ -2934,7 +3215,7 @@ mod tests {
         session.reopen();
         session.commit("a");
         assert_eq!(session.field.text(), "xyzanight");
-        assert_eq!(session.all(), "a");
+        assert_eq!(session.all(), typed_or_all("a", "xyzanight"));
     }
 
     #[test]
@@ -3021,7 +3302,7 @@ mod tests {
         assert_eq!(session.field.text(), "abcx x1x");
         session.reopen();
         session.commit("y");
-        assert_eq!(session.all(), "y");
+        assert_eq!(session.all(), typed_or_all("y", "abcx x1xy"));
         // Any number of keys, a held one say, need one connection.
         for asked in [1, 0] {
             let restarts = (0..20).filter(|_| {
@@ -3066,6 +3347,13 @@ mod tests {
                     .next()
                     .unwrap()
                     .to_owned();
+                if text_is_known() && !self.word.is_empty() {
+                    // Of text that stands there it marks the word before it goes on with
+                    // it, as in Android's own fields; else it would be there twice.
+                    let end = i32::try_from(session.input.selection.start).unwrap();
+                    let start = end - i32::try_from(self.word.encode_utf16().count()).unwrap();
+                    let _ = session.send(Request::ComposeRegion { start, end });
+                }
             }
         }
 
@@ -3336,12 +3624,15 @@ mod tests {
                 session.reopen();
             }
             session.show(2);
-            let _ = session.draw();
+            // The early one began without the field's text, where there is one to tell.
+            let owed = session.draw().restart;
+            assert_eq!(owed, early && text_is_known());
             if !early {
                 session.reopen();
             }
             session.field.selection = 0..0;
-            assert!(session.draw().restart);
+            // Asked for once.
+            assert_eq!(session.draw().restart, !owed);
             session.compose("x");
             assert_eq!(session.field.text(), "xabcdef");
         }
@@ -3693,10 +3984,18 @@ mod tests {
 
     impl Writer {
         fn new(dice: &mut Dice) -> Self {
+            Writer::telling(text_is_known(), dice)
+        }
+
+        fn telling(tells: bool, dice: &mut Dice) -> Self {
             let text = &"ABCDEFGH"[..dice.below(9)];
             let at = dice.below(text.len() + 1);
             Writer {
-                session: Session::on(KeyboardType::Default, Field::holding(text, at..at)),
+                session: Session::telling(
+                    tells,
+                    KeyboardType::Default,
+                    Field::holding(text, at..at),
+                ),
                 fresh: 0x4e00,
                 word: String::new(),
                 composes: false,
@@ -5240,19 +5539,21 @@ mod tests {
 
     #[test]
     fn a_suggestion_replaces_a_word_that_was_committed() {
-        // The field held text of its own, which the input method never saw.
+        // The field held text of its own. Where the input method never saw it, its
+        // places count from the first letter it typed.
         let mut session = Session::on(KeyboardType::Default, Field::holding("a ", 2..2));
+        let start = if text_is_known() { 2 } else { 0 };
         for text in ["n", "i", "g", "h", "t"] {
             session.commit(text);
         }
         session.ask(Request::Replace {
-            start: 0,
-            end: 5,
+            start,
+            end: start + 5,
             text: "might ".to_owned(),
             cursor: 1,
         });
         assert_eq!(session.field.text(), "a might ");
-        assert_eq!(session.all(), "might ");
+        assert_eq!(session.all(), typed_or_all("might ", "a might "));
         session.commit("x");
         assert_eq!(session.field.text(), "a might x");
     }
@@ -5632,6 +5933,708 @@ mod tests {
                 };
                 session.ask(request);
                 session.agrees();
+            }
+        }
+    }
+
+    // --- a field with text in it (#436) -----------------------------------
+
+    /// A connection to a field that tells its text.
+    fn knowing(text: &str, selection: Range<usize>) -> Session {
+        let field = Field::holding(text, selection);
+        let mut session = Session::telling(true, KeyboardType::Default, field);
+        session.acts = acts;
+        session
+    }
+
+    /// Backspace, Left and Delete on a keyboard of the device's own.
+    fn acts(field: &mut Field, key: Key) {
+        let at = field.selection.start;
+        match key.code {
+            KEYCODE_DEL => {
+                field.replace(Some(at.saturating_sub(1)..at), "");
+            }
+            KEYCODE_FORWARD_DEL => {
+                field.replace(Some(at..at + 1), "");
+            }
+            KEYCODE_DPAD_LEFT => field.selection = at.saturating_sub(1)..at.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn plain_key(session: &mut Session, code: i32) {
+        hand_on(session, device_key(code, 0, '\0'));
+    }
+
+    fn letter_key(session: &mut Session, letter: char) {
+        hand_on(session, device_key(KEYCODE_A, 0, letter));
+    }
+
+    /// What `EditorInfo` has of the open connection: the text and the selection.
+    fn initial(session: &Session) -> Option<(String, i32, i32)> {
+        let initial = session.input.initial(session.connection)?;
+        assert_eq!(initial.offset, 0, "all of the text");
+        Some((initial.text, initial.start, initial.end))
+    }
+
+    /// What the window does after a frame that asks for no other connection.
+    fn told(session: &mut Session) -> Option<[i32; 2]> {
+        if session.input.take_moved() {
+            session.input.placed()
+        } else {
+            None
+        }
+    }
+
+    /// An input method that goes by the text around the cursor, as Android's do: it
+    /// asks for that when a connection opens and when it is told of another place, and
+    /// takes the word before the cursor back into composition with its next letter.
+    #[derive(Default)]
+    struct Reader {
+        word: Option<String>,
+        opened: usize,
+        told: usize,
+    }
+
+    impl Reader {
+        fn frame(&mut self, session: &mut Session) {
+            if session.draw().restart {
+                let _ = session.input.take_moved();
+                session.reopen();
+                self.opened += 1;
+                self.word = None;
+            } else if told(session).is_some() {
+                self.told += 1;
+                self.word = None;
+            }
+        }
+
+        fn types(&mut self, session: &mut Session, letter: char) {
+            if self.word.is_none() {
+                let around = session.input.surrounding(session.connection, 64, 64);
+                let around = around.expect("the connection is open");
+                let before: String = String::from_utf16(
+                    &around.text.encode_utf16().collect::<Vec<_>>()
+                        [..usize::try_from(around.start).unwrap()],
+                )
+                .unwrap();
+                let word = before.rsplit(' ').next().unwrap().to_owned();
+                let end = around.offset + around.start;
+                let start = end - i32::try_from(word.encode_utf16().count()).unwrap();
+                if start < end {
+                    let region = Request::ComposeRegion { start, end };
+                    assert_ne!(session.send(region), Outcome::Refused);
+                }
+                self.word = Some(word);
+            }
+            let word = self.word.as_mut().unwrap();
+            word.push(letter);
+            let compose = Request::Compose {
+                text: word.clone(),
+                cursor: 1,
+            };
+            assert_ne!(session.send(compose), Outcome::Refused);
+        }
+
+        /// Each with a frame after it.
+        fn writes(&mut self, session: &mut Session, text: &str) {
+            for letter in text.chars() {
+                if letter == ' ' {
+                    self.word = None;
+                    assert_ne!(session.send(Request::FinishComposing), Outcome::Refused);
+                    assert_ne!(session.send(typed(" ")), Outcome::Refused);
+                } else {
+                    self.types(session, letter);
+                }
+                self.frame(session);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_connection_says_what_stands_in_the_field() {
+        for keyboard in [
+            KeyboardType::Default,
+            KeyboardType::EmailAddress,
+            KeyboardType::URL,
+        ] {
+            for (text, selection, before, selected, after) in [
+                ("one two", 7..7, "one two", "", ""),
+                ("one two", 0..0, "", "", "one two"),
+                ("one two", 4..4, "one ", "", "two"),
+                ("one two", 5..5, "one t", "", "wo"),
+                ("one two", 4..7, "one ", "two", ""),
+                // Two units, and on each side of them.
+                ("a\u{1f511}b", 1..1, "a", "", "\u{1f511}b"),
+                ("a\u{1f511}b", 3..3, "a\u{1f511}", "", "b"),
+                ("a\u{1f511}b", 1..3, "a", "\u{1f511}", "b"),
+                ("", 0..0, "", "", ""),
+            ] {
+                let field = Field::holding(text, selection.clone());
+                let session = Session::telling(true, keyboard, field);
+                let units = |position| i32::try_from(position).unwrap();
+                let said = (
+                    text.to_owned(),
+                    units(selection.start),
+                    units(selection.end),
+                );
+                assert_eq!(initial(&session), Some(said), "{text} {selection:?}");
+                let answers = QUERIES.map(|query| session.query(query));
+                assert_eq!(answers, [before, after, selected], "{text} {selection:?}");
+                session.agrees();
+            }
+        }
+    }
+
+    /// The case of the issue: "h", the keyboard closed and opened, "el".
+    #[test]
+    fn a_word_goes_on_after_the_keyboard_was_closed() {
+        // Android opens the connection before the field is drawn, or after.
+        for before in [true, false] {
+            let (mut session, mut reader) = (knowing("", 0..0), Reader::default());
+            reader.writes(&mut session, "h");
+            session.ask(Request::FinishComposing);
+            session.input.focus(Some(KeyboardType::Default));
+            if before {
+                session.reopen();
+                assert_eq!(initial(&session), None, "which field it is, is not known");
+                assert_eq!(session.all(), "");
+            } else {
+                assert!(!session.draw().restart);
+                session.reopen();
+            }
+            reader = Reader::default();
+            reader.frame(&mut session);
+            assert_eq!(reader.opened, usize::from(before));
+            assert_eq!(initial(&session), Some(("h".to_owned(), 1, 1)));
+            reader.writes(&mut session, "el");
+            assert_eq!(reader.word.as_deref(), Some("hel"));
+            assert_eq!(session.field.text(), "hel");
+            session.agrees();
+            assert_eq!(reader.opened, usize::from(before), "and none after that");
+        }
+    }
+
+    #[test]
+    fn an_empty_field_needs_one_connection() {
+        let mut session = knowing("", 0..0);
+        session.input.focus(Some(KeyboardType::Default));
+        session.reopen();
+        assert!(!session.draw().restart);
+        assert_eq!(initial(&session), Some((String::new(), 0, 0)));
+        session.commit("a");
+        session.agrees();
+    }
+
+    /// The other cases of the issue: what comes between two letters on the screen.
+    #[test]
+    fn the_word_around_the_cursor_is_known_after_any_change() {
+        type Between = fn(&mut Session);
+        let cases: [(&str, Between, char, &str, &str); 6] = [
+            (
+                "one twoo",
+                |session| plain_key(session, KEYCODE_DEL),
+                'r',
+                "twor",
+                "one twor",
+            ),
+            (
+                "he",
+                |session| letter_key(session, 'l'),
+                'l',
+                "hell",
+                "hell",
+            ),
+            (
+                "one hel",
+                |session| {
+                    plain_key(session, KEYCODE_DPAD_LEFT);
+                    let _ = session.draw();
+                    session.reopen();
+                    plain_key(session, KEYCODE_DPAD_LEFT);
+                },
+                'a',
+                "ha",
+                "one hael",
+            ),
+            // A tap.
+            (
+                "blue hel",
+                |session| session.field.selection = 2..2,
+                'a',
+                "bla",
+                "blaue hel",
+            ),
+            // Home, and back.
+            (
+                "he",
+                |session| {
+                    session.input.suspend();
+                    session.reopen();
+                },
+                'l',
+                "hel",
+                "hel",
+            ),
+            (
+                "he\u{1f511}",
+                |session| letter_key(session, 'l'),
+                'l',
+                "he\u{1f511}ll",
+                "he\u{1f511}ll",
+            ),
+        ];
+        for (text, between, letter, word, left) in cases {
+            let (mut session, mut reader) = (knowing("", 0..0), Reader::default());
+            reader.writes(&mut session, text);
+            assert_eq!(session.field.text(), text);
+            assert_eq!(reader.opened, 0, "{text}");
+            between(&mut session);
+            // The input method starts over, whether it is asked to or already has.
+            reader.word = None;
+            reader.frame(&mut session);
+            let start = initial(&session).expect("the text is known");
+            assert_eq!(start.0, session.field.text());
+            // What was composed is ended by then.
+            assert!(!session.draw().restart);
+            session.agrees();
+            reader.writes(&mut session, &letter.to_string());
+            assert_eq!(reader.word.as_deref(), Some(word));
+            assert_eq!(session.field.text(), left);
+            session.agrees();
+        }
+    }
+
+    /// The input method has typed nothing: it is told, and keeps its connection.
+    #[test]
+    fn keys_of_the_devices_own_are_told_and_need_no_other_connection() {
+        let mut session = knowing("one ", 4..4);
+        for (at, letter) in "two \u{1f511}three".chars().enumerate() {
+            letter_key(&mut session, letter);
+            assert!(!session.draw().restart, "{at}");
+            let end = i32::try_from(session.field.text.len()).unwrap();
+            assert_eq!(told(&mut session), Some([end, end]), "{at}");
+            session.agrees();
+            let _ = session.draw();
+            assert_eq!(told(&mut session), None, "once");
+        }
+        plain_key(&mut session, KEYCODE_DPAD_LEFT);
+        assert!(!session.draw().restart);
+        let place = i32::try_from(session.field.text.len()).unwrap() - 1;
+        assert_eq!(told(&mut session), Some([place, place]));
+        assert_eq!(session.query(Query::AfterCursor(9)), "e");
+    }
+
+    /// Android passes a place on only if it is another than before.
+    #[test]
+    fn a_text_changed_behind_the_cursor_needs_another_connection() {
+        let mut session = knowing("abc", 1..1);
+        plain_key(&mut session, KEYCODE_FORWARD_DEL);
+        assert!(session.draw().restart);
+        assert_eq!(told(&mut session), None);
+        session.reopen();
+        assert_eq!(initial(&session), Some(("ac".to_owned(), 1, 1)));
+        // Also when it was elsewhere in between, within one frame.
+        letter_key(&mut session, 'b');
+        plain_key(&mut session, KEYCODE_DPAD_LEFT);
+        assert!(session.draw().restart);
+        assert_eq!(told(&mut session), None);
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abc".to_owned(), 1, 1)));
+        assert!(!session.draw().restart);
+    }
+
+    /// A word that is under way, or only marked, is ended by another connection, and
+    /// the input method is told of no place before that.
+    #[test]
+    fn a_key_in_the_middle_of_a_word_ends_it_first() {
+        for marked in [false, true] {
+            let mut session = knowing("one he", 6..6);
+            session.ask(Request::ComposeRegion { start: 4, end: 6 });
+            if !marked {
+                session.compose("hel");
+            }
+            letter_key(&mut session, 'l');
+            assert_eq!(told(&mut session), None);
+            assert!(session.draw().restart, "marked only: {marked}");
+            assert_eq!(told(&mut session), None);
+            session.reopen();
+            let _ = session.draw();
+            assert_eq!(session.field.marked, None, "ended");
+            session.agrees();
+            let text = if marked { "one hel" } else { "one hell" };
+            assert_eq!(session.all(), text);
+            // From then on it is told.
+            letter_key(&mut session, 'o');
+            assert!(!session.draw().restart);
+            assert!(told(&mut session).is_some());
+        }
+    }
+
+    /// The place told is one that no edit of the input method's own still moves.
+    #[test]
+    fn no_place_is_told_while_an_edit_waits() {
+        // The edit waits when the key comes.
+        let mut session = knowing("abc", 3..3);
+        assert_eq!(session.send(typed("d")), Outcome::Queued);
+        letter_key(&mut session, 'x');
+        assert_eq!(told(&mut session), None);
+        assert!(session.draw().restart);
+        assert_eq!(told(&mut session), None);
+        assert_eq!(session.field.text(), "abcxd");
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abcxd".to_owned(), 5, 5)));
+        // So it does when Android opens the next connection.
+        let mut session = knowing("abc", 3..3);
+        let _ = session.send(typed("d"));
+        letter_key(&mut session, 'x');
+        session.reopen();
+        assert_eq!(initial(&session), None, "what it will be is not known");
+        assert!(!session.draw().restart, "the edit goes first");
+        assert!(session.draw().restart);
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abcxd".to_owned(), 5, 5)));
+        // It comes after the key, and before the input method is told.
+        let mut session = knowing("abc", 3..3);
+        letter_key(&mut session, 'x');
+        assert!(!session.draw().restart);
+        assert!(session.input.take_moved());
+        let _ = session.send(typed("d"));
+        assert_eq!(session.input.placed(), None);
+        assert!(session.draw().restart, "but another connection is");
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abcxd".to_owned(), 5, 5)));
+        let _ = session.draw();
+        session.agrees();
+    }
+
+    #[test]
+    fn both_keyboards_by_turns_go_on_with_the_same_word() {
+        let (mut session, mut reader) = (knowing("", 0..0), Reader::default());
+        for (at, letter) in "qwertyuiop".chars().enumerate() {
+            if at % 2 == 0 {
+                letter_key(&mut session, letter);
+            } else {
+                reader.types(&mut session, letter);
+            }
+            reader.frame(&mut session);
+            assert_eq!(session.field.text(), "qwertyuiop"[..=at]);
+        }
+        assert_eq!(reader.word.as_deref(), Some("qwertyuiop"));
+        session.agrees();
+        // As without the text: once for every change from the screen to the keys.
+        assert_eq!((reader.opened, reader.told), (4, 1));
+    }
+
+    #[test]
+    fn what_the_app_does_to_the_field_is_in_the_next_connection() {
+        // A search that is cleared, and a form that is filled in anew.
+        for text in ["", "what the app put there"] {
+            for composing in [false, true] {
+                let (mut session, mut reader) = (knowing("one ", 4..4), Reader::default());
+                reader.writes(&mut session, if composing { "hel" } else { "hel " });
+                let end = text.len();
+                let after = session.draw_with(|session| {
+                    session.field = Field::holding(text, end..end);
+                });
+                assert!(after.restart);
+                assert_eq!(told(&mut session), None);
+                for query in QUERIES {
+                    let answer = session.input.query(session.connection, query);
+                    assert_eq!(answer, None, "the connection has ended");
+                }
+                session.reopen();
+                let end = i32::try_from(end).unwrap();
+                assert_eq!(initial(&session), Some((text.to_owned(), end, end)));
+                assert!(!session.draw().restart);
+                session.commit("x");
+                assert_eq!(session.field.text(), format!("{text}x"));
+                session.agrees();
+            }
+        }
+        // It is cleared once more before the next connection opens.
+        let mut session = knowing("one", 3..3);
+        for text in ["two", ""] {
+            let _ = session.draw_with(|session| {
+                session.field = Field::holding(text, text.len()..text.len());
+            });
+        }
+        session.reopen();
+        assert_eq!(initial(&session), Some((String::new(), 0, 0)));
+    }
+
+    #[test]
+    fn nothing_is_said_of_the_field_before() {
+        let mut session = knowing("the text of one", 3..3);
+        session.others.push((2, Field::holding("two", 3..3)));
+        session.input.focus(Some(KeyboardType::Default));
+        session.show(2);
+        session.reopen();
+        assert_eq!(initial(&session), None);
+        for query in QUERIES {
+            assert_eq!(session.query(query), "");
+        }
+        assert!(session.draw().restart);
+        session.reopen();
+        assert_eq!(initial(&session), Some(("two".to_owned(), 3, 3)));
+        // A field shown without a word of it is not asked.
+        let asked = session.asked;
+        session.show(1);
+        let _ = session.draw();
+        assert_eq!(session.asked, asked);
+        // Nor is anything kept once none has focus.
+        session.show(2);
+        session.lose_the_field();
+        assert_eq!(session.input.text, None);
+        assert!(session.input.view.is_empty());
+    }
+
+    /// Nothing of what stands in a password field: no character, no length, no place.
+    #[test]
+    fn a_password_that_is_there_is_never_asked_for() {
+        let nothing = |session: &Session| {
+            assert_eq!(session.asked, 0, "its text was taken from the field");
+            assert_eq!(session.input.text, None);
+            assert_eq!(initial(session), None);
+        };
+        let empty = |session: &Session| {
+            for query in QUERIES {
+                assert_eq!(session.query(query), "", "{query:?}");
+            }
+            let around = session.input.surrounding(session.connection, 99, 99);
+            let around = around.expect("the connection is open");
+            assert_eq!((around.start, around.end, around.offset), (0, 0, 0));
+        };
+        let field = Field::holding("hunter2", 7..7);
+        let mut session = Session::telling(true, KeyboardType::Password, field);
+        session.acts = acts;
+        nothing(&session);
+        empty(&session);
+        // Only what this connection typed, and that as stand-ins.
+        session.commit("x");
+        assert_eq!(session.all(), "\u{2022}");
+        nothing(&session);
+        // A key of the device's own, after typing and before it.
+        for restart in [true, false] {
+            letter_key(&mut session, 'y');
+            assert_eq!(session.draw().restart, restart);
+            assert_eq!(told(&mut session), None);
+            assert_eq!(session.input.placed(), None);
+            if restart {
+                session.reopen();
+            }
+            nothing(&session);
+            empty(&session);
+        }
+        // The keyboard closed and opened, Home and back, and a change by the app.
+        session.input.focus(Some(KeyboardType::Password));
+        session.reopen();
+        assert!(!session.draw().restart);
+        session.input.suspend();
+        session.reopen();
+        let _ = session.draw();
+        let _ = session.draw_with(|session| session.field = Field::holding("other", 5..5));
+        session.reopen();
+        let _ = session.draw();
+        nothing(&session);
+        empty(&session);
+        // Handed over all the same, it is not kept.
+        session.input.learn(1, "hunter2");
+        nothing(&session);
+        // A field that becomes one while it is open: what was kept goes at once.
+        let mut session = knowing("hunter2", 7..7);
+        session.asked = 0;
+        session.input.focus(Some(KeyboardType::Password));
+        nothing(&session);
+        session.reopen();
+        let _ = session.draw();
+        nothing(&session);
+        empty(&session);
+    }
+
+    /// A letter waits from the connection before when the app changes the text and a key
+    /// comes, all in one frame.
+    #[test]
+    fn a_view_that_counts_on_a_waiting_edit_ends_with_a_key() {
+        let mut session = knowing("abcdef", 3..3);
+        let _ = session.send(Request::Compose {
+            text: "x".to_owned(),
+            cursor: 0,
+        });
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abcxdef".to_owned(), 3, 3)));
+        session.field = Field::holding("QRST", 2..2);
+        session.acts = |field, _| field.selection = 0..field.text.len();
+        hand_on(&mut session, device_key(KEYCODE_A, META_CTRL_ON, '\0'));
+        let _ = session.send(Request::Commit {
+            text: "y".to_owned(),
+            cursor: 5,
+        });
+        assert!(session.draw().restart);
+        assert_eq!(session.field.text(), "xy");
+        assert_eq!(session.field.selection, 2..2);
+        session.reopen();
+        let _ = session.draw();
+        session.agrees();
+    }
+
+    /// As `a_word_is_whole_whatever_went_before`, with the text known.
+    #[test]
+    fn a_word_is_whole_in_a_field_with_text() {
+        for seed in [0x9e37_79b9_7f4a_7c15, 0x2545_f491_4f6c_dd1d] {
+            let mut dice = Dice(seed);
+            for round in 0..100_000 {
+                let mut writer = Writer::telling(true, &mut dice);
+                let steps = dice.below(12);
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for _ in 0..steps {
+                        writer.does_anything(&mut dice);
+                    }
+                    writer.writes_a_word(&mut dice);
+                }));
+                assert!(done.is_ok(), "round {round}:\n{}", writer.log.join("\n"));
+            }
+        }
+    }
+
+    /// The kind that was told last is of another field: the focus came to the password in
+    /// a frame in which the app told nothing.
+    #[test]
+    fn a_password_says_so_itself_whatever_was_told() {
+        let password = editor_options(KeyboardType::Password);
+        for early in [false, true] {
+            let mut session = knowing("a@b.example", 11..11);
+            session.others.push((2, Field::holding("hunter2", 7..7)));
+            session.passwords = Some(vec![2]);
+            session.asked = 0;
+            session.input.focus(Some(KeyboardType::EmailAddress));
+            if early {
+                session.reopen();
+            }
+            session.show(2);
+            // A connection to it as an e-mail address does not stay.
+            assert_eq!(session.draw().restart, early);
+            assert!(!session.draw().restart, "asked for once");
+            let opened = session.input.open().expect("a field has focus");
+            session.connection = opened.connection;
+            assert_eq!(opened.options, password);
+            session.commit("x");
+            assert_eq!(session.all(), "\u{2022}");
+            letter_key(&mut session, 'y');
+            assert!(session.draw().restart);
+            session.reopen();
+            assert_eq!(session.all(), "");
+            assert_eq!(initial(&session), None);
+            assert_eq!(session.asked, 0, "its text was taken from the field");
+            assert_eq!(session.input.text, None);
+        }
+        // One that becomes a password with nobody saying a word.
+        let mut session = knowing("hunter2", 7..7);
+        session.passwords = Some(vec![1]);
+        session.asked = 0;
+        assert!(session.draw().restart);
+        assert_eq!(session.input.text, None);
+        assert_eq!(session.all(), "");
+        let opened = session.input.open().expect("a field has focus");
+        session.connection = opened.connection;
+        assert_eq!(opened.options, password);
+        assert_eq!((initial(&session), session.asked), (None, 0));
+        assert!(!session.draw().restart);
+    }
+
+    #[test]
+    fn a_field_that_cannot_say_what_it_is_is_not_asked_for_its_text() {
+        let field = Field::holding("hunter2", 7..7);
+        let mut session = Session::telling(true, KeyboardType::Default, Field::default());
+        session.passwords = None;
+        session.others.push((2, field));
+        session.asked = 0;
+        session.go_to(2, KeyboardType::Default);
+        session.reopen();
+        letter_key(&mut session, 'y');
+        assert!(!session.draw().restart);
+        assert_eq!((initial(&session), session.asked), (None, 0));
+        session.commit("x");
+        assert_eq!(session.all(), "x");
+    }
+
+    /// The field took less than was typed.
+    #[test]
+    fn a_field_that_refuses_a_character_is_asked_again() {
+        let mut session = knowing("ab", 2..2);
+        session.room = 3;
+        session.commit("cd");
+        assert_eq!(session.field.text(), "abc");
+        assert!(session.draw().restart);
+        assert!(!session.draw().restart, "asked for once");
+        session.reopen();
+        assert_eq!(initial(&session), Some(("abc".to_owned(), 3, 3)));
+        assert!(!session.draw().restart);
+        // In a word: after it.
+        let mut session = knowing("ab", 2..2);
+        session.room = 3;
+        session.compose("cd");
+        assert!(!session.draw().restart);
+        let _ = session.send(Request::FinishComposing);
+        assert!(session.draw().restart);
+        session.reopen();
+        let _ = session.draw();
+        session.agrees();
+    }
+
+    /// As `the_view_and_the_field_never_part`, from a text that was there, and with
+    /// keys of the device's own in between.
+    #[test]
+    fn the_view_and_a_field_with_text_never_part() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |below: i32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            i32::try_from(state % u64::try_from(below).unwrap()).unwrap()
+        };
+        const TEXTS: [&str; 5] = ["", "a", "bc", "\u{1f511}", "d\u{eb}\u{1f511}f"];
+        for _ in 0..400 {
+            let at = [0, 1, 3, 4, 7][usize::try_from(next(5)).unwrap()];
+            let mut session = knowing("a\u{1f511}b cd", at..at);
+            for _ in 0..40 {
+                let text = TEXTS[usize::try_from(next(5)).unwrap()].to_owned();
+                let (start, end, cursor) = (next(14) - 1, next(14) - 1, next(8) - 3);
+                let request = match next(9) {
+                    0 => Request::Commit { text, cursor },
+                    1 | 2 => Request::Compose { text, cursor },
+                    3 => Request::ComposeRegion { start, end },
+                    4 => Request::FinishComposing,
+                    5 => Request::Delete {
+                        before: start / 4,
+                        after: end / 4,
+                    },
+                    6 => Request::DeleteCodePoints {
+                        before: start / 4,
+                        after: end / 4,
+                    },
+                    7 => Request::Replace {
+                        start,
+                        end,
+                        text,
+                        cursor,
+                    },
+                    _ if next(2) == 0 => Request::DeleteKey {
+                        forward: next(2) == 0,
+                    },
+                    _ => Request::Select { start, end },
+                };
+                session.ask(request);
+                session.agrees();
+                if next(8) == 0 {
+                    letter_key(&mut session, 'k');
+                    if session.draw().restart {
+                        session.reopen();
+                        assert!(!session.draw().restart);
+                    }
+                    let _ = told(&mut session);
+                    session.agrees();
+                }
             }
         }
     }

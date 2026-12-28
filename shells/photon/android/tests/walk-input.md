@@ -190,6 +190,29 @@ own country; and an on-screen keyboard's own handling of a hardware keyboard oth
 4.23's first part has to fall within one frame, so seeing it work once proves little: the rule is in the host
 tests (`text_input.rs`).
 
+## 4a. What the keyboard knows of a field (#436)
+
+With Gboard, its suggestions on, in Search unless a row says otherwise. "On the screen" is a tap on Gboard's
+keys, "hardware" `adb shell input keyevent` or 4.16's keyboard. What Android was told is in
+`adb shell dumpsys input_method` (`initialSelStart`, `mCursorSelStart`). Do it on an image of Android 9 or 10
+and on one of Android 11 or later: the first has no initial text and has to ask for it.
+
+| # | Do | Expect |
+|---|---|---|
+| 4.33 | the case of the issue: `h` on the screen, Back (the keyboard closes), tap the field, `el` on the screen | the field has `hel`, and the suggestions are for `hel` (`hello`, `help`), not for `el`. Pick one: it takes the place of `hel` |
+| 4.34 | 4.33 again, looking only at the keyboard while it opens; a screen recording at full rate helps | it comes up once. Say so if it flickers or its row of suggestions changes twice: the field's second connection follows one frame after the first |
+| 4.35 | `one twoo` on the screen, hardware Backspace (67), `r` on the screen, pick a suggestion | suggestions for `twor`; the suggestion takes the place of `twor` alone, and `one ` stays |
+| 4.36 | `he` on the screen, `l` hardware (40), `l` on the screen, pick `hello` | `hello `, not `hellol ` |
+| 4.37 | `one hel` on the screen, hardware Left (21) twice, `a` on the screen | `one hael`; no letter is lost or there twice |
+| 4.38 | `blue hel` on the screen, tap between `bl` and `ue`, `a` on the screen | `blaue hel`, and no space in the middle |
+| 4.39 | `he` on the screen, Home, back to Photon, `l` on the screen | suggestions for `hel` |
+| 4.40 | clear the field; ten letters hardware, with the keyboard up, one every half second | each letter once. Gboard stays as it is, without a flicker for each letter; its suggestions follow the word. Then a letter on the screen goes on with the same word |
+| 4.41 | `hello` on the screen, then clear the search with its own button; that takes the focus and the keyboard closes. Tap the field again, `w` on the screen | the field has `w`, and the suggestions are for `w` |
+| 4.42 | `ab🔑cd` in the field, tap on each side of the key in turn and type `x` on the screen | `x` stands where the cursor was, and the key is whole |
+| 4.43 | the sign-in form: an e-mail address is there, tap in the middle of it, type a letter | it stands there. The same with a server's address |
+| 4.44 | the sign-in form: type a password, close the keyboard, tap the field again, type one more letter; then `adb shell dumpsys input_method` and `adb logcat -d` | no suggestions at any time; `initialSelStart=0`; neither the password nor any part of it is in the two outputs |
+| 4.45 | the sign-in form: a letter in the e-mail field, Home at once, back to Photon with the focus in the password field; type a letter | no suggestions, and `adb shell dumpsys input_method` has a password's type (`inputType=0x80081`). `adb logcat -d` has no `no secure text input source` |
+
 ## 5. Say what happened
 
 Record each row as seen, failed (with the log line) or not run, in `docs/testing/android-test-plan.md`.
