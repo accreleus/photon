@@ -100,6 +100,15 @@ if (link) {
   link.addEventListener("click", () => setClassic("chosen", "choice"));
 }
 
+// --- the screen reader's switch --------------------------------------------------------------------
+// The module reads the mark when it starts, and hears each press after that (`src/page.rs`).
+const reader = document.getElementById("reader-switch");
+reader?.addEventListener("click", () => {
+  const on = document.documentElement.toggleAttribute("data-photon-reader");
+  reader.textContent = on ? "Turn off screen reader support" : "Turn on screen reader support";
+  document.dispatchEvent(new Event("photon:reader"));
+});
+
 // --- a page that is left, and one restored by Back or Forward ---------------------------------------
 // Before anything of the module listens: the forms end, the page is taken off the screen, and
 // only then does the module write its record for a reload. A page that comes back loads itself

@@ -235,6 +235,24 @@ firewall lets signed software through without asking, and Chrome for Testing has
 **What it does not catch.** Anything in the bottom 40 rows (the link "Use classic view" has a font of the system), and
 every other screen, size, state and browser.
 
+## What a screen reader finds on /play
+
+`scripts/web/check-play-a11y.mjs` turns screen reader support on and reads Chrome's accessibility tree
+([`accessibility.md`](accessibility.md), "The check in a browser", says what it looks at). By hand, on a
+Mac, before a merge that touches the accessibility of the shared UI, the web shell or the gpui revision.
+It takes about 40 seconds and opens no window.
+
+```sh
+scripts/web/build-play.sh --fixtures --out target/play-fixtures
+scripts/web/check-play-a11y.mjs --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    --bundle target/play-fixtures
+```
+
+It also needs `fake-quasar`, as the check above. It compares names and not pixels, so the installed Chrome
+will do. `--only NAME` runs one part, and `--time` also measures frames of the library with and without
+a tree. When a change is meant to alter what is read, `--renew` writes the trees anew: read the
+difference before you commit it.
+
 ## A phone's keyboard
 
 The browser leaves the page its size when the phone's keyboard opens and shrinks only what is

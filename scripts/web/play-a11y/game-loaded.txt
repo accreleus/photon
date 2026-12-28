@@ -1,0 +1,15 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon" [focused=true]
+  button "Back"
+  navigation "Primary navigation"
+    button "Home"
+    button "Library"
+  button "Search"
+  button "Account"
+  button "Play Rally Forever"
+  button "Remove Rally Forever from favourites"
+  button "Change stream settings"
+  button "Frostline"
+  button "Play Frostline"

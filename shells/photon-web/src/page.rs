@@ -18,7 +18,8 @@
 //!   stored of that account's sign-in and leaves the sign-out note, there and then.
 //!
 //! The other way, the bootstrap tells the module with `photon:leaving` that the page goes away
-//! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]).
+//! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]), and with
+//! `photon:reader` that the screen reader's switch was pressed ([`follow_reader_switch`]).
 
 use photon::model::address::{AddressBar, Write};
 use wasm_bindgen::JsValue;
@@ -166,6 +167,35 @@ pub fn sign_in_changed(told: &crate::sign_in::Told) {
         crate::sign_in::Told::SignedOut => emit("photon:sign-in", ""),
         crate::sign_in::Told::SignedIn(account) => emit("photon:sign-in", account),
     }
+}
+
+/// Screen reader support (#274) is what the page's switch says: `<html data-photon-reader>`, now
+/// and after each press of it. Off, the page says how to turn it on, and nothing of the app.
+pub fn follow_reader_switch() {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    gpui_web::set_accessibility_words(gpui_web::AccessibilityWords {
+        off: "Photon. For a screen reader: press the first button of this page, Turn on screen \
+              reader support",
+        on: "Photon",
+        paused: "Input captured. Control, Option or Alt, Shift and Z releases it.",
+    });
+    let follow = move || {
+        let on = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+            .is_some_and(|root| root.has_attribute("data-photon-reader"));
+        gpui_web::set_accessibility(on);
+    };
+    follow();
+    let pressed = Closure::<dyn Fn()>::new(follow);
+    let _ = document
+        .add_event_listener_with_callback("photon:reader", pressed.as_ref().unchecked_ref());
+    // The page keeps it for its lifetime.
+    pressed.forget();
 }
 
 /// The page has the keyboard's focus now.

@@ -97,4 +97,5 @@ checks. To change something there:
 `scripts/check/check-photon-web.sh` (fmt, clippy for wasm, the bootstrap's tests) and
 `scripts/check/check-core-wasm.sh`. Before a merge that touches this shell, the UI kit or the gpui revision, also
 run `scripts/web/check-play-drawing.mjs` by hand on a Mac: it compares what `/play` draws with committed
-pictures ([`docs/web/README.md`](../../docs/web/README.md)).
+pictures ([`docs/web/README.md`](../../docs/web/README.md)). `scripts/web/check-play-a11y.mjs` does the same for
+what a screen reader finds.

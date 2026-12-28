@@ -102,6 +102,13 @@ impl WebInput {
     }
 }
 
+/// Whether a game has the input now. Page thread only.
+pub fn captured() -> bool {
+    INPUT
+        .with(|slot| slot.borrow().clone())
+        .is_some_and(|input| input.captured())
+}
+
 /// One page event: `kind` and its numbers. Answers whether the game took it (the page then
 /// keeps it from the UI). Page thread only.
 ///

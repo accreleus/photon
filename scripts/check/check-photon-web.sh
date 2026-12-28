@@ -14,8 +14,8 @@
 #   3. the bootstrap's route and token tests (node --test)
 #   4. serve-play.py compiles and passes its tests
 #   5. the third-party notices check passes its tests
-#   6. the rules of the drawing check pass their tests (no browser; the check itself,
-#      scripts/web/check-play-drawing.mjs, is run by hand on a Mac)
+#   6. the rules of the two browser checks pass their tests (no browser; the checks themselves,
+#      scripts/web/check-play-drawing.mjs and check-play-a11y.mjs, are run by hand on a Mac)
 # scripts/check/check-core-wasm.sh covers core and the shell's model for the same target;
 # scripts/web/build-play.sh is the full build.
 set -euo pipefail
@@ -74,6 +74,6 @@ echo "==> [photon-web 5] third-party notices tests"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_rust_std.py")
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_notice_sweep.py")
 
-echo "==> [photon-web 6] the drawing check's rules"
-node --test "$REPO_ROOT/scripts/web/play-drawing/rules.test.mjs"
+echo "==> [photon-web 6] the rules of the two browser checks"
+node --test "$REPO_ROOT/scripts/web/play-drawing/rules.test.mjs" "$REPO_ROOT/scripts/web/play-a11y/rules.test.mjs"
 echo "photon-web: ok"

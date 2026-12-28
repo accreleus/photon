@@ -1,0 +1,5 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Server address" [focused=true]
+  button "Continue"

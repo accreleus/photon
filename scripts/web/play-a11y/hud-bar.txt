@@ -1,0 +1,17 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon"
+  image "Rally Forever"
+  toolbar "Session menu"
+    image "Connection is excellent"
+    button "Switch game" [focused=true]
+    button "Controller & input"
+    button "Stats (Shift+S)"
+    button "Display"
+    button "Capture input (Ctrl+Alt+Shift+Z)"
+    button "Microphone not available in this session" [disabled=true]
+    button "Full screen"
+    button "End session"
+    button "Close the menu (Ctrl+Alt+Shift+Q)"
+    status ""

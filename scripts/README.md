@@ -77,6 +77,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `build-play.sh` | Builds the bundle into `target/play-web`. |
 | `serve-play.py` | Serves a bundle locally with the control plane's headers (`test_serve_play.py` tests it). |
 | `check-play-drawing.mjs` | Draws four screens of a bundle in a headless Chrome and compares them with the pictures in `play-drawing/`. By hand, on a Mac, before a merge that touches the UI kit, the web shell or the gpui revision; [`docs/web/README.md`](../docs/web/README.md) has the setup and how to renew the pictures. `play-drawing/rules.test.mjs` tests its rules without a browser, run by `check-photon-web.sh`. |
+| `check-play-a11y.mjs` | Reads what a screen reader can find on a bundle with the fixed screens, from Chrome's accessibility tree: the trees in `play-a11y/`, presses, focus, a typed password, a game with the input. By hand, on a Mac; [`docs/web/README.md`](../docs/web/README.md) says how. `play-a11y/rules.test.mjs` tests its rules without a browser, run by `check-photon-web.sh`. |
 
 **`codegen/`: generated Rust models**
 

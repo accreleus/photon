@@ -1,0 +1,12 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon" [focused=true]
+  image "Rally Forever"
+  status "Starting Rally Forever. Setting up a secure path…"
+    button "Cancel"
+    list "Connection progress"
+      listitem "Signalling, done" [level=1]
+      listitem "Secure path, in progress" [level=1]
+      listitem "Video channel, not started" [level=1]
+      listitem "Input capture, not started" [level=1]

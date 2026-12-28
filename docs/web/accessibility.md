@@ -1,9 +1,9 @@
 # /play and screen readers (#274): design note
 
-Status: design accepted 2026-12-25. Slice 1 (the press) comes with this note. The mirror (slice 2)
-goes into Photon's fork of gpui ([ADR-0009](../adr/0009-gpui-fork.md)); #285, which it waited for
-too, is in. Written from the source at `e55f74a6`, before #285; nothing here was run in a browser or
-with a screen reader, and what needs that is listed at the end. `core:` is gpui core,
+Status: design accepted 2026-12-25. Slice 1 (the press) and slice 2 (the mirror) are in. The mirror is
+in Photon's fork of gpui ([ADR-0009](../adr/0009-gpui-fork.md)). Section 1 was written from the source
+at `e55f74a6`, before the mirror, and says how it was then. **No person has tried it with a screen
+reader yet**; what needs one is listed at the end. `core:` is gpui core,
 `sotf-3rdparties@233ef4e`, `gpui/crates/gpui/src/`; `gpui_web` is in the fork, in
 `gpui/crates/gpui_web/`, and the other `gpui_*` paths are in `third_party/`.
 
@@ -42,15 +42,9 @@ What the shared UI already declares (`docs/evidence/a11y-tree/*.native.txt`, 18 
 | C. A mirror fed by the kit's `AccessibilityTree` | No change to core | No bounds, no nesting, no loader status, HUD toolbar or navigation. Photon never begins or ends its frames, so old nodes stay in it. It would be thrown away for A |
 | D. Hand-written DOM per page | Full control of the HTML | A second UI to keep in step with the first |
 
-**How core gets the change.** It is about 80 lines: the wiring moves to `window/a11y.rs` without the
-gates and uses `try_send` (the channels are unbounded; `send_blocking` does not exist on wasm). The
-route is **decided in #63**, for core, web and renderer together, with this change as a requirement:
-
-| Route | Cost |
-|---|---|
-| A copy in `third_party/gpui/` | About 132,000 lines of `src` (4.9 MB) to carry and to copy again at each move; runs against #63 |
-| A pinned fork with our changes as commits | A repository to keep. gpui's sibling crates must all come from it, or their types do not match |
-| Upstream first | Nothing to carry, but the mirror waits for others, and the pin then moves with everything else upstream changed |
+**How core got the change.** As a commit in Photon's fork: the two gates are gone, and three channels
+are written with `try_send`, because `send_blocking` does not exist on wasm. The wiring stays where
+upstream has it, so that a merge from upstream stays small.
 
 ## 3. How it behaves
 
@@ -61,7 +55,8 @@ handling and form behaviour. A button inside a button is placed after its parent
 **Switching on.** Browsers do not say that a screen reader is running. A real button, "Turn on
 screen reader support", hidden until focused, switches the tree on; the hidden textarea's name says
 that it exists. Flutter's web build does the same. Until it is pressed, gpui builds no tree and no
-mirror exists, so nobody else pays for it. A later slice remembers the choice.
+mirror exists, so nobody else pays for it; the canvas is hidden from a screen reader from the start. A
+later slice remembers the choice.
 
 **Focus, gpui to page.** When the focused node changes, DOM focus moves to its mirror node. If it is
 a text field, DOM focus goes to the text input element instead, as now. Only a change moves focus,
@@ -78,14 +73,16 @@ exploration (VoiceOver on iOS, TalkBack) may not find such nodes: it needs a dev
 **Text fields.** There is one editable element, the one `ime_mirror.rs` owns. The mirror shows a
 field as a `role="textbox"` that is not editable; activating it focuses the field in gpui. While a
 field has focus its mirror node is hidden and the text input element carries its name, so a field is
-never there twice.
+never there twice. A screen reader that puts the page's focus on a field's node ends on the text input
+element.
 
 **Secure fields.** The mirror never writes a value for `PasswordInput`: not the text, not the mask
 the kit supplies (`gpui_ui_kit/src/input.rs:1569-1572`), which gives away its length. The rule is
-in the one function that describes a node. Typing stays with #285's password element.
+in the one function that describes a node. The app's on-screen keyboard says "Password, 7 characters"
+elsewhere and only "Password, filled" in a page (`keyboard_view.rs`). Typing stays with #285's password element.
 
-**Announcements.** Two permanent hidden live regions, polite and assertive. A new or changed status
-or alert is written there once. The launch wait's countdown changes every second
+**Announcements (slice 4, not built).** Two permanent hidden live regions, polite and assertive. A new or
+changed status or alert is written there once. The launch wait's countdown changes every second
 (`loader_view.rs:231-242`), so it is announced when its words change, not its number.
 
 **During a stream.** When input is captured the mirror is replaced once by a line that says how to
@@ -94,9 +91,8 @@ Releasing (the HUD) sets it again. Game keys are taken on `window` in the captur
 (`web/media.js:1198`), so DOM focus does not matter to them.
 
 **Cost.** Core sends the full tree for every drawn frame. The backend keeps only the latest and
-compares it with what is in the DOM from a timer (100 ms; at once for a focus change), never inside
-the frame. An unchanged tree writes nothing. The time core takes to build the tree on wasm is not
-measured yet.
+compares it with what is in the DOM from a timer (100 ms). Only a change of focus, or a field that
+becomes a password field, is written at once, inside the frame. An unchanged tree writes nothing. Section 5 has the measured times.
 
 ## 4. Slice 1: a press acts on the control it names
 
@@ -132,45 +128,58 @@ press of their own; a finger holds them, and a screen reader cannot.
 
 ## 5. Slice 2: the mirror, read and press every control
 
-Once switched on, a screen reader reads the named controls in order, follows focus, and presses them.
+Once switched on, a screen reader reads the named controls in order, follows focus, presses them, and
+signs in: the text input element has the name of the field it stands for, which was planned for slice 5.
 
-| File | Change | Lines, about |
-|---|---|---|
-| gpui core `window.rs`, `window/a11y.rs`, in the fork | The gates opened; gpui's test window records the calls | 80 |
-| `gpui_web/src/a11y_mirror.rs` (new) | Tree to DOM steps: roles, names, states, order, the secure rule. Plain `std` | 250, and 250 of tests |
-| `gpui_web/src/a11y.rs` (new) | The switch, callbacks, timer, applying the steps | 250 |
-| `gpui_web` `window.rs`, `events.rs`, `ime_mirror.rs`, `gpui_web.rs`, `PHOTON.md` | Hooks only | 40 |
-| `shells/photon-web/src/live.rs` | Pause while captured | 10 |
-| `scripts/check/check-photon-web-fork.sh` | Runs the new tests | 10 |
+| File | What |
+|---|---|
+| gpui core `window.rs`, in the fork | The gates opened |
+| `gpui_web/src/a11y_mirror.rs`, in the fork | Tree to DOM steps: roles, names, states, order, the secure rule. Plain `std` |
+| `gpui_web/src/a11y.rs`, in the fork | On, off and paused; the callbacks, the timer, the steps carried out |
+| `shells/photon-web/web/play.html`, `web/bootstrap.js`, `src/page.rs` | The switch, the first thing in the page, and the app's words |
+| `shells/photon-web/src/live.rs` | Paused while a game has the input |
 
 A button with no press action is written as `aria-disabled`: gpui has no disabled state to pass on.
 Statuses are readable but silent; alerts use `role="alert"`.
 
-Tests that fail without it, all headless:
+**Size:** about 11 KB more after brotli. **Time:** scrolling the library in Chrome on an Apple M5 Pro, three
+runs of 40 frames each with the mirror and without: a frame took 1.6 to 1.8 ms with it and 1.6 to 2.1 ms
+without (medians), and everything the page did took 148 to 162 ms with it and 137 to 171 ms without. A
+slower computer was not measured. While a game has the input no tree is built.
 
-1. **Mirror rules**, `rustc --test` on `a11y_mirror.rs`, no cargo: nested buttons become siblings;
-   a password node yields no value; an unchanged tree yields no steps; a changed name yields one;
-   focus moves only on a change; order equals the tree's.
-2. **Core reaches the platform on wasm**, one `wasm-bindgen-test` under node: a stand-in window
-   gets the callbacks, switching on brings a tree with a named button, and `Action::Click` presses
-   it. This catches the gates coming back. It relies on gpui's `test-support` building for wasm32,
-   which is unverified; if it does not, slice 1's stand-in platform serves.
+**Tests without a browser** (`scripts/check/check-photon-web-fork.sh`): the mirror's rules on the host, and
+that the gates in core and the calls in the web backend are there. A test of core on wasm was planned
+and is not there: gpui's `test-support` does not build for wasm32 as it is. The check in a browser
+covers it.
 
-Locally: tests 1 and 2; the rest in hosted CI (`play-web.yml` covers these paths). The
-bundle recorded in `docs/web/README.md` ("Bundle", develop `e8560d30`) is 2,341,142 bytes brotli of a
-2,621,440 budget, so about 280 KB were left then.
+### The check in a browser
 
-**Order of merging.** #285 is in: the text input's listeners are on a parent its elements share, so
-the mirror can sit inside it, and `events.rs` needs no change for keys. #252 also edits `live.rs`;
-the hook there is a few lines.
+`scripts/web/check-play-a11y.mjs` reads Chrome's own accessibility tree of a built `/play` with the fixed
+screens, against `fake-quasar`:
 
-**Left out:** headings and text, live regions, named text entry, a remembered choice, touch.
+- **off:** no element and no tree before the switch is pressed, nor after it is turned off again. The
+  switch is the first thing a keyboard or a screen reader comes to.
+- **screens:** the tree of each of the 18 recorded screens, compared with the committed one in
+  `scripts/web/play-a11y/`. `unlike-macos.txt` there has every difference from the macOS dump.
+- **press, focus:** a press on an element acts on its control. Tab moves the page's focus with gpui's.
+- **password:** signs in by name and looks after each key: no piece of the password and no sign of its
+  length is anywhere in the page or in Chrome's tree, but for the value of the password element itself,
+  which holds stand-in characters as every site's does.
+- **game:** while a game has the input nothing in the mirror's part of the page changes for four seconds,
+  and the controls come back when it lets go.
+
+It does not know what a screen reader says, and it looks at Chrome only.
+[`README.md`](README.md) ("What a screen reader finds on /play") says how to run it.
+
+**Left out:** headings and text, live regions, a remembered choice, touch. Known for touch, by reading:
+leaving a text field puts the page's focus back on the text input element a moment later
+(`hide_soft_keyboard`), also when a screen reader has just moved it to a button.
 
 ## 6. Later slices
 
 3. Headings and page text in the shared UI (`theme::type_role`), for macOS as well; new tree dumps.
 4. Live regions for toasts and the launch wait.
-5. Text entry: the text input element takes the focused field's name, description and error.
+5. Text entry: the error of the focused field. Its name and description came with slice 2.
 6. The choice is remembered and can be undone; measure, then decide on always on outside a session.
 7. Disabled and modal carried through gpui and the kit; a dialog hides the page behind it. Until
    then a refused press behind a modal still takes the keyboard focus out of it.

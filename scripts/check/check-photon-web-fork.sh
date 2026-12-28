@@ -8,15 +8,16 @@
 # `shells/photon-web/Cargo.lock` pins. cargo downloads it first when it is not there. A crate that is
 # not found, or is not from the fork, fails; so does a file that is missing.
 #
-#   1. where `gpui_web` and `gpui_wgpu` are
+#   1. where `gpui`, `gpui_web` and `gpui_wgpu` are
 #   2. no std clock in them (`check-web-clock.sh` with their folders; without arguments it reads what
 #      is in this repository)
-#   3. the web backend's rules for a composition and for its hidden text element
-#      (`src/composition.rs`, `src/secure_mirror.rs`): plain `std`, compiled and run on the host
+#   3. the web backend's rules for a composition, for its hidden text element and for what a screen
+#      reader finds (`src/composition.rs`, `src/secure_mirror.rs`, `src/a11y_mirror.rs`): plain `std`,
+#      compiled and run on the host
 #      The files of both crates that have tests are listed here, those that nothing runs too: a new
 #      one fails until it is run or listed
-#   4. the places in the web backend that ask the rules of both: a call removed there would still pass
-#      the tests of the rules themselves
+#   4. the places in the web backend that ask these rules, and in gpui those that a screen reader needs:
+#      a call removed there would still pass the tests of the rules themselves
 #
 # That there is one `gpui`, and nothing of the fork that Photon does not use, is read from the lock
 # files (`check-lock-files.sh`). Run by `check-photon-web.sh`.
@@ -43,10 +44,11 @@ if len(found) != 1 or not (found[0]["source"] or "").startswith(f"git+{fork}?rev
 print(found[0]["manifest_path"].removesuffix("/Cargo.toml"))
 ' "$1" https://github.com/accreleus/sotf-3rdparties
 }
+gpui="$(crate_folder sotf-gpui-toolkit-gpui)"
 gpui_web="$(crate_folder sotf-gpui-toolkit-gpui-web)"
 gpui_wgpu="$(crate_folder sotf-gpui-toolkit-gpui-wgpu)"
-for file in "$gpui_web"/src/{composition,events,ime_mirror,secure_mirror,window}.rs \
-    "$gpui_wgpu/src/gpui_wgpu.rs"; do
+for file in "$gpui_web"/src/{a11y,a11y_mirror,composition,events,ime_mirror,secure_mirror,window}.rs \
+    "$gpui/src/window.rs" "$gpui_wgpu/src/gpui_wgpu.rs"; do
     [[ -s "$file" ]] || die "no $file"
 done
 echo "$gpui_web"
@@ -55,7 +57,7 @@ echo "$gpui_wgpu"
 echo "==> [web fork 2] no std clock"
 bash "$REPO_ROOT/scripts/check/check-web-clock.sh" "$gpui_web/src" "$gpui_wgpu/src"
 
-echo "==> [web fork 3] the rules for a composition and for the hidden text element, on the host"
+echo "==> [web fork 3] the web backend's rules, on the host"
 out="$CRATE/target/check"
 mkdir -p "$out"
 rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
@@ -64,11 +66,15 @@ some_tests "$out/composition_tests"
 rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
     "$gpui_web/src/secure_mirror.rs" -o "$out/secure_mirror_tests"
 some_tests "$out/secure_mirror_tests"
+rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
+    "$gpui_web/src/a11y_mirror.rs" -o "$out/a11y_mirror_tests"
+some_tests "$out/a11y_mirror_tests"
 # `check-tests-have-a-gate.py` reads this repository, so it does not see the tests in the fork. Run above:
-# composition.rs and secure_mirror.rs. The others are upstream's own and are not built here.
+# a11y_mirror.rs, composition.rs and secure_mirror.rs. The others are upstream's own and are not built here.
 with_tests="$(cd "$gpui_web/.." && grep -rlE '#\[([a-z_]+::)*(test|wasm_bindgen_test)[](]' \
     "${gpui_web##*/}/src" "${gpui_wgpu##*/}/src" | LC_ALL=C sort)"
-known="gpui_web/src/canvas_fallback.rs
+known="gpui_web/src/a11y_mirror.rs
+gpui_web/src/canvas_fallback.rs
 gpui_web/src/canvas_size.rs
 gpui_web/src/composition.rs
 gpui_web/src/events.rs
@@ -121,5 +127,17 @@ emptied="$(grep -n -m1 -F "self.ime_mirror.clear();" "$gpui_web/src/window.rs" |
 changed="$(grep -n -m1 -F "self.ime_mirror.set_kind(kind);" "$gpui_web/src/window.rs" | cut -d: -f1 || true)"
 [[ -n "$emptied" && -n "$changed" && "$emptied" -lt "$changed" ]] ||
     die "gpui_web's window.rs does not empty the element before it changes"
+
+# A screen reader: a password field's value goes through the rule, and gpui gives the backend its
+# callbacks and hears the presses. Upstream compiles both out for wasm.
+asks a11y.rs "field_value(secure, node.value())"
+asks a11y.rs "node.role() == Role::PasswordInput" 2
+asks window.rs "self.inner.accessibility_init(callbacks);"
+asks window.rs "self.inner.accessibility_update(tree_update);"
+for line in "if !accessibility_force_disabled {" "pub(crate) fn handle_a11y_action("; do
+    before="$(grep -B3 -F "$line" "$gpui/src/window.rs" || true)"
+    [[ -n "$before" ]] || die "gpui's window.rs does not have $line"
+    [[ "$before" != *"#[cfg("* ]] || die "gpui's window.rs has a condition on $line"
+done
 
 echo "photon-web fork: ok"

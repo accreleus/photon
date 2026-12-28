@@ -259,6 +259,9 @@ fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
         let mut hidden = None;
         loop {
             cx.background_executor().timer(FOLLOW).await;
+            // A game that has the input has the page to itself (#274): nothing is written for a
+            // screen reader, and no tree is built, until it lets go.
+            gpui_web::pause_accessibility(crate::input::captured());
             let now_hidden = crate::page::hidden();
             if hidden != Some(now_hidden) {
                 hidden = Some(now_hidden);
