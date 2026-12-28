@@ -306,11 +306,17 @@ pub(crate) fn video_decoder_name(codec: VideoCodec) -> &'static str {
 }
 
 /// Counterpart: `linux::video_decoder_is_hardware`; here it may be software, in a debug build on an
-/// emulator.
+/// emulator. The engine asks once for each video branch, for the event that reports the decoder, which
+/// nothing else logs: so the answer is logged here.
 pub(crate) fn video_decoder_is_hardware(codec: VideoCodec) -> bool {
-    unit_codec(codec)
+    let hardware = unit_codec(codec)
         .and_then(claim)
-        .is_some_and(|claim| claim.hardware)
+        .is_some_and(|claim| claim.hardware);
+    crate::log_line!(
+        "photon-mediacodec: the engine reports the video decoder {}, hardware: {hardware}",
+        video_decoder_name(codec),
+    );
+    hardware
 }
 
 // --- the present path ----------------------------------------------------------------------------
