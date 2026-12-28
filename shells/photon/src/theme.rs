@@ -594,17 +594,55 @@ pub fn has_pointer(form: crate::device::Form) -> bool {
     form.is_desktop() && !layout().tv
 }
 
-/// A hover style only where there is a pointer to hover with: none on the TV form's layout
-/// (Couch mode, §4: no hover, no pointer), so a stray mouse never lights what the ring does not.
+thread_local! {
+    static HOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether what is built from now on shows that the pointer is over it (until the next call). Set
+/// for every frame; not for the page and the strip behind the open account menu, which take no
+/// press then (`screens::framed`).
+pub fn set_hovers(hovers: bool) {
+    HOVERS.with(|cell| cell.set(hovers));
+}
+
+/// Whether a control built now shows that the pointer is over it: not on the TV form's layout
+/// (Couch mode, §4: no hover, no pointer), and see [`set_hovers`].
+pub fn hovers() -> bool {
+    !layout().tv && HOVERS.with(std::cell::Cell::get)
+}
+
+/// What `build` makes shows that the pointer is over it, whatever [`set_hovers`] said last.
+pub fn hovering<R>(build: impl FnOnce() -> R) -> R {
+    let before = HOVERS.with(|cell| cell.replace(true));
+    let built = build();
+    set_hovers(before);
+    built
+}
+
+/// A hover style only where there is a pointer to hover with ([`hovers`]), so a stray mouse never
+/// lights what the ring does not.
 pub trait PointerHover: gpui::InteractiveElement + Sized {
     fn hover_pointer(
         self,
         style: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement,
     ) -> Self {
-        if layout().tv {
-            self
-        } else {
+        if hovers() {
             self.hover(style)
+        } else {
+            self
+        }
+    }
+
+    /// The same, while the pointer is over the element's `group`.
+    fn group_hover_pointer(
+        self,
+        group: impl Into<gpui::SharedString>,
+        style: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement,
+    ) -> Self {
+        if hovers() {
+            self.group_hover(group, style)
+        } else {
+            self
         }
     }
 }

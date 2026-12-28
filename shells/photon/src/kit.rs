@@ -377,7 +377,7 @@ pub fn pressable(
 
     let mut item = body.id(id.clone());
     if policy.enabled {
-        if policy.cursor_pointer {
+        if policy.cursor_pointer && theme::hovers() {
             item = item.cursor_pointer();
         }
         if let Some(hover) = policy.hover {
