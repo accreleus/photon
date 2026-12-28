@@ -487,7 +487,7 @@ fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>
             focused_tip = Some(tip);
         }
     };
-    // On a narrow window the readout gives way first (it shrinks and is cut), with the hint; the
+    // On a narrow window the hint gives way first, then the readout (it shrinks and is cut); the
     // controls never shrink, so none is ever clipped off the window.
     let mut readout = line(dock)
         .when(dock.horizontal(), |readout| {
@@ -637,7 +637,7 @@ fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>
                 div()
                     .id("hud-hint")
                     .role(gpui::Role::Status)
-                    .flex_shrink(1000.0)
+                    .flex_shrink(m::HINT_SHRINK)
                     .min_w_0()
                     .truncate()
                     .text_size(text_len(tokens::T_XS))

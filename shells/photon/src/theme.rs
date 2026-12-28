@@ -185,6 +185,9 @@ pub mod hud {
     pub const SHELF_CHROME: f32 = tokens::HUD_SHELF_CHROME;
     /// Less scroll than this (half a hairline) is layout rounding, not more to see.
     pub const SCROLL_SLACK: f32 = tokens::HAIRLINE / 2.0;
+    /// How much sooner than the readout the bar's chord reminder is cut in a narrow window: in
+    /// effect wholly before it.
+    pub const HINT_SHRINK: f32 = 1000.0;
     /// A Display column's width in the shelf.
     pub const SHELF_COL_W: f32 = tokens::HUD_SHELF_COL_W;
     /// A Detailed stats reading's name, so three columns of readings leave the server's verdict

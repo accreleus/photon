@@ -1296,7 +1296,7 @@ the drawing in `hud_view.rs`.
   refused change's notice for as long as it lasts (an alert), else the focused control's name and
   shortcut (its tooltip, for keyboard and controller focus); in the bar it would move the buttons
   as it comes and goes (#414). A top or bottom bar ends in the chord reminder. On a narrow
-  window the readout and the hint give way first; the controls never shrink (`hud-bar-w720`).
+  window the reminder gives way first, then the readout; the controls never shrink (`hud-bar-w720`).
 - **Compact** (owner review, 2026-11-25; fitted, council round 2). The bar is one row at a fixed
   depth (`hud-bar-h`, 36 pt; never wrapped, its hint line cut short first). On a top or bottom
   dock the shelf is as deep as its content: `hud_view` measures the content as it is laid out
