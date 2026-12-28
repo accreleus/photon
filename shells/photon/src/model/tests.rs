@@ -6513,12 +6513,35 @@ fn a_closing_menu_rests_the_focus_on_the_picture_once_the_game_had_the_input() {
     for escape in [false, true, false] {
         assert_eq!(open_and_close(&mut rig, escape), on(picture), "played");
     }
+    // Another device takes the session, or it is left, and it comes back under its own id: core does
+    // not give the game the input a second time by itself, and the keys are still the game's (#492).
+    let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+    let session = state.session.take();
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert!(rig.model.hud_summon().is_err(), "no session on screen");
+    state.session = session;
+    runtime.publish(state);
+    rig.model.tick();
+    for escape in [false, true] {
+        assert_eq!(open_and_close(&mut rig, escape), on(picture), "back");
+    }
     // Another session in its place: nobody played that one yet.
     let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
     state.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0x5e57));
     runtime.publish(state);
     rig.model.tick();
     assert_eq!(open_and_close(&mut rig, false), on(menu), "another session");
+    // And a session nobody played that comes after a time with none.
+    let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+    let mut session = state.session.take().expect("a session");
+    runtime.publish(state.clone());
+    rig.model.tick();
+    session.id = Some(uuid::Uuid::from_u128(0x5e58));
+    state.session = Some(session);
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(open_and_close(&mut rig, false), on(menu), "a new session");
     // The summon and Show Stats release a capture that no refresh has seen.
     for stats in [false, true] {
         let store = Store::new();
