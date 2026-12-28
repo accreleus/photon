@@ -350,6 +350,9 @@ pub const HUD_FULLSCREEN: &str = "hud.fullscreen";
 pub const HUD_EXIT: &str = SESSION_END;
 /// Close the HUD to its rest state (the summoned bar's chevron).
 pub const HUD_CLOSE: &str = "hud.close";
+/// The label beside the bar (the focused control's name, or a notice): where it was laid out
+/// (`theme::placed`), not a control.
+pub const HUD_LABEL: &str = "hud.label";
 /// Open the bar (the pill's chevron).
 pub const HUD_MENU: &str = "hud.menu";
 /// The device-health banner over the picture: a tap puts it away for its episode

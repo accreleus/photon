@@ -379,19 +379,13 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
             .items_center(),
     };
     let band = band.child(surface);
-    // A side bar is glyphs only: a refused change's notice, else the focused control's name,
-    // stands in the hint slot on the bar's inward side, outside the band (a top or bottom bar
-    // shows it in its own hint slot).
-    // Where focus follows touch every bar shows it there. In the bar it makes room for itself, and goes with
-    // the focus ring as a finger comes down: the buttons moved under the finger, and it pressed another.
-    let chip = if dock.horizontal() && !ui.chrome.tap_blurs {
-        None
-    } else {
-        match (&hud.notice, focused_tip) {
-            (Some(notice), _) => Some(hint_chip(notice.clone().into(), true)),
-            (None, Some(tip)) => Some(hint_chip(tip.into(), false)),
-            (None, None) => None,
-        }
+    // A refused change's notice, else the focused control's name, stands beside the bar on its inward
+    // side, outside the band. In the bar it would make room for itself, and go with the focus ring as
+    // a finger or a mouse button comes down: the buttons moved from under it (#388, #414).
+    let chip = match (&hud.notice, focused_tip) {
+        (Some(notice), _) => Some(hint_chip(notice.clone().into(), true)),
+        (None, Some(tip)) => Some(hint_chip(tip.into(), false)),
+        (None, None) => None,
     };
     let chip = chip.map(|chip| {
         let host = div().absolute().flex().items_center();
@@ -414,16 +408,24 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
         .into_any_element()
 }
 
-/// The hint slot of a side dock, and of every dock where focus follows touch: a refused change's notice
-/// (an alert, in the warning text) or the focused glyph's name, as a small glass label.
+/// The label beside the bar: a refused change's notice (an alert, in the warning text) or the focused
+/// glyph's name and shortcut, on a small piece of glass.
 fn hint_chip(text: SharedString, notice: bool) -> gpui::Stateful<gpui::Div> {
-    super::kit::glass_chip(text, notice.then_some(super::kit::NoticeTone::Warning))
-        .id("hud-hint-chip")
+    let chip = super::kit::glass_chip(text, notice.then_some(super::kit::NoticeTone::Warning));
+    #[cfg(any(feature = "automation", feature = "snapshots"))]
+    let chip = chip
+        .relative()
+        .child(theme::place_marker(elements::HUD_LABEL));
+    chip.id("hud-hint-chip")
         // A refused change is an alert; the focused glyph's name is a plain label (VoiceOver already
         // reads the focused button's name, so a status here would say it twice on every move).
         .when(notice, |chip| chip.role(gpui::Role::Alert))
         .mx(len(tokens::S2))
-        .max_w(len(m::SHELF_COL_W))
+        // A name stays on one line, or its shortcut would be broken in two; a notice is longer.
+        .map(|chip| match notice {
+            true => chip.max_w(len(m::SHELF_COL_W)),
+            false => chip.whitespace_nowrap(),
+        })
         // A press on it is its own, not the drag strip's or the picture's.
         .block_mouse_except_scroll()
 }
@@ -473,9 +475,8 @@ fn tab_glyph(tab: HudTab) -> (Glyph, &'static str) {
 
 /// The bar (or, at rest, the pill), one line at its fixed depth: the connection glyph, the app and
 /// its codec, the figures; the sections as glyphs, the actions and the chevron, as 28 pt icon
-/// buttons; on a top or bottom dock, the hint slot (the focused control's name and shortcut, else
-/// the chords). On a side dock it is a 39 pt column. Answers the focused control's tooltip too
-/// (a side dock shows it beside the bar).
+/// buttons; on a top or bottom dock, the hint slot (the chords). On a side dock it is a 39 pt column.
+/// Answers the focused control's tooltip too, which is shown beside the bar ([`hint_chip`]).
 fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>) {
     let dock = hud.dock();
     let items = &hud.prefs.items;
@@ -616,59 +617,31 @@ fn bar(hud: &HudView, ui: &Ui, cx: &mut App) -> (gpui::Div, Option<&'static str>
         .gap(len(tokens::S3))
         .child(readout)
         .child(controls);
-    if dock.horizontal() {
-        // The hint slot: the focused control's name (its tooltip, for keyboard and controller
-        // focus), a refused change's notice, else the chords. One line, cut short before it wraps.
-        // The focused control's name and its chord keep their room: the readout gives way to them
-        // (council round 1), only the chord reminder is cut short.
-        // Neither where focus follows touch: beside the bar, where they move nothing (`docked`).
-        let (notice, tip) = if ui.chrome.tap_blurs {
-            (None, None)
+    if dock.horizontal() && summoned && items.hint {
+        // The hint slot: one line, cut short before it wraps, and long before a figure of the
+        // readout is. Nothing in it goes by the focus.
+        let text = if crate::platform::keys::chords_shown() {
+            // The release chord beside the summon's: a summon while captured released input.
+            Some(SharedString::from(crate::chord_text!(
+                "{} closes · {} captures and releases · Esc steps back",
+                HudSummon,
+                Release
+            )))
         } else {
-            (hud.notice.as_ref(), focused_tip)
-        };
-        let reserve = notice.is_some() || tip.is_some();
-        let (text, tone, alert) = match (notice, tip) {
-            // A refused change's notice holds the slot for as long as it lasts, as an alert.
-            (Some(notice), _) => (
-                Some(SharedString::from(notice.clone())),
-                tokens::WARNING_TEXT,
-                true,
-            ),
-            (None, Some(tip)) => (Some(SharedString::from(tip)), tokens::TEXT, false),
-            // No chords to remind of on a TV, a phone or a pad (`keys::show_chords`).
-            (None, None) if summoned && items.hint && crate::platform::keys::chords_shown() => (
-                // The release chord beside the summon's: a summon while captured released input.
-                Some(SharedString::from(crate::chord_text!(
-                    "{} closes · {} captures and releases · Esc steps back",
-                    HudSummon,
-                    Release
-                ))),
-                tokens::TEXT_2,
-                false,
-            ),
-            // Without chords, the form's own words for closing and reopening the menu (a TV's
-            // remote and controller).
-            (None, None) if summoned && items.hint => (
-                ui.form.hud_hint().map(SharedString::from),
-                tokens::TEXT_2,
-                false,
-            ),
-            _ => (None, tokens::TEXT_2, false),
+            // No chords to remind of on a TV, a phone or a pad (`keys::show_chords`): the form's own
+            // words for closing and reopening the menu (a TV's remote and controller).
+            ui.form.hud_hint().map(SharedString::from)
         };
         if let Some(text) = text {
             bar = bar.child(
                 div()
                     .id("hud-hint")
-                    .role(if alert {
-                        gpui::Role::Alert
-                    } else {
-                        gpui::Role::Status
-                    })
-                    .when(reserve, |hint| hint.flex_none().whitespace_nowrap())
-                    .when(!reserve, |hint| hint.min_w_0().truncate())
+                    .role(gpui::Role::Status)
+                    .flex_shrink(1000.0)
+                    .min_w_0()
+                    .truncate()
                     .text_size(text_len(tokens::T_XS))
-                    .text_color(color(tone))
+                    .text_color(color(tokens::TEXT_2))
                     .child(text),
             );
         }

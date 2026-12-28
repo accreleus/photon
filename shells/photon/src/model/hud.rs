@@ -1909,8 +1909,7 @@ const BAR_HINT_CHAR_W: f64 = 6.0;
 const BAR_CODEC_W: f64 = 43.0;
 const BAR_TITLE_CHAR_W: f64 = 7.5;
 const BAR_TITLE_MAX_W: f64 = 180.0;
-/// The longest focused control's name and chord the hint slot must keep whole ("Capture or
-/// release input (⌃⌥⇧Z)"): reserved whatever is focused, so focus moving does not reflow the bar.
+/// The letters of the chord reminder that have their room before the app's name and the codec chip do.
 const BAR_HINT_CHARS: usize = 32;
 
 /// What a top or bottom bar has room for at its region's width.
@@ -1981,8 +1980,7 @@ impl HudView {
 
     /// The width a top or bottom bar needs without the app's name and the codec chip: its
     /// controls (the sections when summoned, the actions, the chevron), the connection glyph and
-    /// the figures it shows, and the hint slot kept whole for the longest focused name, or the
-    /// notice holding it.
+    /// the figures it shows, and the start of the chord reminder.
     pub fn bar_base_w(&self) -> f64 {
         let summoned = matches!(self.level, Level::Bar | Level::Shelf);
         let tabs = if summoned { HudTab::ALL.len() } else { 0 };
@@ -2006,14 +2004,14 @@ impl HudView {
                 })
                 .sum::<f64>();
         }
-        let hint = self.notice.as_ref().map_or(BAR_HINT_CHARS, |notice| {
-            notice.chars().count().max(BAR_HINT_CHARS)
-        });
-        width + hint as f64 * BAR_HINT_CHAR_W
+        if summoned && items.hint {
+            width += BAR_HINT_CHARS as f64 * BAR_HINT_CHAR_W;
+        }
+        width
     }
 
     /// What the bar shows of the readout's optional parts in the width it has (the region's,
-    /// after its own controls, figures and the hint slot or notice): the app's name goes first,
+    /// after its own controls, figures and the hint slot): the app's name goes first,
     /// then the codec chip. A side bar draws neither by this (its shelf heading carries the
     /// name). An unknown width keeps the whole bar.
     pub fn bar_shows(&self) -> BarFit {

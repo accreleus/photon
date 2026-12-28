@@ -22,8 +22,8 @@ fn the_drag_strip_is_for_a_released_windowed_picture_only() {
     assert!(!title_drag(false, false, false, true), "a card");
 }
 
-/// On a narrow window the bar drops the app's name first, then the codec chip, so the focused
-/// control's name and chord keep their room; an unknown width keeps the whole bar, and the item
+/// On a narrow window the bar drops the app's name first, then the codec chip, so the chord reminder
+/// keeps some room; an unknown width keeps the whole bar, and the item
 /// set's own choice still holds.
 #[test]
 fn a_narrow_bar_drops_the_title_then_the_codec() {
@@ -40,10 +40,10 @@ fn a_narrow_bar_drops_the_title_then_the_codec() {
     );
     view.region_w = Some(720.0);
     assert_eq!(fit(&view), (false, false), "720 pt: both go");
-    // A long notice holding the hint slot takes the chip's room too.
+    // A notice is beside the bar and takes nothing from it (#414).
     view.region_w = Some(840.0);
     view.notice = Some("Couldn't save the layout: the server refused the change, try again".into());
-    assert_eq!(fit(&view), (false, false));
+    assert_eq!(fit(&view), (false, true));
     view.notice = None;
     // The pill (not summoned) has no sections: more room at the same width.
     view.level = Level::Pill;

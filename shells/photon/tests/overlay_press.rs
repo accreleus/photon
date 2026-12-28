@@ -435,9 +435,7 @@ fn a_finger_moves_no_focus_before_its_click() {
     assert!(stayed, "the focus stays until then");
 }
 
-/// The same in a session, where the ring may still be on the tile that started it: the bar makes
-/// room for the name of the focused control, on a side dock a chip beside it, and the click would
-/// press what came under the finger.
+/// The same in a session, where the ring may still be on the tile that started it.
 fn a_finger_moves_no_focus_in_a_session_before_its_click() {
     for name in [
         "hud-pill-bottom",
@@ -462,9 +460,10 @@ fn a_finger_moves_no_focus_in_a_session_before_its_click() {
     }
 }
 
-/// The ring goes as soon as a finger moves a little, before it lifts. Nothing of a session's menu may move
-/// with it: the click would press what came under the finger. On every dock, with the menu closed, open and
-/// with a section, the buttons are where they are with the ring on one of them and with none.
+/// The ring goes as soon as a finger moves a little, before it lifts, and as a mouse button comes down.
+/// Nothing of a session's menu may move with it: the click would press what came under the finger, or
+/// nothing. On every dock, with the menu closed, open and with a section, the buttons are where they are
+/// with the ring on one of them and with none, on a touch screen and on a desktop.
 fn a_sessions_buttons_stay_where_they_are_when_the_ring_goes() {
     let mut tried = 0;
     for fixture in fixtures::all() {
@@ -476,26 +475,73 @@ fn a_sessions_buttons_stay_where_they_are_when_the_ring_goes() {
             .into_iter()
             .map(|element| element.id)
             .collect();
-        let places = |ring: Ring| {
-            let _rig = rig_of(screen_of(name), None, touch(), ring);
+        let places = |ring: Ring, touches: bool| {
+            let chrome = if touches {
+                touch()
+            } else {
+                screens::Chrome::macos()
+            };
+            let _rig = rig_of(screen_of(name), None, chrome, ring);
             ids.iter()
                 .map(|id| (id.clone(), photon::theme::placed(id)))
                 .collect::<Vec<_>>()
         };
-        let still = places(Ring::none());
+        let still = places(Ring::none(), true);
         if !still
             .iter()
             .any(|(id, at)| id == elements::HUD_EXIT && at.is_some())
         {
             continue;
         }
-        for chosen in [elements::HUD_EXIT, elements::HUD_MIC] {
-            let ringed = places(Ring::on(chosen));
-            assert_eq!(ringed, still, "{name}: with the ring on {chosen}");
+        for touches in [true, false] {
+            let still = places(Ring::none(), touches);
+            for chosen in [elements::HUD_EXIT, elements::HUD_MIC, elements::HUD_CAPTURE] {
+                let ringed = places(Ring::on(chosen), touches);
+                assert_eq!(
+                    ringed, still,
+                    "{name}, touch {touches}: with the ring on {chosen}"
+                );
+                if photon::theme::placed(chosen).is_some() {
+                    label_is_beside(&ids, &format!("{name}, touch {touches}, {chosen}"));
+                }
+            }
         }
         tried += 1;
     }
     assert!(tried > 8, "sessions with the menu's buttons: {tried}");
+}
+
+/// Nor when a refused change's notice comes or goes.
+fn a_sessions_buttons_stay_where_they_are_under_a_notice() {
+    let places = |notice: bool| {
+        let mut screen = screen_of("hud-bar-notice");
+        let Screen::Session(session) = &mut screen else {
+            panic!("not a session");
+        };
+        let hud = session.hud.as_mut().expect("the menu");
+        assert!(hud.notice.is_some());
+        if !notice {
+            hud.notice = None;
+        }
+        let _rig = rig_of(screen, None, screens::Chrome::macos(), Ring::none());
+        [elements::HUD_MIC, elements::HUD_EXIT, elements::HUD_CLOSE].map(placed)
+    };
+    let without = places(false);
+    assert!(photon::theme::placed(elements::HUD_LABEL).is_none());
+    assert_eq!(places(true), without);
+    let ids = [elements::HUD_MIC, elements::HUD_EXIT, elements::HUD_CLOSE].map(str::to_owned);
+    label_is_beside(&ids, "a notice");
+}
+
+/// The label of the session's bar is drawn, and over none of the controls `ids`.
+fn label_is_beside(ids: &[String], when: &str) {
+    let label = photon::theme::placed(elements::HUD_LABEL)
+        .unwrap_or_else(|| panic!("{when}: the name is shown nowhere"));
+    for id in ids {
+        if let Some(control) = photon::theme::placed(id) {
+            assert!(!control.intersects(&label), "{when}: the label is on {id}");
+        }
+    }
 }
 
 /// And with no ring: the launch options scroll to the row that has the focus either way.
@@ -678,6 +724,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_sessions_buttons_stay_where_they_are_when_the_ring_goes",
         a_sessions_buttons_stay_where_they_are_when_the_ring_goes,
+    ),
+    (
+        "a_sessions_buttons_stay_where_they_are_under_a_notice",
+        a_sessions_buttons_stay_where_they_are_under_a_notice,
     ),
     (
         "a_finger_moves_no_focus_in_the_launch_options_before_its_click",
