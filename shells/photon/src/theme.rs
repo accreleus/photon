@@ -117,6 +117,8 @@ pub mod metrics {
     pub const PALETTE_COVER_W: f32 = tokens::PALETTE_COVER_W;
     pub const PALETTE_COVER_H: f32 = tokens::PALETTE_COVER_H;
     pub const PALETTE_COVER_GLYPH: f32 = tokens::PALETTE_COVER_GLYPH;
+    /// The most of a palette row that the text behind its title takes; more ends in "…".
+    pub const PALETTE_META_SHARE: f32 = tokens::PALETTE_META_SHARE;
     /// The palette's entrance: how far it settles, and how lit its first frame is.
     pub const PALETTE_RISE: f32 = tokens::PALETTE_RISE;
     pub const PALETTE_FIRST_LIGHT: f32 = tokens::PALETTE_FIRST_LIGHT;

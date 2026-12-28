@@ -1352,6 +1352,24 @@ fn base_fixtures() -> Vec<Fixture> {
                 Focused::Nothing,
             )
         },
+        // Nothing matches a long search: the row that opens the Search page keeps its title, and
+        // the search it quotes is cut (#530).
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "library-palette-none-phone-w390-h844",
+                match frame(Route::Library, library(fake_library())) {
+                    Screen::Frame(mut framed) => {
+                        framed.palette = Some(palette_for(
+                            "the quiet harbour beyond the northern lighthouse at low tide",
+                        ));
+                        Screen::Frame(framed)
+                    }
+                    other => other,
+                },
+                Focused::Element(crate::elements::PALETTE_SEARCH),
+            )
+        },
         // Owner review 2026-11-25: the palette opens on the recent games, with their covers.
         Fixture {
             art: FixtureArt::Loaded,

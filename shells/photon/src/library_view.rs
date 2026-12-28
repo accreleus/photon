@@ -1048,7 +1048,16 @@ pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
                     item.trailing(theme::type_role(theme::TypeRole::Caption, source).flex_none());
             }
             if let Some(meta) = row.meta.clone() {
-                item = item.trailing(theme::type_role(theme::TypeRole::Caption, meta).flex_none());
+                // It can quote what was typed, so it may be longer than the row. It takes at most
+                // half of it and ends in "…": "Search page" stays whole (#530).
+                let mark = format!("palette.item.{index}.meta");
+                item = item.trailing(
+                    theme::type_role(theme::TypeRole::Caption, meta)
+                        .debug_selector(move || mark)
+                        .flex_none()
+                        .max_w(gpui::relative(metrics::PALETTE_META_SHARE))
+                        .truncate(),
+                );
             }
             // The selected game's hint key (§3.2 Palette): ⌘Return plays it.
             if row.selected && row.app_id.is_some() {

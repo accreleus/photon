@@ -2836,6 +2836,7 @@ impl Row {
             None if inline => body.child(self.title),
             None => body.child(
                 gpui::div()
+                    .debug_selector(|| format!("{id}.title"))
                     .flex_1()
                     .min_w_0()
                     .when(self.truncate_title, |d| d.truncate())
