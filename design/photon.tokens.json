@@ -177,6 +177,7 @@
     "palette-cover-w": { "type": "length", "px": 32 },
     "palette-cover-h": { "type": "length", "px": 48 },
     "palette-cover-glyph": { "type": "length", "px": 12 },
+    "palette-meta-share": { "type": "number", "value": 0.5 },
     "reading-w": { "type": "length", "px": 620 },
     "chip-py": { "type": "length", "px": 3 },
     "segment-py": { "type": "length", "px": 6 },

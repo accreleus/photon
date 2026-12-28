@@ -4,7 +4,8 @@
 //! form's e-mail address, where each letter in sight also takes its click (#326).
 //!
 //! The Search page also quotes a search that finds nothing: that sentence wraps inside the page's
-//! margins (#453).
+//! margins (#453). The palette quotes it too, in the row that opens the Search page: there it is
+//! cut, and the row's title is not (#530).
 //!
 //! What moves the line is the kit's (`third_party/gpui_ui_kit/src/input/scroll_tests.rs`); this
 //! shows that the app's fields have it, with letters that are not all equally wide.
@@ -26,8 +27,9 @@ use gpui::{
     IntoElement, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
     Platform as _, PlatformInput, Render, Window,
 };
+use photon::design::tokens;
 use photon::device::Form;
-use photon::elements::{LIBRARY_SEARCH, SIGN_IN_EMAIL};
+use photon::elements::{LIBRARY_SEARCH, PALETTE_SEARCH, SIGN_IN_EMAIL};
 use photon::model::account::{Btn, ButtonKind, Dialog, Field, RENAME_FIELD, RENAME_SAVE};
 use photon::screens::{self, Actions, Chrome, Focus, Page, Ring, Screen, Ui};
 use photon::theme::Layout;
@@ -434,6 +436,92 @@ fn the_sentence_for_a_search_without_matches_wraps() {
     }
 }
 
+/// How wide the app's font draws `text` on one line, `size` points large at the usual text size.
+fn natural_width(rig: &mut Rig, text: &'static str, size: f32) -> Pixels {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font::default(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    rig.cx
+        .update_window(rig.window, |_, window, _| {
+            let size = photon::theme::text_len(size);
+            let line = window
+                .text_system()
+                .shape_line(text.into(), size, &[run], None);
+            line.width()
+        })
+        .unwrap()
+}
+
+/// The palette's row for a search that nothing matches says "Search page" in full, and then the
+/// search as far as there is room, inside the panel: on every form, at both text sizes, for several
+/// words and for one long word. A short search is there in full.
+fn the_palette_row_for_a_search_without_matches_keeps_its_title() {
+    const TITLE: &str = "Search page";
+    let windows = [
+        (Form::Mac, (1120.0, 760.0)),
+        (Form::Desktop, (1120.0, 760.0)),
+        (Form::Phone, PHONE),
+        (Form::Phone, (PHONE.1, PHONE.0)),
+        (Form::Pad, (820.0, 1180.0)),
+        (Form::Pad, (1180.0, 820.0)),
+        (Form::Tv, (1920.0, 1080.0)),
+    ];
+    let words = "the quiet harbour beyond the northern lighthouse at low tide";
+    let long = NAME.repeat(3);
+    for (form, window) in windows {
+        for text in [1.0, 1.35] {
+            let mut line = None;
+            for search in ["zzyzx", words, &long] {
+                let case = format!("{form:?} {window:?} at {text}, {search:?}");
+                let mut groups = photon::model::library::palette(search, &[], None, &[], 0);
+                let asked = groups.remove(0).items.remove(0);
+                assert_eq!(asked.label, TITLE);
+                let mut screen = fixture("library-palette-none-phone-w390-h844");
+                let Screen::Frame(frame) = &mut screen else {
+                    panic!("not a page");
+                };
+                let palette = frame.palette.as_mut().expect("the palette");
+                search.clone_into(&mut palette.query);
+                palette.groups[0].items[0].meta = asked.meta;
+
+                let mut rig = rig(screen, PALETTE_SEARCH, form, window, text);
+                let title = rig.bounds("palette.item.0.title");
+                let quote = rig.bounds("palette.item.0.meta");
+                let field = rig.frame();
+                let needed = natural_width(&mut rig, TITLE, tokens::T_BASE);
+                assert!(needed > px(40.0), "{case}: the title is {needed:?} wide");
+                assert!(
+                    title.size.width + px(0.5) >= needed,
+                    "{case}: the title needs {needed:?} and has {title:?}"
+                );
+                assert!(
+                    title.left() >= field.left()
+                        && title.right() <= quote.left()
+                        && quote.right() <= field.right(),
+                    "{case}: {title:?}, then {quote:?}, under the field {field:?}"
+                );
+                let least = if search == "zzyzx" {
+                    natural_width(&mut rig, "for “zzyzx”", tokens::T_SM)
+                } else {
+                    needed
+                };
+                assert!(
+                    quote.size.width + px(0.5) >= least,
+                    "{case}: the search has {quote:?}, less than {least:?}"
+                );
+                // One line, however long it is: the short search comes first.
+                let line = *line.get_or_insert(quote.size.height);
+                assert_eq!(quote.size.height, line, "{case}: not one line");
+            }
+        }
+    }
+}
+
 fn a_long_device_name_keeps_its_caret_in_sight() {
     a_long_name_stays_in_sight(rename(), RENAME_FIELD, 1.0);
 }
@@ -493,6 +581,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_sentence_for_a_search_without_matches_wraps",
         the_sentence_for_a_search_without_matches_wraps,
+    ),
+    (
+        "the_palette_row_for_a_search_without_matches_keeps_its_title",
+        the_palette_row_for_a_search_without_matches_keeps_its_title,
     ),
 ];
 
