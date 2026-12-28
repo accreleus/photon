@@ -18,7 +18,7 @@ screen reader: what one says is not known from this.
   --chrome PATH       Google Chrome or Chromium (or PHOTON_CHROME). On a Mac its signature has to be valid.
   --bundle DIR        a build with the fixed screens: scripts/web/build-play.sh --fixtures --out DIR
   --fake-quasar PATH  the stand-in server (default shells/photon/target/debug/fake-quasar)
-  --only NAME         one part: ${["off", "screens", "press", "focus", "password", "game", "time"].join(", ")}
+  --only NAME         one part: ${["off", "screens", "press", "focus", "password", "typing", "game", "time"].join(", ")}
   --renew             write the trees of the screens anew
   --time              also measure a frame of the library with and without a screen reader's tree (no verdict)
   --metal             draw with this Mac's GPU, for --time
@@ -49,7 +49,7 @@ function tools(page) {
       await page.evaluate(`(() => { const node = ${inPage.node(role, name)}; node.focus(); node.click(); })()`);
     },
     async key(key, { code = key, text, modifiers = 0, wait = 60 } = {}) {
-      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, Escape: 27, Backspace: 8 }[key] ?? key.toUpperCase().charCodeAt(0);
+      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37 }[key] ?? key.toUpperCase().charCodeAt(0);
       await page.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, text, modifiers, windowsVirtualKeyCode });
       await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers, windowsVirtualKeyCode });
       await sleep(wait);
@@ -232,6 +232,81 @@ const PARTS = {
     await sleep(200);
     await look(SECRET, "in the password field again");
     for (const fault of await page.evaluate("globalThis.secretFaults")) faults.push(`password: ${fault}`);
+  },
+
+  /** Letters of several bytes, in a field and on the app's on-screen keyboard; and the caret after another tab was in front. */
+  async typing(page, faults) {
+    const own = tools(page);
+    // A controller of the page's own: its first button opens the on-screen keyboard on a field, its second closes that.
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const buttons = Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 }));
+      const pad = { id: "made up", index: 0, connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons, timestamp: 0 };
+      globalThis.padButton = (at, down) => { buttons[at] = { pressed: down, touched: down, value: down ? 1 : 0 }; pad.timestamp = performance.now(); };
+      navigator.getGamepads = () => [pad, null, null, null];
+      addEventListener("load", () => dispatchEvent(Object.assign(new Event("gamepadconnected"), { gamepad: pad })));
+    })()` });
+    const pad = async (at) => {
+      await page.evaluate(`padButton(${at}, true)`);
+      await sleep(120);
+      await page.evaluate(`padButton(${at}, false)`);
+      await sleep(300);
+    };
+    await own.home();
+    await own.turnOn();
+    await own.press("button", "Account");
+    await own.press("button", "Sign out");
+    await own.press("textbox", "Email");
+    await page.until(`document.activeElement.getAttribute("aria-label") === "Email"`, "typing: the text element with the name Email");
+    const held = () => page.evaluate(`(() => { const { value, selectionStart: from, selectionEnd: to } = document.activeElement; return value + " " + from + "-" + to; })()`);
+    const letter = (key) => own.key(key, { code: "KeyO", text: key, wait: 60 });
+    const expect = async (wanted, when) => {
+      await sleep(200);
+      const now = await held();
+      if (now !== wanted) faults.push(`typing: ${when}: "${now}", not "${wanted}"`);
+    };
+    for (const key of "öÉßя") await letter(key);
+    await expect("öÉßя 4-4", "each letter once in the field");
+    for (let i = 0; i < 2; i++) await own.key("ArrowLeft");
+    await expect("öÉßя 2-2", "the caret in the middle");
+    // Another tab in front, twice: the second time the letter comes as soon as the page is back.
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const leave = async () => {
+      const { targetId } = await page.send("Target.createTarget", { url: "about:blank" });
+      await sleep(400);
+      if (await page.evaluate("document.visibilityState") !== "hidden") throw new Error("typing: the page is not hidden behind the other tab");
+      await page.send("Target.closeTarget", { targetId });
+      await page.send("Page.bringToFront");
+      await page.until("document.hasFocus()", "typing: the focus back in the page");
+    };
+    for (const [wait, key, wanted] of [[500, "x", "öÉxßя 3-3"], [0, "y", "öÉxyßя 4-4"]]) {
+      await leave();
+      await sleep(wait);
+      await letter(key);
+      await expect(wanted, `a letter ${wait} ms after the page came back`);
+    }
+    // A selection is there again too, and a letter takes its place.
+    for (let i = 0; i < 2; i++) await own.key("ArrowLeft", { modifiers: 8 });
+    await expect("öÉxyßя 2-4", "two letters selected");
+    await leave();
+    await expect("öÉxyßя 2-4", "the selection after the page came back");
+    await letter("z");
+    await expect("öÉzßя 3-3", "a letter in place of the selection");
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // The on-screen keyboard: what a real keyboard types goes in at the end of what it shows.
+    // A controller that was just seen has to be at rest first, so its first press may not count.
+    for (let press = 0; press < 5; press++) {
+      await pad(0);
+      if (await page.evaluate(`!!document.querySelector('[data-node][aria-label^="Email, "]')`)) break;
+      await sleep(500);
+    }
+    await page.until(`!!document.querySelector('[data-node][aria-label^="Email, "]')`, "typing: the on-screen keyboard");
+    const shown = () => page.evaluate(`document.querySelector('[data-node][aria-label^="Email, "]')?.getAttribute("aria-label")`);
+    const before = await shown();
+    if (before !== "Email, öÉzßя") faults.push(`typing: the on-screen keyboard shows "${before}", not the field's text`);
+    for (const key of "öÉß") await letter(key);
+    await sleep(300);
+    const after = await shown();
+    if (after !== `${before}öÉß`) faults.push(`typing: on the on-screen keyboard: "${after}", not "${before}öÉß"`);
   },
 
   /** While the game has the input: one line, no change of the page, and no key taken. */

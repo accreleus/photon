@@ -342,7 +342,7 @@ pub struct KeyboardView {
 ///
 /// Elsewhere a key without a character types nothing, as before. Its name says something
 /// else there: Linux names a dead key by the US key at its place and combines the letter
-/// itself, and the browser gives some letters a name and no character.
+/// itself.
 pub fn typed_by<'a>(
     key: &'a str,
     key_char: Option<&'a str>,
@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn a_key_without_a_character_types_nothing_where_its_name_is_not_its_mark() {
         // Linux: the French circumflex is named "[", the US key at its place, and the letter
-        // after it arrives combined. The browser: "Ö" has the name "ö" and no character.
+        // after it arrives combined. So for any name, also of a letter that comes without one.
         for name in ["[", "`", "'", "\u{f6}", "^"] {
             assert_eq!(typed_by(name, None, false, false), None, "{name}");
             assert_eq!(key_input(name, typed_by(name, None, false, false)), None);

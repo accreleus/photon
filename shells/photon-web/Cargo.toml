@@ -76,9 +76,9 @@ wasm_thread = { path = "../../third_party/wasm_thread" }
 # `rev`: the fork's crates name each other by path, so with all three here there is one `gpui`
 # (`scripts/check/check-lock-files.sh`). The native builds keep upstream's.
 [patch."https://github.com/pierreaubert/sotf-3rdparties"]
-sotf-gpui-toolkit-gpui = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "85a470da3ba3cded831f2d15c620f96f49e461e1" }
-sotf-gpui-toolkit-gpui-web = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "85a470da3ba3cded831f2d15c620f96f49e461e1" }
-sotf-gpui-toolkit-gpui-linux = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "85a470da3ba3cded831f2d15c620f96f49e461e1" }
+sotf-gpui-toolkit-gpui = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "34329a839350386a37e6eeb14603751fbbe28b8b" }
+sotf-gpui-toolkit-gpui-web = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "34329a839350386a37e6eeb14603751fbbe28b8b" }
+sotf-gpui-toolkit-gpui-linux = { git = "https://github.com/accreleus/sotf-3rdparties", rev = "34329a839350386a37e6eeb14603751fbbe28b8b" }
 
 [patch."https://github.com/pierreaubert/gpui-toolkit"]
 gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }

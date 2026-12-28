@@ -165,6 +165,8 @@ screens, against `fake-quasar`:
 - **password:** signs in by name and looks after each key: no piece of the password and no sign of its
   length is anywhere in the page or in Chrome's tree, but for the value of the password element itself,
   which holds stand-in characters as every site's does.
+- **typing:** letters such as ö once each, in a field and on the on-screen keyboard; and the caret and the
+  selection where they were after another tab was in front.
 - **game:** while a game has the input nothing in the mirror's part of the page changes for four seconds,
   and the controls come back when it lets go.
 
