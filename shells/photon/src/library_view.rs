@@ -418,7 +418,7 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
         .when(!item.favourite, |button| {
             button
                 .opacity(if lit { metrics::HEART_OFF_OPACITY } else { 0.0 })
-                .group_hover(TILE_GROUP, |style| {
+                .group_hover_pointer(TILE_GROUP, |style| {
                     style.opacity(metrics::HEART_OFF_OPACITY)
                 })
         })
@@ -468,7 +468,7 @@ pub(super) fn cover_play(
         .text_size(text_len(tokens::T_LG))
         .elevation_md()
         .opacity(if lit { 1.0 } else { 0.0 })
-        .group_hover(group, |style| style.opacity(1.0))
+        .group_hover_pointer(group, |style| style.opacity(1.0))
         .child("▶");
     super::kit::pressable(
         button,
@@ -557,7 +557,7 @@ pub(super) fn cover_caption(
                 linear_color_stop(theme::clear(tokens::STAGE_SCRIM), 1.0),
             ))
             .opacity(if always || lit { 1.0 } else { 0.0 })
-            .group_hover(group, |style| style.opacity(1.0))
+            .group_hover_pointer(group, |style| style.opacity(1.0))
             .child(text)
     });
     [hairline, caption]

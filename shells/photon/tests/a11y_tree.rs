@@ -23,8 +23,9 @@
 //!   one of its nodes before any node of the page or of a layer over it. The strip is painted
 //!   after the page (the page scrolls under its glass), but built and prepainted before it
 //!   (`screens::framed`);
-//! - a layer over the frame (the palette, the account menu, a toast, the couch prompt) is read
-//!   after the strip and the page, its nodes together, in both trees (`reading_layers`);
+//! - a layer over the frame (the palette, a toast, the couch prompt) is read after the strip and
+//!   the page, its nodes together, in both trees (`reading_layers`); the open account menu right
+//!   after the avatar that opens it, before the page (#548);
 //! - a modal panel over the frame (the launch options, the palette, the couch prompt): only its own
 //!   controls are checked, as in `element_ids` (the page stays drawn behind its scrim);
 //! - an alert is assertive and a status polite, each once.
@@ -273,10 +274,17 @@ fn modal(name: &str) -> bool {
     )
 }
 
+/// Whether `name`'s layer is read before the page: the open account menu, right after the strip's
+/// last item, the avatar that opens it. A screen reader's step takes the focus along, and the menu
+/// closes when the focus leaves it, so behind the page nobody got to it step by step (#548).
+fn read_before_the_page(name: &str) -> bool {
+    name == "frame-account-menu"
+}
+
 /// Reading order = visual order (#393): the strip, then the page, then the layer over them
-/// (`overlay_of`), each read whole: no node of a later part comes before one of an earlier part,
-/// so a layer's nodes are read together, after everything under it. `ids` in reading order;
-/// nodes without an id (the window) are skipped.
+/// (`overlay_of`; before the page where `read_before_the_page`), each read whole: no node of a
+/// later part comes before one of an earlier part, so a layer's nodes are read together. `ids` in
+/// reading order; nodes without an id (the window) are skipped.
 ///
 /// `whole` false checks only that the strip comes first (the page and the layer as one part): the
 /// kit's tree is in registration order, and a kit control (`Button`, `Input`) registers as it is
@@ -285,23 +293,32 @@ fn modal(name: &str) -> bool {
 /// follow a layer's row. The native tree is built at prepaint, in the element tree's order.
 fn reading_layers(name: &str, tree: &str, ids: &[&str], whole: bool) -> Vec<String> {
     let overlay = overlay_of(name);
+    let early = read_before_the_page(name);
+    // Photon's own controls make up the account menu: its place holds in both trees.
+    let whole = whole || early;
     let part = |id: &str| {
         if overlay.is_some_and(|overlay| overlay(id)) {
-            if whole {
+            if whole && !early {
                 2
             } else {
                 1
             }
         } else if in_strip(id) {
             0
+        } else if early {
+            2
         } else {
             1
         }
     };
     let ids: Vec<&str> = ids.iter().copied().filter(|id| !id.is_empty()).collect();
-    const PARTS: [&str; 3] = ["strip", "page", "layer over them"];
+    let parts = if early {
+        ["strip", "layer over them", "page"]
+    } else {
+        ["strip", "page", "layer over them"]
+    };
     let mut problems = Vec::new();
-    for (index, wanted) in PARTS.iter().enumerate() {
+    for (index, wanted) in parts.iter().enumerate() {
         let needed = index < 2 || (whole && overlay.is_some());
         if needed && !ids.iter().any(|id| part(id) == index) {
             problems.push(format!("{name}: no {wanted} in the {tree} tree"));
@@ -310,9 +327,9 @@ fn reading_layers(name: &str, tree: &str, ids: &[&str], whole: bool) -> Vec<Stri
     if let Some(at) = (1..ids.len()).find(|&at| part(ids[at]) < part(ids[at - 1])) {
         problems.push(format!(
             "{name}: in the {tree} tree, the {}'s {} is read after the {}'s {}",
-            PARTS[part(ids[at])],
+            parts[part(ids[at])],
             ids[at],
-            PARTS[part(ids[at - 1])],
+            parts[part(ids[at - 1])],
             ids[at - 1]
         ));
     }

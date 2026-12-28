@@ -148,7 +148,10 @@ fn rig_in(
             let ui = Ui {
                 actions,
                 focus: Focus::new(app),
-                chrome: screens::Chrome::macos(),
+                chrome: screens::Chrome {
+                    tap_blurs: form == photon::device::Form::Phone,
+                    ..screens::Chrome::macos()
+                },
                 form,
                 ring: screens::Ring::none(),
                 art: Default::default(),
@@ -220,6 +223,24 @@ impl Rig {
             .unwrap_or_else(|| panic!("{id} was not drawn"))
             .center();
         self.click_at(at, button);
+    }
+
+    /// The wheel turned by `by` points at an explicit window position.
+    fn wheel_at(&mut self, at: gpui::Point<gpui::Pixels>, by: f32) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_event(
+                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                        position: at,
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by))),
+                        modifiers: gpui::Modifiers::default(),
+                        touch_phase: gpui::TouchPhase::Moved,
+                    }),
+                    app,
+                );
+            })
+            .unwrap();
+        self.draw();
     }
 
     /// Click at an explicit window position.
@@ -313,6 +334,68 @@ fn a_click_on_an_account_menu_item_presses_it_alone() {
         *rig.seen.activated.borrow(),
         [elements::FRAME_ACCOUNT_SETTINGS, elements::FRAME_SIGN_OUT],
         "Sign out by a click, still no dismiss"
+    );
+}
+
+/// The open menu keeps to itself what happens on it beside its items: a press there closes nothing
+/// and opens nothing under it, and the wheel does not scroll the page. The menu prepaints before
+/// the page, to be read before it (#548), so no hitbox of its own keeps the page out.
+fn what_happens_on_the_open_menu_stays_there() {
+    // So low that the page scrolls.
+    let mut rig = rig_in(
+        menu_open,
+        photon::device::Form::Mac,
+        size(px(1120.0), px(360.0)),
+    );
+    let item = photon::theme::placed(elements::FRAME_ACCOUNT_SETTINGS).expect("the menu's item");
+    // Over the first item is who is signed in, no control.
+    let identity = gpui::point(item.center().x, item.top() - px(24.0));
+    for button in [
+        gpui::MouseButton::Left,
+        gpui::MouseButton::Right,
+        gpui::MouseButton::Middle,
+    ] {
+        rig.click_at(identity, button);
+        assert!(
+            rig.seen.activated.borrow().is_empty(),
+            "a press on the menu: {button:?}"
+        );
+    }
+    let first = tile(1);
+    let place = || photon::theme::placed(&first).expect("the first tile");
+    let at_rest = place();
+    rig.wheel_at(identity, -40.0);
+    assert_eq!(place(), at_rest, "the wheel over the menu");
+    rig.wheel_at(at_rest.center(), -40.0);
+    assert_ne!(place(), at_rest, "the wheel over the page still scrolls it");
+    // The strip takes no press either, nor does the page one from the middle button.
+    rig.click_at(place().center(), gpui::MouseButton::Middle);
+    assert!(rig.seen.activated.borrow().is_empty(), "the middle button");
+    rig.click(elements::FRAME_SEARCH);
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT],
+        "a press on the strip closes the menu, and no more"
+    );
+}
+
+/// The same with a finger on a phone, where a press first takes the focus away: the menu stays for
+/// one beside its items, and an item gets its own.
+fn a_finger_on_the_open_menu_presses_its_item() {
+    let mut rig = rig_in(
+        menu_open,
+        photon::device::Form::Phone,
+        size(px(390.0), px(844.0)),
+    );
+    let item = photon::theme::placed(elements::FRAME_ACCOUNT_SETTINGS).expect("the menu's item");
+    let identity = gpui::point(item.center().x, item.top() - px(24.0));
+    rig.click_at(identity, gpui::MouseButton::Left);
+    assert!(rig.seen.activated.borrow().is_empty(), "beside the items");
+    rig.click(elements::FRAME_ACCOUNT_SETTINGS);
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT_SETTINGS],
+        "the item, and no dismiss of the menu"
     );
 }
 
@@ -7217,6 +7300,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_click_on_an_account_menu_item_presses_it_alone",
         a_click_on_an_account_menu_item_presses_it_alone,
+    ),
+    (
+        "what_happens_on_the_open_menu_stays_there",
+        what_happens_on_the_open_menu_stays_there,
+    ),
+    (
+        "a_finger_on_the_open_menu_presses_its_item",
+        a_finger_on_the_open_menu_presses_its_item,
     ),
     (
         "outside_the_menu_a_press_or_escape_closes_it",

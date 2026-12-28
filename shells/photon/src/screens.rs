@@ -2567,6 +2567,7 @@ fn button_row(
 /// session leaves its video region unpainted.
 pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
     kit::set_behind_keyboard(ui.keyboard.is_some());
+    theme::set_hovers(true);
     // Every frame of every screen says what it draws of the ring on End session, so that nothing
     // one session or one way into its menu showed is left for another (`seen_ring`).
     ui.focus.end_ring.drawn(
@@ -4060,8 +4061,11 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
         // The menu takes its own presses: without this the dismiss layer under it saw every
         // press inside it too, closed the menu on the press, and the release then found no item,
         // so a real click on Account settings, Change server or Sign out did nothing (owner
-        // review 2026-11-26; the model-level act never met the hit test).
-        .occlude()
+        // review 2026-11-26; the model-level act never met the hit test). Not `occlude`: the menu
+        // prepaints before the page (`framed`), so its hitbox is under the page's and would block
+        // nothing. It paints last, so its listeners run first.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(identity)
         .child(bar_item(
             elements::FRAME_ACCOUNT_SETTINGS,
@@ -4096,6 +4100,27 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             ui,
             cx,
         ))
+}
+
+/// Under the open account menu, over everything else: a left or a right press closes the menu, and
+/// no press does anything else there (a scroll still scrolls). It paints after the page and the
+/// strip, so its listeners run before theirs. It does not block the mouse with its hitbox, which
+/// would block the menu's too: that one prepaints before it.
+fn account_menu_dismiss(activate: &StrCb) -> AnyElement {
+    let activate = Rc::clone(activate);
+    div()
+        .id("account-menu.dismiss")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_any_mouse_down(move |event, window, cx| {
+            if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                activate(elements::FRAME_ACCOUNT, window, cx);
+            }
+            cx.stop_propagation();
+        })
+        .into_any_element()
 }
 
 /// The tab group of the strip and its account menu: below the page's (gpui's default, 0), so
@@ -4371,6 +4396,8 @@ fn library_region(
 fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
     let actions = &ui.actions;
     let safe = ui.chrome.safe_area;
+    // Behind the open account menu nothing takes a press, so nothing lights under the pointer.
+    theme::set_hovers(!frame.account_menu);
     // The strip is read before the page (§6: reading order = visual order, #393) but painted
     // after it, over the page that scrolls under its glass. Both accessibility trees follow the
     // element tree, and so does paint: the kit's tree is registered as the screen is built, so
@@ -4406,6 +4433,17 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         // first.
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
     };
+    // The open menu's items are read right after the avatar that opens them, before the page: a
+    // screen reader that goes on from the avatar gets to them, and does not leave the menu, which
+    // closes when the focus does (#548). So the menu is built and prepainted here, as the strip is,
+    // and painted last.
+    let menu = frame.account_menu.then(|| {
+        theme::hovering(|| account_menu(frame, ui, cx))
+            // It continues the strip's Tab order from its avatar (its tab group), before the page.
+            .tab_index(STRIP_TAB_GROUP)
+            .tab_group()
+            .into_any_element()
+    });
     let mut notices: Vec<AnyElement> = Vec::new();
     notices.extend(frame.not_remembered.clone().map(|message| {
         warning(
@@ -4515,18 +4553,40 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
     if !matches!(&frame.page, Page::Account(account) if account.layout.shows_sections()) {
         ui.focus.account_nav_shown.take();
     }
-    let overlay = match (&frame.palette, &frame.page) {
+    // What is laid over the menu takes presses, so it lights under the pointer.
+    let overlay = theme::hovering(|| match (&frame.palette, &frame.page) {
         (Some(palette), _) => Some(library_view::palette(palette, ui, cx)),
         (None, Page::Game(game)) => game_view::launch_options(game, ui, cx),
         (None, Page::Account(account)) => account_view::dialog(account, ui, cx),
         _ => None,
-    };
+    });
     // Couch mode's prompt over Home is the top layer while it is open.
     let overlay = if frame.couch_leave {
         Some(couch_prompt(ui, cx))
     } else {
         overlay
     };
+    // The page, the strip over it, and the open account menu over both: painted in that order,
+    // prepainted (and so read) strip first, then the menu, then the page.
+    let mut layers = vec![content.into_any_element(), strip.into_any_element()];
+    let mut read_first = vec![1];
+    layers.extend(ui.ring.strip_faded.then(|| faded_strip(frame, ui)));
+    if let Some(menu) = menu {
+        layers.push(account_menu_dismiss(&actions.activate));
+        read_first.push(layers.len());
+        layers.push(menu);
+    }
+    let layers = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .with_dynamic_prepaint_order({
+            let rest = (0..layers.len()).filter(|layer| !read_first.contains(layer));
+            let order: Vec<usize> = read_first.iter().copied().chain(rest).collect();
+            move |_, _| order.iter().copied().collect()
+        })
+        .children(layers);
     div()
         .size_full()
         .relative()
@@ -4565,59 +4625,19 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         .when(ui.ring.visible, |root| {
             root.capture_any_mouse_down(move |_, window, cx| pointer_used(window, cx))
         })
-        .child(
-            // The page, then the strip over it: painted in that order, prepainted strip first.
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .with_dynamic_prepaint_order(|_, _| [1, 0].into_iter().collect())
-                .child(content)
-                .child(strip),
-        )
-        .children(ui.ring.strip_faded.then(|| faded_strip(frame, ui)))
-        // A click anywhere outside the open account menu closes it (and does nothing else).
-        .children(frame.account_menu.then(|| {
-            let activate = Rc::clone(&actions.activate);
-            let right = Rc::clone(&activate);
-            // Nothing under it takes a press (a scroll still scrolls); a left or a right press
-            // closes the menu and does nothing else.
-            div()
-                .id("account-menu.dismiss")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .block_mouse_except_scroll()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    activate(elements::FRAME_ACCOUNT, window, cx);
-                    cx.stop_propagation();
-                })
-                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    right(elements::FRAME_ACCOUNT, window, cx);
-                    cx.stop_propagation();
-                })
-        }))
-        // The open menu continues the strip's Tab order from its avatar (its tab group), before
-        // the page; VoiceOver reads it as a layer over both.
-        .children(frame.account_menu.then(|| {
-            account_menu(frame, ui, cx)
-                .tab_index(STRIP_TAB_GROUP)
-                .tab_group()
-        }))
+        .child(layers)
         .children(overlay)
         .children(
             frame
                 .summary
                 .as_ref()
-                .map(|summary| loader_view::summary(summary, ui, cx)),
+                .map(|summary| theme::hovering(|| loader_view::summary(summary, ui, cx))),
         )
         .children(
             frame
                 .toast
                 .as_ref()
-                .map(|toast| loader_view::toast(toast, ui, cx)),
+                .map(|toast| theme::hovering(|| loader_view::toast(toast, ui, cx))),
         )
         .into_any_element()
 }

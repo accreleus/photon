@@ -2,6 +2,9 @@ button     "Home"  #nav.home  [selected=true]
 button     "Library"  #nav.library
 button     "Search"  #frame.search
 button     "Account"  #frame.account
+button     "Account settings"  #frame.account-settings
+button     "Change server"  #frame.change-server
+button     "Sign out"  #frame.sign-out
 button     "Play Rally Forever"  #home.hero.launch
 button     "Details for Rally Forever"  #home.hero.open
 button     "Play Rally Forever"  #home.highlights.a0000000-0000-4000-8000-000000000001.launch
@@ -23,6 +26,3 @@ button     "Night Train"  #home.favourites.a0000000-0000-4000-8000-000000000003.
 button     "Play Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.launch
 button     "Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.open
 button     "Browse the library"  #home.open-library
-button     "Account settings"  #frame.account-settings
-button     "Change server"  #frame.change-server
-button     "Sign out"  #frame.sign-out
