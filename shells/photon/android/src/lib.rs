@@ -932,9 +932,7 @@ impl Render for AndroidView {
             });
         }
         let ring = view::ring(&self.model, &screen, window, cx);
-        if view::menu_follows_focus(&mut self.model, &ring) {
-            cx.notify();
-        }
+        view::menu_follows_focus(&mut self.model, &ring, window);
         let art = view::library_art(
             &mut self.model,
             &screen,

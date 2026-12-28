@@ -1401,6 +1401,8 @@ mod unclaimed_rig {
     pub struct LiveView {
         model: AppModel,
         focus: Focus,
+        /// The last frame drew the account menu.
+        menu_drawn: bool,
         _unclaimed_escape: Subscription,
         _system_back: Option<Subscription>,
     }
@@ -1418,11 +1420,10 @@ mod unclaimed_rig {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             photon::theme::forget_placed();
             let screen = Rc::new(self.model.screen());
-            if self.model.account_menu_open() {
+            self.menu_drawn = self.model.account_menu_open();
+            if self.menu_drawn {
                 let ring = view::ring(&self.model, &screen, window, cx);
-                if view::menu_follows_focus(&mut self.model, &ring) {
-                    cx.notify();
-                }
+                view::menu_follows_focus(&mut self.model, &ring, window);
             }
             let ui = Ui {
                 actions: view::actions(&self.model, &screen, cx),
@@ -1472,6 +1473,7 @@ mod unclaimed_rig {
                             window,
                             cx,
                         ),
+                        menu_drawn: false,
                         _system_back: None,
                         model,
                         focus,
@@ -1634,6 +1636,49 @@ mod unclaimed_rig {
                 .unwrap()
         }
 
+        /// The platform's next frame comes, and nothing else happens. How many had asked for it.
+        fn next_frame(&mut self) -> usize {
+            let asked = self
+                .cx
+                .update_window(self.window, |_, window, app| {
+                    window.simulate_next_frame(app)
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            asked
+        }
+
+        /// `keys` pressed when nothing moves and nobody waits for a frame, and no draw but those the
+        /// app asks for. Whether the account menu is open, and whether it is in the picture: after
+        /// the key, and after the platform's next frame.
+        pub fn menu_after(&mut self, keys: &str) -> [(bool, bool); 2] {
+            self.cx.update(|app| app.set_reduce_motion(true));
+            palette_rig::draw(&mut self.cx, self.window);
+            let mut frames = 0;
+            while self.next_frame() > 0 {
+                frames += 1;
+                assert!(frames < 100, "something asks for every frame");
+            }
+            let keystroke = Keystroke::parse(keys).unwrap();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_keystroke(keystroke, app)
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            let at_once = self.menu();
+            self.next_frame();
+            [at_once, self.menu()]
+        }
+
+        fn menu(&mut self) -> (bool, bool) {
+            let view = self.view.clone();
+            self.cx.update(|app| {
+                let view = view.read(app);
+                (view.model.account_menu_open(), view.menu_drawn)
+            })
+        }
+
         /// One Escape: whether anything used it.
         pub fn escape(&mut self) -> bool {
             palette_rig::press(&mut self.cx, self.window, "escape")
@@ -1752,13 +1797,14 @@ fn the_arrows_stay_in_the_open_account_menu() {
         ("down", elements::FRAME_ACCOUNT_SETTINGS),
         ("up", elements::FRAME_ACCOUNT),
     ]);
-    palette_rig::press(&mut rig.cx, window, "left");
+    // The frame that sees the focus leave still draws the menu; the next one is without it, though
+    // nothing else asks for that frame.
+    assert_eq!(rig.menu_after("left"), [(false, true), (false, false)]);
     assert!(touched::focused(
         &mut rig.cx,
         window,
         elements::FRAME_SEARCH
     ));
-    assert!(!rig.model(|model| model.account_menu_open()), "it closes");
 }
 
 /// The control that has focus may have gone with the page before, as a tile does once a tap on it

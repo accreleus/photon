@@ -585,9 +585,7 @@ impl Render for PhotonView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        if view::menu_follows_focus(&mut self.model, &ring) {
-            cx.notify();
-        }
+        view::menu_follows_focus(&mut self.model, &ring, window);
         let key_input = Rc::clone(&self.input);
         let key_up_input = Rc::clone(&self.input);
         gpui::div()

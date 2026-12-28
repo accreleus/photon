@@ -1849,9 +1849,7 @@ impl Render for PhotonView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        if view::menu_follows_focus(&mut self.model, &ring) {
-            cx.notify();
-        }
+        view::menu_follows_focus(&mut self.model, &ring, window);
         self.paint_now.drew();
         self.drawn_revision = Some(self.model.revision());
         // The glass surfaces this frame paints, then (painted last) what they need of the window.
