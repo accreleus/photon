@@ -171,6 +171,7 @@ fn playing_home_rig_at(
         hint_recall: Cell::new(false),
         physical: Cell::new(0),
         engages: Cell::new(0),
+        hud_request: Cell::new(false),
     });
     let video = Rc::new(FakeVideo {
         log: Rc::clone(&log),

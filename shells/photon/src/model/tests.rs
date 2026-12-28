@@ -229,6 +229,8 @@ struct FakeInput {
     physical: Cell<usize>,
     /// Captures asked for (`engage`).
     engages: Cell<usize>,
+    /// Game input asked for the session's menu (tests set it; taken once).
+    hud_request: Cell<bool>,
 }
 
 impl GameInput for FakeInput {
@@ -297,6 +299,9 @@ impl GameInput for FakeInput {
     }
     fn summon_hud(&self) {
         self.log.borrow_mut().push("input.summon_hud".into());
+    }
+    fn take_hud_request(&self) -> bool {
+        self.hud_request.take()
     }
 }
 
@@ -935,6 +940,7 @@ impl Rig {
             hint_recall: Cell::new(false),
             physical: Cell::new(0),
             engages: Cell::new(0),
+            hud_request: Cell::new(false),
         });
         let video = Rc::new(FakeVideo {
             log: Rc::clone(&log),
@@ -6784,6 +6790,111 @@ fn a_swap_core_refused_ends_with_its_words() {
         .advance(Duration::from_millis(super::hud::SWITCH_PROBLEM_MS));
     rig.model.tick();
     assert!(banner(&rig).is_none(), "then goes");
+}
+
+/// While a game switch shows its scene the session's menu is not drawn, and nothing opens it unseen
+/// (#412): not the shortcut, not Show Stats, not game input that asks for it. Core releases the
+/// input with such a request, so the game gets it back if it had it.
+#[test]
+fn nothing_opens_the_menu_under_a_game_switch() {
+    use quasar_client_core::player::PlaybackPhase;
+    for form in [Form::Mac, Form::Pad, Form::Tv] {
+        let store = Store::new();
+        let (mut rig, runtime) = hud_rig_on(&store, form);
+        rig.model.hud_summon().expect("summoned");
+        runtime.player.borrow_mut().swap = (Some(PlaybackPhase::Swapping), None);
+        rig.model.activate("hud.tab.games").expect("the section");
+        rig.model
+            .activate(&crate::elements::hud_game(uuid::Uuid::from_u128(2)))
+            .expect("a game");
+        let closed = |rig: &mut Rig, when: &str| {
+            assert!(
+                hud_of(rig).swap.is_some(),
+                "{form:?}: the scene is up, {when}"
+            );
+            assert!(!rig.model.hud_escape(), "{form:?}: a menu to close, {when}");
+        };
+        closed(&mut rig, "at the start");
+        let summons = |rig: &Rig| {
+            let log = entries(&rig.log);
+            log.iter()
+                .filter(|line| *line == "input.summon_hud")
+                .count()
+        };
+        let before = summons(&rig);
+        assert!(rig.model.hud_summon().is_err(), "{form:?}");
+        assert!(rig.model.hud_show_stats().is_err(), "{form:?}");
+        closed(&mut rig, "the shortcut and Show Stats");
+        // The game has the input: the shortcut leaves it there.
+        rig.input.captured.set(true);
+        rig.model.tick();
+        assert!(rig.model.hud_summon().is_err(), "{form:?}");
+        assert!(rig.model.hud_show_stats().is_err(), "{form:?}");
+        assert_eq!(summons(&rig), before, "{form:?}: nothing is released");
+        // Game input asks: core has released it. Seen by the view first, or by a refresh first.
+        for refresh_first in [false, true] {
+            rig.input.captured.set(true);
+            rig.model.tick();
+            let engages = rig.input.engages.get();
+            rig.input.captured.set(false);
+            rig.input.hud_request.set(true);
+            if refresh_first {
+                rig.model.tick();
+            }
+            assert!(!rig.model.take_hud_request(), "{form:?}");
+            assert_eq!(rig.input.engages.get(), engages + 1, "{form:?}: given back");
+            closed(&mut rig, "a request");
+        }
+        // A pad's held Start asks also when the keyboard and mouse were not the game's.
+        rig.input.captured.set(false);
+        rig.model.tick();
+        let engages = rig.input.engages.get();
+        rig.input.hud_request.set(true);
+        assert!(!rig.model.take_hud_request(), "{form:?}");
+        assert_eq!(
+            rig.input.engages.get(),
+            engages,
+            "{form:?}: nothing to give back"
+        );
+        closed(&mut rig, "a held Start");
+    }
+}
+
+/// The scene of a switch steps aside while the stream reconnects. A menu opened then is closed when
+/// the scene comes back over it, and the game has the pads again.
+#[test]
+fn a_menu_opened_in_a_reconnect_does_not_stay_under_the_switch() {
+    use quasar_client_core::player::PlaybackPhase;
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    rig.model.hud_summon().expect("summoned");
+    runtime.player.borrow_mut().swap = (Some(PlaybackPhase::Swapping), None);
+    rig.model.activate("hud.tab.games").expect("the section");
+    rig.model
+        .activate(&crate::elements::hud_game(uuid::Uuid::from_u128(2)))
+        .expect("a game");
+    rig.worker(0);
+    let phase = |rig: &mut Rig, phase| {
+        let mut state = Arc::unwrap_or_clone(runtime.snapshot().state);
+        state.session.as_mut().expect("a session").phase = phase;
+        runtime.publish(state);
+        rig.model.tick();
+    };
+    phase(&mut rig, PlaybackPhase::Swapping);
+    assert!(hud_of(&rig).swap.is_some(), "the scene");
+    phase(&mut rig, PlaybackPhase::Reconnecting);
+    assert!(hud_of(&rig).swap.is_none(), "it steps aside");
+    rig.model.hud_summon().expect("the menu is drawn here");
+    phase(&mut rig, PlaybackPhase::Swapping);
+    assert!(hud_of(&rig).swap.is_some(), "the scene is back");
+    assert!(!rig.model.hud_escape(), "a menu to close under it");
+    assert_eq!(
+        entries(&rig.log)
+            .iter()
+            .rfind(|line| line.starts_with("input.pads_to_ui"))
+            .map(String::as_str),
+        Some("input.pads_to_ui false")
+    );
 }
 
 /// A switch core takes holds the scene until core has the new app, then says "Now playing" in a
