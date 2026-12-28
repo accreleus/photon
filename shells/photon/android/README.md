@@ -261,14 +261,16 @@ the Android 15 emulator ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md) sa
 
 While a stream is on screen the app holds Android's audio focus, for a game's sound (`USAGE_GAME`, which has the
 volume of the engine's "Media" stream). The rules are in `../src/platform/android_audio_focus.rs`, the calls in
-`src/sound.rs` and `SoundFocus.java`. Tested on a host only; the emulator's steps are in
-[`tests/walk-sound.md`](tests/walk-sound.md), and none has run.
+`src/sound.rs` and `SoundFocus.java`. The rules are tested on a host. On the Android 15 emulator most of the table
+was seen on 2026-12-28, beside a test app and with calls; nobody listened, the level is the one Android's mixer
+reports ([`tests/walk-sound.md`](tests/walk-sound.md) says which steps). Not seen: a request that fails, an alarm,
+a real voice-chat app, Android 9, a device.
 
 | What happens | What the app does |
 |---|---|
 | A stream starts to play | It asks, once. A drop that core recovers from and a quick switch are the same stream and ask for nothing |
 | **Refused at the start** | The stream starts all the same. *Delayed* (the focus is locked, by a call): silent until Android grants it. *Failed*: the sound plays, since no word from Android would ever end a silence. It asks again after 1, 2, 3, 4 and 5 s, as iOS does, and anew when the app comes to the front; never off screen |
-| Lost for a while: a call, an alarm, a voice chat | Silent; picture, input and session go on. The sound comes back with the focus. Meanwhile the session's menu, Controller & input, says that another app has the sound, with "Play the sound here" |
+| Lost for a while: a call, an alarm, a voice chat | Silent; picture, input and session go on. The sound comes back with the focus. Meanwhile the session's menu, Controller & input, says first of all that another app has the sound, with "Play the sound here" |
 | **Lost for good**: another app plays | Silent, and Android gives nothing back by itself. A notice says so, and the menu has the same button |
 | "Play the sound here" | A new request, each time. If the sound does not come, a notice says so and the button stays. A request that fails leaves the one before in force, so a call that ends still gives the sound back |
 | **May duck**: a notification, a navigation voice | Nothing. Android lowers the volume itself, from Android 8 on, for sound that is not speech ([Automatic ducking](https://developer.android.com/media/optimize/audio-focus#automatic-ducking)) |
