@@ -5,6 +5,7 @@
 //! (`model::game`).
 
 use crate::theme::Elevation as _;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, FontWeight};
@@ -450,13 +451,7 @@ pub(crate) fn row_label(row: &OptionRow) -> String {
 /// the check. A row that cannot be picked takes no press and dims its control (the label, the
 /// tags, the check); the line under it is its reason, and the reason stays at full opacity in
 /// `text-2` (4.5:1) so it can be read (§6).
-fn option_row(
-    row: &OptionRow,
-    cycle: &Rc<Vec<String>>,
-    ends: Option<(&str, &str)>,
-    ui: &Ui,
-    cx: &mut App,
-) -> gpui::Div {
+fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -> gpui::Div {
     let figures = ui.form.monospace_family();
     let mixed = |text: String, ink: u32| theme::mixed(text, figures, ink, FontWeight::NORMAL);
     // Codec names are words ("Auto", "H.264"); "60 fps" and "1080p" are readings.
@@ -549,43 +544,74 @@ fn option_row(
     )
     .relative()
     .w_full()
-    .children(option_reveal(&row.id, ends, ui))
+}
+
+/// Where parts of a column were laid out in this frame, their top and bottom.
+#[derive(Clone, Default)]
+struct Spot(Rc<Cell<(gpui::Pixels, gpui::Pixels)>>);
+
+impl Spot {
+    /// A child of the part (which is `relative`) that writes it down. It takes no room.
+    fn mark(&self) -> impl IntoElement {
+        let spot = Rc::clone(&self.0);
+        gpui::canvas(
+            move |part, _, _| spot.set((part.top(), part.bottom())),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// `part` with that child, and its place under `id` for the tests.
+    fn marks(&self, part: gpui::Div, id: String) -> gpui::Div {
+        let part = part.relative().child(self.mark());
+        #[cfg(any(feature = "automation", feature = "snapshots"))]
+        let part = part.child(theme::place_marker(&id));
+        #[cfg(not(any(feature = "automation", feature = "snapshots")))]
+        let _ = id;
+        part
+    }
+}
+
+/// What the list shows because focus came to a row.
+struct Reveal {
+    id: String,
+    row: Spot,
+    /// The first of these to the last one, as far as there is room beside the row.
+    from: Spot,
+    to: Spot,
+    /// The room above `from` and under `to` that belongs to them.
+    around: (gpui::Pixels, gpui::Pixels),
+    /// All that is under the row, to the end of the list.
+    ends_the_list: bool,
 }
 
 /// Keeps the focused row in the options' view, which scrolls when its rows outgrow it (a narrow
-/// window stacks the columns): the first frame focus is on `id`, the list moves just far enough to
-/// show it. Focus that stays leaves the list to the wheel. `ends`: the first and the last row
-/// focus can be on, in a list with the figures and the verdict under its rows; nothing there takes
-/// focus, so a key or a controller gets to them from the last row.
-fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl IntoElement> {
+/// window stacks the columns): the first frame focus is on it, the list moves just far enough to
+/// show it, and what `reveal` says with it. Focus that stays leaves the list to the wheel. The last
+/// child of the column: by then its parts are laid out.
+fn option_reveal(reveal: Reveal, ui: &Ui) -> impl IntoElement {
     let shown = Rc::clone(&ui.focus.options_shown);
-    if ui.ring.focused.as_deref() != Some(id) || shown.borrow().as_deref() == Some(id) {
-        return None;
-    }
-    let first = ends.is_some_and(|(first, _)| first == id);
-    let last = ends.is_some_and(|(_, last)| last == id);
-    let (id, scroll) = (id.to_owned(), ui.focus.options_scroll.clone());
-    let place = gpui::canvas(
-        move |row, window, _| {
+    let scroll = ui.focus.options_scroll.clone();
+    gpui::canvas(
+        move |_, window, _| {
             let view = scroll.bounds();
             if view.size.height <= px(0.0) {
                 return;
             }
-            *shown.borrow_mut() = Some(id);
+            let view = (view.top(), view.bottom());
+            *shown.borrow_mut() = Some(reveal.id);
             let mut offset = scroll.offset();
-            let wanted = if first {
-                px(0.0)
-            } else if last {
+            let wanted = if reveal.ends_the_list {
                 -scroll.max_offset().y
             } else {
-                offset.y
+                let (above, under) = reveal.around;
+                let whole = (reveal.from.0.get().0 - above, reveal.to.0.get().1 + under);
+                offset_showing(offset.y, offset.y, whole, view)
             };
-            let to = offset_showing(
-                wanted,
-                offset.y,
-                (row.top(), row.bottom()),
-                (view.top(), view.bottom()),
-            );
+            let to = offset_showing(wanted, offset.y, reveal.row.0.get(), view);
             if to == offset.y {
                 return;
             }
@@ -595,8 +621,9 @@ fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl I
             window.on_next_frame(|window, _| window.refresh());
         },
         |_, (), _, _| {},
-    );
-    Some(place.absolute().top_0().left_0().size_full())
+    )
+    .absolute()
+    .size_0()
 }
 
 /// The scroll offset nearest `wanted` that shows a row laid out at `row` (its top and bottom, at
@@ -637,11 +664,18 @@ fn option_column(
     stacked: bool,
     first: bool,
     cycle: &Rc<Vec<String>>,
-    ends: Option<(&str, &str)>,
+    ends_the_list: Option<&str>,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
+    // The row focus came to since the list last followed it.
+    let came_to = rows.iter().find(|row| {
+        ui.ring.focused.as_deref() == Some(row.id.as_str())
+            && ui.focus.options_shown.borrow().as_deref() != Some(row.id.as_str())
+    });
+    let (top, middle, end) = (Spot::default(), Spot::default(), Spot::default());
     let mut column = div()
+        .relative()
         .when_some(width, |column, width| column.flex_none().w(len(width)))
         .when(stacked, |column| column.flex_none().w_full())
         .when(width.is_none() && !stacked, |column| column.flex_1())
@@ -659,21 +693,59 @@ fn option_column(
             }
             .border_color(color(tokens::LINE_2))
         })
-        .child(caption(title).pb(len(tokens::S1)));
-    for row in rows {
-        column = column.child(option_row(row, cycle, ends, ui, cx));
+        .child(top.marks(
+            caption(title).pb(len(tokens::S1)),
+            elements::options_title(title),
+        ));
+    for (index, row) in rows.iter().enumerate() {
+        let mut drawn = option_row(row, cycle, ui, cx);
+        if came_to.is_some_and(|to| to.id == row.id) {
+            drawn = drawn.child(middle.mark());
+        }
+        if hints.is_empty() && index + 1 == rows.len() {
+            drawn = end.marks(drawn, elements::options_end(title));
+        }
+        column = column.child(drawn);
     }
-    for hint in hints {
-        column = column.child(
-            div()
-                .pt(len(tokens::S1))
-                .text_size(text_len(metrics::OPTION_SPEC_TEXT))
-                .line_height(text_len(metrics::OPTION_SPEC_LINE))
-                .text_color(color(tokens::TEXT_2))
-                .child((*hint).clone()),
-        );
+    for (index, hint) in hints.iter().enumerate() {
+        let mut drawn = div()
+            .pt(len(tokens::S1))
+            .text_size(text_len(metrics::OPTION_SPEC_TEXT))
+            .line_height(text_len(metrics::OPTION_SPEC_LINE))
+            .text_color(color(tokens::TEXT_2))
+            .child((*hint).clone());
+        if index + 1 == hints.len() {
+            drawn = end.marks(drawn, elements::options_end(title));
+        }
+        column = column.child(drawn);
     }
-    column
+    #[cfg(any(feature = "automation", feature = "snapshots"))]
+    {
+        column = column.child(theme::place_marker(&elements::options_column(title)));
+    }
+    let Some(row) = came_to else {
+        return column;
+    };
+    // Focus is only ever on a row, so a key or a controller brings the caption with the first row it
+    // can be on, and the hints with the last one. Without a ring in sight a mouse has given the
+    // focus, as its button went down: only the row counts then, or a row in full view would move
+    // from under the pointer and lose the click.
+    let is =
+        |edge: Option<&OptionRow>| ui.ring.visible && edge.is_some_and(|edge| edge.id == row.id);
+    let first = is(rows.iter().find(|row| row.enabled));
+    let last = is(rows.iter().rfind(|row| row.enabled));
+    let padding = |there: bool| if there { len(tokens::S4) } else { px(0.0) };
+    column.child(option_reveal(
+        Reveal {
+            id: row.id.clone(),
+            from: if first { top } else { middle.clone() },
+            to: if last { end } else { middle.clone() },
+            around: (padding(first), padding(last)),
+            row: middle,
+            ends_the_list: last && ends_the_list == Some(row.id.as_str()),
+        },
+        ui,
+    ))
 }
 
 /// A foot button of the panel: Set as default and Cancel in the glass; Play now is the shared
@@ -871,15 +943,13 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             .child(close)
     };
     let columns = &panel.columns;
-    let rows = || {
-        [&columns.codec, &columns.fps, &columns.resolution]
-            .into_iter()
-            .flatten()
-            .filter(|row| row.enabled)
-    };
-    let ends = short
-        .then(|| Some((rows().next()?.id.as_str(), rows().next_back()?.id.as_str())))
-        .flatten();
+    // A short panel has the figures and the verdict under the columns, where nothing takes focus: a
+    // key or a controller gets to them from the last row.
+    let ends_the_list = [&columns.codec, &columns.fps, &columns.resolution]
+        .into_iter()
+        .flatten()
+        .rfind(|row| short && row.enabled)
+        .map(|row| row.id.as_str());
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
     let res_hints: Vec<&String> = columns.resolution_hint.iter().collect();
@@ -904,7 +974,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             true,
             &cycle,
-            ends,
+            ends_the_list,
             ui,
             cx,
         ))
@@ -916,7 +986,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             false,
             &cycle,
-            ends,
+            ends_the_list,
             ui,
             cx,
         ))
@@ -928,7 +998,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             false,
             &cycle,
-            ends,
+            ends_the_list,
             ui,
             cx,
         ));

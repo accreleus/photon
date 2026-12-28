@@ -441,6 +441,21 @@ pub fn hud_connection(line: &str) -> String {
     format!("hud.stats.connection.{line}")
 }
 
+/// A column of the launch options, by its title: where it was laid out, as far down as the line
+/// before it goes (`theme::placed`), not a control.
+pub fn options_column(title: &str) -> String {
+    format!("game.options.column.{title}")
+}
+
+/// The title of a column, and the last thing in it (a hint, or a row), likewise.
+pub fn options_title(title: &str) -> String {
+    format!("game.options.title.{title}")
+}
+
+pub fn options_end(title: &str) -> String {
+    format!("game.options.end.{title}")
+}
+
 /// A preset: `hud.prefs.preset.<full|minimal|metrics>`.
 pub fn hud_preset(preset: crate::model::hud::Preset) -> String {
     format!("hud.prefs.preset.{}", preset.name())
