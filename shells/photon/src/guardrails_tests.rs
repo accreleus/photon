@@ -427,6 +427,19 @@ fn raw_toolkit_button(_: &str, code: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
+/// A card made past `kit::card` by its own name, also in code that a Mac does not compile. An alias
+/// is not seen.
+fn raw_toolkit_card(_: &str, code: &[u8]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for at in word(code, "Card") {
+        let after = &code[at + "Card".len()..];
+        if after.starts_with(b"::new(") || after.starts_with(b"::default(") {
+            found.push((at, "Card::new(..)".to_owned()));
+        }
+    }
+    found
+}
+
 /// (file, function) pairs that construct a platform game-input `Input::new(..)` rather than
 /// `gpui_ui_kit::Input`.
 const GAME_INPUT_HOSTS: &[(&str, &str)] = &[("app.rs", "new"), ("linux_app.rs", "new")];
@@ -569,6 +582,17 @@ fn views_do_not_construct_raw_toolkit_inputs() {
     );
 }
 
+#[test]
+fn views_do_not_construct_raw_toolkit_cards() {
+    let hits = scan(&src(), &raw_toolkit_card);
+    in_functions(
+        &hits,
+        &pairs(&[("kit.rs", "card")]),
+        "a view constructs a raw gpui_ui_kit::Card",
+        "Make cards with `kit::card`: the toolkit's own draws a shadow where the renderer cannot.",
+    );
+}
+
 /// `NoticeTone::Danger` is caught however a view imports or aliases it, and another enum's
 /// `Danger` variant is not.
 #[test]
@@ -612,7 +636,9 @@ fn view() {
     let i = "Revoke";
     let j = gpui_ui_kit::Button::new("x", "Close");
     let k = gpui_ui_kit::Input::new("y");
-    // Role::X DANGER NoticeTone::Danger notice_palette rgb(1) "End session" "Revoke" Button::new("x", "y") Input::new("y")
+    let l = Card::new();
+    let m = gpui_ui_kit::Card::default();
+    // Role::X DANGER NoticeTone::Danger notice_palette rgb(1) "End session" "Revoke" Button::new("x", "y") Input::new("y") Card::new()
 }
 fn typed() -> gpui::Rgba { x }
 #[cfg(test)]
@@ -646,6 +672,7 @@ mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); let
         ["Button::new(..)"]
     );
     assert_eq!(names(raw_toolkit_input(sample, &code)), ["Input::new(..)"]);
+    assert_eq!(names(raw_toolkit_card(sample, &code)), ["Card::new(..)"; 2]);
 }
 
 const SILENCED: &[&str] = &[

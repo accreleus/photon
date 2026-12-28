@@ -2266,6 +2266,23 @@ impl gpui::RenderOnce for Dialog {
     }
 }
 
+// --- card ----------------------------------------------------------------------------------------
+
+/// The toolkit's card. It lifts itself with a shadow of its own, past `theme::Elevation`. Where the
+/// renderer draws shadows wrong (`platform::draws_shadows`) that came out as a coloured rectangle
+/// under one card of a list, in sight at its round corners (#536): there the card has none.
+#[track_caller]
+pub fn card() -> gpui_ui_kit::Card {
+    use gpui_ui_kit::Card;
+    Card::new().style(|card| {
+        if crate::platform::draws_shadows() {
+            card
+        } else {
+            card.shadow_none()
+        }
+    })
+}
+
 // --- field ---------------------------------------------------------------------------------------
 
 /// Semantic content kind of a [`Field`]: sets its native accessibility role (macOS `AXTextField`,

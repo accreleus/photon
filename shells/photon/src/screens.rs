@@ -2369,7 +2369,7 @@ fn row() -> gpui::Div {
 /// A kit card as the 560-wide panel the setup screens sit in. The kit card has one radius; the
 /// panel token is the larger one.
 fn panel(content: impl IntoElement) -> Card {
-    Card::new()
+    kit::card()
         .style(|card| {
             card.w(len(metrics::FORM_PANEL_W))
                 .max_w_full()
@@ -3238,7 +3238,7 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
             let id = server.id;
             // One line makes every row's card, so each says which it is (the kit's cards
             // take their id from the line that makes them).
-            let card = Card::new().id(format!("servers.row.{id}")).content(
+            let card = kit::card().id(format!("servers.row.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
@@ -3290,7 +3290,7 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .map(|server| {
             let id = server.id;
             // As the rows above: each card says which it is.
-            let card = Card::new().id(format!("servers.set-aside.{id}")).content(
+            let card = kit::card().id(format!("servers.set-aside.{id}")).content(
                 div()
                     .flex()
                     .flex_row()
