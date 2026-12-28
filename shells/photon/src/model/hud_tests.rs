@@ -903,6 +903,31 @@ fn the_input_shelf_offers_only_what_the_form_reads() {
     );
 }
 
+/// While another app has the sound its button is the first of the shelf, on whatever else the form
+/// offers; without it nothing changes.
+#[test]
+fn the_sound_comes_first_in_the_input_shelf_while_another_app_has_it() {
+    use crate::device::Form;
+    for form in Form::ALL {
+        for can_capture in [false, true] {
+            let mut view = crate::model::fixture::hud_view();
+            view.level = Level::Shelf;
+            view.tab = Some(HudTab::Input);
+            view.controls = HudControls::of(form, can_capture);
+            view.mic = Mic::of(crate::model::audio::MicState::Denied, form);
+            let without = view.shelf_rows();
+            assert!(!without
+                .iter()
+                .flatten()
+                .any(|id| id == elements::HUD_SOUND_HERE));
+            view.sound_elsewhere = true;
+            let with = view.shelf_rows();
+            assert_eq!(with[0], [elements::HUD_SOUND_HERE], "{form:?}");
+            assert_eq!(with[1..], without, "{form:?}");
+        }
+    }
+}
+
 // --- the device-health banner ----------------------------------------------------------------
 
 /// A 120 fps session (as [`measured`]) whose window core classified `class`, with the decoder

@@ -2092,6 +2092,10 @@ impl HudView {
             Some(HudTab::Games) => vec![self.games.iter().map(GameRow::id).collect()],
             Some(HudTab::Input) => {
                 let mut rows = Vec::new();
+                // First, as it is drawn: the notice sends a person here for it.
+                if self.sound_elsewhere {
+                    rows.push(vec![elements::HUD_SOUND_HERE.to_owned()]);
+                }
                 if self.controls.capture {
                     rows.push(vec![elements::HUD_INPUT_CAPTURE.to_owned()]);
                 }
@@ -2100,9 +2104,6 @@ impl HudView {
                 }
                 if self.mic.state.offers_settings() {
                     rows.push(vec![elements::HUD_MIC_SETTINGS.to_owned()]);
-                }
-                if self.sound_elsewhere {
-                    rows.push(vec![elements::HUD_SOUND_HERE.to_owned()]);
                 }
                 if !self.outputs.is_empty() {
                     rows.push(ids(&self.outputs));

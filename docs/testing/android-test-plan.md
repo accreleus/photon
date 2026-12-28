@@ -285,8 +285,29 @@ soon after the start. The same host with the Mac's engine showed no stop longer 
 10 s, so the emulator's network is looked at next. Not checked: whether the
 sound is heard, frames that come late, the microphone (not built), and any real server or device.
 
-Not run either: the audio focus beside a second app that plays
-([`walk-sound.md`](../../shells/photon/android/tests/walk-sound.md)).
+## The audio focus on the emulator
+
+Run once, on 2026-12-28, on the Android 15 emulator, at `1bd956d97`, a commit of #473 before its merge with the
+same app code: the real engine as above, the stand-in host with H.264 at 1280x720 and a tick each second, a test app that takes the sound, and calls through the
+emulator's console. **Nobody listened:** the level is the one Android's mixer keeps a history of. The steps and
+their numbers are [`walk-sound.md`](../../shells/photon/android/tests/walk-sound.md)'s.
+
+| What | Seen |
+|---|---|
+| Music while Photon shows its library; then Play; then End session (1.1 to 1.3) | the music goes on; it stops for the stream; the focus is given back once |
+| A call that rings and is cancelled (1.4), also under the notification shade (2.3); an app that borrows the sound | the stream is silent meanwhile and comes back by itself |
+| An app that takes the sound for good; "Play the sound here" (1.6, 1.7) | silent, with the notice for 10 s; picture and input go on. The button brings the sound back, also 1.1 s after the loss |
+| The button during a call (1.9), Play during a call (2.1) | `Delayed`: silent, and the sound comes when the call ends |
+| An app that may lower the others (2.2) | Android lowers the stream and raises it again; the app hears nothing of it |
+| Home and back after a loss for good (2.5); the display off and on | given back, and asked for anew: the game has the sound |
+
+Not run: an alarm, the button by a controller and with TalkBack, a switch of game, a new session after a loss, the
+volume keys, a real voice-chat app, Android 9, a device. No request was answered "failed".
+
+**Found:** on a phone held upright the row "Sound" was below the edge of its section (#537). It comes first since. Seen
+on the same day with that change, the bar at the top: the button is in sight and works without a scroll, also with
+Photon's text at 135 %. The log names the decoder that the engine reports, once for each stream and each return:
+`c2.android.hevc.decoder` as not hardware, `c2.goldfish.h264.decoder` as hardware (#470).
 
 ## Needs a real Quasar server
 

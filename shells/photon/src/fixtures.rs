@@ -2276,18 +2276,17 @@ fn base_fixtures() -> Vec<Fixture> {
             ),
             Focused::Element(crate::elements::HUD_MIC_SETTINGS),
         ),
-        // Another app has the sound (Android): the reason and the button in Controller & input.
+        // Another app has the sound (Android): the reason and the button come first in Controller &
+        // input. And as wide as a phone held upright, where they must be in sight without a scroll
+        // (#537): Android draws a phone at this layout, every token at its own size.
         fixture(
             "hud-sound-taken",
-            hud_screen(
-                crate::model::hud::HudView {
-                    sound_elsewhere: true,
-                    // Android's: no microphone there yet, so no card of its own above this one.
-                    controls: crate::model::hud::HudControls::of(crate::device::Form::Pad, false),
-                    ..hud_at(Level::Shelf, Some(HudTab::Input), Dock::Bottom)
-                },
-                false,
-            ),
+            hud_screen(sound_taken(Dock::Bottom, None), false),
+            Focused::Element(crate::elements::HUD_SOUND_HERE),
+        ),
+        fixture(
+            "hud-sound-taken-w411",
+            hud_screen(sound_taken(Dock::Top, Some(411.0)), false),
             Focused::Element(crate::elements::HUD_SOUND_HERE),
         ),
     ]
@@ -3010,6 +3009,17 @@ pub fn fit_shelf(screen: &mut Screen, depth: f64) {
 fn narrow(mut view: crate::model::hud::HudView) -> crate::model::hud::HudView {
     view.region_w = Some(720.0);
     view
+}
+
+/// Controller & input while another app has the sound, in a region `width` points wide. The controls
+/// are Android's: no microphone there yet, so none here either.
+fn sound_taken(dock: Dock, width: Option<f64>) -> crate::model::hud::HudView {
+    crate::model::hud::HudView {
+        sound_elsewhere: true,
+        controls: crate::model::hud::HudControls::of(crate::device::Form::Phone, false),
+        region_w: width,
+        ..hud_at(Level::Shelf, Some(HudTab::Input), dock)
+    }
 }
 
 fn hud_at(level: Level, tab: Option<HudTab>, dock: Dock) -> crate::model::hud::HudView {

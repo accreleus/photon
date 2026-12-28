@@ -101,6 +101,15 @@ fn rig() -> Rig {
 }
 
 fn rig_on(make: fn() -> Screen) -> Rig {
+    rig_in(make, photon::device::Form::Mac, size(px(1120.0), px(700.0)))
+}
+
+/// [`rig_on`] on a device of `form`, in a window of `window`.
+fn rig_in(
+    make: fn() -> Screen,
+    form: photon::device::Form,
+    window: gpui::Size<gpui::Pixels>,
+) -> Rig {
     gpui_ui_kit::input::clear_all_input_states();
     let platform = gpui_macos::MacPlatform::new(true);
     let text_system = platform.text_system();
@@ -113,7 +122,7 @@ fn rig_on(make: fn() -> Screen) -> Rig {
     let seen = Seen::default();
     let s = seen.clone();
     let handle = cx
-        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+        .open_window(window, move |_, app: &mut App| {
             let screen = make();
             let mut actions = Actions::inert();
             let routes = Rc::clone(&s.routes);
@@ -140,7 +149,7 @@ fn rig_on(make: fn() -> Screen) -> Rig {
                 actions,
                 focus: Focus::new(app),
                 chrome: screens::Chrome::macos(),
-                form: photon::device::Form::Mac,
+                form,
                 ring: screens::Ring::none(),
                 art: Default::default(),
                 keyboard: None,
@@ -2705,6 +2714,66 @@ fn hud_info_row_pin() {
     assert_eq!(
         rig.seen.activated.borrow().as_slice(),
         [elements::HUD_SOUND_HERE; 2]
+    );
+}
+
+/// The sound's button comes first in Controller & input as it is drawn, and the arrows, which a
+/// controller's d-pad shares, go the same way.
+fn hud_sound_comes_first() {
+    let mut rig = rig_on(|| fixture_screen("hud-sound-taken"));
+    let (button, switch) = sound_and_switch();
+    assert!(button.right() <= switch.left(), "{button:?} {switch:?}");
+    down_and_up_from_the_sound(&mut rig);
+}
+
+/// [`hud_sound_comes_first`] on a phone held upright, with the shelf as deep as it may be there: the
+/// button is whole above its lower edge and the fade there, without a scroll (#537).
+fn hud_sound_is_in_sight_on_an_upright_phone() {
+    fn upright() -> Screen {
+        let mut screen = fixture_screen("hud-sound-taken-w411");
+        // Deeper than its share: the shelf is cut there, as on the phone.
+        photon::fixtures::fit_shelf(&mut screen, 1_000.0);
+        screen
+    }
+    let window = size(px(411.0), px(700.0));
+    let mut rig = rig_in(upright, photon::device::Form::Phone, window);
+    let (button, switch) = sound_and_switch();
+    assert!(button.bottom() <= switch.top(), "{button:?} {switch:?}");
+    let shelf = photon::theme::placed_clip(elements::HUD_SOUND_HERE).expect("the shelf's edges");
+    let in_sight = shelf.bottom() - px(photon::theme::hud::SHELF_FADE);
+    assert!(
+        switch.bottom() > shelf.bottom(),
+        "the shelf is cut: {switch:?} in {shelf:?}"
+    );
+    assert!(
+        button.top() >= shelf.top() && button.bottom() <= in_sight,
+        "{button:?} in {shelf:?}"
+    );
+    down_and_up_from_the_sound(&mut rig);
+}
+
+/// Where the sound's button and the A/B switch were drawn last.
+fn sound_and_switch() -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    let placed = |id| photon::theme::placed(id).expect("it is drawn");
+    (
+        placed(elements::HUD_SOUND_HERE),
+        placed(elements::HUD_INPUT_SWAP_AB),
+    )
+}
+
+fn down_and_up_from_the_sound(rig: &mut Rig) {
+    rig.focus(elements::HUD_SOUND_HERE);
+    rig.press("down");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::HUD_INPUT_SWAP_AB),
+        "down"
+    );
+    rig.press("up");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::HUD_SOUND_HERE),
+        "up"
     );
 }
 
@@ -7105,6 +7174,11 @@ const CASES: &[(&str, fn())] = &[
         scrolling_lists_draw_the_whole_ring,
     ),
     ("hud_info_row_pin", hud_info_row_pin),
+    ("hud_sound_comes_first", hud_sound_comes_first),
+    (
+        "hud_sound_is_in_sight_on_an_upright_phone",
+        hud_sound_is_in_sight_on_an_upright_phone,
+    ),
     ("palette_result_rows_pin", palette_result_rows_pin),
     ("game_pill_buttons_pin", game_pill_buttons_pin),
     ("play_buttons_pin", play_buttons_pin),

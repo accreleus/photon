@@ -1363,7 +1363,8 @@ fn game_tile(
 }
 
 /// Controller & input (`InputPane`): capture, the A/B swap, the microphone, the sound outputs;
-/// the controllers and what a pad does here in the lead.
+/// the controllers and what a pad does here in the lead. While another app has the sound, that and
+/// its button come before them all (#537).
 fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
     // With none connected the help is an instruction, not a fact followed by buttons the
     // player does not have (council round 3).
@@ -1400,6 +1401,26 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             cx,
         )
     });
+    // Another app has the sound: a card of its own.
+    let sound = hud.sound_elsewhere.then(|| {
+        let here = item(
+            elements::HUD_SOUND_HERE,
+            crate::model::audio::SOUND_HERE,
+            false,
+            true,
+            ui,
+            cx,
+        )
+        .self_start();
+        let row = info_row(
+            "Sound",
+            crate::model::audio::SOUND_ELSEWHERE,
+            Some(here),
+            ui,
+            cx,
+        );
+        card().min_w_0().child(row.w_full().min_w_0())
+    });
     let both = capture.is_some() && swap.is_some();
     let rows = (capture.is_some() || swap.is_some()).then(|| {
         card()
@@ -1428,30 +1449,6 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             .w_full()
             .min_w_0();
         audio = Some(card().child(mic));
-    }
-    if hud.sound_elsewhere {
-        let here = item(
-            elements::HUD_SOUND_HERE,
-            crate::model::audio::SOUND_HERE,
-            false,
-            true,
-            ui,
-            cx,
-        )
-        .self_start();
-        let sound = info_row(
-            "Sound",
-            crate::model::audio::SOUND_ELSEWHERE,
-            Some(here),
-            ui,
-            cx,
-        )
-        .w_full()
-        .min_w_0();
-        audio = Some(match audio {
-            Some(card) => card.child(rule()).child(sound),
-            None => card().child(sound),
-        });
     }
     // A choice of one is no choice: the picker shows with two outputs or more.
     if hud.outputs.len() > 1 {
@@ -1487,34 +1484,44 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             None => card().child(outputs),
         });
     }
+    let help = note(format!(
+        "{pads} A presses, B steps back, LB and RB change section, hold Start to close."
+    ));
+    // Stacked, the sound comes before the help too: an upright phone shows little more than that
+    // much of the section without a scroll.
+    let (first, lead) = match sound {
+        Some(sound) if !beside(hud) => (
+            None,
+            div()
+                .flex()
+                .flex_col()
+                .gap(len(tokens::S3))
+                .child(sound)
+                .child(help),
+        ),
+        sound => (sound, help),
+    };
+    // The sound outputs want a line of their own, and a sentence with a button too: beside the
+    // switches their column takes the larger share.
+    let larger = |mut column: gpui::Div| {
+        if beside(hud) {
+            column.style().flex_grow = Some(tokens::HUD_INPUT_AUDIO_SHARE);
+        }
+        column
+    };
     let body = div()
         .flex()
         .gap(len(tokens::S3))
         .when(!beside(hud), |columns| columns.flex_col())
         .min_w_0()
+        .children(first.map(|sound| larger(column()).child(sound)))
         .when_some(rows, |columns, rows| {
             columns.child(column().child(rows.min_w_0()))
         })
         .when_some(audio, |columns, audio| {
-            // The sound outputs want a line of their own: the right column takes the larger share.
-            let wide = !beside(hud);
-            columns.child(
-                column()
-                    .when(!wide, |mut right| {
-                        right.style().flex_grow = Some(tokens::HUD_INPUT_AUDIO_SHARE);
-                        right
-                    })
-                    .child(audio.min_w_0()),
-            )
+            columns.child(larger(column()).child(audio.min_w_0()))
         });
-    section(
-        beside(hud),
-        "Controller & input",
-        note(format!(
-            "{pads} A presses, B steps back, LB and RB change section, hold Start to close."
-        )),
-        body,
-    )
+    section(beside(hud), "Controller & input", lead, body)
 }
 
 /// Whether a section lays its heading beside its body (a top or bottom dock wide enough for it),

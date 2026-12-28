@@ -17,18 +17,20 @@
 //! - the wake assertion: `FLAG_KEEP_SCREEN_ON` through the host's switch, held while a stream
 //!   plays ([`WakeAssertion`]);
 //! - the audio focus, held while a stream is on screen ([`audio`], `platform::android_audio_focus`):
-//!   the stream is silent while another app has it. Tested off the device only; no Android has run it
-//!   yet;
+//!   the stream is silent while another app has it. Seen on the Android 15 emulator, not on a device
+//!   (`android/tests/walk-sound.md`);
 //! - a video surface: a `SurfaceView` behind GPUI's window, and a display link on the display's
-//!   refreshes ([`Video`]). Unproven until its emulator walk has passed
+//!   refreshes ([`Video`]). Its walk has passed on the Android 15 emulator
 //!   (`android/tests/walk-video-surface.md`);
 //! - the activity's life ([`Foreground`], [`App`]): input stops without the focus; off screen frames
 //!   and timers stop, a session playing is left on the host for a return, and the wake hold is given
-//!   back, as on iOS. Type-checked and tested off the device only;
+//!   back, as on iOS. Part of its walk has passed on the Android 15 emulator, none of it on a device
+//!   (`android/tests/walk-lifecycle.md`);
 //! - game input ([`Input`]): core's router, fed by touch and the on-screen pad (`model::touch`, as
 //!   on iOS), controllers ([`Gamepads`]), and a hardware keyboard and mouse while a session has them
 //!   captured. The activity reads them and the host offers each event before GPUI sees it ([`Raw`]).
-//!   Type-checked and tested off the device only; no Android has run it yet;
+//!   Seen on the Android 15 emulator with virtual controllers, keyboard and mouse, not with real ones
+//!   (`android/tests/walk-input.md`);
 //! - drop shadows: none ([`draws_shadows`]), the same `gpui_wgpu` as iOS and Linux.
 //!
 //! What Android does not have yet. Each is an explicit "not yet" here, never the stub's, so the
