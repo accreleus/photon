@@ -1,0 +1,28 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Photon"
+  button "Back"
+  navigation "Primary navigation"
+    button "Home"
+    button "Library"
+  button "Search"
+  button "Account"
+  button "Play Rally Forever" [disabled=true]
+  button "Remove Rally Forever from favourites" [disabled=true]
+  button "Change stream settings" [disabled=true]
+  button "Close options"
+  button "Auto"
+  button "H.264"
+  button "HEVC"
+  button "Ultra-low latency (PyroWave), Needs WebTransport and a PyroWave decoder, which this app does not have yet, PyroWave streams over WebTransport and decodes in WebGPU. This app streams over WebRTC and has no PyroWave decoder, so no network makes it available yet." [disabled=true]
+  button "30 fps"
+  button "60 fps, 15 Mbps at 1080p"
+  button "120 fps, 25 Mbps at 1080p"
+  button "4K, Your connection is slower than this quality needs. Pick a lower resolution or frame rate., Not available at 4K on this device" [disabled=true]
+  button "1440p, 2560×1440 · 24 Mbps at 60 fps"
+  button "1080p, 1920×1080 · 15 Mbps at 60 fps"
+  button "720p, 1280×720 · 8 Mbps at 60 fps"
+  button "Set as default"
+  button "Cancel"
+  button "Play now" [focused=true]

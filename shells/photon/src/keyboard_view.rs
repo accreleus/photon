@@ -125,7 +125,7 @@ pub(super) fn keyboard(view: &KeyboardView, ui: &Ui, _cx: &mut App) -> AnyElemen
                             div()
                                 .id("osk.text")
                                 .role(gpui::Role::Status)
-                                .aria_label(text_label(view))
+                                .aria_label(text_label(view, cfg!(target_family = "wasm")))
                                 .px(len(tokens::S3))
                                 .py(len(tokens::S2))
                                 .rounded(len(tokens::R_CONTROL))
@@ -153,10 +153,13 @@ pub(super) fn keyboard(view: &KeyboardView, ui: &Ui, _cx: &mut App) -> AnyElemen
         .into_any_element()
 }
 
-/// What a screen reader says for the field's text: never the text of a password, its length.
-fn text_label(view: &KeyboardView) -> String {
+/// What a screen reader says for the field's text: never the text of a password, its length. In a
+/// browser not the length either: there this stands in the page, where every script and extension
+/// can read it.
+fn text_label(view: &KeyboardView, in_page: bool) -> String {
     match (view.secure, view.length) {
         (_, 0) => format!("{}, empty", view.label),
+        (true, _) if in_page => format!("{}, filled", view.label),
         (true, 1) => format!("{}, 1 character", view.label),
         (true, n) => format!("{}, {n} characters", view.label),
         (false, _) => format!("{}, {}", view.label, view.shown),
@@ -219,5 +222,33 @@ fn key(cap: &KeyCap, (row, col): (usize, usize), ui: &Ui) -> gpui::Div {
         ringed.flex_1()
     } else {
         ringed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_is_told_by_its_length_and_in_a_page_not_even_by_that() {
+        let view = |length, secure| KeyboardView {
+            field: "password".to_owned(),
+            label: "Password".to_owned(),
+            shown: if secure {
+                "•".repeat(length)
+            } else {
+                "a@b".to_owned()
+            },
+            length,
+            secure,
+            rows: Vec::new(),
+        };
+        assert_eq!(text_label(&view(0, true), false), "Password, empty");
+        assert_eq!(text_label(&view(1, true), false), "Password, 1 character");
+        assert_eq!(text_label(&view(7, true), false), "Password, 7 characters");
+        assert_eq!(text_label(&view(0, true), true), "Password, empty");
+        assert_eq!(text_label(&view(1, true), true), "Password, filled");
+        assert_eq!(text_label(&view(7, true), true), "Password, filled");
+        assert_eq!(text_label(&view(3, false), true), "Password, a@b");
     }
 }

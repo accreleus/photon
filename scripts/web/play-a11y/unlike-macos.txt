@@ -1,0 +1,45 @@
+account-appearance
+  + textbox Photon
+account-profile
+  + textbox Photon
+account-save-failed
+  + textbox Photon
+account-signout-confirm
+  + textbox Photon
+  - button Sign out of this Mac
+  + button Sign out of this computer
+couch-leave
+  + textbox Photon
+frame-account-menu
+  + textbox Photon
+frame-toast
+  + textbox Photon
+game-loaded
+  + textbox Photon
+home-loaded
+  + textbox Photon
+hud-bar
+  + textbox Photon
+  - button Stats (⇧S)
+  + button Stats (Shift+S)
+  - button Capture input (⌃⌥⇧Z)
+  + button Capture input (Ctrl+Alt+Shift+Z)
+  - button Full screen (⌃⌘F)
+  + button Full screen
+  - button Close the menu (⌃⌥⇧Q)
+  + button Close the menu (Ctrl+Alt+Shift+Q)
+library-loaded
+  + textbox Photon
+library-palette
+  + textbox Photon
+loader-failure
+  + textbox Photon
+loader-step-2
+  + textbox Photon
+options-default
+  + textbox Photon
+servers-list
+  + textbox Photon
+sign-in-empty
+  - checkbox Remember password on this Mac
+  + checkbox Remember password on this computer

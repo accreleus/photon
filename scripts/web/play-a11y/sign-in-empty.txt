@@ -1,0 +1,8 @@
+RootWebArea "Quasar" [focused=true]
+  button "Turn off screen reader support"
+  link "Use classic view"
+  textbox "Email" [focused=true]
+  textbox "Password"
+  checkbox "Remember password on this computer"
+  button "Sign in"
+  button "Change server"

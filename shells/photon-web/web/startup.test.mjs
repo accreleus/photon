@@ -415,7 +415,10 @@ function tabPage(session) {
   const press = (key, held = {}, from = "TEXTAREA", takenByApp = false) => {
     const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }),
       { key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...held });
-    Object.defineProperty(event, "target", { value: { tagName: from } });
+    // "NODE": an element that stands for a control or the picture, for a screen reader.
+    const target_ = from === "NODE" ? { tagName: "DIV", closest: (what) => (what === "[data-node]" ? {} : null) }
+      : { tagName: from, closest: () => null };
+    Object.defineProperty(event, "target", { value: target_ });
     if (takenByApp) event.preventDefault();
     const before = heard;
     target.dispatchEvent(event);
@@ -434,6 +437,7 @@ test("in a session Tab does not move the browser's focus off the app, however of
       assert.equal(press("Tab", { shiftKey }), true, `shift ${shiftKey}, time ${time}`);
     }
   }
+  assert.equal(press("Tab", {}, "NODE"), true, "from an element for a screen reader");
   // From the element a secure text field has, too; and a Tab the app took stays taken.
   assert.equal(press("Tab", {}, "INPUT"), true);
   assert.equal(press("Tab", {}, "TEXTAREA", true), true);

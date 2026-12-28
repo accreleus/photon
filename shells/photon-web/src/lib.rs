@@ -62,6 +62,7 @@ pub fn start() {
         gpui_ui_kit::secure_text_input,
         gpui_ui_kit::new_password_input,
     );
+    page::follow_reader_switch();
     let platform = Rc::new(gpui_web::WebPlatform::new(true));
     let handle = gpui::Application::with_platform(platform).run_embedded(move |cx: &mut App| {
         photon::theme::install(cx);
