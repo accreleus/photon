@@ -1,0 +1,8 @@
+From the Plasma Wayland protocols of KDE, https://github.com/KDE/plasma-wayland-protocols.
+This file has the line "SPDX-License-Identifier: MIT":
+
+plasma-wayland-protocols/src/protocols/wayland-eglstream-controller.xml:
+    SPDX-FileCopyrightText: 2017-2018, NVIDIA CORPORATION. All rights reserved.
+
+This file names neither a holder nor a licence:
+plasma-wayland-protocols/src/protocols/fullscreen-shell.xml

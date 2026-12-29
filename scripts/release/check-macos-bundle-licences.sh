@@ -26,7 +26,9 @@
 #      ones (x264, x265, a52dec, mpeg2dec, dvdread, sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, and
 #      iqa, which is AGPL) if one ever appears;
 #   5. asks each plugin for the licence that it gives itself, which has to be the LGPL, MPL, BSD, MIT or
-#      Apache one (scripts/release/plugin_licences.py).
+#      Apache one (scripts/release/plugin_licences.py);
+#   6. refuses the notices of the system files that only a program for Linux has
+#      (packaging/flatpak/LINUX-SYSTEM-NOTICES.txt).
 #
 # It inspects a built bundle and changes nothing.
 set -euo pipefail
@@ -54,6 +56,9 @@ fi
     || fail "missing the GStreamer runtime licence texts ($LICENCES/runtime)"
 python3 -B "$(dirname "${BASH_SOURCE[0]}")/runtime_notices.py" check-app "$APP" \
     || fail "the GStreamer runtime licence texts are not complete (above)"
+
+linux_only="$(LC_ALL=C grep -rlF -e 'GCC RUNTIME LIBRARY EXCEPTION' -e 'crtstuff.c' -e 'Linux-syscall-note' "$APP/Contents/Resources" || true)"
+[[ -z "$linux_only" ]] || fail "notices of the system files of a Linux program are in the app: ${linux_only//$'\n'/, }"
 
 gpl_plugin='^libgst(x264|x265|a52dec|mpeg2dec|dvdread|sid|mpeg2enc|mplex|resindvd|cdio|dtsdec|faad|iqa)\.dylib$'
 STAGE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/build/stage-gstreamer-macos.sh"

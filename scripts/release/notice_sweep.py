@@ -16,22 +16,37 @@ this reads the licence, COPYING, COPYRIGHT, NOTICE, AUTHORS and similar files in
 A crate whose sections name a holder already is left alone, except one with a `prepend` row in
 `vendored-notices.tsv`: such a row is there because of these files, so all of them must be carried.
 
+Some crates make Rust code from interface descriptions of other projects, such as Wayland's protocol files, which
+have holders and licences of their own. For every crate, each file with such a description (`DESCRIPTIONS`) must be
+named in a section for code of another project (`embedded-notices.tsv`) that has the crate, the file's licence and
+each of its copyright lines. A file that comes with a new version fails until it has its notice, or until
+`NO_CODE_FROM` says why it needs none.
+
 It also fails when the crates of <notices-file> cannot be read, or lack the crate the build is made of
 (`--root`, quasar-client-core by default).
 
-Not covered: holders that stand only in source headers or in a README. No network access:
+Not covered: holders that stand only in source headers or in a README, and code made from a description that the
+crate does not contain (`EMBEDDED_LINES` in embedded_notices.py has those that are known). No network access:
 `cargo metadata --offline` says where the sources are.
 """
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from embedded_notices import ROOT_CRATE, SECTION_SEP, check_crate_list, parse_section  # noqa: E402
+from embedded_notices import (  # noqa: E402
+    CONTAINED_RE,
+    EMBEDDED_TITLE,
+    ROOT_CRATE,
+    SECTION_SEP,
+    check_crate_list,
+    parse_section,
+)
 
 NOTICE_FILE_RE = re.compile(
     r"^(?:licen[sc]es?|copying|copyrights?|notices?|authors|contributors|credits|unlicense)"
@@ -40,6 +55,24 @@ NOTICE_FILE_RE = re.compile(
 )
 SOURCE_SUFFIXES = frozenset({".rs", ".c", ".h", ".py", ".toml", ".json", ".html", ".js"})
 NAME_LIST_RE = re.compile(r"^(?:authors|contributors|credits)", re.IGNORECASE)
+# Files that describe an interface, from which a macro or a build script makes code.
+DESCRIPTIONS = frozenset({".xml", ".proto", ".gir", ".idl", ".webidl", ".fbs", ".capnp", ".gperf", ".asn1"})
+# (crate, version, file) -> why nothing of it is in a program.
+NO_CODE_FROM = {
+    ("freetype-sys", "0.20.1", "freetype2/builds/mac/ftlib.prj.xml"): "a project file to build FreeType with",
+    ("freetype-sys", "0.20.1", "freetype2/docs/reference/sitemap.xml"): "the index of a web site",
+    (
+        "sotf-gpui-toolkit-gpui",
+        "0.2.4",
+        "resources/windows/gpui.manifest.xml",
+    ): "the manifest of a Windows program",
+    (
+        "wayland-protocols",
+        "0.32.13",
+        "protocols/staging/xdg-session-management/xdg-session-management-v1.xml",
+    ): "the crate's source does not name it",
+}
+SPDX_ID_RE = re.compile(r"SPDX-License-Identifier:\s*([^\s<\]]+)")
 SKIPPED_DIRS = frozenset({".git", "target", "tests", "test", "testdata", "examples", "benches"})
 
 # "Copyright (c) 2016 Name", "Copyright Name, 2024", "© Name", also inside a line.
@@ -95,6 +128,67 @@ def notice_files(crate_dir: Path, root: Path) -> list[Path]:
             if e.is_file() and NOTICE_FILE_RE.match(e.name) and e.suffix not in SOURCE_SUFFIXES
         ]
     return found
+
+
+def description_files(crate_dir: Path) -> list[Path]:
+    """The interface descriptions of a crate, without those of its tests and of packages inside it."""
+    found: list[Path] = []
+    pending = [crate_dir]
+    while pending:
+        for entry in sorted(pending.pop().iterdir()):
+            if entry.is_symlink():
+                continue
+            if entry.is_dir():
+                if entry.name not in SKIPPED_DIRS and not (entry / "Cargo.toml").exists():
+                    pending.append(entry)
+            elif entry.suffix.lower() in DESCRIPTIONS:
+                found.append(entry)
+    return found
+
+
+def description_errors(
+    text: str, packages: dict[tuple[str, str], list[tuple[Path, str]]]
+) -> list[str]:
+    """One error for each interface description whose notice is not, or not in full, in `text`."""
+    listed: set[tuple[str, str]] = set()
+    sections: dict[tuple[str, str], list[tuple[str, set[str]]]] = {}
+    for part in text.split(SECTION_SEP)[1:]:
+        section = parse_section(part)
+        if section is not None:
+            listed.update((crate, version) for crate, version, _ in section.crates())
+            continue
+        spdx_id, found, _ = part.partition("\n")[0].partition(f": {EMBEDDED_TITLE}")
+        if found:
+            lines = {_norm(line) for line in part.splitlines()}
+            for m in filter(None, map(CONTAINED_RE.match, part.splitlines())):
+                sections.setdefault((m["crate"], m["version"]), []).append((spdx_id, lines))
+    errors: list[str] = []
+    for key in sorted(listed & packages.keys()):
+        for crate_dir, _ in packages[key]:
+            for path in description_files(crate_dir):
+                name = path.relative_to(crate_dir).as_posix()
+                if (*key, name) in NO_CODE_FROM:
+                    continue
+                label = f"{' '.join(key)}: {name}"
+                have = [s for s in sections.get(key, []) if name in s[1] or f"{name}:" in s[1]]
+                if not have:
+                    errors.append(
+                        f"{label} describes an interface, and no notice for code of another project names it. "
+                        "Read its header and add it to packaging/licenses/embedded-notices.tsv"
+                    )
+                    continue
+                source = html.unescape(path.read_text(encoding="utf-8", errors="replace"))
+                carried = set().union(*(lines for _, lines in have))
+                names = holder_lines(source) + [_norm(n) for n in source.splitlines() if "SPDX-FileCopyrightText:" in n]
+                lost = [n for n in dict.fromkeys(names) if n not in carried]
+                errors += [f"{label} names a holder that its notice does not carry: {n!r}" for n in lost]
+                spdx_ids = " ".join(spdx_id for spdx_id, _ in have)
+                m = SPDX_ID_RE.search(source)
+                if m and m[1] not in spdx_ids.split():
+                    errors.append(f"{label} is under {m[1]}, and its notice under {spdx_ids}")
+                elif not m and re.search(r"(?i)general\s+public\s+licen[sc]e", source) and "GPL" not in spdx_ids:
+                    errors.append(f"{label} names a General Public License, and its notice is under {spdx_ids}")
+    return errors
 
 
 def _checkout_root(crate_dir: Path, source: str) -> Path:
@@ -203,12 +297,11 @@ def main(argv: list[str] | None = None) -> int:
         unreadable = check_crate_list(text, args.root)
         if unreadable:
             raise ValueError("\n       ".join(unreadable))
+        packages = load_packages(args.metadata)
         errors, report = sweep(
-            text,
-            load_packages(args.metadata),
-            _tsv_keys(args.audited),
-            _tsv_keys(args.vendored, "prepend"),
+            text, packages, _tsv_keys(args.audited), _tsv_keys(args.vendored, "prepend")
         )
+        errors += description_errors(text, packages)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

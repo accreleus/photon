@@ -1,0 +1,26 @@
+AT-SPI is the accessibility interface of GNOME's at-spi2-core, https://gitlab.gnome.org/GNOME/at-spi2-core, whose
+licence is the LGPL-2.1-or-later. atspi-common has these descriptions of its interfaces, and the code of atspi-proxies
+was made from such descriptions. The files name neither a holder nor a licence:
+
+xml/Accessible.xml
+xml/Action.xml
+xml/Application.xml
+xml/Cache.xml
+xml/Collection.xml
+xml/Component.xml
+xml/DeviceEventController.xml
+xml/DeviceEventListener.xml
+xml/Document.xml
+xml/EditableText.xml
+xml/Event.xml
+xml/Hyperlink.xml
+xml/Hypertext.xml
+xml/Image.xml
+xml/Registry.xml
+xml/Selection.xml
+xml/Socket.xml
+xml/Table.xml
+xml/TableCell.xml
+xml/Text.xml
+xml/Value.xml
+xml/schemas/Types.xml

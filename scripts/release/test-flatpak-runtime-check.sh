@@ -183,6 +183,7 @@ refuses "an app with a crate in a form of path that is not known" "does not know
 refuses "app notices without the standard library" "the app's notices are not for the Rust standard library" \
     "drop $APP_NOTICES rust-std"
 refuses "no app notices" "missing licence text or record: THIRD-PARTY-NOTICES.txt" "rm $APP_NOTICES"
+refuses "no system file notices" "missing licence text or record: LINUX-SYSTEM-NOTICES.txt" "rm $LICENCES/LINUX-SYSTEM-NOTICES.txt"
 
 # The Rust plugin and its notices.
 refuses "a plugin built by another compiler" "standard library of Rust commit $other, and the notices are for" \

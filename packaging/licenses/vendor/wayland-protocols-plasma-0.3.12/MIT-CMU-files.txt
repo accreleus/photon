@@ -1,0 +1,39 @@
+From the Plasma Wayland protocols of KDE, https://github.com/KDE/plasma-wayland-protocols.
+Each of these files has the line "SPDX-License-Identifier: MIT-CMU":
+
+plasma-wayland-protocols/src/protocols/kde-external-brightness-v1.xml:
+    SPDX-FileCopyrightText: 2024 Xaver Hugl <xaver.hugl@gmail.com>
+plasma-wayland-protocols/src/protocols/kde-output-device-v2.xml:
+    SPDX-FileCopyrightText: 2008-2011 Kristian Høgsberg
+    SPDX-FileCopyrightText: 2010-2011 Intel Corporation
+    SPDX-FileCopyrightText: 2012-2013 Collabora, Ltd.
+    SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>
+    SPDX-FileCopyrightText: 2021 Méven Car <meven.car@enioka.com>
+plasma-wayland-protocols/src/protocols/kde-output-management-v2.xml:
+    SPDX-FileCopyrightText: 2008-2011 Kristian Høgsberg
+    SPDX-FileCopyrightText: 2010-2011 Intel Corporation
+    SPDX-FileCopyrightText: 2012-2013 Collabora, Ltd.
+    SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>
+    SPDX-FileCopyrightText: 2021 Méven Car <meven.car@enioka.com>
+    SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@kde.org>
+plasma-wayland-protocols/src/protocols/kde-output-order-v1.xml:
+    SPDX-FileCopyrightText: 2022 Xaver Hugl <xaver.hugl@gmail.com>
+plasma-wayland-protocols/src/protocols/kde-primary-output-v1.xml:
+    SPDX-FileCopyrightText: 2021 Aleix Pol Gonzalez <aleixpol@kde.org>
+plasma-wayland-protocols/src/protocols/kde-screen-edge-v1.xml:
+    SPDX-FileCopyrightText: 2023 Vlad Zahorodnii
+plasma-wayland-protocols/src/protocols/output-management.xml:
+    SPDX-FileCopyrightText: 2008-2011 Kristian Høgsberg
+    SPDX-FileCopyrightText: 2010-2011 Intel Corporation
+    SPDX-FileCopyrightText: 2012-2013 Collabora, Ltd.
+    SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>
+plasma-wayland-protocols/src/protocols/outputdevice.xml:
+    SPDX-FileCopyrightText: 2008-2011 Kristian Høgsberg
+    SPDX-FileCopyrightText: 2010-2011 Intel Corporation
+    SPDX-FileCopyrightText: 2012-2013 Collabora, Ltd.
+    SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>
+plasma-wayland-protocols/src/protocols/text-input-unstable-v2.xml:
+    SPDX-FileCopyrightText: 2012, 2013 Intel Corporation
+    SPDX-FileCopyrightText: 2015, 2016 Jan Arne Petersen
+plasma-wayland-protocols/src/protocols/text-input.xml:
+    SPDX-FileCopyrightText: 2012, 2013 Intel Corporation
