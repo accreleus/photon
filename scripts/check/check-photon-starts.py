@@ -125,6 +125,8 @@ KNOWN = {
     ("scripts/lib/macos-bundle-rpath.sh", "start"): (2, CHECKED),
     ("scripts/lib/macos-media-probe.sh", "start"): (1, "folders to look into, nothing started"),
     ("scripts/release/test_rust_std.py", "start"): (2, "a made-up bundle to look at, not started"),
+    ("scripts/release/runtime_notices.py", "start"): (1, CHECKED),
+    ("scripts/release/test_runtime_notices.py", "start"): (1, "a made-up bundle to look at, not started"),
     ("scripts/release/check-macos-bundle-licences.sh", "start"): (1, CHECKED),
     ("scripts/release/package-macos.sh", "start"): (1, CHECKED),
     ("scripts/release/test-package-macos-layout.sh", "start"): (1, CHECKED),

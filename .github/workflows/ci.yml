@@ -213,6 +213,7 @@ jobs:
         run: |
           scripts/build/test-own-library.sh
           python3 -B scripts/build/test_compiled_files.py
+          python3 -B scripts/release/test_plugin_licences.py
 
   # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR --
   # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never

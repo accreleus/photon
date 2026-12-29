@@ -7,6 +7,7 @@
 #   scripts/release/third-party-notices.sh --web <output-file>
 #   scripts/release/third-party-notices.sh --android <output-file>
 #   scripts/release/third-party-notices.sh --gst-plugin-rtp <gst-plugins-rs source> <output-file>
+#   scripts/release/third-party-notices.sh --gst-plugin-rtp-macos <gst-plugins-rs archive> <output-file>
 #
 # MIT, Apache-2.0, BSD and ISC all require a binary distribution to carry each dependency's
 # copyright notice and licence text. This collects them for every crate compiled into the GPUI
@@ -20,7 +21,14 @@
 # With `--gst-plugin-rtp` it does the same for the GStreamer plugin the Flatpak builds from that source
 # tree (its AV1 RTP depayloader), whose library contains the crates it depends on.
 #
-# Every output also contains the standard library of the Rust that built it, so its file names that version
+# With `--gst-plugin-rtp-macos` it writes the list that is committed for the same plugin in the macOS app,
+# packaging/licenses/gstreamer-macos/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt, from the archive that the locked
+# `gstreamer` formula builds (its row is in texts.tsv there). Homebrew builds all plugins in one Cargo run,
+# which unites their features: tokio's `net` for one plugin puts mio into this one. cargo-about cannot be
+# told that, so the crates of the united tree become direct dependencies in the unpacked copy. This list has
+# no standard library: runtime_notices.py adds that of the compiler that the bundled library names.
+#
+# Every other output also contains the standard library of the Rust that built it, so its file names that version
 # and carries its notices, from one record (docs/licenses/rust-standard-library.md). Where the version is
 # from: the script that builds the output, or for the Flatpak, whose compiler is not the pinned one, the
 # compiler in the SDK (`photon-flatpak.sh rust`). Without a record for exactly that compiler this stops.
@@ -52,10 +60,16 @@ elif [[ $# -eq 3 && "$1" == "--gst-plugin-rtp" ]]; then
     PLUGIN_MANIFEST="$2/net/rtp/Cargo.toml"
     OUT="$3"
     [[ -f "$PLUGIN_MANIFEST" ]] || { echo "ERROR: no $PLUGIN_MANIFEST" >&2; exit 1; }
+elif [[ $# -eq 3 && "$1" == "--gst-plugin-rtp-macos" ]]; then
+    MODE=gst-plugin-rtp-macos
+    PLUGIN_ARCHIVE="$2"
+    OUT="$3"
+    [[ -f "$PLUGIN_ARCHIVE" ]] || { echo "ERROR: no $PLUGIN_ARCHIVE" >&2; exit 1; }
 elif [[ $# -eq 1 && "$1" != -* ]]; then
     OUT="$1"
 else
-    echo "usage: $0 [--flatpak | --web | --android | --gst-plugin-rtp <gst-plugins-rs source>] <output-file>" >&2
+    echo "usage: $0 [--flatpak | --web | --android | --gst-plugin-rtp <gst-plugins-rs source>" \
+        "| --gst-plugin-rtp-macos <gst-plugins-rs archive>] <output-file>" >&2
     exit 2
 fi
 
@@ -75,6 +89,7 @@ case "$MODE" in
     flatpak | gst-plugin-rtp)
         compiler="$(bash "$REPO_ROOT/packaging/flatpak/photon-flatpak.sh" rust)"
         ;;
+    gst-plugin-rtp-macos) ;; # not built here; the bundled library names its compiler
     android)
         # This build script takes no other toolchain from the environment.
         build_script="$REPO_ROOT/scripts/build/photon-build.sh"
@@ -102,13 +117,35 @@ if [[ -n "$build_script" ]]; then
     python3 "$REPO_ROOT/scripts/release/rust_std.py" cargo "$crate_dir"
     compiler="$(rustc +"$toolchain" -vV)"
 fi
-rust_std="$(python3 "$REPO_ROOT/scripts/release/rust_std.py" named ${rows[@]+"${rows[@]}"} <<<"$compiler")"
-rust_version="$(awk '{ print $4 }' <<<"$rust_std")"
+linked=()
+if [[ "$MODE" != gst-plugin-rtp-macos ]]; then
+    rust_std="$(python3 "$REPO_ROOT/scripts/release/rust_std.py" named ${rows[@]+"${rows[@]}"} <<<"$compiler")"
+    rust_version="$(awk '{ print $4 }' <<<"$rust_std")"
+    linked=(--also "rust-std=$rust_version")
+fi
 
 mkdir -p "$(dirname "$OUT")"
 body="$(mktemp)"
 assembled="$(mktemp)"
-trap 'rm -f "$body" "$assembled"' EXIT
+unpacked=""
+trap 'rm -f "$body" "$assembled"; [[ -z "$unpacked" ]] || rm -rf "$unpacked"' EXIT
+
+if [[ "$MODE" == gst-plugin-rtp-macos ]]; then
+    IFS=$'\t' read -r plugin_version plugin_url plugin_sha < <(awk -F '\t' \
+        '$1 == "gst-plugin-rtp" { print $2 "\t" $6 "\t" $7; exit }' "$CONFIG_DIR/gstreamer-macos/texts.tsv")
+    if [[ "$(shasum -a 256 "$PLUGIN_ARCHIVE" | awk '{print $1}')" != "$plugin_sha" ]]; then
+        echo "ERROR: $PLUGIN_ARCHIVE is not $plugin_url (SHA-256 $plugin_sha)" >&2
+        exit 1
+    fi
+    unpacked="$(mktemp -d)"
+    tar -xf "$PLUGIN_ARCHIVE" -C "$unpacked" --strip-components 1
+    crate_dir="$unpacked/net/rtp"
+    plugin_tree="$unpacked/united-tree.txt"
+    (cd "$unpacked" && cargo tree --locked --workspace -e normal --target aarch64-apple-darwin \
+        --prefix depth --format ' {p}') >"$plugin_tree"
+    python3 "$REPO_ROOT/scripts/release/runtime_notices.py" unite "$plugin_tree" "$crate_dir/Cargo.toml"
+    (cd "$unpacked" && cargo metadata --format-version 1 >/dev/null) # writes them to Cargo.lock
+fi
 
 if [[ "$MODE" == web ]]; then
     (cd "$REPO_ROOT/shells/photon-web" \
@@ -124,6 +161,10 @@ elif [[ "$MODE" == gst-plugin-rtp ]]; then
     cargo about generate --locked --fail --manifest-path "$PLUGIN_MANIFEST" \
         --target x86_64-unknown-linux-gnu \
         -c "$CONFIG_DIR/about.toml" "$CONFIG_DIR/about.hbs" -o "$body"
+elif [[ "$MODE" == gst-plugin-rtp-macos ]]; then
+    cargo about generate --locked --fail --manifest-path "$crate_dir/Cargo.toml" \
+        --target aarch64-apple-darwin \
+        -c "$CONFIG_DIR/about.toml" "$CONFIG_DIR/about.hbs" -o "$body"
 else
     (cd "$REPO_ROOT/shells/photon" \
         && cargo about generate --locked --fail \
@@ -135,17 +176,25 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 # inside a crate (#63). Stops here when one is missing. The Rust standard library is linked in too and
 # is no crate, so it is named here. A crate from git must be at the commit that the
 # rows were compared with: its version does not change with every commit. That and the list's root crate
-# are Photon's own: the Flatpak's Rust plugin has a root of its own, and its lock file is part of the
-# source that gstreamer-linux-runtime.tsv pins by commit.
-linked=(--also "rust-std=$rust_version")
+# are Photon's own: the Rust plugin has a root of its own, and its lock file is part of the source that
+# gstreamer-linux-runtime.tsv pins by commit, and texts.tsv for macOS by its hash.
 [[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
 list_of=(--lock "$crate_dir/Cargo.lock")
-[[ "$MODE" == gst-plugin-rtp ]] && list_of=(--root gst-plugin-rtp)
+root_crate=quasar-client-core
+if [[ "$MODE" == gst-plugin-rtp* ]]; then
+    root_crate=gst-plugin-rtp
+    list_of=(--root "$root_crate")
+fi
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
     --apply "$CONFIG_DIR/embedded-notices.tsv" "${list_of[@]}" \
-    "${linked[@]}" "$body"
+    ${linked[@]+"${linked[@]}"} "$body"
 {
-    echo "Photon $version: third-party notices"
+    # The list for the macOS plugin is committed, so it is not for one version of Photon.
+    if [[ "$MODE" == gst-plugin-rtp-macos ]]; then
+        echo "libgstrsrtp.dylib: third-party notices"
+    else
+        echo "Photon $version: third-party notices"
+    fi
     echo
     if [[ "$MODE" == web ]]; then
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
@@ -163,6 +212,16 @@ python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
         echo "depayloader. This file carries the copyright notices and licence texts of the Rust crates"
         echo "compiled into its library. Where the plugin's source is: gstreamer-linux-runtime.tsv beside"
         echo "this file. Photon itself is MIT licensed (its text is at the end of this file)."
+    elif [[ "$MODE" == gst-plugin-rtp-macos ]]; then
+        echo "The macOS app bundles libgstrsrtp.dylib, the GStreamer plugin gst-plugin-rtp of"
+        echo "gst-plugins-rs, unmodified as Homebrew builds it. It is licensed under the Mozilla Public"
+        echo "License 2.0 (gst-plugin-rtp-LICENSE-MPL-2.0 beside this file). This file carries the"
+        echo "copyright notices and licence texts of the Rust crates compiled into the library. Some"
+        echo "crates listed here may not be in it: the list also has what is used only to build it."
+        echo
+        echo "GStreamer version: $plugin_version"
+        echo "Source: $plugin_url"
+        echo "Source SHA-256: $plugin_sha"
     else
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
         echo "carries the copyright notices and licence texts of the Rust crates compiled into this"
@@ -171,20 +230,24 @@ python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
         echo "(SIL Open Font License 1.1)."
     fi
     echo
-    echo "The compiler links its standard library into the build, with the crates that are inside that. Their"
-    echo "notices are among those below, as rust-std. Some of what they name may not be in the build: the"
-    echo "linker leaves out what is not used. Where there is a choice, all of it is used under the MIT"
-    echo "licence, adler2 under 0BSD."
-    echo
-    echo "$rust_std"
-    echo
+    if [[ "$MODE" != gst-plugin-rtp-macos ]]; then
+        echo "The compiler links its standard library into the build, with the crates that are inside that. Their"
+        echo "notices are among those below, as rust-std. Some of what they name may not be in the build: the"
+        echo "linker leaves out what is not used. Where there is a choice, all of it is used under the MIT"
+        echo "licence, adler2 under 0BSD."
+        echo
+        echo "$rust_std"
+        echo
+    fi
     echo "Licences in use:"
     cat "$body"
-    echo
-    echo "================================================================================"
-    echo "Photon (MIT)"
-    echo
-    cat "$REPO_ROOT/LICENSE"
+    if [[ "$MODE" != gst-plugin-rtp-macos ]]; then
+        echo
+        echo "================================================================================"
+        echo "Photon (MIT)"
+        echo
+        cat "$REPO_ROOT/LICENSE"
+    fi
 } >"$assembled"
 
 CHECKER="$REPO_ROOT/scripts/release/check-third-party-notices.py"
@@ -196,11 +259,15 @@ python3 "$CHECKER" \
 # every source this reads. Not for the Flatpak's Rust plugin, whose crates are not ours.
 if [[ "$MODE" != gst-plugin-rtp ]]; then
     (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
-        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
+        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --root "$root_crate" --metadata - \
             --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
             --vendored "$CONFIG_DIR/vendored-notices.tsv" "$assembled"
 fi
 python3 "$CHECKER" "$assembled"
+if [[ "$MODE" == gst-plugin-rtp-macos ]]; then
+    python3 "$REPO_ROOT/scripts/release/runtime_notices.py" check-tree "$plugin_tree" "$assembled"
+    echo "==> SHA-256 for its row in texts.tsv: $(shasum -a 256 "$assembled" | awk '{print $1}')"
+fi
 
 chmod 644 "$assembled"
 mv "$assembled" "$OUT"

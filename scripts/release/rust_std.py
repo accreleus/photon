@@ -77,6 +77,21 @@ def commit_of(version: str, rows: list[Row], name: str = "rust-std") -> str:
     return commits.pop()
 
 
+def linked(binary: bytes, rows: list[Row]) -> tuple[str, str]:
+    """`(version, commit)` of the Rust whose standard library is in `binary`; raises when it does not name
+    exactly one, or when there are no rows for that one."""
+    commits = sorted({c.decode() for c in RUSTC_RE.findall(binary)})
+    if len(commits) != 1:
+        raise ValueError(f"the binary names {len(commits)} Rust compilers, not one: {', '.join(commits) or 'none'}")
+    sources = [(r.version, SOURCE_RE.match(r.source)) for r in rows if r.crate == "rust-std"]
+    versions = sorted({version for version, m in sources if m and m[1] == commits[0]})
+    if len(versions) != 1:
+        raise ValueError(
+            f"there are no notices for the standard library of Rust commit {commits[0]} (rust-std rows): see {HOW_TO}"
+        )
+    return versions[0], commits[0]
+
+
 def compiler(verbose: str, rows: list[Row], names: list[str]) -> str:
     """The line for the compiler that printed `verbose`; raises when the rows in `names` are not for it."""
     fields = dict(line.split(": ", 1) for line in verbose.splitlines() if ": " in line)

@@ -26,6 +26,9 @@
 #
 # A notice is carried for a build when its code is in that build, or when that cannot be ruled out.
 #
+# gst-plugin-rtp is the GStreamer plugin with the AV1 RTP depayloader, in the macOS app and in the Flatpak. Its
+# licence file names no holder; its source files do.
+#
 # <locked-version> "*" is for Photon's own crates, whose version moves with every release. rust-std and
 # rust-std-wasm32 are no crates: they are the standard library of the Rust that builds an output, and what
 # only that of /play has besides. Their <locked-version> is that of Rust, and the generator passes it. A new
@@ -293,3 +296,12 @@ embedded	rust-std-wasm32	1.100.0	Sun	vendor/libm-0.2.16/k_tan.rs-header.txt	48e1
 embedded	rust-std-wasm32	1.100.0	SunPro	vendor/libm-0.2.16/rem_pio2.rs-header.txt	ea40310615a5a40665e0009d2782c34b6f0362b942610dcc63d270740c94f1f6	library/compiler-builtins/libm/src/math/rem_pio2.rs and others, from FreeBSD msun	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/compiler-builtins/libm/src/math/rem_pio2.rs, file header
 embedded	rust-std-wasm32	1.100.0	SunSoft	vendor/libm-0.2.16/atan2.rs-header.txt	ae74d9ed5a12a3b2a3b4dadc24e5f5cdd59e20bb80454c78db14177e1f186d03	library/compiler-builtins/libm/src/math/atan2.rs and others, from FreeBSD msun	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/compiler-builtins/libm/src/math/atan2.rs, file header
 holder	rust-std-wasm32	1.100.0	MIT	-	-	library/compiler-builtins/libm/src/math/hypot.rs, from CORE-MATH: Copyright (c) 2022 Alexei Sibidanov.	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/compiler-builtins/libm/src/math/hypot.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/h263p/depay/imp.rs: Copyright (C) 2026 Edward Hervey <edward@centricular.com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/h263p/depay/imp.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/mp4a/depay/mod.rs: Copyright (C) 2023 François Laignel <francois centricular com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/mp4a/depay/mod.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/mp4a/depay/imp.rs: Copyright (C) 2023-2024 François Laignel <francois centricular com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/mp4a/depay/imp.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/lib.rs: Copyright (C) 2022-24 Sebastian Dröge <sebastian@centricular.com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/lib.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/amr/depay/imp.rs: Copyright (C) 2023 Sebastian Dröge <sebastian@centricular.com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/amr/depay/imp.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/smpte291/depay/imp.rs: Copyright (C) 2025 Sebastian Dröge <sebastian@centricular.com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/smpte291/depay/imp.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/ac3/ac3_audio_utils.rs: Copyright (C) 2023 Tim-Philipp Müller <tim centricular com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/ac3/ac3_audio_utils.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/linear_audio/common/channel_positions.rs: Copyright (C) 2023-2024 Tim-Philipp Müller <tim centricular com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/linear_audio/common/channel_positions.rs
+holder	gst-plugin-rtp	0.15.4	MPL-2.0	-	-	src/av1/common/aggr_header.rs: Copyright (C) 2022 Vivienne Watermeier <vwatermeier@igalia.com>	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2:net/rtp/src/av1/common/aggr_header.rs
