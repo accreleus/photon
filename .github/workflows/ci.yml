@@ -115,6 +115,10 @@ jobs:
           scripts/release/test-flatpak-runtime-check.sh
       - name: The Flatpak and the macOS release lock name the same versions
         run: scripts/release/check-flatpak-runtime.sh --same-as-macos
+      - name: iOS and tvOS app check self-test
+        run: |
+          python3 scripts/build/test_check_apple_media.py
+          python3 scripts/release/test_check_apple_mobile_app.py
 
   # ACC-51: generated design tokens vs design/quasar-web.pin, the generator's tests, and the
   # no-literals gate for the GPUI views. Stdlib python only. The pinned Quasar source is not
