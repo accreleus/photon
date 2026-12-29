@@ -1,0 +1,6 @@
+Project: gpui-mobile, https://github.com/itsbalamurali/gpui-mobile
+Revision: 1d3ec2a1d14a63b74d1f4269340441d4eeada27a
+Author per Cargo.toml: Balamurali Pandranki
+Licence: offered by the project as "GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0"; used here under Apache-2.0.
+Copyright line: none in the project's file. NOTICE file: none in the project at this revision.
+Changes: src/mobile/momentum.rs in gpui-ui-kit is a modified version of the project's file.

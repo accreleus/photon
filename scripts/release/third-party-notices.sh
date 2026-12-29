@@ -2,7 +2,8 @@
 # scripts/release/third-party-notices.sh — write THIRD-PARTY-NOTICES.txt for Photon's shipped
 # artifacts (the macOS app, the Flatpak, and the /play browser bundle), and for the Android build.
 #
-#   scripts/release/third-party-notices.sh <output-file>
+#   scripts/release/third-party-notices.sh <output-file>               the macOS app
+#   scripts/release/third-party-notices.sh --flatpak <output-file>     the app in the Flatpak
 #   scripts/release/third-party-notices.sh --web <output-file>
 #   scripts/release/third-party-notices.sh --android <output-file>
 #   scripts/release/third-party-notices.sh --gst-plugin-rtp <gst-plugins-rs source> <output-file>
@@ -17,9 +18,12 @@
 # licence file, which cargo-about would otherwise only warn about.
 #
 # With `--gst-plugin-rtp` it does the same for the GStreamer plugin the Flatpak builds from that source
-# tree (its AV1 RTP depayloader), whose library contains the crates it depends on, and adds the notices of
-# the Rust standard library, which is in the app too (packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt).
-# They are for one compiler: scripts/release/check-flatpak-runtime.sh compares them with the built library.
+# tree (its AV1 RTP depayloader), whose library contains the crates it depends on.
+#
+# Every output also contains the standard library of the Rust that built it, so its file names that version
+# and carries its notices, from one record (docs/licenses/rust-standard-library.md). Where the version is
+# from: the script that builds the output, or for the Flatpak, whose compiler is not the pinned one, the
+# compiler in the SDK (`photon-flatpak.sh rust`). Without a record for exactly that compiler this stops.
 #
 # Native components are not Rust crates and have their own records: the macOS GStreamer runtime
 # (docs/licenses/gstreamer-macos.md, and the SBOM and licence texts staged beside it) and the
@@ -27,7 +31,8 @@
 # (docs/licenses/gstreamer-linux.md).
 #
 # The Android target is named here and not in about.toml's `targets`, so the native output does not
-# list Android-only crates.
+# list Android-only crates. The Rust standard library links the NDK's libunwind into that build: a native
+# component, and not in this file.
 #
 # Needs cargo-about >= 0.9 with its CLI: `cargo install cargo-about --locked --features cli`.
 set -euo pipefail
@@ -39,6 +44,9 @@ if [[ $# -eq 2 && "$1" == "--web" ]]; then
 elif [[ $# -eq 2 && "$1" == "--android" ]]; then
     MODE=android
     OUT="$2"
+elif [[ $# -eq 2 && "$1" == "--flatpak" ]]; then
+    MODE=flatpak
+    OUT="$2"
 elif [[ $# -eq 3 && "$1" == "--gst-plugin-rtp" ]]; then
     MODE=gst-plugin-rtp
     PLUGIN_MANIFEST="$2/net/rtp/Cargo.toml"
@@ -47,7 +55,7 @@ elif [[ $# -eq 3 && "$1" == "--gst-plugin-rtp" ]]; then
 elif [[ $# -eq 1 && "$1" != -* ]]; then
     OUT="$1"
 else
-    echo "usage: $0 [--web | --android | --gst-plugin-rtp <gst-plugins-rs source>] <output-file>" >&2
+    echo "usage: $0 [--flatpak | --web | --android | --gst-plugin-rtp <gst-plugins-rs source>] <output-file>" >&2
     exit 2
 fi
 
@@ -59,6 +67,43 @@ if ! cargo about --version >/dev/null 2>&1; then
     echo "       install: cargo install cargo-about --locked --features cli" >&2
     exit 1
 fi
+
+# The compiler of this output, and first of all, because the rest takes minutes. Never another one's
+# version in its place: the notices would describe a standard library that is not in the output.
+compiler="" toolchain="" build_script=""
+case "$MODE" in
+    flatpak | gst-plugin-rtp)
+        compiler="$(bash "$REPO_ROOT/packaging/flatpak/photon-flatpak.sh" rust)"
+        ;;
+    android)
+        # This build script takes no other toolchain from the environment.
+        build_script="$REPO_ROOT/scripts/build/photon-build.sh"
+        toolchain="$(sed -n 's/^TOOLCHAIN=\([0-9][0-9.]*\)$/\1/p' "$build_script")"
+        ;;
+    *)
+        build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
+        [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
+        # shellcheck disable=SC2016 # sed looks for this text, ${...} included; nothing is to expand here.
+        toolchain="${PHOTON_RUST_TOOLCHAIN:-$(sed -n \
+            's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
+        ;;
+esac
+crate_dir="$REPO_ROOT/shells/photon"
+rows=()
+if [[ "$MODE" == web ]]; then
+    crate_dir="$REPO_ROOT/shells/photon-web"
+    rows=(rust-std-wasm32) # besides rust-std, which every output needs
+fi
+if [[ -n "$build_script" ]]; then
+    [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
+    # cargo takes a compiler that RUSTC, CARGO_BUILD_RUSTC or a config file names before the toolchain's, so
+    # the build would not have this one's standard library. RUSTC_WRAPPER is no reason to stop: a cache such
+    # as sccache runs the same compiler. The Flatpak is built in a sandbox, without this environment.
+    python3 "$REPO_ROOT/scripts/release/rust_std.py" cargo "$crate_dir"
+    compiler="$(rustc +"$toolchain" -vV)"
+fi
+rust_std="$(python3 "$REPO_ROOT/scripts/release/rust_std.py" named ${rows[@]+"${rows[@]}"} <<<"$compiler")"
+rust_version="$(awk '{ print $4 }' <<<"$rust_std")"
 
 mkdir -p "$(dirname "$OUT")"
 body="$(mktemp)"
@@ -86,6 +131,19 @@ else
 fi
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | head -1)"
+# Notices that a crate's own licence file leaves out: Zed's copyright line, and code of other projects
+# inside a crate (#63). Stops here when one is missing. The Rust standard library is linked in too and
+# is no crate, so it is named here. A crate from git must be at the commit that the
+# rows were compared with: its version does not change with every commit. That and the list's root crate
+# are Photon's own: the Flatpak's Rust plugin has a root of its own, and its lock file is part of the
+# source that gstreamer-linux-runtime.tsv pins by commit.
+linked=(--also "rust-std=$rust_version")
+[[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
+list_of=(--lock "$crate_dir/Cargo.lock")
+[[ "$MODE" == gst-plugin-rtp ]] && list_of=(--root gst-plugin-rtp)
+python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
+    --apply "$CONFIG_DIR/embedded-notices.tsv" "${list_of[@]}" \
+    "${linked[@]}" "$body"
 {
     echo "Photon $version: third-party notices"
     echo
@@ -103,9 +161,8 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
     elif [[ "$MODE" == gst-plugin-rtp ]]; then
         echo "The Flatpak bundles gst-plugin-rtp (MPL-2.0), the GStreamer plugin with the AV1 RTP"
         echo "depayloader. This file carries the copyright notices and licence texts of the Rust crates"
-        echo "compiled into its library, and then those of the Rust standard library, which is in the"
-        echo "plugin and in the app. Where the plugin's source is: gstreamer-linux-runtime.tsv beside"
-        echo "this file. Photon itself is MIT licensed (its text follows those of the crates)."
+        echo "compiled into its library. Where the plugin's source is: gstreamer-linux-runtime.tsv beside"
+        echo "this file. Photon itself is MIT licensed (its text is at the end of this file)."
     else
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
         echo "carries the copyright notices and licence texts of the Rust crates compiled into this"
@@ -113,6 +170,13 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
         echo "GStreamer SBOM and licence texts beside this file; the bundled fonts in fonts.md"
         echo "(SIL Open Font License 1.1)."
     fi
+    echo
+    echo "The compiler links its standard library into the build, with the crates that are inside that. Their"
+    echo "notices are among those below, as rust-std. Some of what they name may not be in the build: the"
+    echo "linker leaves out what is not used. Where there is a choice, all of it is used under the MIT"
+    echo "licence, adler2 under 0BSD."
+    echo
+    echo "$rust_std"
     echo
     echo "Licences in use:"
     cat "$body"
@@ -128,11 +192,15 @@ python3 "$CHECKER" \
     --vendor-manifest "$CONFIG_DIR/vendored-notices.tsv" \
     --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
     "$assembled"
-python3 "$CHECKER" "$assembled"
-
-if [[ "$MODE" == gst-plugin-rtp ]]; then
-    { echo; cat "$CONFIG_DIR/gstreamer-linux/RUST-STD-NOTICES.txt"; } >>"$assembled"
+# Holders that a crate of ours names in a file cargo-about did not take (#63). cargo-about has fetched
+# every source this reads. Not for the Flatpak's Rust plugin, whose crates are not ours.
+if [[ "$MODE" != gst-plugin-rtp ]]; then
+    (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
+        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
+            --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
+            --vendored "$CONFIG_DIR/vendored-notices.tsv" "$assembled"
 fi
+python3 "$CHECKER" "$assembled"
 
 chmod 644 "$assembled"
 mv "$assembled" "$OUT"

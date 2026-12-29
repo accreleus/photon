@@ -60,4 +60,7 @@ echo "==> [photon-web 5] third_party provenance and licences"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_third_party_docs.py")
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_check_third_party_notices.py")
 python3 "$REPO_ROOT/scripts/check/check-third-party-docs.py"
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_embedded_notices.py")
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_rust_std.py")
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_notice_sweep.py")
 echo "photon-web: ok"

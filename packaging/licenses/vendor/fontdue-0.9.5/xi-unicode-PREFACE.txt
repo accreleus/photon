@@ -1,0 +1,2 @@
+Notice from: https://crates.io/crates/fontdue/0.9.5:licenses/xi-editor/xi-unicode
+Copyright line, from src/unicode/mod.rs: Copyright 2016 The xi-editor Authors

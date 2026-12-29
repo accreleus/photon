@@ -13,7 +13,9 @@ placeholder emitted by cargo-about's generic SPDX fallback (e.g. `<year>`, `<cop
 `<owner>`, `<organization>`, `<program>`, `<name of author>`, `<yyyy>`, `<name of copyright owner>`,
 `Copyright (C) YEAR by AUTHOR EMAIL`, or bracketed/braced `[yyyy]`/`{yyyy}`/
 `[name of copyright owner]`/`{name of copyright owner}` outside Apache-2.0's standard appendix).
-Each error names the offending crates.
+Each error names the offending crates. It also fails when a notice that cargo-about cannot collect is
+missing (`embedded_notices.py`: Zed's, and code of other projects inside a crate), and when a crate
+whose own licence text names nobody is listed without its authors (`AUTHORS_ONLY_CRATES`).
 
 Post-process mode (`--vendor-manifest` and/or `--strip-audited`):
 - `--vendor-manifest <tsv>` applies vendored upstream licence texts by exact
@@ -23,7 +25,9 @@ Post-process mode (`--vendor-manifest` and/or `--strip-audited`):
 - `--strip-audited <tsv>` handles crates audited to ship no upstream copyright notice at all,
   matched by exact `(crate, version, spdx_id)`: it removes the generic SPDX copyright placeholder
   line without inventing a copyright notice and inserts one clearly labelled line carrying the
-  authors from that version's Cargo.toml.
+  authors from that version's Cargo.toml. For `AUTHORS_ONLY_CRATES`, whose own licence text has no
+  copyright line, the labelled line goes above that text. The other rows for such crates only record
+  that they were checked (`notice_sweep.py` reads them).
 - Any vendored or no-notice TSV row that matches no locked crate in <notices-file> produces a
   warning on stderr without failing.
 """
@@ -33,8 +37,11 @@ import argparse
 import hashlib
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import embedded_notices  # noqa: E402
 
 SECTION_SEP = "\n" + ("=" * 80) + "\n"
 
@@ -74,6 +81,11 @@ FALLBACK_COPYRIGHT_LINE_RE = re.compile(
     r")\s*$",
     re.IGNORECASE,
 )
+
+AUTHORS_LABEL = "Authors per Cargo.toml (upstream ships no copyright notice): "
+# Crates whose licence file has neither a copyright line nor a placeholder, so nothing else here would
+# notice that their authors are gone (#63).
+AUTHORS_ONLY_CRATES = frozenset({"wasm_thread"})
 
 HEADER_RE = re.compile(r"^(?P<name>.+?)\s+\((?P<id>[^()]+)\)\s*$")
 USED_BY_RE = re.compile(r"^  - (?P<crate>\S+)\s+(?P<version>\S+)(?:\s+<[^>]+>)?\s*$")
@@ -121,6 +133,11 @@ def load_vendored_tsv(path: Path) -> dict[tuple[str, str, str], VendoredNotice]:
                 f"expected {expected_sha}, got {actual_sha}"
             )
         key = (crate, version, spdx_id)
+        if key in entries and entries[key].mode == "replace" and mode == "prepend":
+            # A second file of the same crate, above its licence text: its AUTHORS, for example.
+            above = raw_bytes.decode("utf-8").rstrip("\n")
+            entries[key] = replace(entries[key], text=f"{above}\n\n{entries[key].text}")
+            continue
         if key in entries:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
         entries[key] = VendoredNotice(
@@ -220,6 +237,10 @@ def strip_fallback_placeholder_line(body: str) -> tuple[str, bool]:
     return replace_fallback_placeholder_line(body, None)
 
 
+def has_copyright_line(body: str) -> bool:
+    return any(embedded_notices.COPYRIGHT_RE.match(line) for line in body.splitlines())
+
+
 def _normalize_section_body(text: str) -> str:
     return text.rstrip("\n") + "\n"
 
@@ -285,13 +306,16 @@ def apply_post_process(
                     )
                 grouped_bodies.setdefault(new_body, []).append(raw_line)
                 section_modified = True
-            elif key in audited_map and had_placeholder_line:
+            elif key in audited_map and (
+                had_placeholder_line
+                or (name in AUTHORS_ONLY_CRATES and not has_copyright_line(body))
+            ):
                 matched_audited.add(key)
-                label_line = (
-                    "Authors per Cargo.toml (upstream ships no copyright notice): "
-                    f"{audited_map[key]}"
-                )
-                labeled_body, _ = replace_fallback_placeholder_line(body, label_line)
+                label_line = f"{AUTHORS_LABEL}{audited_map[key]}"
+                if had_placeholder_line:
+                    labeled_body, _ = replace_fallback_placeholder_line(body, label_line)
+                else:
+                    labeled_body = f"{label_line}\n\n" + body.lstrip("\n")
                 grouped_bodies.setdefault(_normalize_section_body(labeled_body), []).append(raw_line)
                 section_modified = True
             else:
@@ -386,13 +410,31 @@ def find_placeholders(text: str) -> list[dict[str, object]]:
     return findings
 
 
+def find_missing_authors(text: str) -> list[str]:
+    """Return one error for each `AUTHORS_ONLY_CRATES` crate listed without copyright or authors."""
+    errors: list[str] = []
+    for section in text.split(SECTION_SEP)[1:]:
+        _, _, _, crates, body = parse_section(section)
+        if AUTHORS_LABEL in body or has_copyright_line(body):
+            continue
+        errors.extend(
+            f"{name} {ver} is listed without its authors; record them from its Cargo.toml in "
+            "packaging/licenses/no-upstream-copyright.tsv"
+            for name, ver, _ in crates
+            if name in AUTHORS_ONLY_CRATES
+        )
+    return errors
+
+
 def check_file(path: Path) -> tuple[int, list[str]]:
     text = path.read_text(encoding="utf-8")
     findings = find_placeholders(text)
+    errors = [
+        f"ERROR: {err}" for err in embedded_notices.find_missing(text) + find_missing_authors(text)
+    ]
     if not findings:
-        return 0, []
+        return (1 if errors else 0), errors
 
-    errors: list[str] = []
     total_crates = 0
     for f in findings:
         crates = f["crates"]
