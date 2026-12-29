@@ -77,6 +77,7 @@ MICROSOFT_LINE = "Copyright (c) Microsoft Corporation. All rights reserved."
 ORBS_LINE = "Copyright (c) 2026 Jakub Antalik"
 CHROMIUM_LINE = "// Copyright 2015 The Chromium Authors. All rights reserved."
 RUST_LINE = "Copyright (c) The Rust Project Contributors"
+UNICODE_LINE = "Copyright © 1991-2024 Unicode, Inc."
 OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
 # Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
@@ -90,6 +91,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit_macos": (CHROMIUM_LINE,),
     "accesskit_unix": ("Copyright 2024 Zeeshan Ali Khan.",),
     "arrayvec": ("Copyright 2012-2016 The Rust Project Developers.",),
+    "ash": ("Copyright 2015-2024 The Khronos Group Inc.",),
     "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
     "atspi-common": ("GNU LESSER GENERAL PUBLIC LICENSE", "xml/Accessible.xml"),
     "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE",),
@@ -134,6 +136,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "core-graphics-types": ("Copyright 2013 The Servo Project Developers.",),
     "core-text": ("Copyright 2013 The Servo Project Developers.",),
     "cpubits": ("Copyright (c) 2014 Alex Crichton.",),
+    "data-url": ("Copyright (c) 2014 Sean McArthur",),
     "document-features": ("Copyright © SixtyFPS GmbH <info@sixtyfps.io>",),
     "errno": ("Copyright 2015 The Rust Project Developers.",),
     "euclid": (
@@ -148,6 +151,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright line, from src/unicode/mod.rs: Copyright 2016 The xi-editor Authors",
         "Copyright 2015 The Rust Project Developers.",
     ),
+    "fontdb": ("Copyright © 2018 The Pathfinder Project Developers.",),
     "freetype-sys": (
         "The FreeType Project LICENSE",
         "This software is based in part of the work of the FreeType Team.",
@@ -164,6 +168,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "gilrs": ("Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>",),
     "gimli": ("Copyright 2016 The rust-dwarf Developers",),
     "glib": ("Copyright (c) 2020 Igor Aleksanov",),
+    "glow": ("Copyright 2013-2020 The Khronos Group Inc.",),
     "gpui-d3rs": (
         "Copyright 2010-2023 Mike Bostock",
         "Copyright 2008-2012 Charles Karney",
@@ -199,7 +204,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "image": ("This software is based in part on the work of the Independent JPEG Group.",),
     "image-webp": ("Copyright (c) 2010, Google Inc. All rights reserved.",),
     "is-wsl": ("Copyright (c) 2015 Siyu Wang",),
-    "kurbo": ("Copyright 2018 the Kurbo Authors",),
+    "kurbo": ("Copyright 2018 the Kurbo Authors", "Copyright (c) 2013 Nicolas Silva"),
     "lazy_static": ("Copyright 2016 lazy-static.rs Developers",),
     "libm": (
         "Copyright (c) 2005 David Schultz",
@@ -231,9 +236,13 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "quasar-client-core": ("Copyright (c) 2025 Hans-Kristian Arntzen",),
     "rand_chacha": ("Copyright 2019 The CryptoCorrosion Contributors",),
     "rand_pcg": ("Copyright 2017 Paul Dicker.",),
+    "read-fonts": ("Copyright 2002-2019 Adobe (http://www.adobe.com/).",),
+    "regex-automata": (UNICODE_LINE,),
     "regex-lite": ("Copyright (c) 2008-2009 Bjoern Hoehrmann",),
     "regex-syntax": ("Copyright © 1991-2018 Unicode, Inc. All rights reserved.",),
-    "resvg": ("Copyright (c) 2011-2013, Pascal Getreuer",),
+    "regress": (UNICODE_LINE,),
+    "renderdoc-sys": ("Copyright (c) 2019-2024 Baldur Karlsson",),
+    "resvg": ("Copyright (c) 2011-2013, Pascal Getreuer", "Notice from: https://github.com/fschutt/fastblur@"),
     "ring": (
         "Copyright 2015-2020 the fiat-crypto authors",
         "Copyright 2016 Simon Sapin.",
@@ -252,7 +261,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     ),
     "rust-std": (
         RUST_LINE,
-        "Copyright © 1991-2024 Unicode, Inc.",
+        UNICODE_LINE,
         "The compiler-builtins crate is available for use under both the MIT license",
         "Copyright © 2005-2020 Rich Felker, et al.",
         "library/compiler-builtins/libm/src/math/cbrtf.rs, ",
@@ -299,7 +308,10 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "sha2": ("Copyright The Mbed TLS Contributors",),
     "simdutf8": ("Copyright 2018-2019 The simdjson authors",),
     "simplecss": ("Copyright 2016 the SimpleCSS Authors",),
-    "skrifa": ("This software is based in part of the work of the FreeType Team.",),
+    "skrifa": (
+        "This software is based in part of the work of the FreeType Team.",
+        "Copyright © 2025 Behdad Esfahbod",
+    ),
     "socket2": ("Copyright 2015 The Rust Project Developers.",),
     "sotf-gpui-toolkit-gpui": (MICROSOFT_LINE, "Copyright 2026 Longbridge."),
     "sotf-gpui-toolkit-gpui-apple": (
@@ -318,6 +330,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright © 2018 The Pathfinder Project Developers.",
         "Copyright © 2020 The Pathfinder Project Developers.",
     ),
+    "spirv": ("Copyright (c) 2015-2024 The Khronos Group Inc.",),
     "subtle": ("Copyright (c) 2016-2018 isis lovecruft, Henry de Valence",),
     "svgtypes": ("Copyright 2018 the SVG Types Authors",),
     "sync_wrapper": ("Copyright 2020 Actyx AG",),
@@ -327,11 +340,14 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "toml": ("Copyright 2017 Serde Developers",),
     "tower": ("Copyright 2017, Twitter Inc.",),
     "unicode-bidi": (
+        UNICODE_LINE,
         "Copyright 2023 The Mozilla Foundation.",
         "Copyright 2015 The Servo Project Developers.",
         "Copyright 2017 The Servo Project Developers.",
     ),
-    "unicode-script": ("Copyright 2012-2018 The Rust Project Developers.",),
+    "unicode-script": ("Copyright 2012-2018 The Rust Project Developers.", UNICODE_LINE),
+    "unicode-segmentation": (UNICODE_LINE,),
+    "unicode-vo": (UNICODE_LINE,),
     "untrusted": ("Copyright 2015-2021 Brian Smith.",),
     "uuid": (
         "Copyright 2018 The Uuid Project Developers.",
@@ -375,6 +391,7 @@ WITHOUT_LINES = frozenset(
         ("lock_api", "0.5.0"),
         ("parking_lot", "0.13.0"),
         ("parking_lot_core", "0.10.0"),
+        ("read-fonts", "0.37.0"),
         ("rustc-hash", "2.1.3"),
     }
 )
