@@ -148,6 +148,29 @@ if [[ ! -f "$NICE_PLUGIN" ]]; then
 fi
 cp -f "$NICE_PLUGIN" "$PLUGIN_DEST/libgstnice.dylib"
 
+# Two libraries are Photon's own builds: libnice with OpenSSL instead of GnuTLS, and libintl without
+# gnulib's alloca.h. Put there before the walk below, which then finds them staged and does not copy
+# Homebrew's; on every run, so that a bundle staged earlier gets them too.
+for own in libnice:libnice.10.dylib:libnice libintl:libintl.8.dylib:gettext; do
+    IFS=: read -r own_name own_file own_package <<<"$own"
+    own_library="$REPO_ROOT/third_party/build/$own_name/$own_file"
+    installed="$(brew list --versions "$own_package" || true)"
+    if [[ -f "$own_library" \
+        && "$own_package $(cat "$(dirname "$own_library")/version" 2>/dev/null)" == "$installed" ]]; then
+        cp -f "$own_library" "$FRAMEWORK_DEST/$own_file"
+        echo "==> using Photon's build of $own_file"
+        echo "    sha256 $(shasum -a 256 "$own_library" | awk '{print $1}')"
+    elif [[ "${PHOTON_RELEASE_STAGING:-0}" == "1" ]]; then
+        echo "ERROR: no build of $own_file for the installed ${installed:-(none)}" >&2
+        echo "       build it first: scripts/build/build-$own_name-macos.sh" >&2
+        exit 1
+    else
+        echo "WARNING: staging Homebrew's $own_file for a DEV build. Not for release." >&2
+        echo "         Build Photon's with scripts/build/build-$own_name-macos.sh" >&2
+        rm -f "$FRAMEWORK_DEST/$own_file"
+    fi
+done
+
 if [[ ! -x "$GST_SCANNER" ]]; then
     echo "ERROR: required GStreamer plugin scanner missing: $GST_SCANNER" >&2
     exit 1

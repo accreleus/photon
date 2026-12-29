@@ -225,6 +225,7 @@ bash "$REPO_ROOT/scripts/release/check-macos-bundle-licences.sh" "$APP_BUNDLE"
 python3 -B "$REPO_ROOT/scripts/release/check_desktop_notice.py" "$APP_BUNDLE/Contents/MacOS/Photon" \
     "$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/THIRD-PARTY-NOTICES.txt"
 bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
+python3 -B "$REPO_ROOT/scripts/release/test_macos_stun_signing.py" --probe "$APP_BUNDLE"
 
 # ── STEP 3: Codesign (hardened runtime + entitlements) ────────────────────────────────────
 # Sign inner code first, then the .app bundle (inside-out order is required by codesign).

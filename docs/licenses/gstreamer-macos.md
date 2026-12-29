@@ -19,13 +19,14 @@ remains.
 ## Licensing and release obligations
 
 The Homebrew formula metadata for the pinned build reports these license families in the runtime
-closure: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice-gstreamer
+closure: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice and its GStreamer plugin
 (LGPL-2.1-or-later or MPL-1.1), GLib/libintl (LGPL with formula-level gettext GPL components),
-OpenSSL (Apache-2.0), GnuTLS and its dependencies (LGPL/GPL formula-level combinations), X11/XCB
-(MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause), Opus/SRTP/p11-kit
-(BSD-3-Clause), and GMP/nettle/libidn2/libunistring/libtasn1 under their published dual or LGPL
-terms. `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
+OpenSSL (Apache-2.0), X11/XCB (MIT), PCRE2 (BSD-3-Clause), ORC (BSD-2-Clause/BSD-3-Clause) and
+Opus/SRTP (BSD-3-Clause). `libusrsctp` (the SCTP stack the `sctp` plugin links) comes from Homebrew's own `libusrsctp`
 formula and retains its upstream BSD license, so it has its own package row.
+
+`libnice.10.dylib` and `libintl.8.dylib` are Photon's own builds, from unchanged source. See "Two libraries
+built from source" below.
 
 The `rsrtp` plugin (gst-plugins-rs `gst-plugin-rtp` 0.15.4) is staged for one reason: its
 `rtpav1depay` is the only AV1 RTP depayloader GStreamer ships, and it is the twin of the
@@ -135,6 +136,33 @@ staging rewrites the load commands of every plugin. An `applemedia` with other c
 SBOM as a Photon-patched build with a pointer to the patch directory and the build script, so the
 shipped manifest never describes a modified binary as Homebrew's. Any other plugin with other code
 stops the build, because Photon patches no other.
+
+## Two libraries built from source: libnice and libintl
+
+Photon builds these two itself, from the unchanged source archives in the table, instead of taking Homebrew's:
+
+| Library | Source | What the build does otherwise than Homebrew's | Script |
+|---|---|---|---|
+| `libnice.10.dylib` | libnice 0.1.24 | OpenSSL as the crypto library, by libnice's own option `-Dcrypto-library=openssl`; Homebrew's has GnuTLS | `scripts/build/build-libnice-macos.sh` |
+| `libintl.8.dylib` | gettext 1.0 | macOS's `<alloca.h>` instead of the one that gettext makes from gnulib's `alloca.in.h`, whose header names the GPL alone (`gl_cv_rpl_alloca=no` for `configure`) | `scripts/build/build-libintl-macos.sh` |
+
+Each script checks the SHA-256 of the source, builds only the library, with the optimisation level and the
+deployment target of Homebrew's, and compares the two: the same install name, versions and exported symbols, and
+the same linked libraries but for OpenSSL in the place of GnuTLS. It installs nothing.
+
+Each script also leaves a list of every file that the compiler read, `compiled-files.tsv` beside the library:
+source files, headers of other packages and of macOS, each with its SHA-256 and the GNU licence that its header
+names. The list comes from the compiler, and the script names the files that say
+nothing on a licence. A file under the GPL stops the build. One exception is made by name: `plural.c` and
+`plural.h` of libintl, and only if their header has the words of Bison's exception.
+
+The recipes are pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. The SBOM
+calls each library Photon's build, after comparing its code with what the script made.
+
+To use another build, replace the file in `Contents/Frameworks`: its own name and the libraries it is linked with
+must be `@rpath/<name>`, as in the commands above, and the file must be signed again.
+
+## Release lock and approval
 
 `gstreamer-macos-release-lock.json` pins the Apple Silicon runner family, exact Xcode version/build,
 Homebrew/core commit, and top-level bottle digests. The release job disables Homebrew API installs

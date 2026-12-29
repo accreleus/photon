@@ -267,6 +267,22 @@ if [[ "$PHOTON_PATCHED_APPLEMEDIA" == 1 ]]; then
 else
     export PHOTON_PATCHED_APPLEMEDIA=0
 fi
+
+# Photon's own builds of two libraries: libnice with OpenSSL and libintl without gnulib's alloca.h
+# (scripts/build/build-libnice-macos.sh, build-libintl-macos.sh; about a minute each). A release always
+# builds them; a dev build when one is missing or for another version, and goes on with Homebrew's if that
+# fails. The stager decides which one it takes.
+for own in libnice:libnice.10.dylib:libnice libintl:libintl.8.dylib:gettext; do
+    IFS=: read -r own_name own_file own_package <<<"$own"
+    own_dir="$REPO_ROOT/third_party/build/$own_name"
+    if [[ "$MODE" == release ]]; then
+        bash "$REPO_ROOT/scripts/build/build-$own_name-macos.sh"
+    elif [[ ! -f "$own_dir/$own_file" \
+        || "$own_package $(cat "$own_dir/version" 2>/dev/null)" != "$(brew list --versions "$own_package")" ]]; then
+        bash "$REPO_ROOT/scripts/build/build-$own_name-macos.sh" \
+            || echo "==> WARNING: the $own_name build failed; staging Homebrew's" >&2
+    fi
+done
 bash "$REPO_ROOT/scripts/build/stage-gstreamer-macos.sh" "$APP_BUNDLE"
 
 # Signing identity (header). An Apple-issued one is taken from the *valid* identities only (`-v`:

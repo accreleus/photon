@@ -77,7 +77,8 @@ and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
 `test-gstreamer-sbom-licences.sh` tests `generate-gstreamer-sbom.sh`'s licence-file finder and how it
-tells a patched plugin from Homebrew's (`mach_o_same_code.py`).
+tells a patched plugin, and Photon's own builds of libnice and libintl, from Homebrew's (`mach_o_same_code.py`).
+`test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
 
 `mobile_backend_licences.py` puts the licence texts of the vendored UI crates into the iOS, tvOS and
 Android builds and fails a build without them (`test_mobile_backend_licences.py` tests it).
