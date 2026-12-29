@@ -197,7 +197,7 @@ LICENCES="gstreamer/gstreamer-COPYING gstreamer/gst-plugins-base-COPYING gstream
 gstreamer/gst-plugins-bad-COPYING gstreamer/usrsctp-LICENSE.md gstreamer/libnice-COPYING
 gstreamer/libnice-COPYING.LGPL gstreamer/libnice-COPYING.MPL gstreamer/gst-plugin-rtp-LICENSE-MPL-2.0
 gstreamer/SOURCE-NOTICES.txt gstreamer-linux.md gstreamer-linux-runtime.tsv
-THIRD-PARTY-NOTICES.txt THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+THIRD-PARTY-NOTICES.txt THIRD-PARTY-NOTICES-gst-plugin-rtp.txt LINUX-SYSTEM-NOTICES.txt"
 
 # The notices that stand only in source files. gstreamer_linux_notices.py compares them with the sources
 # and the build; here, that the file is for the pinned versions and has each holder. The list does not

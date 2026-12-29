@@ -180,9 +180,10 @@ rust() {
 }
 
 # The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
-# the network and the host's cargo, so it runs here rather than inside the build) and the bundled
-# fonts' OFL texts. They ask the SDK for its Rust, so it has to be installed. The manifest installs
-# whatever is in packaging/flatpak/generated/.
+# the network and the host's cargo, so it runs here rather than inside the build), the bundled fonts'
+# OFL texts, and those of the system files in a program for Linux: start files and the kernel's headers.
+# They ask the SDK for its Rust, so it has to be installed. The manifest installs whatever is in
+# packaging/flatpak/generated/.
 notices() {
   local out="$HERE/generated"
   local root
@@ -190,6 +191,7 @@ notices() {
   rm -rf "$out"
   mkdir -p "$out"
   bash "$root/scripts/release/third-party-notices.sh" --flatpak "$out/THIRD-PARTY-NOTICES.txt"
+  cp "$HERE/LINUX-SYSTEM-NOTICES.txt" "$out/"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
   # The bundled GStreamer and libnice: the record, and the notices of the crates in the Rust plugin,
   # from the source archive the manifest builds.

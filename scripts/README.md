@@ -83,6 +83,8 @@ texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` check
 tells a patched plugin, and Photon's own builds of libnice and libintl, from Homebrew's (`mach_o_same_code.py`).
 `test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
 `test_macos_runtime_paths.py` checks that its libraries look for modules and configuration in the app only.
+`test_linux_system_notices.py` checks that the notices of the start files and the kernel headers in a program for
+Linux go into the Flatpak and nowhere else.
 
 `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.

@@ -41,6 +41,7 @@ CONTAINED_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>[^\s:]+): ")
 HOLDER_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>\S+) \([^)]*\): [^:]+: (?P<line>.+)$")
 EMBEDDED_TITLE = "code of another project inside a crate"
 HOLDER_GROUP = ("", "", "", "")
+OVERVIEW = "In code of other projects inside these crates, which has sections of its own at the end:"
 HOLDER_TITLE = "Holders named only in the source files of a crate"
 HOLDER_INTRO = "The licence texts are those in the sections above, under the crate's own name."
 
@@ -90,6 +91,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit_unix": ("Copyright 2024 Zeeshan Ali Khan.",),
     "arrayvec": ("Copyright 2012-2016 The Rust Project Developers.",),
     "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
+    "atspi-common": ("GNU LESSER GENERAL PUBLIC LICENSE", "xml/Accessible.xml"),
+    "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE",),
     "bumpalo": (
         "Copyright 2015 The Rust Project Developers.",
         "Copyright 2014 The Rust Project Developers.",
@@ -206,6 +209,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2021-2022 Alexei Sibidanov.",
         "Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.",
     ),
+    "libudev-sys": ("GNU LESSER GENERAL PUBLIC LICENSE", "Copyright 2008-2012 Kay Sievers <kay@vrfy.org>"),
     "lock_api": ("Copyright 2018 Amanieu d'Antras", "Copyright 2016 Amanieu d'Antras"),
     "lyon_geom": ("Copyright (c) 2011 - 2016, Juerg Lehni & Jonathan Puckey",),
     "math-delaunay": (OBSERVABLE_LINE,),
@@ -334,6 +338,22 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2018-2024 The rust-random Project Developers",
     ),
     "wasm_thread": (RUST_LINE,),
+    # notice_sweep.py also compares every protocol file in these four with the notices.
+    "wayland-client": ("Copyright © 2008-2011 Kristian Høgsberg",),
+    "wayland-protocols": ("Copyright © 2008-2013 Kristian Høgsberg", "Copyright © 2015, 2016 Jan Arne Petersen"),
+    "wayland-protocols-plasma": (
+        "GNU LESSER GENERAL PUBLIC LICENSE",
+        "SPDX-FileCopyrightText: 2015 Marco Martin",
+        "SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>",
+        "SPDX-FileCopyrightText: 2012 Digia Plc and/or its subsidiary(-ies).",
+        "SPDX-FileCopyrightText: 2017-2018, NVIDIA CORPORATION. All rights reserved.",
+    ),
+    "wayland-protocols-wlr": ("Copyright © 2017 Drew DeVault", "Copyright © 2018 Rostislav Pehlivanov"),
+    "x11rb-protocol": (
+        "Copyright (C) 2001-2004 Bart Massey, Jamey Sharp, and Josh Triplett.",
+        "Copyright (C) 2006 Peter Hutterer",
+        "Copyright © 2013 Keith Packard",
+    ),
     "x11rb": ("Copyright © 2013 Michael Stapelberg", "Copyright © 2002 Keith Packard"),
     "xkbcommon": ("Copyright 1987, 1994, 1998  The Open Group",),
     "zmij": ("Copyright (c) 2025 Victor Zverovich",),
@@ -625,6 +645,20 @@ def _embedded_sections(rows: list[Row], present: set[tuple[str, str]]) -> list[s
     return sections
 
 
+def _overview(head: str, parts: list[str]) -> str:
+    """`head`, cargo-about's count of crates by licence, with a count of the sections that these rows add."""
+    counts: dict[str, int] = {}
+    for part in parts:
+        spdx_id, found, _ = part.partition("\n")[0].partition(f": {EMBEDDED_TITLE}")
+        if found:
+            spdx_id = spdx_id.replace(" and ", " AND ")
+            counts[spdx_id] = counts.get(spdx_id, 0) + 1
+    if not counts:
+        return head
+    lines = "\n".join(f"{k}: {n} section(s)" for k, n in sorted(counts.items(), key=lambda c: (-c[1], c[0])))
+    return head.partition(f"\n{OVERVIEW}\n")[0].rstrip("\n") + f"\n\n{OVERVIEW}\n{lines}\n"
+
+
 def apply_rows(text: str, rows: list[Row], also: frozenset[tuple[str, str]] = frozenset()) -> str:
     """Apply every row whose exact `(crate, version)` is listed in `text` or in `also`."""
     head, *parts = text.split(SECTION_SEP)
@@ -641,7 +675,7 @@ def apply_rows(text: str, rows: list[Row], also: frozenset[tuple[str, str]] = fr
     at = len(parts) - 1 if parts and parts[-1].startswith("Photon (") else len(parts)
     new = [s for s in _embedded_sections(rows, present) if s not in parts]
     parts[at:at] = new
-    return SECTION_SEP.join([head, *parts])
+    return SECTION_SEP.join([_overview(head, parts), *parts])
 
 
 def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:

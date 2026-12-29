@@ -319,7 +319,7 @@ jobs:
           set -euo pipefail
           LIC="$PHOTON_FLATPAK_DIR/build/files/share/licenses/com.accreleus.Photon"
           ls -l "$LIC"
-          for f in LICENSE THIRD-PARTY-NOTICES.txt fonts.md Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
+          for f in LICENSE THIRD-PARTY-NOTICES.txt LINUX-SYSTEM-NOTICES.txt fonts.md Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
             [[ -s "$LIC/$f" ]] || { echo "::error::The Flatpak is missing $f"; exit 1; }
           done
           # flatpak-builder moves the symbols out of the program it packs into this file.
