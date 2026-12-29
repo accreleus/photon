@@ -137,7 +137,7 @@ jobs:
           sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
           # Updates brew, pins homebrew/core to the lock's commit, replaces what the image ships at
           # other versions, installs every package of the runtime table and checks each one.
-          # Meson and Ninja build the patched applemedia plugin.
+          # Meson and Ninja build the patched applemedia plugin and libnice.
           bash scripts/build/install-locked-gstreamer.sh --yes pkgconf meson ninja
           bash scripts/release/verify-gstreamer-release-toolchain.sh
 
@@ -259,45 +259,54 @@ jobs:
           # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
           # the binaries. This is it, attached to the release beside the .dmg.
           SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
-          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae" "$SRC/photon-applemedia"
-          packages=()
-          while IFS=$'\t' read -r package _; do
-            [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
-          done < docs/licenses/gstreamer-macos-runtime.tsv
-          # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
-          # patches, checksum-verified by brew; and the formulae themselves, which are the build
-          # scripts.
-          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
-          for package in "${packages[@]}"; do
-            formula="$(brew formula "$package")"
-            cp "$formula" "$SRC/homebrew-formulae/"
-            # A patch that homebrew/core keeps beside its formulae is not a download: it goes to the
-            # path that the formula names, below homebrew-formulae/.
-            while IFS= read -r patch; do
-              mkdir -p "$SRC/homebrew-formulae/$(dirname "$patch")"
-              cp "$(brew --repository homebrew/core)/$patch" "$SRC/homebrew-formulae/$patch"
-            done < <(sed -n 's/^ *file "\(Patches\/[^"]*\)".*/\1/p' "$formula")
-          done
-          # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
+          # The formula that each bottle was built with, what it downloads, and the packages whose code is in a
+          # library, each compared with the release lock.
+          python3 -B scripts/release/gather_homebrew_sources.py "$SRC"
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
-          url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
-          sha="$(jq -r '.patched_plugins.applemedia.source.sha256' "$LOCK")"
-          curl -fsSL --retry 3 "$url" -o "$SRC/photon-applemedia/$(basename "$url")"
-          echo "$sha  $SRC/photon-applemedia/$(basename "$url")" | shasum -a 256 -c -
-          cp third_party/patches/gst-plugins-bad/*.patch scripts/build/build-gstreamer-patched-macos.sh \
-            scripts/lib/applemedia-patches.sh "$SRC/photon-applemedia/"
+          # Photon's own builds, the patched applemedia plugin, libnice and libintl: the source, the patches
+          # and the build script with all it reads, in the folders that it expects. The scripts run from there
+          # before the archive is made.
+          scripts/release/gather-own-builds.sh "$SRC"
+          # Each file that names the GPL in these archives is in the committed list, with the reason.
+          python3 -B scripts/release/gpl_headers.py "$SRC"
+          scripts/release/gather-own-builds.sh --check "$SRC"
           cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
           cat > "$SRC/README.txt" <<EOF
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
-          homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               that built each bundled library: their build scripts, and in
-                               Patches/ the patches that homebrew/core keeps for them
-          homebrew-cache/      every source archive, resource and patch those formulae download
+          homebrew-formulae/   for each package that comes from Homebrew, the formula that its bottle was
+                               built with: its build script, and the patches that homebrew/core carries
+                               for it
+          homebrew-cache/      what those formulae download: source archives, resources and patches
+          built-in/            packages whose code comes into a library when Homebrew builds it: xtrans and
+                               xorgproto into libX11, xcb-proto into libxcb
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
-                               the modified libgstapplemedia.dylib
+                               the modified libgstapplemedia.dylib from them. It is Photon's
+                               build, not Homebrew's:
+                               photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh
+          photon-libnice/      libnice source, unchanged, and the script that builds the bundled
+                               libnice.10.dylib from it, with OpenSSL. It is Photon's build, not
+                               Homebrew's: photon-libnice/scripts/build/build-libnice-macos.sh
+          photon-libintl/      gettext source, unchanged, and the script that builds the bundled
+                               libintl.8.dylib from it. It is Photon's build, not Homebrew's:
+                               photon-libintl/scripts/build/build-libintl-macos.sh
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
                                Photon.app with your own builds
+
+          Not in this archive: the Rust crates that cargo downloads, and Rust's standard library, which
+          libgstrsrtp.dylib is built with. THIRD-PARTY-NOTICES-gst-plugin-rtp.txt in Photon.app names each
+          crate and the standard library with their versions, and Cargo.lock in the gst-plugins-rs source pins the
+          crates. Their source is public:
+
+          https://crates.io    every crate that is not named below
+          https://github.com/gtk-rs/gtk-rs-core
+                               glib, glib-macros, glib-sys, gobject-sys, gio and gio-sys, at commit
+                               33d328cfce9cc79ce3475d242ba3ebf68cfe619a
+          https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+                               gstreamer and the crates whose names begin with gstreamer-, at commit
+                               725dd161763ec4840377d3750adf78983703a563
+          https://static.rust-lang.org/dist/rust-src-<version>.tar.xz
+                               the standard library of that version of Rust
           EOF
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
           ls -l "$SRC.tar"

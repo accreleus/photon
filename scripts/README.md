@@ -83,6 +83,13 @@ texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` check
 tells a patched plugin, and Photon's own builds of libnice and libintl, from Homebrew's (`mach_o_same_code.py`).
 `test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
 
+`cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
+archives for the release's source bundle, also when the server compresses them with gzip.
+`gather_homebrew_sources.py` puts the formula of each bundled bottle and everything that it downloads into that
+bundle, compared with the release lock (`test_gather_homebrew_sources.py` tests it), and `gather-own-builds.sh`
+the source of the libraries that Photon builds itself. `gpl_headers.py` looks through all of it for files that name
+the GPL, and each has to be in `docs/licenses/gstreamer-macos-gpl-files.tsv` with its reason (`test_gpl_headers.py` tests it).
+
 `mobile_backend_licences.py` puts the licence texts of the vendored UI crates into the iOS, tvOS and
 Android builds and fails a build without them (`test_mobile_backend_licences.py` tests it).
 
