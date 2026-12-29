@@ -1,0 +1,2 @@
+Notice from: https://bjoern.hoehrmann.de/utf-8/decoder/dfa/, section "License"
+Copyright line above the state table used here, on the same page: Copyright (c) 2008-2010 Bjoern Hoehrmann <bjoern@hoehrmann.de>

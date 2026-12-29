@@ -1,0 +1,7 @@
+Project: pdf.js, https://github.com/mozilla/pdf.js, through text-layout, https://github.com/chenglou/text-layout, and pretext
+Revision: pdf.js 8ed369211af8c077f744b0e79b640b795a0fba43 (its tables are the ones used here); text-layout 4a44fa2b2ea43ab9b90fbcfec9b67ddfdbeae3fb
+Copyright lines, from src/Bidi.js of text-layout:
+  Copyright 2012 Mozilla Foundation
+  Copyright 2016 Facebook, Inc.
+Licence: Apache-2.0. NOTICE file: none in either project at these revisions.
+Changes: src/bidi/ in gpui-pretext is a modified version of the projects' file, rewritten in Rust; the two tables of character types are unchanged.

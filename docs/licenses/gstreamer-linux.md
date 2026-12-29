@@ -24,8 +24,8 @@ freedesktop runtime, which Photon does not redistribute.
 Under `/app/share/licenses/com.accreleus.Photon`:
 
 - `gstreamer/`: the licence files of everything above, and `SOURCE-NOTICES.txt`, below;
-- `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`: the notices of the crates in the `rsrtp` plugin, and of the
-  Rust standard library in the app and the plugin;
+- `THIRD-PARTY-NOTICES.txt` and `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`: the notices of the crates in the
+  app and in the `rsrtp` plugin, each with those of the Rust standard library in it;
 - this file and `gstreamer-linux-runtime.tsv`.
 
 ## Notices that stand only in source files
@@ -64,21 +64,12 @@ texts are beside the file, from the projects themselves at the places it names.
 
 ## The Rust standard library in the app and the `rsrtp` plugin
 
-**Before any Linux release**, first look at the Rust version that Flathub has now, in
-`org.freedesktop.Sdk.Extension.rust-stable.json` on the branch `branch/26.08` of
-<https://github.com/flathub/org.freedesktop.Sdk.Extension.rust-stable>. If it is not the one below, do the
-steps below before the release.
-
-The compiler links its standard library, and the crates inside that, into the app and the plugin. Their
-notices are in `packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt`, for one compiler: the one of the
-freedesktop SDK's rust-stable extension that builds both, Rust 1.100.1. The plugin's strings name the
-compiler's commit, and `check-flatpak-runtime.sh` fails a build whose plugin names another one, or a crate
-that the notices do not have. The extension moves with Flathub, so that will happen. Then:
-
-1. take the version and the commit from the message (`git ls-remote` of rust-lang/rust has its tag);
-2. compare each text with the one at the place its "Notice from" line names, at the new commit, and the
-   crates with `library/Cargo.lock` there: those that `std` has for x86_64 Linux;
-3. look for new holders in the changed files of `library/`.
+The compiler links its standard library, and the crates inside that, into the app and the plugin. It is the
+compiler of the freedesktop SDK's rust-stable extension, and each of the two notices files names it and has
+its notices. `check-flatpak-runtime.sh` fails a build whose app or plugin names another compiler, or a crate
+that the notices do not have. The extension moves with Flathub, so that will happen:
+`docs/licenses/rust-standard-library.md` in Photon's repository says what to do then, and what to look at
+**before any Linux release**.
 
 ## Corresponding source, and using your own build
 
