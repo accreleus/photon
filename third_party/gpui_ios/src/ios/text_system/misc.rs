@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use core_foundation::{base::TCFType, number::CFNumber, string::CFString};
 use core_graphics::base::CGFloat;
 use core_text::font::CTFont;

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::types::FallbackAtlasState;
 use gpui::{
     AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, PlatformAtlas,

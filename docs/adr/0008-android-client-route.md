@@ -115,6 +115,9 @@ Licence consequences (the notices gate applies):
   links GStreamer, and 16 KB alignment is checked on the linked library.
 - `gpui-android` is ISC (the toolkit's licence), `android-activity`, `ndk`, `jni` are
   MIT/Apache-2.0: all inside the existing allow-list.
+  Note, 2026-12-25: part of `gpui-android` derives from `itsbalamurali/gpui-mobile`, which Photon
+  takes under Apache-2.0. Photon's copy carries both texts, and so does the APK
+  (`scripts/release/mobile_backend_licences.py`). `third_party/gpui_android/PHOTON.md` names the files.
 - No APK is published as a release asset under this ADR.
 
 ### 3. Transport: core's stacks as they are

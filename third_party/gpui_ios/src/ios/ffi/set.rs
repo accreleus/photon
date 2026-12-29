@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::app_callback_cell::AppCallbackCell;
 use super::asset_source_cell::AssetSourceCell;
 use super::consts::APP_CALLBACK;

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::super::window::or_abort;
 use gpui::RequestFrameOptions;
 use objc::{

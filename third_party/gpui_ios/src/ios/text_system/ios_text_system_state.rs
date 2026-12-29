@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::misc::apply_features_and_fallbacks;
 use super::misc::recti_to_bounds_device_pixels;
 use super::string_index_converter::StringIndexConverter;

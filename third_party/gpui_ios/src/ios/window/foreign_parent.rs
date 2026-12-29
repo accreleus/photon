@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Foreign-parent embedding for iOS: GPUI editors inside host views.
 //!
 //! Implements the iOS binding of `docs/foreign-parent-editor-embedding.md`

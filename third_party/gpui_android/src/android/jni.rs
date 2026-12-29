@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android entry point and event loop using the `android-activity` crate.
 //!
 //! This module replaces the previous hand-rolled `ANativeActivity_onCreate`,

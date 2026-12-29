@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android platform backend for GPUI.
 //!
 //! This crate is initially ported from `itsbalamurali/gpui-mobile` and keeps

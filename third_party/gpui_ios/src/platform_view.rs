@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Platform Views — embedding native views in the GPUI render tree.
 //! Stripped-down version for initial iOS experiment (no video/camera/webview).
 

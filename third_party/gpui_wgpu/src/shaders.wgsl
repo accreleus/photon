@@ -949,6 +949,8 @@ fn fmod(a: f32, b: f32) -> f32 {
 
 // --- shadows --- //
 
+// PHOTON: this section (`Shadow`, `vs_shadow`, `fs_shadow`) is changed from the fork's: it is Zed
+// v1.25.2's, with inset shadows and the 112-byte struct. G1 in PHOTON.md.
 struct Shadow {
     order: u32,
     blur_radius: f32,
