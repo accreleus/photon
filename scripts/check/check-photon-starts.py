@@ -114,7 +114,7 @@ KNOWN = {
         2, "a person's --install, handed on: the macOS app, and an app on an iPhone or iPad"
     ),
     (".github/workflows/alpha-release.yml", "start"): (
-        1, "text for a person"
+        2, "a release binary to look at, not started; and text for a person"
     ),
     (".github/workflows/alpha-release.yml", "installed"): (2, FOR_A_PERSON),
     ("packaging/flatpak/photon-flatpak.sh", "start"): (
@@ -126,6 +126,7 @@ KNOWN = {
     ("scripts/lib/macos-media-probe.sh", "start"): (1, "folders to look into, nothing started"),
     ("scripts/release/test_rust_std.py", "start"): (2, "a made-up bundle to look at, not started"),
     ("scripts/release/check-macos-bundle-licences.sh", "start"): (1, CHECKED),
+    ("scripts/release/package-macos.sh", "start"): (1, CHECKED),
     ("scripts/release/test-package-macos-layout.sh", "start"): (1, CHECKED),
 }
 

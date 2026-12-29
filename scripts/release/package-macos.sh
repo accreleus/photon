@@ -231,6 +231,8 @@ PHOTON_SIGN_IDENTITY="$DEVELOPER_ID" PHOTON_PATCHED_APPLEMEDIA="${PHOTON_PATCHED
 echo ""
 echo "==> STEP 2: bundle licence check and layout"
 bash "$REPO_ROOT/scripts/release/check-macos-bundle-licences.sh" "$APP_BUNDLE"
+python3 -B "$REPO_ROOT/scripts/release/check_desktop_notice.py" "$APP_BUNDLE/Contents/MacOS/Photon" \
+    "$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/THIRD-PARTY-NOTICES.txt"
 bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
 
 # ── STEP 3: Codesign (hardened runtime + entitlements) ────────────────────────────────────
