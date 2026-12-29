@@ -5,10 +5,17 @@ builds. They are in no `Cargo.lock` of Photon's, so `cargo-about` does not list 
 `rust-std` rows of `packaging/licenses/embedded-notices.tsv`: one record for every output, by exact version
 of Rust, each text with its source and SHA-256. `rust-std-wasm32` has what only the browser build adds.
 
+Every licence text and notice that the library requires is there. The record is no list of the library's parts:
+some of them (`library/unwind`, `library/panic_unwind`) are not named, because they are under the library's own
+licence and have no holder of their own.
+
 `scripts/release/third-party-notices.sh` puts the rows for the compiler of the output into its file, with the
 line `Rust standard library: <version> (commit <commit>)`. It stops when there are no rows for exactly that
 compiler. It never takes another version's instead. It also stops when `RUSTC`, `CARGO_BUILD_RUSTC` or
 `build.rustc` in a cargo config would make cargo take another compiler than the toolchain's.
+
+For the Rust plugin that Homebrew built, `scripts/release/runtime_notices.py` adds the rows and the line when the
+macOS app is staged, for the compiler that the library names. Without rows for that one, a release build stops.
 
 | Output | Which Rust, and where the script reads it | Compared with the build |
 |---|---|---|
@@ -17,7 +24,7 @@ compiler. It never takes another version's instead. It also stops when `RUSTC`, 
 | Android | the pinned one: `TOOLCHAIN` in `scripts/build/photon-build.sh` | no |
 | Flatpak, the app | the one in the freedesktop SDK's rust-stable extension: `photon-flatpak.sh rust` asks it | `check-flatpak-runtime.sh` |
 | Flatpak, the `rsrtp` plugin | the same | `check-flatpak-runtime.sh` |
-| macOS app, Homebrew's `libgstrsrtp.dylib` | Homebrew's own, which built the bottle: 1.100.1 for GStreamer 1.28.10 | open: its notices come with those of the media runtime, in a later unit |
+| macOS app, Homebrew's `libgstrsrtp.dylib` | Homebrew's own, which built the bottle: 1.100.1 for GStreamer 1.28.10. `runtime_notices.py` reads the commit in the library when the app is staged | `check-macos-bundle-licences.sh` |
 | iOS, tvOS | not pinned | open: their notices are a later unit |
 
 The comparison is `scripts/release/rust_std.py check`: the strings of a binary name the compiler's commit and

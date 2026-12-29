@@ -101,5 +101,41 @@
       "differs": "configure with gl_cv_rpl_alloca=no, so that macOS's alloca.h is used and gnulib's is not made",
       "links_against": "macOS only"
     }
+  },
+  "built_in": {
+    "_comment": "Packages that are no libraries of their own in the app, whose code comes into a bundled library when Homebrew builds that. `known_by` says how the version of each was determined; no bottle records xtrans or xcb-proto.",
+    "xcb-proto": {
+      "version": "1.17.0",
+      "licence": "X11",
+      "url": "https://xorg.freedesktop.org/archive/individual/proto/xcb-proto-1.17.0.tar.xz",
+      "sha256": "2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c",
+      "into": [
+        "libxcb.1.dylib"
+      ],
+      "how": "libxcb's src/c_client.py makes xproto.c, bigreq.c and xc_misc.c from its XML files",
+      "known_by": "libxcb 1.17.0 asks for at least 1.17.0, which is the newest. The three XML files are the same in 1.16.0"
+    },
+    "xorgproto": {
+      "version": "2026.1",
+      "licence": "MIT-open-group AND HPND AND MIT",
+      "url": "https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2026.1.tar.gz",
+      "sha256": "7fa90e48cbaca6bc4c99d176e88c5c147ab0ed42358e14a0869ee9c8a610ae7e",
+      "into": [
+        "libX11.6.dylib"
+      ],
+      "how": "libX11's src/util/makekeys makes its table of key names from keysymdef.h, XF86keysym.h, Sunkeysym.h, DECkeysym.h and HPkeysym.h",
+      "known_by": "the record of the libX11 bottle in Homebrew's registry names it, and libX11 has key names that 2025.1 lacks, such as XF86ContextualInsert"
+    },
+    "xtrans": {
+      "version": "1.6.0",
+      "licence": "MIT-open-group AND HPND AND MIT",
+      "url": "https://xorg.freedesktop.org/archive/individual/lib/xtrans-1.6.0.tar.xz",
+      "sha256": "faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92",
+      "into": [
+        "libX11.6.dylib"
+      ],
+      "how": "libX11's src/xlibi18n/xim_trans.c includes transport.c, which includes the others",
+      "known_by": "Homebrew has had 1.6.0 since 2025-03-09, and built the bottle of libX11 on 2026-10-17. The library has the code (__XimXTransConnect and others) and does not show the version"
+    }
   }
 }

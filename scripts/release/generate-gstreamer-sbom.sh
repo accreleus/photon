@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate the file-level SBOM and complete installed-license bundle for Photon's staged runtime.
+# Generate the file-level SBOM and the complete licence texts of Photon's staged runtime.
 #
 # Scope note (BLD-03): this only covers the GStreamer/libnice runtime actually staged into the
 # app bundle by stage-gstreamer-macos.sh. The libwebrtc comparator ADR-0002 rejected is retired
@@ -11,9 +11,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The licence, notice and authors files that a package installs. Manual pages (OpenSSL's
+# NOTICEREF_new.3ssl.gz) and GStreamer's license-translations.dict only have a similar name.
 licence_texts() {
     local prefix="$1"
-    find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICEN[CS]E*' \) | sort
+    find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICEN[CS]E*' \
+        -o -iname 'NOTICE*' -o -iname 'AUTHORS*' \) ! -path '*/share/man/*' ! -name '*.dict' | sort
 }
 
 PATCHED_ORIGIN="Photon-patched (third_party/patches/gst-plugins-bad; rebuild with scripts/build/build-gstreamer-patched-macos.sh) from Homebrew"
@@ -98,6 +101,9 @@ APP_BUNDLE="$1"
 NOTICE_DIR="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/runtime"
 SBOM="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/gstreamer-runtime.spdx.json"
 MANIFEST="$(cd "$(dirname "$0")/../.." && pwd)/docs/licenses/gstreamer-macos-runtime.tsv"
+LOCK="$(dirname "$MANIFEST")/gstreamer-macos-release-lock.json"
+# Start empty: a text left from an earlier run could hide one that is missing now.
+rm -rf "$NOTICE_DIR"
 mkdir -p "$NOTICE_DIR"
 
 # A release (package-macos.sh exports PHOTON_RELEASE_STAGING=1) must match the pinned manifest
@@ -165,28 +171,34 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
     printf '%s\t%s\t%s\t%s\t%s\n' \
         "$package" "$recorded_version" "$license" "$source_url" "$source_sha256" >> "$metadata"
 
+    # gettext installs the licence texts of its programs. The app has only libintl, whose texts are committed.
+    [[ "$package" != gettext ]] || continue
     prefix="$(brew --prefix "$installed_as")"
-    copied=0
+    # `runtime_notices.py stage` below adds the texts a package does not install, and refuses a package
+    # without any.
     while IFS= read -r license_file; do
         [[ -n "$license_file" ]] || continue
-        cp "$license_file" "$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
-        copied=$((copied + 1))
+        target="$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
+        if [[ -e "$target" ]]; then
+            cmp -s "$license_file" "$target" && continue
+            echo "ERROR: $package installs two different files named $(basename "$license_file")" >&2
+            [[ "$RELEASE" == 1 ]] && exit 1
+            continue
+        fi
+        cp "$license_file" "$target"
+        chmod 644 "$target"
     done < <(licence_texts "$prefix")
-    if [[ "$copied" -eq 0 && "$package" == glib ]]; then
-        # Both are LGPL-2.1-or-later; Homebrew's GLib bottle omits a standalone copy.
-        cp "$(brew --prefix gstreamer)/LICENSE" "$NOTICE_DIR/glib-LGPL-2.1.txt"
-        copied=1
-    fi
-    if [[ "$copied" -eq 0 ]]; then
-        echo "ERROR: no installed license text found for $package" >&2
-        exit 1
-    fi
 done < "$MANIFEST"
 
 if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 15 ]]; then
     echo "ERROR: pinned runtime manifest must contain exactly 15 packages" >&2
     exit 1
 fi
+
+stage_args=()
+[[ "$RELEASE" == 1 ]] && stage_args=(--release)
+python3 -B "$SCRIPT_DIR/runtime_notices.py" stage ${stage_args[@]+"${stage_args[@]}"} \
+    "$metadata" "$APP_BUNDLE"
 
 files="$(mktemp)"
 while IFS= read -r path; do
@@ -220,35 +232,44 @@ done < <(find \
     "$APP_BUNDLE/Contents/Helpers" \
     -type f | sort)
 
-sbom_comment=""
+# Signing comes after this script and changes the files.
+sbom_comment="The SHA-256 values of the files were taken before code signing."
 if [[ "$drift_count" -gt 0 ]]; then
     echo "WARNING: DEV build: the staged runtime differs from the pinned manifest in $drift_count" \
         "place(s); the SBOM records what is installed and is not a release document:" >&2
     echo "         $dev_drift" >&2
-    sbom_comment="DEV build, not a release SBOM. Differs from docs/licenses/gstreamer-macos-runtime.tsv: $dev_drift"
+    sbom_comment="$sbom_comment DEV build, not a release SBOM. Differs from docs/licenses/gstreamer-macos-runtime.tsv: $dev_drift"
 fi
 
 jq -Rn \
     --arg comment "$sbom_comment" \
     --rawfile package_rows "$metadata" \
-    --rawfile file_rows "$files" '
+    --rawfile file_rows "$files" \
+    --slurpfile lock "$LOCK" '
     def rows($text): $text | split("\n") | map(select(length > 0) | split("\t"));
     (rows($package_rows)) as $packages |
     (rows($file_rows)) as $files |
+    # Packages that are no libraries of their own, whose code is in one of the files.
+    ($lock[0].built_in | del(._comment) | to_entries) as $built_in |
     {
       spdxVersion: "SPDX-2.3",
       dataLicense: "CC0-1.0",
       SPDXID: "SPDXRef-DOCUMENT",
       name: "Photon-macOS-GStreamer-runtime",
       documentNamespace: "https://github.com/accreleus/photon/sbom/gstreamer-macos-1.28.10",
-      creationInfo: ({creators: ["Tool: scripts/release/generate-gstreamer-sbom.sh"]}
-        + (if $comment == "" then {} else {comment: $comment} end)),
+      creationInfo: {creators: ["Tool: scripts/release/generate-gstreamer-sbom.sh"], comment: $comment},
       packages: ($packages | map({
         name: .[0], SPDXID: ("SPDXRef-Package-" + (.[0] | gsub("[^A-Za-z0-9.-]"; "-"))),
         versionInfo: .[1], licenseDeclared: .[2], downloadLocation: .[3],
         checksums: [{algorithm: "SHA256", checksumValue: .[4]}],
         filesAnalyzed: true
-      })),
+      }) + ($built_in | map({
+        name: .key, SPDXID: ("SPDXRef-Package-" + .key),
+        versionInfo: .value.version, licenseDeclared: .value.licence, downloadLocation: .value.url,
+        checksums: [{algorithm: "SHA256", checksumValue: .value.sha256}],
+        filesAnalyzed: false,
+        comment: ("Not a library of its own: its code is in " + (.value.into | join(", ")) + ". " + .value.how + ".")
+      }))),
       files: ($files | to_entries | map({
         fileName: .value[0], SPDXID: ("SPDXRef-File-" + ((.key + 1) | tostring)),
         checksums: [{algorithm: "SHA256", checksumValue: .value[1]}],
@@ -258,9 +279,12 @@ jq -Rn \
       relationships: ($files | to_entries | map({
         spdxElementId: ("SPDXRef-Package-" + (.value[2] | gsub("[^A-Za-z0-9.-]"; "-"))),
         relationshipType: "CONTAINS", relatedSpdxElement: ("SPDXRef-File-" + ((.key + 1) | tostring))
-      }))
+      }) + [$files | to_entries[] | . as $file | $built_in[]
+        | select(.value.into | index($file.value[0] | split("/") | last))
+        | {spdxElementId: ("SPDXRef-File-" + (($file.key + 1) | tostring)),
+           relationshipType: "GENERATED_FROM", relatedSpdxElement: ("SPDXRef-Package-" + .key)}])
     }' > "$SBOM"
 
-jq -e '.packages | length == 15' "$SBOM" >/dev/null
+jq -e --slurpfile lock "$LOCK" '.packages | length == 15 + ($lock[0].built_in | del(._comment) | length)' "$SBOM" >/dev/null
 jq -e '.files | length > 40' "$SBOM" >/dev/null
 echo "==> generated GStreamer SPDX SBOM and installed license texts"

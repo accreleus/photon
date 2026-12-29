@@ -1,0 +1,247 @@
+glib 2.90.3: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libgio-2.0.0.dylib, libglib-2.0.0.dylib, libgmodule-2.0.0.dylib, libgobject-2.0.0.dylib
+Source: https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz
+Source SHA-256: 03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574
+
+================================================================================
+Copyright (c) 2011, 2012 Dmitry Matveev <me@dmitrymatveev.co.uk>
+  Files:
+    gio/kqueue/dep-list.c, gio/kqueue/dep-list.h, gio/kqueue/gkqueuefilemonitor.c, gio/kqueue/kqueue-helper.c,
+    gio/kqueue/kqueue-helper.h, gio/kqueue/kqueue-missing.c
+
+Copyright (C) 2007 Red Hat Inc.
+  Files:
+    glib/gutils.c, glib/gutilsprivate.c
+
+----------------------------------------
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+
+================================================================================
+Copyright (C) 2000-2003 Tim Janik
+  Files:
+    glib/gbsearcharray.h
+
+----------------------------------------
+This software is provided "as is"; redistribution and modification
+is permitted, provided that the following disclaimer is retained.
+
+This software is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+In no event shall the authors or contributors be liable for any
+direct, indirect, incidental, special, exemplary, or consequential
+damages (including, but not limited to, procurement of substitute
+goods or services; loss of use, data, or profits; or business
+interruption) however caused and on any theory of liability, whether
+in contract, strict liability, or tort (including negligence or
+otherwise) arising in any way out of the use of this software, even
+if advised of the possibility of such damage.
+
+================================================================================
+  Files:
+    glib/gcharset.c
+
+----------------------------------------
+ The following is (partly) taken from the gettext package.
+   Copyright (C) 1995, 1996, 1997, 1998 Free Software Foundation, Inc.
+
+================================================================================
+  Files:
+    glib/gchecksum.c
+
+----------------------------------------
+ This MD5 digest computation is based on the equivalent code
+written by Colin Plumb. It came with this notice:
+
+This code implements the MD5 message-digest algorithm.
+The algorithm is due to Ron Rivest.  This code was
+written by Colin Plumb in 1993, no copyright is claimed.
+This code is in the public domain; do with it what you wish.
+
+Equivalent code is available from RSA Data Security, Inc.
+This code has been tested against that, and is equivalent,
+except that you don't need to include two pages of legalese
+with every copy.
+
+================================================================================
+  Files:
+    glib/gchecksum.c
+
+----------------------------------------
+ sha.h : Implementation of the Secure Hash Algorithm
+
+Part of the Python Cryptography Toolkit, version 1.0.0
+
+Copyright (C) 1995, A.M. Kuchling
+
+Distribute and use freely; there are no restrictions on further
+dissemination and usage except those imposed by the laws of your
+country of residence.
+
+================================================================================
+  Files:
+    glib/gdatetime.c
+
+----------------------------------------
+ Algorithms within this file are based on the Calendar FAQ by
+Claus Tondering.  It can be found at
+http://www.tondering.dk/claus/cal/calendar29.txt
+
+Copyright and disclaimer
+------------------------
+  This document is Copyright (C) 2008 by Claus Tondering.
+  E-mail: claus@tondering.dk. (Please include the word
+  "calendar" in the subject line.)
+  The document may be freely distributed, provided this
+  copyright notice is included and no money is charged for
+  the document.
+
+  This document is provided "as is". No warranties are made as
+  to its correctness.
+
+================================================================================
+  Files:
+    glib/gfileutils.c
+
+----------------------------------------
+get_tmp_file based on the mkstemp implementation from the GNU C library.
+Copyright (C) 1991,92,93,94,95,96,97,98,99 Free Software Foundation, Inc.
+
+================================================================================
+  Files:
+    glib/gmarkup.c
+
+----------------------------------------
+find_conversion:
+@format: a printf-style format string
+@after: location to store a pointer to the character after
+    the returned conversion. On a %NULL return, returns the
+    pointer to the trailing NUL in the string
+
+Find the next conversion in a printf-style format string.
+Partially based on code from printf-parser.c,
+Copyright (C) 1999-2000, 2002-2003 Free Software Foundation, Inc.
+
+Returns: pointer to the next conversion in @format,
+ or %NULL, if none.
+
+================================================================================
+  Files:
+    glib/gpoll.c
+
+----------------------------------------
+ The following implementation of poll() comes from the GNU C Library.
+Copyright (C) 1994, 1996, 1997 Free Software Foundation, Inc.
+
+================================================================================
+  Files:
+    glib/gunicollate.c
+
+----------------------------------------
+ We need UTF-8 encoding of numbers to encode the weights if
+we are using wcsxfrm. However, we aren't encoding Unicode
+characters, so we can't simply use g_unichar_to_utf8.
+
+The following routine is taken (with modification) from GNU
+libc's strxfrm routine:
+
+Copyright (C) 1995-1999,2000,2001 Free Software Foundation, Inc.
+Written by Ulrich Drepper <drepper@cygnus.com>, 1995.
+
+================================================================================
+  Files:
+    glib/gutf8.c
+
+----------------------------------------
+ SIMD-based UTF-8 validation originates in the c-utf8 project from
+https://github.com/c-util/c-utf8/ from the following authors:
+
+  David Rheinsberg <david@readahead.eu>
+  Evgeny Vereshchagin <evvers@ya.ru>
+  Jan Engelhardt <jengelh@inai.de>
+  Tom Gundersen <teg@jklm.no>
+
+It has been adapted for portability and integration.
+The original code is dual-licensed Apache-2.0 or LGPLv2.1+
+
+================================================================================
+  Files:
+    glib/valgrind.h
+
+----------------------------------------
+ -*- c -*-
+   ----------------------------------------------------------------
+
+   Notice that the following BSD-style license applies to this one
+   file (valgrind.h) only.  The rest of Valgrind is licensed under the
+   terms of the GNU General Public License, version 2, unless
+   otherwise indicated.  See the COPYING file in the source
+   distribution for details.
+
+   ----------------------------------------------------------------
+
+   This file is part of Valgrind, a dynamic binary instrumentation
+   framework.
+
+   Copyright (C) 2000-2017 Julian Seward.  All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+   2. The origin of this software must not be misrepresented; you must
+      not claim that you wrote the original software.  If you use this
+      software in a product, an acknowledgment in the product
+      documentation would be appreciated but is not required.
+
+   3. Altered source versions must be plainly marked as such, and must
+      not be misrepresented as being the original software.
+
+   4. The name of the author may not be used to endorse or promote
+      products derived from this software without specific prior written
+      permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+   OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+   DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+   GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+   NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+   ----------------------------------------------------------------
+
+   Notice that the above BSD-style license applies to this one file
+   (valgrind.h) only.  The entire rest of Valgrind is licensed under
+   the terms of the GNU General Public License, version 2.  See the
+   COPYING file in the source distribution for details.
+
+   ----------------------------------------------------------------

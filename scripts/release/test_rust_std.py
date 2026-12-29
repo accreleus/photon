@@ -205,6 +205,18 @@ class RustStdTest(unittest.TestCase):
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn(message, err)
 
+    def test_the_rust_in_a_binary_is_found_by_its_commit(self) -> None:
+        for version in VERSIONS:
+            commit = mod.commit_of(version, ROWS)
+            self.assertEqual(mod.linked(binary(commit), ROWS), (version, commit))
+        for data, message in (
+            (b"", "names 0 Rust compilers"),
+            (binary(self.commit) + binary(OTHER), "names 2 Rust compilers"),
+            (binary(OTHER), f"no notices for the standard library of Rust commit {OTHER}"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                mod.linked(data, ROWS)
+
     def test_every_version_has_the_same_record(self) -> None:
         """The crates and holders inside it, by name: a version cannot have fewer than another."""
         self.assertGreater(len(VERSIONS), 1)

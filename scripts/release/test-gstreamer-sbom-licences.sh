@@ -50,6 +50,16 @@ mkdir -p "$TMP_DIR/british"
 touch "$TMP_DIR/british/LICENCE.md"
 assert_eq "British LICENCE.md" "$TMP_DIR/british/LICENCE.md" "$(licence_texts "$TMP_DIR/british")"
 
+# NOTICE and AUTHORS files: found, for what a licence text only points to.
+mkdir -p "$TMP_DIR/notice"
+touch "$TMP_DIR/notice/AUTHORS.md" "$TMP_DIR/notice/NOTICE"
+assert_eq "NOTICE and AUTHORS" "$TMP_DIR/notice/AUTHORS.md"$'\n'"$TMP_DIR/notice/NOTICE" "$(licence_texts "$TMP_DIR/notice")"
+
+# Manual pages (OpenSSL) and a dictionary (GStreamer) that only have a similar name: not found.
+mkdir -p "$TMP_DIR/similar/share/man/man3"
+touch "$TMP_DIR/similar/share/man/man3/NOTICEREF_new.3ssl.gz" "$TMP_DIR/similar/license-translations.dict"
+assert_eq "similar names" "" "$(licence_texts "$TMP_DIR/similar")"
+
 # Which plugins the SBOM calls Photon-patched. Three small libraries stand in for the plugins and a
 # function for Homebrew; staging's change of the load commands is the real one.
 BOTTLE="$TMP_DIR/bottle/lib/gstreamer-1.0" STAGED="$TMP_DIR/staged"

@@ -4,12 +4,12 @@ libnice	0.1.24	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/rele
 libnice-gstreamer	0.1.24	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz	cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
 glib	2.90.3	LGPL-2.1-or-later	https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz	03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574
 openssl@4	4.1.1	Apache-2.0	https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz	cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
-gettext	1.0	GPL-3.0-or-later AND LGPL-2.1-or-later	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a
+gettext	1.0	LGPL-2.1-or-later	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a
 libx11	1.8.14	MIT	https://xorg.freedesktop.org/archive/individual/lib/libX11-1.8.14.tar.gz	ebb8a58549ddde50aa2e742b3b256557f451053d173be8dbfc2e8ac078eee1d6
 libxcb	1.17.0	MIT	https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz	599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55
 libxau	1.0.12	MIT	https://www.x.org/archive/individual/lib/libXau-1.0.12.tar.xz	74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb
 libxdmcp	1.1.5	MIT	https://www.x.org/archive/individual/lib/libXdmcp-1.1.5.tar.xz	d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c
-pcre2	10.50	BSD-3-Clause	https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2	7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d
+pcre2	10.50	BSD-3-Clause WITH PCRE2-exception	https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2	7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d
 orc	0.4.44	BSD-2-Clause AND BSD-3-Clause	https://gstreamer.freedesktop.org/src/orc/orc-0.4.44.tar.xz	4aeb97aea2b58224029dc2b23d7d064cfa990cb4fb8c4da440bcbe9c95bc5d2d
 opus	1.6.1	BSD-3-Clause	https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz	6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 srtp	2.8.3	BSD-3-Clause	https://github.com/cisco/libsrtp/archive/refs/tags/v2.8.3.tar.gz	dd658603493bfca0c66acee174c9655083a267f56f69d92a9d931300eb21b059

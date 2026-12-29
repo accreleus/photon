@@ -1,0 +1,295 @@
+libusrsctp 0.9.5.0: notices that stand only in source files
+
+These notices are in source files that are compiled into the libraries below, and in none of the
+licence files that the package installs. They are copied from the files named, without comment
+marks. The package's own licence is in the other files of this directory that begin with its name.
+
+Libraries: libusrsctp.2.dylib
+Source: https://github.com/sctplab/usrsctp/archive/refs/tags/0.9.5.0.tar.gz
+Source SHA-256: 260107caf318650a57a8caa593550e39bca6943e93f970c80d6c17e59d62cd92
+
+================================================================================
+Copyright (c) 2001-2008, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp.h, usrsctplib/netinet/sctp_auth.c, usrsctplib/netinet/sctp_auth.h,
+    usrsctplib/netinet/sctp_constants.h, usrsctplib/netinet/sctp_input.c, usrsctplib/netinet/sctp_output.c,
+    usrsctplib/netinet/sctp_pcb.c, usrsctplib/netinet/sctp_structs.h, usrsctplib/netinet/sctp_usrreq.c,
+    usrsctplib/netinet/sctp_var.h, usrsctplib/netinet/sctputil.c
+
+Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_asconf.c, usrsctplib/netinet/sctp_asconf.h, usrsctplib/netinet/sctp_bsd_addr.c,
+    usrsctplib/netinet/sctp_bsd_addr.h, usrsctplib/netinet/sctp_callout.c,
+    usrsctplib/netinet/sctp_cc_functions.c, usrsctplib/netinet/sctp_crc32.c, usrsctplib/netinet/sctp_crc32.h,
+    usrsctplib/netinet/sctp_header.h, usrsctplib/netinet/sctp_indata.c, usrsctplib/netinet/sctp_indata.h,
+    usrsctplib/netinet/sctp_input.h, usrsctplib/netinet/sctp_output.h, usrsctplib/netinet/sctp_pcb.h,
+    usrsctplib/netinet/sctp_peeloff.c, usrsctplib/netinet/sctp_peeloff.h, usrsctplib/netinet/sctp_sha1.h,
+    usrsctplib/netinet/sctp_timer.c, usrsctplib/netinet/sctp_timer.h, usrsctplib/netinet/sctp_uio.h,
+    usrsctplib/netinet/sctputil.h, usrsctplib/netinet6/sctp6_usrreq.c, usrsctplib/netinet6/sctp6_var.h
+
+Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+Copyright (c) 2008-2012, by Brad Penoff. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_lock_userspace.h
+
+Copyright (c) 2006-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_os.h
+
+Copyright (c) 2006-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2011, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2011, by Michael Tuexen. All rights reserved.
+Copyright (c) 2008-2011, by Brad Penoff. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_os_userspace.h
+
+Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2011, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2011, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_process_lock.h
+
+Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2013, by Michael Tuexen. All rights reserved.
+Copyright (c) 2013,      by Lally Singh. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_sha1.c
+
+Copyright (c) 2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_sysctl.c, usrsctplib/netinet/sctp_sysctl.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+a) Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+b) Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the distribution.
+
+c) Neither the name of Cisco Systems, Inc. nor the names of its
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
+Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_callout.h
+
+Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
+All rights reserved.
+  Files:
+    usrsctplib/user_ip6_var.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the project nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+================================================================================
+  Files:
+    usrsctplib/netinet/sctp_crc32.c
+
+----------------------------------------
+Copyright (c) 2004-2006 Intel Corporation - All Rights Reserved
+
+
+This software program is licensed subject to the BSD License, available at
+http://www.opensource.org/licenses/bsd-license.html.
+
+Abstract:
+
+Tables for software CRC generation
+
+================================================================================
+Copyright (c) 2010-2012, by Michael Tuexen. All rights reserved.
+Copyright (c) 2010-2012, by Randall Stewart. All rights reserved.
+Copyright (c) 2010-2012, by Robin Seggelmann. All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_ss_functions.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+a) Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+b) Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Copyright (c) 2011-2012 Irene Ruengeler
+Copyright (c) 2011-2012 Michael Tuexen
+All rights reserved.
+  Files:
+    usrsctplib/netinet/sctp_userspace.c
+
+Copyright (c) 2009-2010 Brad Penoff
+Copyright (c) 2009-2010 Humaira Kamal
+Copyright (c) 2011-2012 Irene Ruengeler
+Copyright (c) 2011-2012 Michael Tuexen
+All rights reserved.
+  Files:
+    usrsctplib/user_atomic.h, usrsctplib/user_environment.c, usrsctplib/user_environment.h,
+    usrsctplib/user_recv_thread.c, usrsctplib/user_uma.h, usrsctplib/usrsctp.h
+
+Copyright (c) 2012 Michael Tuexen
+Copyright (c) 2012 Irene Ruengeler
+All rights reserved.
+  Files:
+    usrsctplib/user_recv_thread.h
+
+Copyright (c) 1982, 1986, 1988, 1990, 1993
+The Regents of the University of California.
+Copyright (c) 2004 The FreeBSD Foundation
+Copyright (c) 2004-2008 Robert N. M. Watson
+Copyright (c) 2009-2010 Brad Penoff
+Copyright (c) 2009-2010 Humaira Kamal
+Copyright (c) 2011-2012 Irene Ruengeler
+Copyright (c) 2011-2012 Michael Tuexen
+All rights reserved.
+  Files:
+    usrsctplib/user_socket.c
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+================================================================================
+Copyright (c) 1982, 1986, 1990, 1993
+The Regents of the University of California.  All rights reserved.
+  Files:
+    usrsctplib/user_inpcb.h, usrsctplib/user_socketvar.h
+
+Copyright (c) 1982, 1986, 1993
+The Regents of the University of California.  All rights reserved.
+  Files:
+    usrsctplib/user_ip6_var.h, usrsctplib/user_ip_icmp.h
+
+Copyright (c) 1987, 1993
+The Regents of the University of California.
+Copyright (c) 2005 Robert N. M. Watson
+All rights reserved.
+  Files:
+    usrsctplib/user_malloc.h
+
+Copyright (c) 1982, 1986, 1988, 1993
+The Regents of the University of California.
+All rights reserved.
+  Files:
+    usrsctplib/user_mbuf.c, usrsctplib/user_mbuf.h
+
+Copyright (c) 1991, 1993
+The Regents of the University of California.  All rights reserved.
+  Files:
+    usrsctplib/user_queue.h
+
+Copyright (c) 1980, 1986, 1993
+The Regents of the University of California.  All rights reserved.
+  Files:
+    usrsctplib/user_route.h
+
+----------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.

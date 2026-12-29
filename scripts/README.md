@@ -75,7 +75,10 @@ first).
 `package-macos.sh` signs, notarizes and packages a release; it requires the exact pinned GStreamer
 and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
-licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
+licence-compliance record; `runtime_notices.py` completes and checks the media runtime's licence
+texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` checks a packaged app's layout.
+`plugin_licences.py`, which the bundle check runs, reads the licence that each GStreamer plugin gives itself
+(`test_plugin_licences.py` tests it).
 `test-gstreamer-sbom-licences.sh` tests `generate-gstreamer-sbom.sh`'s licence-file finder and how it
 tells a patched plugin, and Photon's own builds of libnice and libintl, from Homebrew's (`mach_o_same_code.py`).
 `test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,8 @@ case "$1 $2" in
     "about --version") ;;
     "about generate") touch "$STAND_IN/generated"; while [[ "$1" != -o ]]; do shift; done; cp "$STAND_IN/crates.txt" "$2" ;;
     "metadata --locked") cat "$STAND_IN/metadata.json" ;;
+    "tree --locked") cat "$STAND_IN/tree.txt" ;;
+    "metadata --format-version") ;;
     *) echo "stand-in cargo: $*" >&2; exit 1 ;;
 esac
 """
@@ -49,6 +52,10 @@ version="$SDK_RUST"
 # The builds of Photon itself, by the script's options.
 OURS = {"native": [], "web": ["--web"], "android": ["--android"], "flatpak": ["--flatpak"]}
 PINNED = "1.100.0"
+# The Rust plugin's own version: embedded-notices.tsv has its holders for that one.
+PLUGIN_VERSION = re.search(
+    r"^gst-plugin-rtp\t(\S+)\t", (REPO_ROOT / "docs/licenses/gstreamer-linux-runtime.tsv").read_text(encoding="utf-8"), re.M
+)[1]
 STD_RE = re.compile(r"^Rust standard library: (\S+) \(commit ([0-9a-f]{40})\)$", re.M)
 
 
@@ -66,8 +73,9 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         self, *options: str, root: str = "quasar-client-core", quiet: bool = True, **more: str
     ) -> subprocess.CompletedProcess[str]:
         """Run it for `root` and, with `quiet`, for a crate of that name whose licence text has no holder."""
+        version = PLUGIN_VERSION if root == "gst-plugin-rtp" else "1.2.3"
         sections = (
-            f"MIT License (MIT)\n\nUsed by:\n  - {root} 1.2.3\n\nCopyright (c) 2026 Someone\n",
+            f"MIT License (MIT)\n\nUsed by:\n  - {root} {version}\n\nCopyright (c) 2026 Someone\n",
             "MIT License (MIT)\n\nUsed by:\n  - quiet 1.0.0\n\nPermission is hereby granted\n",
         )
         (self.dir / "crates.txt").write_text(
@@ -131,6 +139,49 @@ class ThirdPartyNoticesTest(unittest.TestCase):
             self.assertEqual(record, records["native"], build)
             for name in ("addr2line", "gimli", "object", "The Crossbeam Project Developers"):
                 self.assertIn(name, "\n".join(record), build)
+
+    def macos_plugin(self, sha256: str | None = None) -> tuple[list[str], str]:
+        """The options for an archive that a stand-in `shasum` takes for the locked one, and what its row says."""
+        tree = self.dir / "gst-plugins-rs" / "net" / "rtp"
+        tree.mkdir(parents=True, exist_ok=True)
+        (tree / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+        archive = self.dir / "gst-plugins-rs.tar.bz2"
+        with tarfile.open(archive, "w:bz2") as tar:
+            tar.add(self.dir / "gst-plugins-rs", "gst-plugins-rs")
+        rows = (REPO_ROOT / "packaging/licenses/gstreamer-macos/texts.tsv").read_text(encoding="utf-8").splitlines()
+        row = next(r.split("\t") for r in rows if r.startswith("gst-plugin-rtp\t"))
+        (self.dir / "shasum").write_text(f"#!/bin/sh\necho {sha256 or row[6]} x\n", encoding="utf-8")
+        (self.dir / "shasum").chmod(0o755)
+        return ["--gst-plugin-rtp-macos", str(archive)], row[5]
+
+    def test_the_list_for_the_macos_plugin_leaves_the_standard_library_to_the_staging(self) -> None:
+        options, source = self.macos_plugin()
+        tree = f"0 gst-plugin-rtp v{PLUGIN_VERSION} (/x/net/rtp)\n"
+        (self.dir / "tree.txt").write_text(tree, encoding="utf-8")
+        done = self.run_script(*options, root="gst-plugin-rtp", quiet=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        text = self.out.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("libgstrsrtp.dylib: third-party notices\n"))
+        self.assertIn(f"\nSource: {source}\n", text)
+        self.assertIn(f"  * gst-plugin-rtp {PLUGIN_VERSION} (MPL-2.0): src/lib.rs: Copyright (C) 2022-24 Sebastian", text)
+        self.assertNotIn("rust-std", text)
+        self.assertNotIn("Photon (MIT)", text)
+
+    def test_a_crate_that_homebrew_unites_into_the_macos_plugin_must_be_listed(self) -> None:
+        options, _ = self.macos_plugin()
+        tree = f"0 gst-plugin-rtp v{PLUGIN_VERSION} (/x/net/rtp)\n1 tokio v1.54.1\n2 mio v1.2.5\n"
+        (self.dir / "tree.txt").write_text(tree, encoding="utf-8")
+        done = self.run_script(*options, root="gst-plugin-rtp", quiet=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("mio 1.2.5 is in the plugin's united tree and not in the notices", done.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_the_macos_list_is_made_from_the_locked_archive_only(self) -> None:
+        options, source = self.macos_plugin(sha256="0" * 64)
+        done = self.run_script(*options, root="gst-plugin-rtp", quiet=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"is not {source}", done.stderr)
+        self.assertFalse((self.dir / "generated").exists())
 
     def test_a_flatpak_whose_rust_has_no_compared_texts_stops(self) -> None:
         for build in ("flatpak", "plugin"):
