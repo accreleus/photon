@@ -94,7 +94,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "ash": ("Copyright 2015-2024 The Khronos Group Inc.",),
     "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
     "atspi-common": ("GNU LESSER GENERAL PUBLIC LICENSE", "xml/Accessible.xml"),
-    "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE",),
+    "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE", "Copyright 2011-2018 Red Hat, Inc."),
     "bumpalo": (
         "Copyright 2015 The Rust Project Developers.",
         "Copyright 2014 The Rust Project Developers.",
