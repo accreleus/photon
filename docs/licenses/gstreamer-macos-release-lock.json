@@ -23,7 +23,7 @@
     }
   },
   "patched_plugins": {
-    "_comment": "Optional, opt-in via PHOTON_PATCHED_APPLEMEDIA=1 when staging (dev-app.sh sets it by default; package-macos.sh does not). A bundle built this way carries a modified LGPL binary: see docs/licenses/gstreamer-macos.md for the notice and relink instructions. The recipe below is the pin -- source hash plus patch hashes -- not the resulting dylib, which is not reproducible byte for byte because the linker records paths and timestamps. Patches are applied in filename order; `upstream_candidate` marks the ones written to be submitted to gst-plugins-bad (see docs/upstream/).",
+    "_comment": "Not optional: a release always carries this plugin. photon-macos-app.sh --release builds it anew and stops when that fails, and package-macos.sh and the alpha workflow refuse an app without it. A dev bundle has it by default; with PHOTON_PATCHED_APPLEMEDIA=0 it has the bottle's. The plugin is a modified LGPL binary: see docs/licenses/gstreamer-macos.md for the notice and relink instructions. The recipe below is the pin -- source hash plus patch hashes -- not the resulting dylib, which is not reproducible byte for byte because the linker records paths and timestamps. Patches are applied in filename order; `upstream_candidate` marks the ones written to be submitted to gst-plugins-bad (see docs/upstream/).",
     "applemedia": {
       "built_by": "scripts/build/build-gstreamer-patched-macos.sh",
       "source": {
@@ -61,6 +61,13 @@
           "subject": "vtdec: do not hold AV1 frames for the reference frame count",
           "issue": "https://github.com/accreleus/photon/issues/125",
           "upstream_candidate": true
+        },
+        {
+          "path": "third_party/patches/gst-plugins-bad/0005-vtdec-say-that-the-files-were-modified.patch",
+          "sha256": "7f336e1734ddd044d23b848ea6d6ae932853c21275cbfd4f1a6d2ecec5e7718d",
+          "subject": "vtdec: say that the files were modified",
+          "upstream_candidate": false,
+          "_comment": "Local only. One line in the header comment of vtdec.c and vtdec.h: modified, by whom and when. No line moves, so the plugin is compiled to the same bytes."
         }
       ],
       "links_against": "the pinned Homebrew gstreamer 1.28.10 libraries, libgstcodecparsers included"
