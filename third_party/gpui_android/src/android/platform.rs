@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android platform implementation for GPUI.
 //!
 //! `AndroidPlatform` is the top-level struct that ties together all Android-

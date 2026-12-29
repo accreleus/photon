@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::PathPromptOptions;

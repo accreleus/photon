@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS platform backend for GPUI.
 //!
 //! Vendored from gpui-mobile (<https://github.com/itsbalamurali/gpui-mobile>)

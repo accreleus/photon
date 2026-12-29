@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS task dispatcher using Grand Central Dispatch (GCD).
 
 #![allow(non_upper_case_globals)]

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS event handling - converting UIKit events to GPUI's event types.
 
 use core_graphics::geometry::CGPoint;

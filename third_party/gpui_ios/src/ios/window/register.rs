@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use super::consts::ACCESSIBILITY_ELEMENT_CLASS_REGISTERED;
 use super::consts::GPUI_WINDOW_IVAR;
 use super::consts::METAL_VIEW_CLASS_REGISTERED;

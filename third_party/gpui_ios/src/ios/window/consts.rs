@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use objc::{msg_send, sel, sel_impl};
 
 pub(super) const GPUI_WINDOW_IVAR: &str = "gpui_window_ptr";
