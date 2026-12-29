@@ -29,11 +29,17 @@ class LinuxSystemNoticesTest(unittest.TestCase):
 
     def test_the_headers(self) -> None:
         gcc = self.parts["GCC, libgcc/crtstuff.c"]
-        for words in ("Copyright (C) 1991-2025 Free Software Foundation, Inc.", "Under Section 7 of GPL version 3, you are granted additional"):
+        for words in ("Copyright (C) 1991-2026 Free Software Foundation, Inc.", "Under Section 7 of GPL version 3, you are granted additional"):
             self.assertIn(words, gcc)
-        for title in ("The GNU C Library, sysdeps/x86_64/start.S", "The GNU C Library, sysdeps/x86_64/crti.S and crtn.S"):
+        for title in ("The GNU C Library, sysdeps/x86_64/start.S", "The GNU C Library, sysdeps/x86_64/crti.S and crtn.S", "The GNU C Library, csu/abi-note.c"):
             self.assertIn("permission to link the compiled version of this file with other", self.parts[title])
+        init = self.parts["The GNU C Library, csu/init.c"]
+        self.assertIn("Copyright (C) 1997-2026 Free Software Foundation, Inc.", init)
+        self.assertNotIn("permission to link", init)
 
+        others = self.parts["Linux, holders in other headers of include/uapi/linux"]
+        self.assertEqual(len(re.findall(r"^linux/\w+\.h:$", others, re.M)), 9)
+        self.assertEqual(len(re.findall(r"^(?:Copyright ?)?\([Cc]\)", others, re.M)), 14)
         self.assertIn("Copyright (c) 2010, 2015 Mathieu Desnoyers", self.parts["Linux, include/uapi/linux/membarrier.h"])
         self.assertIn("Copyright (C) 2018-2025 Intel Corporation", self.parts["Linux, include/uapi/linux/nl80211.h"])
 
