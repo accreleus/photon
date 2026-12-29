@@ -1,0 +1,218 @@
+# Files in the source of the bundled GStreamer runtime that name the GPL, and why the app has nothing under it.
+# scripts/release/gpl_headers.py finds the files, and fails when one is not here or a row here has no file.
+#
+# Format: <package><TAB><path><TAB><SHA-256 or "-"><TAB><reason>
+#
+# <path> is below the archive's one folder; * also stands for a slash. "-" is for a file that the app has nothing
+# of. A file whose code or data the app has is named with its SHA-256, and the reason says under what terms it is.
+# <package> is that of docs/licenses/gstreamer-macos-runtime.tsv or the release lock, or, for what a formula
+# downloads beside its own source, the folder in the archive.
+# gstreamer: the monorepo. The app has the libraries and the 16 plugins that stage-gstreamer-macos.sh names (rsrtp is from gst-plugins-rs)
+gstreamer	subprojects/gstreamer/gst/gstplugin.c	b23e27bf1e3ad7f4d2cb02f216c8e42c20402342bf74088fa3d34a203849ee6b	under the LGPL; it has the list of licence names that a plugin may give
+gstreamer	subprojects/gstreamer/gst/gstplugin.h	6a1e9e2a36b143bf016d359d39d28d26172af9ec0cddaa358728a6af1a526a49	under the LGPL; its documentation has the same list
+gstreamer	subprojects/gst-plugins-base/gst-libs/gst/tag/licenses-tables.dat	72619e35c59ec2527c561ff5757a2d0fead3a502c3024add007f1e93c16b5d70	a table of the addresses of licences, for tags in media files; made by a program of the same library, which is under the LGPL
+gstreamer	LICENSE	-	the text of a licence
+gstreamer	subprojects/*/COPYING	-	the text of a licence
+gstreamer	subprojects/*/COPYING.LIB	-	the text of a licence
+gstreamer	subprojects/gst-docs/LICENSE.LGPL-2.1	-	the text of a licence
+gstreamer	README.md	-	documentation
+gstreamer	subprojects/*/README.static-linking	-	documentation
+gstreamer	subprojects/gst-docs/markdown/*	-	documentation
+gstreamer	subprojects/gst-plugins-ugly/docs/gst_plugins_cache.json	-	documentation
+gstreamer	subprojects/gst-docs/examples/*	-	an example program
+gstreamer	subprojects/gst-examples/playback/*	-	an example program
+gstreamer	subprojects/gst-examples/vulkan/*	-	an example program
+gstreamer	subprojects/gst-examples/webrtc/*	-	an example program
+gstreamer	subprojects/gstreamer-sharp/samples/*	-	an example program
+gstreamer	subprojects/gstreamer-sharp/sources/custom/Caps.cs	-	bindings for C#, and under the LGPL ("Lesser GNU General Public License")
+gstreamer	subprojects/gstreamer-sharp/sources/custom/Iterator.cs	-	bindings for C#, and under the LGPL ("Lesser GNU General Public License")
+gstreamer	subprojects/gst-devtools/debug-viewer/*	-	a program for developers, which the app does not have
+gstreamer	subprojects/gst-devtools/validate/launcher/RangeHTTPServer.py	-	a program for developers, which the app does not have
+gstreamer	meson.options	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-devtools/meson.options	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/meson.options	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/meson.options	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/dts/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/faad/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/iqa/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/mpeg2enc/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/mplex/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/resindvd/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/x265/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/a52dec/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/cdio/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/dvdread/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/mpeg2dec/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/sidplay/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-ugly/ext/x264/meson.build	-	a build file that names plugins which need a GPL library; the app has none of them
+gstreamer	subprojects/gst-plugins-bad/ext/resindvd/plugin.c	-	the plugin resindvd, which the app does not have
+gstreamer	subprojects/gst-plugins-bad/gst/mpegpsmux/bits.h	-	the plugin mpegpsmux, which the app does not have
+gstreamer	subprojects/gst-plugins-bad/sys/v4l2codecs/linux/*	-	a header of the Linux kernel, for a plugin that is only built on Linux
+gstreamer	subprojects/gst-plugins-good/sys/v4l2/ext/*	-	a header of the Linux kernel, for a plugin that is only built on Linux
+gstreamer	subprojects/gst-plugins-ugly/ext/cdio/gstcdio.c	-	the plugin cdio, which the app does not have
+gstreamer	subprojects/gst-libav/ext/libav/gstav.c	-	the plugin libav, which the app does not have
+gstreamer	subprojects/gst-plugins-good/gst/deinterlace/tvtime/*	-	the plugin deinterlace, which the app does not have; its files were put under the LGPL
+gstreamer	subprojects/gst-plugins-good/gst/monoscope/convolve.c	-	the plugin monoscope, which the app does not have; its files were put under the LGPL and BSD terms
+gstreamer	subprojects/gst-plugins-good/gst/monoscope/convolve.h	-	the plugin monoscope, which the app does not have; its files were put under the LGPL and BSD terms
+gstreamer	subprojects/gst-plugins-good/gst/monoscope/monoscope.c	-	the plugin monoscope, which the app does not have; its files were put under the LGPL and BSD terms
+# gst-plugins-bad: the source of the patched applemedia plugin, the only one that is built from it
+gst-plugins-bad	COPYING	-	the text of a licence
+gst-plugins-bad	README.md	-	documentation
+gst-plugins-bad	README.static-linking	-	documentation
+gst-plugins-bad	meson.options	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/dts/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/faad/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/iqa/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/mpeg2enc/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/mplex/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/resindvd/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/x265/meson.build	-	a build file that names plugins which need a GPL library; only applemedia is built
+gst-plugins-bad	ext/resindvd/plugin.c	-	another plugin; only applemedia is built
+gst-plugins-bad	gst/mpegpsmux/bits.h	-	another plugin; only applemedia is built
+gst-plugins-bad	sys/v4l2codecs/linux/*	-	another plugin; only applemedia is built
+# gst-plugins-rs: the source of the rsrtp plugin
+gst-plugins-rs-gstreamer-1.28.10	LICENSE-MPL-2.0	-	the text of a licence, the MPL-2.0, which names the GPL as a "Secondary License"
+gst-plugins-rs-gstreamer-1.28.10	*/LICENSE-MPL-2.0	-	the text of a licence, the MPL-2.0, which names the GPL as a "Secondary License"
+gst-plugins-rs-gstreamer-1.28.10	mux/isobmff/LICENSE	-	the text of a licence, the MPL-2.0, which names the GPL as a "Secondary License"
+gst-plugins-rs-gstreamer-1.28.10	analytics/burn/src/yoloxinference/yolox_burn/README.md	-	documentation of another plugin
+gst-plugins-rs-gstreamer-1.28.10	deny.toml	-	settings of a check of licences; it names a crate that only the plugin videofx can use
+gst-plugins-rs-gstreamer-1.28.10	net/webrtc/examples/*	-	an example program
+# glib
+glib	gio/gdbusconnection.c	5ee07c7580bf5454e2f8c88497b5e16fdbe9b4dc3bb0d63216fa66187784f069	under the LGPL; a comment says that code was NOT copied from sources under the GPL
+glib	glib/valgrind.h	41cedf9956e617794f4535dfa4aa5e71fb39f12f2ccc34198c4a0c7c8f7a9936	under BSD terms, "this one file"; it says that the rest of Valgrind, which is not here, is under the GPL
+glib	LICENSES/GPL-2.0-or-later.txt	-	the text of a licence
+glib	LICENSES/LGPL-2.1-only.txt	-	the text of a licence
+glib	LICENSES/LGPL-2.1-or-later.txt	-	the text of a licence
+glib	LICENSES/LLVM-exception.txt	-	the text of a licence
+glib	subprojects/gvdb/COPYING	-	the text of a licence
+glib	subprojects/gvdb/LICENSES/LGPL-2.1-or-later.txt	-	the text of a licence
+glib	.gitlab-ci/check-gir-diff.py	-	a script of GLib's own checks
+glib	.gitlab-ci/gitlab-wait-for-mr-job.py	-	a script of GLib's own checks
+glib	gio/tests/snapinfo-test.c	-	a test
+glib	glib/tests/gen-casefold-txt.py	-	a test
+glib	glib/tests/gen-casemap-txt.py	-	a test
+glib	glib/gen-unicode-tables.pl	-	a script that the authors run to write tables from Unicode's data files; the tables are in the source, the script does not run in a build
+glib	gobject/glib-genmarshal.in	-	a script that runs during a build, itself under the LGPL; it names the GPL in what it prints for --version
+glib	gobject/glib-mkenums.in	-	a script that runs during a build, itself under the LGPL; it names the GPL in what it prints for --version
+glib	m4macros/glib-gettext.m4	-	a tool for programs that use GLib's translations
+glib	po/po2tbl.sed.in	-	a tool for programs that use GLib's translations
+glib	tools/glib-gettextize.in	-	a tool for programs that use GLib's translations
+# gobject-introspection: glib's formula builds with it, and the app has nothing of it
+gobject-introspection-1.86.0	COPYING	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	COPYING.*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	giscanner/*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	gobject-introspection-tests/*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	misc/*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	tests/*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+gobject-introspection-1.86.0	tools/*	-	a tool that describes GLib's interfaces for other languages; no file of the app comes from it
+# openssl@4: Perl scripts below crypto/ write assembler code, which is in the library
+openssl@4	crypto/poly1305/asm/poly1305-armv9-sve2.pl	59e341c1a805f5e1ef71f0789afa06b5e27af1d7ac7e88329b215b367cb1a374	under the Apache License 2.0; the part from CRYPTOGAMS is under BSD terms or "ALTERNATIVELY" the GPL, and the app has it under the BSD terms
+openssl@4	crypto/sha/asm/sha512-armv8.pl	51456a58481efdd20dff57d9b0c1b4cc10532a4893651ae6a2fe6bf1a98f14b4	under the Apache License 2.0; "Permission to use under GPLv2 terms is granted" is a further permission
+openssl@4	crypto/camellia/asm/cmll-x86.pl	-	for another processor
+openssl@4	crypto/camellia/asm/cmll-x86_64.pl	-	for another processor
+openssl@4	crypto/sha/asm/sha256-armv4.pl	-	for another processor
+openssl@4	crypto/sha/asm/sha512-armv4.pl	-	for another processor
+openssl@4	NOTES-VALGRIND.md	-	documentation
+openssl@4	external/perl/Text-Template-1.56/LICENSE	-	the text of a licence, of a Perl module that runs during a build
+openssl@4	test/recipes/30-test_evp_data/evppkey_rsa_common.txt	-	data of a test; the letters are part of a key
+openssl@4	test/recipes/30-test_evp_data/evppkey_rsa_kem.txt	-	data of a test; the letters are part of a key
+# gettext: the app has only libintl, which is built from gettext-runtime/intl. compiled_files.py also looks at each file that the compiler reads for it
+gettext	gettext-runtime/intl/plural.c	2f761e4e86275032ddbd75f4ab213fffe6390f516e3ea8c8a8038006c2aaa641	a parser that Bison wrote, with the exception that lets a larger work have terms of its own choice
+gettext	gettext-runtime/intl/plural.h	3277b3499bb4a1904cd542e6ef2138b2aa5bf5875f15ce01374548f75109e348	as plural.c
+gettext	gettext-runtime/intl/gnulib-lib/getcwd-lgpl.c	-	under the LGPL, with a comment on another file, getcwd.c; not compiled on macOS
+gettext	gettext-runtime/intl/gnulib-lib/alloca.in.h	-	gnulib's alloca.h, under the GPL: build-libintl-macos.sh keeps it out, and fails if the compiler reads it
+gettext	gettext-runtime/intl/configure.ac	-	a file for Autotools, from which `configure` and the makefiles are made
+gettext	gettext-runtime/intl/gnulib-lib/Makefile.am	-	a file for Autotools, from which `configure` and the makefiles are made
+gettext	gettext-runtime/intl/gnulib-lib/Makefile.in	-	a file for Autotools, from which `configure` and the makefiles are made
+gettext	gettext-runtime/intl/gnulib-m4/*	-	a file for Autotools, from which `configure` and the makefiles are made
+gettext	COPYING	-	the text of a licence
+gettext	gettext-runtime/COPYING	-	the text of a licence
+gettext	gettext-runtime/intl/COPYING.LIB	-	the text of a licence
+gettext	INSTALL.windows	-	of the whole package, for its authors or for a build of all of it
+gettext	Makefile.am	-	of the whole package, for its authors or for a build of all of it
+gettext	autogen.sh	-	of the whole package, for its authors or for a build of all of it
+gettext	check-copyright-headers	-	of the whole package, for its authors or for a build of all of it
+gettext	configure.ac	-	of the whole package, for its authors or for a build of all of it
+gettext	build-aux/*	-	of the whole package, for its authors or for a build of all of it
+gettext	m4/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gnulib-local/*	-	of the whole package, for its authors or for a build of all of it
+gettext	windows/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/Makefile.am	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/configure.ac	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/m4/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/gnulib-m4/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/po/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/doc/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-runtime/man/*	-	of the whole package, for its authors or for a build of all of it
+gettext	gettext-tools/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	libtextstyle/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/src/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/gnulib-lib/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/libasprintf/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/tests/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/install-tests/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/intl-csharp/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/intl-d/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/intl-java/*	-	of gettext's programs and other libraries, which the app does not have
+gettext	gettext-runtime/intl-modula2/*	-	of gettext's programs and other libraries, which the app does not have
+# The others
+libnice	COPYING.LGPL	-	the text of a licence
+libx11	compile	-	a tool of Autotools or Libtool that runs during a build
+libx11	config.guess	-	a tool of Autotools or Libtool that runs during a build
+libx11	config.sub	-	a tool of Autotools or Libtool that runs during a build
+libx11	depcomp	-	a tool of Autotools or Libtool that runs during a build
+libx11	ltmain.sh	-	a tool of Autotools or Libtool that runs during a build
+libx11	missing	-	a tool of Autotools or Libtool that runs during a build
+libx11	test-driver	-	a tool of Autotools or Libtool that runs during a build
+libx11	m4/libtool.m4	-	a tool of Autotools or Libtool that runs during a build
+libxcb	aclocal.m4	-	a tool of Autotools or Libtool that runs during a build
+libxcb	build-aux/*	-	a tool of Autotools or Libtool that runs during a build
+libxcb	m4/*	-	a tool of Autotools or Libtool that runs during a build
+libxau	compile	-	a tool of Autotools or Libtool that runs during a build
+libxau	config.guess	-	a tool of Autotools or Libtool that runs during a build
+libxau	config.sub	-	a tool of Autotools or Libtool that runs during a build
+libxau	depcomp	-	a tool of Autotools or Libtool that runs during a build
+libxau	ltmain.sh	-	a tool of Autotools or Libtool that runs during a build
+libxau	missing	-	a tool of Autotools or Libtool that runs during a build
+libxau	test-driver	-	a tool of Autotools or Libtool that runs during a build
+libxau	m4/libtool.m4	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	compile	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	config.guess	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	config.sub	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	depcomp	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	ltmain.sh	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	missing	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	test-driver	-	a tool of Autotools or Libtool that runs during a build
+libxdmcp	m4/libtool.m4	-	a tool of Autotools or Libtool that runs during a build
+pcre2	aclocal.m4	-	a tool of Autotools or Libtool that runs during a build
+pcre2	ar-lib	-	a tool of Autotools or Libtool that runs during a build
+pcre2	compile	-	a tool of Autotools or Libtool that runs during a build
+pcre2	config.guess	-	a tool of Autotools or Libtool that runs during a build
+pcre2	config.sub	-	a tool of Autotools or Libtool that runs during a build
+pcre2	depcomp	-	a tool of Autotools or Libtool that runs during a build
+pcre2	ltmain.sh	-	a tool of Autotools or Libtool that runs during a build
+pcre2	missing	-	a tool of Autotools or Libtool that runs during a build
+pcre2	test-driver	-	a tool of Autotools or Libtool that runs during a build
+pcre2	m4/*	-	a tool of Autotools or Libtool that runs during a build
+opus	compile	-	a tool of Autotools or Libtool that runs during a build
+opus	config.guess	-	a tool of Autotools or Libtool that runs during a build
+opus	config.sub	-	a tool of Autotools or Libtool that runs during a build
+opus	depcomp	-	a tool of Autotools or Libtool that runs during a build
+opus	ltmain.sh	-	a tool of Autotools or Libtool that runs during a build
+opus	missing	-	a tool of Autotools or Libtool that runs during a build
+opus	test-driver	-	a tool of Autotools or Libtool that runs during a build
+opus	m4/libtool.m4	-	a tool of Autotools or Libtool that runs during a build
+srtp	config.guess	-	a tool of Autotools or Libtool that runs during a build
+srtp	config.sub	-	a tool of Autotools or Libtool that runs during a build
+xcb-proto	missing	-	a tool of Autotools or Libtool that runs during a build
+xcb-proto	py-compile	-	a tool of Autotools or Libtool that runs during a build
+xorgproto	compile	-	a tool of Autotools or Libtool that runs during a build
+xorgproto	config.guess	-	a tool of Autotools or Libtool that runs during a build
+xorgproto	config.sub	-	a tool of Autotools or Libtool that runs during a build
+xorgproto	missing	-	a tool of Autotools or Libtool that runs during a build
+xorgproto	test-driver	-	a tool of Autotools or Libtool that runs during a build
+xtrans	compile	-	a tool of Autotools or Libtool that runs during a build
+xtrans	config.guess	-	a tool of Autotools or Libtool that runs during a build
+xtrans	config.sub	-	a tool of Autotools or Libtool that runs during a build
+xtrans	missing	-	a tool of Autotools or Libtool that runs during a build

@@ -7,7 +7,9 @@
 # Every package of docs/licenses/gstreamer-macos-runtime.tsv, from the homebrew/core commit of the
 # release lock (docs/licenses/gstreamer-macos-release-lock.json). A package installed at another
 # version is removed first, because `brew install` does not downgrade; everything is downloaded before
-# the first one goes.
+# the first one goes. On a runner that GitHub hosts, a package at the locked version is replaced too: the image can
+# have it from another bottle of that version, and a release bundles the locked bottles. The clone of homebrew/core
+# is reset there. On any other machine, a self-hosted runner too, neither is done.
 #
 # What a run with --yes leaves behind on this machine:
 #   - Homebrew itself updated.
@@ -42,6 +44,10 @@ elif [[ $# -gt 0 ]]; then
     exit 2
 fi
 
+# Such a machine is thrown away after the job.
+hosted=0
+[[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]] || hosted=1
+
 problem="$(gstreamer_lock_read "$LOCK" "$TABLE")" || { echo "ERROR: $problem" >&2; exit 1; }
 command -v brew >/dev/null 2>&1 || { echo "ERROR: Homebrew is not installed: https://brew.sh" >&2; exit 1; }
 
@@ -72,7 +78,8 @@ while IFS=$'\t' read -r package want _ || [[ -n "$package" ]]; do
     [[ -n "$package" && "$package" != \#* ]] || continue
     packages+=("$package")
     have="$(brew list --versions "$package" 2>/dev/null || true)"
-    [[ -z "$have" || "$have" == "$package $want" ]] || replace+=("$package")
+    [[ -z "$have" ]] && continue
+    [[ "$have" == "$package $want" && "$hosted" == 0 ]] || replace+=("$package")
 done <"$TABLE"
 
 # Says what state a run that stops half way leaves, whatever stopped it.
@@ -111,7 +118,7 @@ brew tap homebrew/core --force
 core="$(brew --repository homebrew/core)"
 # Never with --depth: that makes a full clone shallow, and `brew update` refuses a shallow one.
 git -C "$core" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$core" fetch origin "$commit"
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+if [[ "$hosted" == 1 ]]; then
     # A hosted image's checkout can carry changes of Homebrew's own, which would stop a checkout.
     git -C "$core" reset --hard "$commit"
     git -C "$core" clean -fdx
@@ -133,7 +140,7 @@ brew fetch "${downloads[@]}"
 
 stage="replacing"
 if [[ ${#replace[@]} -gt 0 ]]; then
-    echo "==> removing the other versions of: ${replace[*]}"
+    echo "==> removing what is installed of: ${replace[*]}"
     # Homebrew remembers whether it uses its own curl and git or the system's, and looks again only when
     # one of those files changes. Its own need libraries that go here (openssl@4, pcre2): make it look.
     cache="$(brew --cache)"
@@ -145,6 +152,6 @@ brew install "${packages[@]}" "$@"
 gstreamer_lock_compare "$TABLE" "$(brew list --versions)" >/dev/null
 stage="finished"
 echo "==> installed the locked media runtime (${#packages[@]} packages, homebrew/core $commit)"
-if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+if [[ "$hosted" == 0 ]]; then
     echo "    $core stays checked out at that commit. Back to a normal Homebrew: brew untap homebrew/core"
 fi

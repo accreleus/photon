@@ -102,6 +102,64 @@
       "links_against": "macOS only"
     }
   },
+  "formulae": {
+    "_comment": "For each package of the runtime table that is taken from a bottle (all but those of `rebuilt_libraries`): the bottle, the formula that it was built with, which is in the bottle as .brew/<name>.rb, and the patches of homebrew/core that this formula names. The formula of the same name at `homebrew_core_commit` may be a later one.",
+    "gstreamer": {
+      "bottle_sha256": "f673bbab49e50915b5e73b6312ce163aa197116eb094b222a4cb3a174ef3a62b",
+      "formula_sha256": "5616d21014f5cd3a4b836a0b21884c9204cd8602c05a764cc9f14b649e69102f"
+    },
+    "libnice-gstreamer": {
+      "bottle_sha256": "4534e775b787529c00fc1f4954c4cb2cd0162e90bd0c687302580d65f5d3ece5",
+      "formula_sha256": "8f369028e0a455435e660fff68020a1cbe2af69c755b7147fcac3e8e8ad436c1"
+    },
+    "glib": {
+      "bottle_sha256": "3cc289a3035f676a2964cd4a274725068411bfab0c7c630b753930d1a6dcfcb3",
+      "formula_sha256": "c66b2748830e85dcb47f2f440b297ed658bcc3e3bf8b31ba205dcb85657dadbf",
+      "patches": {
+        "Patches/glib/hardcoded-paths.diff": "d846efd0bf62918350da94f850db33b0f8727fece9bfaf8164566e3094e80c97"
+      }
+    },
+    "openssl@4": {
+      "bottle_sha256": "6d57611572fb35a691f9ed59e1b1c40901e5db16b7db2d644b69803583444959",
+      "formula_sha256": "7ad4d70d3505ca028bf8c9634d98fd0688a68a8229effebc70aa9d986d188bd2"
+    },
+    "libx11": {
+      "bottle_sha256": "38fbafb4e0ff48cf924f110e1e11442df06091298dfce50b82866dcb7355cb1b",
+      "formula_sha256": "981d2902e9761b397dcf6378f86a3afabc7c1fe89039fb71de93a42e5bd8c94e"
+    },
+    "libxcb": {
+      "bottle_sha256": "059edd054b17234abb0ce8a34dcbbd927e104445d09a3f5904ea82f7c5aa7ded",
+      "formula_sha256": "d159af9a0da10babe2ca9f953e287eca64e9bfa514deac5d4da7b36096d0d511"
+    },
+    "libxau": {
+      "bottle_sha256": "503040606c5d29dd415f2c8dcba7e181d259e4cdff02d1d8bde4e9ea5244765a",
+      "formula_sha256": "9c71744bb76db44bba40e0017edc3a398c1fdec4df6772dfa76ce4b21c441e7c"
+    },
+    "libxdmcp": {
+      "bottle_sha256": "34ca0da1c319eeea93ce31badfb5c29c8876cea644754279e93f6cf032ab5cb1",
+      "formula_sha256": "58077ec0295ce90d9039752f3c6daf1a1a2d9224232e601c980bcde873070189"
+    },
+    "pcre2": {
+      "bottle_sha256": "502f474e64361a467974dfed30cb604170c147eb13be8e046412a7a0bdb18be4",
+      "formula_sha256": "b23dc416ac31ed2566677e23450c1187a441fc1b15c7a15d05ec7799a4d2e8cb"
+    },
+    "orc": {
+      "bottle_sha256": "4b326411003fdddfd8bf3dea9815043d962e748b6fd550be1322e1c6d2afd38c",
+      "formula_sha256": "7235b7201baba6096df9041ddb7537a8a644c68c7df76b1d0180c250772da3dc"
+    },
+    "opus": {
+      "bottle_sha256": "5e8146a64fab2683ea447aaa7d0de0b1d717539b4cdabd1fedd4a510e4be0d1e",
+      "formula_sha256": "7ebe72e9352ceb9236cfb49c8ba7134556295ca330ea9054135b1401257f03c4"
+    },
+    "srtp": {
+      "bottle_sha256": "449cae6c909bc8e91a4ea0fadd3aaf3789ce6646bbb58c4e0b27e17d04dce10e",
+      "formula_sha256": "95e6bebe001c6139051245fb318ee81a4ce4677fe0e9fe6d3a91058bdb503004"
+    },
+    "libusrsctp": {
+      "bottle_sha256": "6103700921dd7e4269e9cd22540acc5d28e30e3ca10a3aa57aa75bf5f05c9378",
+      "formula_sha256": "9ced54ad60af41af33e0446eaf00356aa3b7ff0e58ae01ad1310a535add01450"
+    }
+  },
   "built_in": {
     "_comment": "Packages that are no libraries of their own in the app, whose code comes into a bundled library when Homebrew builds that. `known_by` says how the version of each was determined; no bottle records xtrans or xcb-proto.",
     "xcb-proto": {

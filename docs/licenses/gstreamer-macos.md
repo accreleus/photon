@@ -21,7 +21,7 @@ remains.
 The licences of what the app bundles are: GStreamer (LGPL-2.0-or-later, LGPL-2.1-or-later, MIT), libnice and
 its GStreamer plugin (LGPL-2.1-or-later or MPL-1.1), GLib and gettext's libintl (LGPL-2.1-or-later), OpenSSL
 (Apache-2.0), X11/XCB (MIT), PCRE2 (BSD-3-Clause with the PCRE2 exception), ORC (BSD-2-Clause/BSD-3-Clause), Opus and SRTP
-(BSD-3-Clause). They are those of the Homebrew formulae, with
+(BSD-3-Clause). They are those of the Homebrew formulae, which a release compares with this table's, with
 three exceptions. For gettext the formula gives the licence of the whole package, whose programs are under the GPL,
 and the app has only `libintl`, which gettext puts under the LGPL (`ThirdPartyLicenses/runtime/gettext-COPYING`).
 For GStreamer it leaves out the MPL-2.0 of the `rsrtp` plugin, and for PCRE2 the exception, which PCRE2's own
@@ -53,6 +53,11 @@ choice. The app has neither under the GPL:
   INSTEAD OF those given above." The app has the file under the Apache License 2.0, and that part under the BSD terms.
 - `crypto/sha/asm/sha512-armv8.pl`, which writes the code for SHA-256 and SHA-512, is under the Apache License 2.0
   and adds: "Permission to use under GPLv2 terms is granted." The app has it under the Apache License 2.0.
+
+In Photon's repository, `docs/licenses/gstreamer-macos-gpl-files.tsv` lists each file that names the GPL near its
+beginning, in every source archive of the runtime, code or not: why the app has nothing of it or, for the few that it
+has, under what terms they are. A release searches the archives again (`scripts/release/gpl_headers.py`) and stops at a
+file that is not in the list.
 
 `libnice.10.dylib` and `libintl.8.dylib` are Photon's own builds, from unchanged source. See "Two libraries
 built from source" below.
@@ -87,6 +92,25 @@ text for gettext's `libintl` (`gettext-COPYING.LIB`), come from
 unknown files or package-version drift, a license file that only points to a file that is not there,
 texts made for another version, and any file that is not the text `texts.tsv` has the SHA-256 of.
 `check-macos-bundle-licences.sh` repeats these checks on the built app, by the versions in its SBOM.
+
+The corresponding source of the bundled runtime is offered in the same place as the app: the
+release attaches it beside the `.dmg`, as `Photon-<version>-macos-gstreamer-source.tar`. It has, for each
+package from Homebrew, the formula that its bottle was built with, taken from the installed package and compared
+with the release lock, and everything that this formula downloads; the source of the three packages whose code is
+in a library; and for each library that Photon builds itself its source, its patches and its build script. The
+Rust crates that cargo downloads, and Rust's standard library, which `libgstrsrtp.dylib` is built with,
+are not in it. Their source is public:
+
+- `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt` names each crate with its version, and `Cargo.lock` in the
+  gst-plugins-rs source pins it. The crates are on <https://crates.io>, except these two groups.
+- `glib`, `glib-macros`, `glib-sys`, `gobject-sys`, `gio` and `gio-sys` come from
+  <https://github.com/gtk-rs/gtk-rs-core>, commit `33d328cfce9cc79ce3475d242ba3ebf68cfe619a`.
+- `gstreamer` and the crates whose names begin with `gstreamer-` come from
+  <https://gitlab.freedesktop.org/gstreamer/gstreamer-rs>, commit
+  `725dd161763ec4840377d3750adf78983703a563`. This commit and the one before are written by hand here and in both
+  release workflows; after a GStreamer bump take them from the new `Cargo.lock`.
+- The standard library is at `https://static.rust-lang.org/dist/rust-src-<version>.tar.xz`, with the version
+  that the notices file names.
 
 The notices of the Rust crates inside `libgstrsrtp.dylib` are in
 `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`, which also names the plugin's exact source; the MPL-2.0 text
@@ -188,7 +212,9 @@ one does not. All three are satisfied in-tree and must stay that way:
 2. **The means to rebuild it is published.** `scripts/build/build-gstreamer-patched-macos.sh` fetches the
    pinned upstream tarball (SHA-256 verified), applies the patches (SHA-256 verified), and builds
    the one plugin with meson. It installs nothing and touches nothing outside
-   `third_party/build/`.
+   `third_party/build/`. The source archive of a release has the source, the patches and the script in
+   `photon-applemedia/`, from where the script runs:
+   `photon-applemedia/scripts/build/build-gstreamer-patched-macos.sh`.
 3. **The means to relink it is published.** The plugin is a standalone `.dylib` loaded from
    `Contents/PlugIns/gstreamer`, so replacing it requires no relinking of Photon itself. It does
    require one rewrite, because a freshly built plugin and a staged one resolve their
@@ -267,7 +293,8 @@ names. The list comes from the compiler, and the script names the files that say
 nothing on a licence. A file under the GPL stops the build. One exception is made by name: `plural.c` and
 `plural.h` of libintl, and only if their header has the words of Bison's exception.
 
-The recipes are pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. The SBOM
+The recipes are pinned in `gstreamer-macos-release-lock.json` under `rebuilt_libraries`. Source and script are in
+the source archive of a release, in `photon-libnice/` and `photon-libintl/`, from where the scripts run. The SBOM
 calls each library Photon's build, after comparing its code with what the script made.
 
 To use another build, replace the file in `Contents/Frameworks`: its own name and the libraries it is linked with
