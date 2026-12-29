@@ -81,11 +81,12 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         (self.dir / "crates.txt").write_text(
             "MIT License (MIT): 2 crate(s)\n" + "".join(f"\n{SEP}\n{s}" for s in sections[: 1 + quiet]), encoding="utf-8"
         )
-        crate = self.dir / "quiet"
-        crate.mkdir(exist_ok=True)
-        package = {"name": "quiet", "version": "1.0.0", "source": None}
-        package["manifest_path"] = str(crate / "Cargo.toml")
-        (self.dir / "metadata.json").write_text(json.dumps({"packages": [package]}), encoding="utf-8")
+        packages = []
+        for crate, number in ((root, version), ("quiet", "1.0.0")):
+            (self.dir / crate).mkdir(exist_ok=True)
+            manifest = str(self.dir / crate / "Cargo.toml")
+            packages.append({"name": crate, "version": number, "source": None, "manifest_path": manifest})
+        (self.dir / "metadata.json").write_text(json.dumps({"packages": packages}), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("PHOTON_RUST_TOOLCHAIN", "RUSTC", "CARGO_BUILD_RUSTC")}
         env["CARGO_HOME"] = str(self.dir / "cargo-home")
         env |= {"PATH": f"{self.dir}:{env['PATH']}", "STAND_IN": str(self.dir), "SDK_RUST": "1.100.1"}
@@ -105,6 +106,15 @@ class ThirdPartyNoticesTest(unittest.TestCase):
                 done = self.run_script(*options)
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn("quiet 1.0.0: COPYING names a holder", done.stderr)
+                self.assertFalse(self.out.exists(), "no incomplete file is left")
+
+    def test_an_interface_description_without_a_notice_stops_every_build(self) -> None:
+        self.quiet_file("new-protocol.xml", "<!-- Copyright (c) 2020 Someone Else -->\n<protocol/>\n")
+        for build, options in OURS.items():
+            with self.subTest(build=build):
+                done = self.run_script(*options)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("quiet 1.0.0: new-protocol.xml describes an interface, and no notice", done.stderr)
                 self.assertFalse(self.out.exists(), "no incomplete file is left")
 
     def plugin(self) -> list[str]:

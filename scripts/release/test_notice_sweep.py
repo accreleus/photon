@@ -90,6 +90,10 @@ class NoticeSweepTest(unittest.TestCase):
                 self.assertEqual(len(errors), len(words), errors)
                 for error, word in zip(errors, words):
                     self.assertIn(word, error)
+        # A crate whose source is not known.
+        unknown = notices("Copyright 2015 The Crate\n" + MIT, "plasma 1.0.4", "other 2.0.0")
+        errors = mod.description_errors(unknown + lgpl + mit, self.packages)
+        self.assertEqual(errors, ["other 2.0.0: not in cargo metadata, so its source cannot be read"])
         # A new version of the crate comes with one more file.
         self.crate("plasma", {"p/new.xml": shell})
         self.assertIn("p/new.xml describes an interface", mod.description_errors(listed + lgpl + mit, self.packages)[0])

@@ -8,8 +8,8 @@ Start files. When a program is linked on Linux, the compiler adds a few small ob
 the program's own code. These come from the compiler and the C library of the freedesktop SDK:
 
 - crtbeginS.o and crtendS.o of GCC, made from libgcc/crtstuff.c. They are under the GNU General Public License,
-  version 3 or later, with the GCC Runtime Library Exception, version 3.1. The exception permits to convey the
-  program under terms of one's choice.
+  version 3 or later, with the GCC Runtime Library Exception, version 3.1. The exception's text below says when a
+  program may be conveyed under terms of one's choice.
 - Scrt1.o, crti.o and crtn.o of the GNU C Library, made from start.S, crti.S and crtn.S. They are under the GNU Lesser
   General Public License, version 2.1 or later, with a permission to link them with other programs and to distribute
   those without any restriction that comes from these files.

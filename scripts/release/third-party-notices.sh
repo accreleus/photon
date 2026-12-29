@@ -224,10 +224,10 @@ python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
         echo "Source SHA-256: $plugin_sha"
     else
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
-        echo "carries the copyright notices and licence texts of the Rust crates compiled into this"
-        echo "build. Native components have their own records: on macOS, GStreamer-macOS.md and the"
-        echo "GStreamer SBOM and licence texts beside this file; the bundled fonts in fonts.md"
-        echo "(SIL Open Font License 1.1)."
+        echo "carries the copyright notices and licence texts of the Rust crates compiled into Photon."
+        echo "The list is for macOS and Linux together; some crates are only in one of them. Native"
+        echo "components have their own records: on macOS, GStreamer-macOS.md and the GStreamer SBOM and"
+        echo "licence texts beside this file; the bundled fonts in fonts.md (SIL Open Font License 1.1)."
     fi
     echo
     if [[ "$MODE" != gst-plugin-rtp-macos ]]; then
