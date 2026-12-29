@@ -28,8 +28,9 @@ from Zed directly.
 - **Compared and not counted**, because they share only UIKit calls, trait signatures or field names:
   `src/haptics.rs`, `src/ios/text_system/tests.rs`, `src/ios/window/{ios_raw_handles,misc}.rs` and
   `src/platform_view/{native_platform_view_host,swift_platform_view_factory}.rs`. In `window/misc.rs`
-  that is the `UIEdgeInsets` struct and the `safeAreaInsets` call. The other 21 files under `src/`
-  have nothing recognisable from it.
+  that is the `UIEdgeInsets` struct and the `safeAreaInsets` call. The other 21 files that were under
+  `src/` then have nothing recognisable from it. `src/text_field.rs`,
+  `src/ios/window/text_input_view.rs` and their tests were added by Photon since.
 - **The Zed layer.** gpui-mobile's `src/ios/` follows Zed pull request 43655 ("gpui: Add iOS platform
   support", head `2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c`), whose text system is adapted from Zed's
   macOS one. That code is in the files above under `src/ios/`. `src/ios/keychain.rs` derives from

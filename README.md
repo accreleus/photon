@@ -243,4 +243,5 @@ Release builds carry the licences of the third-party code they ship:
 
 Android has no release yet. `scripts/release/third-party-notices.sh --android <output-file>` collects
 the same notices for the Rust crates in `shells/photon/android` (`aarch64-linux-android`), into a
-file of its own; the native and `--web` outputs do not list Android-only crates.
+file of its own; the native and `--web` outputs do not list Android-only crates. Until the holders of
+seven Android crates are recorded, it stops and names them.

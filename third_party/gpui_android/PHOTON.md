@@ -25,7 +25,8 @@ Part of this crate derives from `itsbalamurali/gpui-mobile`.
 - **In the files:** Photon put one comment line at the top of each file that derives from it. Those lines
   are not part of the patch for upstream.
 - **Files that do not:** the Java host under `android/`,
-  `src/{accessibility,event_stages,lifecycle,packages}.rs` and `src/android/foreign_parent.rs`.
+  `src/{accessibility,event_stages,font_weight,insets,key_layout,lifecycle,packages,raw_input,reader_cursor,text_input}.rs`
+  and `src/android/{foreign_parent,video_surface}.rs`.
 
 The licence files here:
 
