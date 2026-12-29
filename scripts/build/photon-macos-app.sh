@@ -235,17 +235,22 @@ if [[ "$MODE" == release ]]; then
     plist "Set :LSMinimumSystemVersion 26.0"
 fi
 
-# The patched applemedia plugin, rebuilt when missing or built for another GStreamer (the stager
-# only uses one built for the installed version). When that fails, a dev bundle takes the stock plugin,
-# because a missing optimisation should not stop a build, and a release stops.
+# The patched applemedia plugin. A dev bundle rebuilds it when it is missing or built for another
+# GStreamer (the stager only uses one built for the installed version), and takes the stock plugin when
+# that fails: a missing optimisation should not stop a build. A release always builds it, because one
+# that is there may have older patches, and stops when that fails.
 PATCHED_DIR="$REPO_ROOT/third_party/build/applemedia"
-if [[ "${PHOTON_PATCHED_APPLEMEDIA:-1}" == 1 ]]; then
+case "${PHOTON_PATCHED_APPLEMEDIA:=1}" in
+    0 | 1) ;;
+    *) echo "ERROR: PHOTON_PATCHED_APPLEMEDIA is 0 or 1, not '$PHOTON_PATCHED_APPLEMEDIA'" >&2; exit 2 ;;
+esac
+if [[ "$PHOTON_PATCHED_APPLEMEDIA" == 1 ]]; then
     installed_gst="$(PKG_CONFIG_PATH="$(brew --prefix gstreamer)/lib/pkgconfig" \
         pkg-config --modversion gstreamer-1.0 2>/dev/null || echo unknown)"
     patched_for="$(cat "$PATCHED_DIR/gstreamer-version" 2>/dev/null || true)"
     [[ -f "$PATCHED_DIR/libgstapplemedia.dylib" ]] || patched_for=""
-    if [[ "$patched_for" != "$installed_gst" ]]; then
-        echo "==> patched applemedia missing or built for ${patched_for:-nothing}; building for $installed_gst"
+    if [[ "$MODE" == release || "$patched_for" != "$installed_gst" ]]; then
+        echo "==> patched applemedia: there is one for ${patched_for:-nothing}; building for $installed_gst"
         if ! bash "$REPO_ROOT/scripts/build/build-gstreamer-patched-macos.sh"; then
             if [[ "$MODE" == release ]]; then
                 echo "ERROR: the patched applemedia build failed; a release bundle needs it" >&2

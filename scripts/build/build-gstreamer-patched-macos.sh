@@ -16,7 +16,7 @@
 # outside this repository's build directory. It fetches one pinned source tarball, verifies its
 # SHA-256, applies patches whose SHA-256s are also verified, builds ONE plugin, and leaves the
 # result in third_party/build/. `stage-gstreamer-macos.sh` picks it up only when
-# PHOTON_PATCHED_APPLEMEDIA=1 is set, so the default build is untouched Homebrew.
+# PHOTON_PATCHED_APPLEMEDIA=1 is set, as `photon-macos-app.sh` does.
 #
 # LGPL: gst-plugins-bad is LGPL-2.1-or-later. Redistributing a modified build obliges us to ship
 # the modifications and the means to rebuild and relink. The patch is in-tree, this script is the
@@ -84,6 +84,8 @@ if [[ "$installed_version" != "$GST_VERSION" ]]; then
 fi
 
 mkdir -p "$CACHE_DIR" "$OUT_DIR"
+# An earlier build is not to be taken for this one when this one fails.
+rm -f "$OUT_DIR/libgstapplemedia.dylib" "$OUT_DIR/gstreamer-version"
 
 # ---- source ---------------------------------------------------------------------------------
 archive="$CACHE_DIR/$TARBALL"

@@ -147,8 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/photon-macos/Photon.app"
-          # photon-macos-app.sh falls back to the stock plugin when the patched build fails;
-          # the alpha ships the patched one (#116), so a fallback fails here.
+          # The alpha ships the patched plugin (#116).
           grep -aq 'photon-patched' "$APP/Contents/PlugIns/gstreamer/libgstapplemedia.dylib" \
             || { echo "::error::Photon.app carries the stock applemedia plugin, not the patched one."; exit 1; }
           bash scripts/release/check-macos-bundle-licences.sh "$APP"

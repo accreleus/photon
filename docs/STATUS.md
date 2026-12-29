@@ -260,9 +260,8 @@ recover a session a crashed run leaked:
 scripts/build/build-gstreamer-patched-macos.sh   # builds third_party/build/applemedia/libgstapplemedia.dylib
 scripts/dev/dev-app.sh                          # stages it by default (PHOTON_PATCHED_APPLEMEDIA=1)
 ```
-Set `PHOTON_PATCHED_APPLEMEDIA=0` to build against the stock plugin instead — e.g. to reproduce a
-report from a released build, which ships stock today (`scripts/dev/dev-app.sh`, comments around the
-`PATCHED_PLUGIN` variable).
+Set `PHOTON_PATCHED_APPLEMEDIA=0` to build against the stock plugin instead (`scripts/dev/dev-app.sh`, comments
+around the `PATCHED_PLUGIN` variable). Releases ship the patched one.
 
 **The one command to run after touching anything the Apple shells depend on:**
 ```sh

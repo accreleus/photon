@@ -234,7 +234,7 @@ jobs:
       # ── 6. Package: build + sign + notarize + staple + DMG ───────────────────────────────
       # package-macos.sh builds Photon.app with scripts/build/photon-macos-app.sh --release, then
       # signs, notarizes, staples and makes the .dmg. A release carries Photon's patched applemedia
-      # plugin: package-macos.sh stops before signing when the app has another one. It uses
+      # plugin: package-macos.sh stops before notarizing when the app has another one. It uses
       # DEVELOPER_ID (set above from keychain) and NOTARY_PROFILE.
       # NOTARY_KEYCHAIN points notarytool at the temp keychain where step 5 stored the
       # profile (notarytool otherwise resolves the profile from the default keychain).
