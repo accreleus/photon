@@ -161,6 +161,9 @@ jobs:
           bash packaging/flatpak/photon-flatpak.sh install
           dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh runtime
       - name: The bundled media's source can be fetched as pinned
-        run: bash packaging/flatpak/photon-flatpak.sh sources "$RUNNER_TEMP/source"
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/photon-flatpak.sh sources "$RUNNER_TEMP/source"
+          python3 -B scripts/release/gather_interface_files.py "$RUNNER_TEMP/source"
       - name: The source notices are those of every file that was compiled
         run: python3 scripts/release/gstreamer_linux_notices.py check "$RUNNER_TEMP/source" "$RUNNER_TEMP/build.log"

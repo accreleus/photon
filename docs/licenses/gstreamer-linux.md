@@ -76,6 +76,12 @@ that the notices do not have. The extension moves with Flathub, so that will hap
 The alpha release attaches `Photon-<version>-linux-gstreamer-source.tar`: the sources in the
 table, the manifest that builds them, and this record. None of the sources is modified.
 
+Its folder `interface-files/` belongs to the app itself. Some of the app's code is made from interface
+descriptions under the LGPL-2.1-or-later: a Wayland protocol of KDE's Plasma and GNOME's AT-SPI. The folder has
+these files as the crates `wayland-protocols-plasma` and `atspi-common` have them
+(`scripts/release/gather_interface_files.py`). Their notices are in `THIRD-PARTY-NOTICES.txt`, which also names
+the files of at-spi2-core that the crates do not contain, with their address.
+
 To run Photon with your own build of any of these libraries, change its module in
 `packaging/flatpak/com.accreleus.Photon.yml` and run `packaging/flatpak/photon-flatpak.sh build` and
 `install`. The app links them dynamically, so an ABI-compatible build needs no change to Photon.
