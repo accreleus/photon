@@ -222,6 +222,8 @@ echo "==> STEP 2: patched applemedia, bundle licence check and layout"
 grep -aq 'photon-patched' "$APP_BUNDLE/Contents/PlugIns/gstreamer/libgstapplemedia.dylib" \
     || { echo "ERROR: $APP_BUNDLE does not carry the patched applemedia plugin" >&2; exit 1; }
 bash "$REPO_ROOT/scripts/release/check-macos-bundle-licences.sh" "$APP_BUNDLE"
+python3 -B "$REPO_ROOT/scripts/release/check_desktop_notice.py" "$APP_BUNDLE/Contents/MacOS/Photon" \
+    "$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/THIRD-PARTY-NOTICES.txt"
 bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
 
 # ── STEP 3: Codesign (hardened runtime + entitlements) ────────────────────────────────────
