@@ -155,6 +155,7 @@ jobs:
             || { echo "::error::Photon.app carries the stock applemedia plugin, not the patched one."; exit 1; }
           bash scripts/release/check-macos-bundle-licences.sh "$APP"
           python3 -B scripts/release/test_macos_stun_signing.py --probe "$APP"
+          python3 -B scripts/release/test_macos_runtime_paths.py "$APP"
           codesign --verify --deep --strict "$APP"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' \
             "$APP/Contents/Info.plist"

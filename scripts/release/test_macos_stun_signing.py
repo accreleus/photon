@@ -13,9 +13,10 @@ This test copies the app's libraries and puts a folder with a name of the same l
 message in a process of its own: once as the libraries are, which has to fail, and once with what Photon sets.
 Nothing is written to Homebrew's folder. Needs macOS and codesign.
 
-Photon is started only with --probe: its media probe, without a window, with another value in the variable. It
-has to replace it. Together the two show that this app sets the variable and that its libnice signs with it. They do
-not show a connection: that takes a session with a host.
+Photon is started only with --probe: its media probe, without a window, with another value in the variable, in an
+empty home folder and for five minutes at most. It has to replace that value, and to replace or remove the others of
+RUNTIME_PLACES and RUNTIME_REMOVED (test_macos_runtime_paths.py tries what those do). Together the two show that this
+app sets the variable and that its libnice signs with it. They do not show a connection: that takes a session with a host.
 
 Without --probe the place is only what the source of this checkout names, and whether the app sets it is not tried.
 The test then says so and ends with 3 where it would end with 0.
@@ -50,6 +51,12 @@ def places() -> dict[str, str]:
     """The variables that Photon sets, and the place of each below Photon.app/Contents."""
     table = re.search(r"const RUNTIME_PLACES: .*?= \[(.*?)\];", SOURCE.read_text(encoding="utf-8"), re.S)
     return dict(re.findall(r'\(\s*"([A-Z_]+)",\s*"([^"]+)",?\s*\)', table[1])) if table else {}
+
+
+def removed() -> list[str]:
+    """The variables that Photon removes."""
+    table = re.search(r"const RUNTIME_REMOVED: .*?= \[(.*?)\];", SOURCE.read_text(encoding="utf-8"), re.S)
+    return re.findall(r'"([A-Z_]+)"', table[1]) if table else []
 
 
 # ---- in a process of its own ----------------------------------------------------------------
@@ -137,12 +144,19 @@ def probe(app: Path) -> str:
     """What is wrong with the variables after the app's start, by what it logs; empty if nothing is."""
     if not (wanted := places()):
         return "the source names no variable"
-    ran = subprocess.run([str(app / "Contents/MacOS/Photon"), "--probe-media-runtime"], capture_output=True, text=True,
-                         timeout=300, env={**os.environ, **dict.fromkeys(wanted, "/nowhere")})
+    lines = {k: f"{k}={(app / 'Contents').resolve() / v}" for k, v in wanted.items()} | {k: f"{k} removed" for k in removed()}
+    program = app / "Contents/MacOS/Photon"
+    with tempfile.TemporaryDirectory(prefix="photon-stun-signing-home.") as home:
+        env = {k: v for k, v in os.environ.items() if k not in ("PHOTON_DATA", "PHOTON_TIME_LIMIT_S")}
+        env |= {"HOME": home, **dict.fromkeys(lines, "/nowhere")}
+        # A debug build starts only when it is told whose data to use. A release build does not ask.
+        if b"PHOTON_DATA" in program.read_bytes():
+            env |= {"PHOTON_DATA": home, "PHOTON_TIME_LIMIT_S": "300"}
+        ran = subprocess.run([str(program), "--probe-media-runtime"], capture_output=True, text=True, timeout=300, env=env)
     if ran.returncode:
         return f"it ended with {ran.returncode}: {(ran.stdout + ran.stderr)[-400:]}"
-    log, contents = (ran.stdout + ran.stderr).splitlines(), (app / "Contents").resolve()
-    missing = [k for k, v in wanted.items() if not any(line.endswith(f"photon-gstreamer: {k}={contents / v}") for line in log)]
+    log = (ran.stdout + ran.stderr).splitlines()
+    missing = [k for k, line in lines.items() if not any(said.endswith(f"photon-gstreamer: {line}") for said in log)]
     return f"not {', '.join(missing)}" if missing else ""
 
 
@@ -180,7 +194,7 @@ def main() -> int:
             check(VARIABLE in places(), f"the source names a place for {VARIABLE}")
             if probed:
                 wrong = probe(app)
-                check(not wrong, "this app's media probe runs, and replaces another value" + (f"; {wrong}" if wrong else ""))
+                check(not wrong, "this app's media probe runs, and replaces or removes other values" + (f"; {wrong}" if wrong else ""))
             runtime.lay_out()
             check(runtime.signs(), "libnice signs with no configuration at Homebrew's place")
             runtime.lay_out(runtime.built_in)

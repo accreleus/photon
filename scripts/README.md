@@ -68,8 +68,11 @@ texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` check
 `plugin_licences.py`, which the bundle check runs, reads the licence that each GStreamer plugin gives itself
 (`test_plugin_licences.py` tests it).
 `test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
+`test_macos_runtime_paths.py` checks that its libraries look for modules and configuration in the app only.
 `test_linux_system_notices.py` checks that the notices of the start files and the kernel headers in a program for
-Linux go into the Flatpak and nowhere else. `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
+Linux go into the Flatpak and nowhere else.
+
+`cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.
 `gather_homebrew_sources.py` puts the formula of each bundled bottle and everything that it downloads into that
 bundle, compared with the release lock (`test_gather_homebrew_sources.py` tests it), and `gather-own-builds.sh`
