@@ -82,6 +82,7 @@ texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` check
 `test-gstreamer-sbom-licences.sh` tests `generate-gstreamer-sbom.sh`'s licence-file finder and how it
 tells a patched plugin, and Photon's own builds of libnice and libintl, from Homebrew's (`mach_o_same_code.py`).
 `test_macos_stun_signing.py` checks that a built app's libnice signs whatever OpenSSL configuration the Mac has.
+`test_macos_runtime_paths.py` checks that its libraries look for modules and configuration in the app only.
 
 `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.
