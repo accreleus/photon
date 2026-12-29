@@ -135,7 +135,7 @@ mod macos {
         .expect("a window")
     }
 
-    /// Ends the test when `is` is not `want`: a panic inside AppKit's loop would be a crash.
+    /// Ends the test when `is` is not `want`.
     fn check<T: PartialEq + std::fmt::Debug>(is: T, want: T, what: &str) {
         if is != want {
             eprintln!("text_keys: {what}: {is:?}, not {want:?}");
@@ -149,6 +149,11 @@ mod macos {
             eprintln!("text_keys: not done after 20 s");
             std::process::exit(1);
         });
+        // A panic inside AppKit's loop would be a crash, with macOS's notice on the screen.
+        std::panic::set_hook(Box::new(|panic| {
+            eprintln!("text_keys: {panic}");
+            std::process::exit(1);
+        }));
         let platform = Rc::new(gpui_macos::MacPlatform::new(false));
         Application::with_platform(platform).run(|cx| {
             let seen = Rc::new(RefCell::new(Seen::default()));
