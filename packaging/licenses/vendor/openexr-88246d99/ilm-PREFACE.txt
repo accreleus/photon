@@ -1,0 +1,11 @@
+Notice from: https://github.com/AcademySoftwareFoundation/openexr@88246d991e0318c043e6f584f7493da08a31f9f8:OpenEXR/IlmImf/ImfHuf.cpp, file header
+It is also the header of ImfRle.cpp, ImfWav.cpp. These files have the same text under other years:
+
+ImfCompressor.cpp, ImfMisc.cpp, ImfPizCompressor.cpp, ImfScanLineInputFile.cpp, ImfTiledMisc.cpp,
+ImfTiledOutputFile.cpp, ImfTimeCode.cpp, ImfZip.cpp:
+Copyright (c) 2004, Industrial Light & Magic, a division of Lucas
+Digital Ltd. LLC
+
+ImfB44Compressor.cpp, b44ExpLogTable.cpp:
+Copyright (c) 2006, Industrial Light & Magic, a division of Lucas
+Digital Ltd. LLC

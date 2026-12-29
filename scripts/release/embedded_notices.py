@@ -80,9 +80,17 @@ RUST_LINE = "Copyright (c) The Rust Project Contributors"
 UNICODE_LINE = "Copyright © 1991-2024 Unicode, Inc."
 OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
+HARFBUZZ_LINE = "Copyright © 2010-2022  Google, Inc."
+# For a crate that follows FreeType, Adobe's code in it too.
+FREETYPE_LINES = (
+    "The FreeType Project LICENSE",
+    "This software is based in part of the work of the FreeType Team.",
+    "David Turner, Robert Wilhelm, Werner Lemberg, and George Williams.",
+    "Copyright 2007-2014 Adobe Systems Incorporated.",
+)
 # Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
 # version of a crate has such code: a new version needs a look at its source, not only a new row.
-# Any version not in WITHOUT_LINES needs them. A line may also be how a row's <covers> begins: several
+# Any version not in WITHOUT_LINES needs them; see LINES_OF_VERSION too. A line may also be how a row's <covers> begins: several
 # crates of the standard library have the same notice, so its own words do not tell one from another.
 EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit": (CHROMIUM_LINE, "Copyright 2018 The kurbo Authors."),
@@ -145,6 +153,11 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright 2018 The Servo Project Developers.",
     ),
     "flate2": ("Copyright 2013 The Rust Project Developers.",),
+    "exr": (
+        "Copyright (c) 2004, Pixar Animation Studios",
+        "Copyright (c) 2002, Industrial Light & Magic, a division of Lucas",
+        "Copyright (c) 2009-2014 DreamWorks Animation LLC.",
+    ),
     "fontdue": (
         SUN_LINE,
         "Copyright (c) 2018 Jorge Aparicio",
@@ -199,12 +212,16 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (C) 2026 Edward Hervey",
     ),
     "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
-    "harfrust": ("© 2025 Unicode®, Inc.",),
+    "harfrust": ("© 2025 Unicode®, Inc.", HARFBUZZ_LINE, "Copyright (c) Microsoft Corporation."),
     "icu_provider": ("Copyright 2015 The Rust Project Developers.",),
     "image": ("This software is based in part on the work of the Independent JPEG Group.",),
     "image-webp": ("Copyright (c) 2010, Google Inc. All rights reserved.",),
     "is-wsl": ("Copyright (c) 2015 Siyu Wang",),
-    "kurbo": ("Copyright 2018 the Kurbo Authors", "Copyright (c) 2013 Nicolas Silva"),
+    "kurbo": (
+        "Copyright 2018 the Kurbo Authors",
+        "Copyright (c) 2013 Nicolas Silva",
+        "Copyright 2015 Google Inc. All Rights Reserved.",
+    ),
     "lazy_static": ("Copyright 2016 lazy-static.rs Developers",),
     "libm": (
         "Copyright (c) 2005 David Schultz",
@@ -236,7 +253,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "quasar-client-core": ("Copyright (c) 2025 Hans-Kristian Arntzen",),
     "rand_chacha": ("Copyright 2019 The CryptoCorrosion Contributors",),
     "rand_pcg": ("Copyright 2017 Paul Dicker.",),
-    "read-fonts": ("Copyright 2002-2019 Adobe (http://www.adobe.com/).",),
+    "read-fonts": ("Copyright 2002-2019 Adobe (http://www.adobe.com/).", *FREETYPE_LINES),
     "regex-automata": (UNICODE_LINE,),
     "regex-lite": ("Copyright (c) 2008-2009 Bjoern Hoehrmann",),
     "regex-syntax": ("Copyright © 1991-2018 Unicode, Inc. All rights reserved.",),
@@ -309,7 +326,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "simdutf8": ("Copyright 2018-2019 The simdjson authors",),
     "simplecss": ("Copyright 2016 the SimpleCSS Authors",),
     "skrifa": (
-        "This software is based in part of the work of the FreeType Team.",
+        *FREETYPE_LINES,
+        "Copyright 2013 Google Inc.",
         "Copyright © 2025 Behdad Esfahbod",
     ),
     "socket2": ("Copyright 2015 The Rust Project Developers.",),
@@ -330,7 +348,10 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright © 2018 The Pathfinder Project Developers.",
         "Copyright © 2020 The Pathfinder Project Developers.",
     ),
-    "spirv": ("Copyright (c) 2015-2024 The Khronos Group Inc.",),
+    "spirv": (
+        "Copyright (c) 2015-2024 The Khronos Group Inc.",
+        "SPDX-FileCopyrightText: 2022-2025 Arm Ltd.",
+    ),
     "subtle": ("Copyright (c) 2016-2018 isis lovecruft, Henry de Valence",),
     "svgtypes": ("Copyright 2018 the SVG Types Authors",),
     "sync_wrapper": ("Copyright 2020 Actyx AG",),
@@ -339,6 +360,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "tiny-skia-path": ("Copyright 2008 The Android Open Source Project",),
     "toml": ("Copyright 2017 Serde Developers",),
     "tower": ("Copyright 2017, Twitter Inc.",),
+    "ttf-parser": (HARFBUZZ_LINE,),
     "unicode-bidi": (
         UNICODE_LINE,
         "Copyright 2023 The Mozilla Foundation.",
@@ -384,6 +406,9 @@ WEB_LINES: dict[str, tuple[str, ...]] = {
     "gpui-ui-kit": ("Project: gpui-mobile, https://github.com/itsbalamurali/gpui-mobile",),
 }
 
+# Versions of those crates whose source was read and has only these of the lines.
+LINES_OF_VERSION = {("read-fonts", "0.37.0"): FREETYPE_LINES}  # no Adobe Glyph List
+
 # Versions of those crates whose source was read and has none of the lines. The lock files have these
 # beside, or instead of, a version that has them.
 WITHOUT_LINES = frozenset(
@@ -391,7 +416,6 @@ WITHOUT_LINES = frozenset(
         ("lock_api", "0.5.0"),
         ("parking_lot", "0.13.0"),
         ("parking_lot_core", "0.10.0"),
-        ("read-fonts", "0.37.0"),
         ("rustc-hash", "2.1.3"),
     }
 )
@@ -778,7 +802,7 @@ def find_missing(
     for crate, version in dict.fromkeys(listed):
         if (crate, version) in WITHOUT_LINES:
             continue
-        for line in EMBEDDED_LINES.get(crate, ()) + (WEB_LINES.get(crate, ()) if web else ()):
+        for line in LINES_OF_VERSION.get((crate, version), EMBEDDED_LINES.get(crate, ())) + (WEB_LINES.get(crate, ()) if web else ()):
             if not any(have.startswith(line) for have in contained.get((crate, version), ())):
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "
