@@ -159,6 +159,32 @@ delta against the fork.
    (`shells/photon/src/model/keyboard.rs`, `typed_by`). There, on a Mac, a dead key is typed
    as its mark, and it and the next letter are not combined. The other platforms are as they
    were.
+8. **`src/window.rs`, `src/composition.rs`: a key that types goes to the system first
+   (2026-12-29).** While the focused input handler takes text
+   (`query_prefers_ime_for_printable_keys`), a key that types a character is given to the
+   view's input context before the app's own handlers. The fork did so only with an input
+   source like Japanese (`is_ime_input_source_active`). With any other keyboard the kit's
+   `Input` typed the letter in its own key handler, so the system never saw it: a letter that
+   was held repeated, and the accent menu never came. The character comes back through
+   `insertText:`.
+   - Before such a key too, GPUI draws if it is dirty (item 6), so the letter is typed in the
+     field that has the focus now (Tab and a letter at once).
+   - The input context is told `discardMarkedText` at every change of focus, also with no
+     marked text (item 5 did it only with some). It closes the accent menu of the field that
+     was left; the letter picked there would come to the next field.
+   - A secure text field is left out, as for an input method (`input_method_gets_key_first`,
+     item 6): a letter that is held there repeats.
+   - With Option held only an input source like Japanese goes first: the field has shortcuts
+     on Option and a letter. Keys with Control, Command or Function, and keys that type
+     nothing (Return, Escape, the arrows, Delete), are as before; so is every key while no text
+     field has the focus. A key without a binding does not reach the elements around the field,
+     as before.
+   - GPUI does not count such a key as keyboard use (`last_input_modality`): after a click with
+     the mouse, what is drawn for the keyboard only waits for Tab or an arrow.
+
+   Tests: `shells/photon/tests/text_keys.rs` (a real window, never shown) and the table in
+   `composition.rs`. The accent menu itself was tried by hand with real key events, across Tab
+   and a click too, on the line this comes from: it needs a window in front.
 
 ## Dropping it
 

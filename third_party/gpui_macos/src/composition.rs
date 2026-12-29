@@ -21,8 +21,8 @@ pub(crate) struct Composition<F> {
     marked: bool,
     /// The input context is to discard its marked text, and has not been told yet.
     discarding: bool,
-    /// It is to be told for another reason than a composition left behind (what it allows
-    /// changed), and has not been told yet. Text is taken meanwhile.
+    /// It is to be told for another reason than a composition left behind (the focus moved, or
+    /// what it allows changed), and has not been told yet. Text is taken meanwhile.
     due: bool,
 }
 
@@ -37,10 +37,15 @@ impl<F: Copy + PartialEq> Composition<F> {
     }
 
     /// The text input with focus is `focus` (`None`: there is none), said after every frame.
-    /// Returns whether the input context must now be told to discard its marked text.
+    /// Returns whether the input context must now be told to discard what it has: when the
+    /// focus moved. With no marked text too (delta 8): it may have its accent menu open, for a
+    /// letter that was held in the text input that was left, and the letter picked there would
+    /// come to the one that has the focus now.
     pub(crate) fn focus_is(&mut self, focus: Option<F>) -> bool {
         let moved = std::mem::replace(&mut self.focus, focus) != focus;
-        self.leave(moved)
+        self.due |= moved;
+        self.leave(moved);
+        moved
     }
 
     /// The input context gives text: marked text that is not empty (`marking`), or text to
@@ -107,7 +112,8 @@ mod tests {
     /// A step of a table: what happens, and what the rule must answer.
     #[derive(Clone, Copy, Debug)]
     enum Step {
-        /// A frame ended with this text input focused; whether a discard is due.
+        /// A frame ended with this text input focused; whether the input context is to be told.
+        /// The first one of a table was told long ago.
         Focus(Option<u8>, bool),
         /// Marked text arrives (empty or not) while the field holds marked text or not;
         /// whether it is taken, and whether a discard is due.
@@ -133,7 +139,12 @@ mod tests {
         for (at, step) in steps.iter().enumerate() {
             let said = format!("{name}, step {at}: {step:?}");
             match *step {
-                Focus(focus, discard) => assert_eq!(composition.focus_is(focus), discard, "{said}"),
+                Focus(focus, tell) => {
+                    assert_eq!(composition.focus_is(focus), tell, "{said}");
+                    if at == 0 {
+                        composition.discarded();
+                    }
+                }
                 Mark(text, in_field, taken, discard) => assert_eq!(
                     composition.text(!text.is_empty(), in_field),
                     (taken, discard),
@@ -166,7 +177,7 @@ mod tests {
         run(
             "an ordinary composition, redrawn between its steps",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("k", false, true, false),
                 Focus(a, false),
                 Mark("ka", true, true, false),
@@ -178,30 +189,45 @@ mod tests {
         run(
             "a dead key, and one that is cancelled",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("´", false, true, false),
                 Insert(true, true, false),
                 Mark("´", false, true, false),
                 Mark("", true, true, false),
                 Insert(false, true, false),
-                Focus(b, false),
+                Focus(b, true),
             ],
         );
         run(
             "plain keys and a letter picked from the accent menu are always taken",
             &[
+                Focus(a, true),
+                Insert(false, true, false),
+                Focus(b, true),
+                Insert(false, true, false),
+                Focus(None, true),
+                Insert(false, true, false),
+            ],
+        );
+        run(
+            "a letter is held, and the focus moves while its accent menu is open",
+            &[
+                Focus(a, true),
+                Insert(false, true, false),
                 Focus(a, false),
+                Waiting(false),
+                // Told, though nothing is marked: that closes the menu. Letters are taken.
+                Focus(b, true),
+                Waiting(true),
                 Insert(false, true, false),
-                Focus(b, false),
-                Insert(false, true, false),
-                Focus(None, false),
-                Insert(false, true, false),
+                Discarded,
+                Waiting(false),
             ],
         );
         run(
             "another text input takes focus while a word is composed",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
                 // What the input context still gives before it was told is not taken.
@@ -217,7 +243,7 @@ mod tests {
         run(
             "a dead key marked in one text input, focus to another, then a plain letter",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("´", false, true, false),
                 Focus(b, true),
                 Discarded,
@@ -229,7 +255,7 @@ mod tests {
         run(
             "the same, with the letter's key handled before the input context was told",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("´", false, true, false),
                 Focus(b, true),
                 // The input context still composes: this is the accent with the letter.
@@ -241,7 +267,7 @@ mod tests {
         run(
             "the focus moves in a window that is not key: told when it is key again",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Waiting(false),
                 Focus(b, true),
@@ -259,7 +285,7 @@ mod tests {
         run(
             "text that the input context gives while it is being told is not taken",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
                 // Told now; its word comes back as text to insert before that call returns.
@@ -271,11 +297,11 @@ mod tests {
         run(
             "the focus goes to another text input and back before the input context is told",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
                 // Back again: one discard is owed, not two, and the old word is not taken up.
-                Focus(a, false),
+                Focus(a, true),
                 Waiting(true),
                 Mark("kan", false, false, false),
                 Discarded,
@@ -286,11 +312,11 @@ mod tests {
         run(
             "the focus moves a second time before the input context is told",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
-                Focus(None, false),
-                Focus(Some(3), false),
+                Focus(None, true),
+                Focus(Some(3), true),
                 Waiting(true),
                 Insert(false, false, false),
                 Discarded,
@@ -301,7 +327,7 @@ mod tests {
         run(
             "the input context unmarks while it is still to be told",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
                 Unmarked,
@@ -315,18 +341,18 @@ mod tests {
         run(
             "no text input has focus any more",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(None, true),
                 Discarded,
-                Focus(a, false),
+                Focus(a, true),
                 Insert(false, true, false),
             ],
         );
         run(
             "the text input ended its edit and kept focus",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(a, false),
                 // The field holds no marked text any more: this is the old word going on.
@@ -344,7 +370,7 @@ mod tests {
         run(
             "a dead key, the window's key status lost and regained, then a plain letter",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("´", false, true, false),
                 // Lost: the restriction is lifted, and the window is not key, so the context
                 // is not told yet.
@@ -362,10 +388,10 @@ mod tests {
         run(
             "Tab to another text input, a dead key before the next frame, then its letter",
             &[
-                Focus(a, false),
-                // No composition was left behind: nothing is due, and nothing is discarded.
-                Focus(b, false),
-                Waiting(false),
+                Focus(a, true),
+                Focus(b, true),
+                // The key's own handling tells the context first, so the accent is not discarded.
+                Tell(true, true),
                 Mark("´", false, true, false),
                 Insert(true, true, false),
                 Waiting(false),
@@ -374,8 +400,8 @@ mod tests {
         run(
             "Tab from an ordinary text input to a secure one, a dead key at once, its letter",
             &[
-                Focus(a, false),
-                Focus(b, false),
+                Focus(a, true),
+                Focus(b, true),
                 Restriction,
                 // The key's own handling tells the context first, in a key window.
                 Tell(true, true),
@@ -389,7 +415,7 @@ mod tests {
         run(
             "a plain key before the context was told of a change of what it allows",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Restriction,
                 Insert(false, true, false),
                 Waiting(true),
@@ -405,7 +431,7 @@ mod tests {
         run(
             "a composition left behind in a window that is not key",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Mark("ka", false, true, false),
                 Focus(b, true),
                 // Not key: not told, and it stays to be told however often that is asked.
@@ -423,7 +449,7 @@ mod tests {
         run(
             "a change of what the context allows in a window that is not key",
             &[
-                Focus(a, false),
+                Focus(a, true),
                 Restriction,
                 Tell(false, false),
                 Waiting(true),
@@ -432,30 +458,31 @@ mod tests {
             ],
         );
         run(
-            "a change of focus that leaves no composition behind",
+            "a change of focus that leaves no composition behind: told, once",
             &[
-                Focus(a, false),
-                Focus(b, false),
+                Focus(a, true),
+                Focus(b, true),
+                Tell(true, true),
+                Focus(None, true),
+                Tell(true, true),
                 Tell(true, false),
-                Focus(None, false),
-                Tell(true, false),
-                // Nor after a composition that ended by itself.
-                Focus(a, false),
+                // The same after a composition that ended by itself.
+                Focus(a, true),
                 Mark("´", false, true, false),
                 Insert(true, true, false),
-                Focus(b, false),
-                Tell(true, false),
+                Focus(b, true),
+                Tell(true, true),
             ],
         );
     }
 
     #[test]
-    fn marked_text_that_the_input_context_ended_itself_needs_no_discard() {
+    fn marked_text_that_the_input_context_ended_itself_blocks_nothing() {
         let mut composition = Composition::new();
-        assert!(!composition.focus_is(Some(1)));
+        assert!(composition.focus_is(Some(1)));
         assert_eq!(composition.text(true, false), (true, false));
         composition.unmarked();
-        assert!(!composition.focus_is(Some(2)));
+        assert!(composition.focus_is(Some(2)));
         assert_eq!(composition.text(false, false), (true, false));
     }
 }

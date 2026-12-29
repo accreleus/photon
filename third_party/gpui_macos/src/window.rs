@@ -1811,11 +1811,12 @@ impl PlatformWindow for MacWindow {
         lock.refresh_secure_field();
         let secure_changed = lock.sync_secure_input();
         // What is left of a composition of the text input that had focus is not taken from
-        // here on, until the context has been told to discard it (`composition.rs`). A change
-        // of focus that leaves none behind tells the context nothing: the next key may begin
-        // the new text input's own composition before the context would hear it.
-        let composition_left = lock.composition.focus_is(focus);
-        if secure_changed || composition_left {
+        // here on, until the context has been told to discard it (`composition.rs`). The
+        // context is told of a change of focus that leaves none behind too: its accent menu
+        // may be open. A key that comes first tells it itself, before it can begin the new
+        // text input's own composition (`handle_key_event`).
+        let focus_moved = lock.composition.focus_is(focus);
+        if secure_changed || focus_moved {
             schedule_secure_input_context(&self.0, &lock.foreground_executor);
         }
     }
@@ -1829,8 +1830,8 @@ impl PlatformWindow for MacWindow {
         let mut lock = self.0.as_ref().lock();
         lock.secure_field_focused = false;
         let secure_changed = lock.sync_secure_input();
-        let composition_left = lock.composition.focus_is(None);
-        if secure_changed || composition_left {
+        let focus_moved = lock.composition.focus_is(None);
+        if secure_changed || focus_moved {
             schedule_secure_input_context(&self.0, &lock.foreground_executor);
         }
     }
@@ -2860,6 +2861,17 @@ extern "C" fn handle_volume_key(this: &Object, _: Sel, native_event: id) -> BOOL
     if handled { YES } else { NO }
 }
 
+/// Whether a key press types a character: it has one that is no control character, and no
+/// Control, Command or Function goes with it.
+fn types_text(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    keystroke
+        .key_char
+        .as_ref()
+        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+        && !(modifiers.control || modifiers.function || modifiers.platform)
+}
+
 extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -2901,7 +2913,9 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             // the last frame was drawn for. An event that changes nothing has GPUI draw first
             // if it is dirty, which installs the focused field's input handler. Then the hold
             // on secure event input says what that field is, before the key is handled.
-            if key_down_event.keystroke.key_char.is_none()
+            let types = types_text(&key_down_event.keystroke);
+            if types
+                || key_down_event.keystroke.key_char.is_none()
                 || unsafe { is_ime_input_source_active() }
             {
                 // The modifiers are the event's own (a keystroke leaves Shift out where the
@@ -2960,23 +2974,20 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             // and keys with function, as the input handler swallows them.
             // and keys with platform (Cmd), so that Cmd+key events (e.g. Cmd+`) are not
             // consumed by the IME on non-QWERTY / dead-key layouts.
-            // We also send printable keys to the IME first when an IME input source (e.g. Japanese,
-            // Korean, Chinese) is active and the input handler accepts text input. This prevents
-            // multi-stroke keybindings like `jj` from intercepting keys that the IME should compose
-            // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
-            // it calls `doCommandBySelector:` which routes it back to keybinding matching.
+            // We also send printable keys to the system's text input first when the input handler
+            // accepts text input: with an IME input source (e.g. Japanese, Korean, Chinese), so
+            // that multi-stroke keybindings like `jj` don't intercept keys that the IME should
+            // compose (e.g. typing 'ji' should produce 'じ', not 'jい'); and with any other, so that
+            // a letter that is held opens the accent menu (Photon delta 8). With Option held only
+            // for an IME: the field has shortcuts on Option and a letter. If the system doesn't
+            // handle the key, it calls `doCommandBySelector:` which routes it back to keybinding
+            // matching.
             let is_ime_printable_key = !is_composing
-                && key_down_event
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-                && !key_down_event.keystroke.modifiers.control
-                && !key_down_event.keystroke.modifiers.function
-                && !key_down_event.keystroke.modifiers.platform
+                && types
                 // Photon delta 6: no input method composes in a secure text field.
                 && crate::secure_input::input_method_gets_key_first(secure_field_focused)
-                && unsafe { is_ime_input_source_active() }
+                && (!key_down_event.keystroke.modifiers.alt
+                    || unsafe { is_ime_input_source_active() })
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
                 })
@@ -4229,9 +4240,10 @@ unsafe fn input_source_is_ascii_capable() -> bool {
 ///   left behind by a change of the focused text input, when its text input ended its edit
 ///   while it kept focus, or when what the context allows changes (a secure text field took
 ///   the keyboard or gave it up), the context discards its marked text, and the text input's
-///   own mark is cleared with it. A change of focus that leaves no composition behind tells
-///   the context nothing. It is told in a key window only, where the system hears it; a
-///   window that is not key is told when it is key again (`window_did_change_key_status`).
+///   own mark is cleared with it. It is told the same at a change of focus that leaves no
+///   composition behind, which closes its accent menu (Photon delta 8). It is told in a key
+///   window only, where the system hears it; a window that is not key is told when it is key
+///   again (`window_did_change_key_status`).
 ///   What the context gives of a composition left behind, until it has been told, is not
 ///   taken (`takes_composed_text`).
 /// - While the window holds secure event input, the context allows only Roman keyboard input
