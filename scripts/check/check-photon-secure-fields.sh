@@ -106,6 +106,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     for call in "composition.tells_now(" "composition.restriction_changed()" \
         "composition.discarded()" "input_context_is_out_of_date()" \
         "with_input_handler(&*view, |input_handler| input_handler.unmark_text())" \
+        "|| key_down_event.keystroke.key_char.is_none()" \
         "if secure_field_focused && !tell_context {" "} else if told.forced_unsettled && !switch_pending {"; do
         grep -Fq "$call" "$mac_window" || {
             echo "check-photon-secure-fields: window.rs does not ask $call" >&2
@@ -118,12 +119,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
         echo "check-photon-secure-fields: window.rs does not tell the context before a key" >&2
         exit 1
     }
-    # A change of the focused text input alone tells the context nothing: the two places that
-    # hear of it schedule the telling only for a composition left behind or a change of the
-    # hold, and what the context allows is said to have changed in one place only.
-    [[ "$(grep -Fc "if secure_changed || composition_left {" "$mac_window")" == 2 &&
+    # Every change of the focused text input tells the context, so that no accent menu stays open
+    # for the next field (PHOTON.md, item 8), in the two places that hear of it. A dead key right
+    # after it is not lost: its own handling tells the context first (above). What the context
+    # allows is said to have changed in one place only.
+    [[ "$(grep -Fc "if secure_changed || focus_moved {" "$mac_window")" == 2 &&
+        "$(grep -Fc "let focus_moved = lock.composition.focus_is(" "$mac_window")" == 2 &&
         "$(grep -Fc "composition.restriction_changed()" "$mac_window")" == 1 ]] || {
-        echo "check-photon-secure-fields: window.rs tells the context on a change of focus alone" >&2
+        echo "check-photon-secure-fields: window.rs does not tell the context of every change of focus" >&2
         exit 1
     }
     for rule in input_method_gets_key_first answers_text input_source_to_restore \
