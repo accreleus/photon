@@ -58,7 +58,10 @@ printf '%s' "$rows" >"$root/docs/licenses/gstreamer-macos-runtime.tsv"
 cat >"$tmp/bin/brew" <<'BREW'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$1" == list || "$1" == --repository ]] || echo "$*" >>"$T/calls"
+[[ "$1" == list || "$1" == --repository || "$1" == --cache ]] || echo "$*" >>"$T/calls"
+# As Homebrew does: every call but these remembers the curl it chose, if none is remembered.
+[[ "$1" == list || "$1" == --repository || -e "$T/cache/tool-selection/curl" ]] \
+    || { mkdir -p "$T/cache/tool-selection"; echo "with $(awk '$1 == "openssl@4"' "$T/installed")" >"$T/cache/tool-selection/curl"; }
 fails() { [[ "${BREW_FAILS:-}" == "$1" ]]; }
 pinned() {
     [[ "$(git -C "$T/homebrew-core" rev-parse HEAD)" == "$LOCKED" ]] && return
@@ -70,6 +73,7 @@ case "$1" in
         [[ "$2" == --versions ]]
         if [[ $# == 2 ]]; then cat "$T/installed"; else awk -v p="$3" '$1 == p { print; f = 1 } END { exit !f }' "$T/installed"; fi ;;
     --repository) echo "$T/homebrew-core" ;;
+    --cache) echo "$T/cache" ;;
     update)
         if [[ "$(git -C "$T/homebrew-core" rev-parse --is-shallow-repository 2>/dev/null)" == true ]]; then
             echo "homebrew-core is a shallow clone" >&2
@@ -88,6 +92,11 @@ case "$1" in
         if fails uninstall; then exit 1; fi ;;
     install)
         pinned install
+        # Its own curl was remembered, and openssl@4, which that needs, is gone.
+        if ! grep -q '^openssl@4 ' "$T/installed" && grep -q 'openssl@4' "$T/cache/tool-selection/curl"; then
+            echo "curl: Library not loaded: libssl.4.dylib" >&2
+            exit 1
+        fi
         shift
         for package in "$@"; do
             awk -v p="$package" '$1 == p { f = 1 } END { exit !f }' "$T/installed" && continue
@@ -139,6 +148,12 @@ full_clone "the first run"
 install --yes pkgconf || fail "the second run failed"
 [[ "$(calls)" == "update tap deps fetch install " ]] || fail "a run with nothing to replace called $(calls)"
 full_clone "the second run"
+
+# Homebrew's own curl was in use, and the openssl@4 that it needs is replaced: Homebrew chooses again.
+printf '%s\n' "openssl@4 4.1.0" "curl 8.24.0" "zlib 1.3" >"$tmp/installed"
+rm -rf "$tmp/cache"
+install --yes || fail "the run that replaced openssl@4 under Homebrew's own curl failed"
+runtime_is_locked "curl 8.24.0"
 
 # A lock newer than the clone: its commit is fetched, and the clone stays whole.
 commit relocked
