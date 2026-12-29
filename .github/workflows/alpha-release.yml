@@ -175,7 +175,14 @@ jobs:
           # scripts.
           HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
           for package in "${packages[@]}"; do
-            cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
+            formula="$(brew formula "$package")"
+            cp "$formula" "$SRC/homebrew-formulae/"
+            # A patch that homebrew/core keeps beside its formulae is not a download: it goes to the
+            # path that the formula names, below homebrew-formulae/.
+            while IFS= read -r patch; do
+              mkdir -p "$SRC/homebrew-formulae/$(dirname "$patch")"
+              cp "$(brew --repository homebrew/core)/$patch" "$SRC/homebrew-formulae/$patch"
+            done < <(sed -n 's/^ *file "\(Patches\/[^"]*\)".*/\1/p' "$formula")
           done
           # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
@@ -190,8 +197,9 @@ jobs:
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
           homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               that built each bundled library: their build scripts
-          homebrew-cache/      every source archive, resource and patch those formulae use
+                               that built each bundled library: their build scripts, and in
+                               Patches/ the patches that homebrew/core keeps for them
+          homebrew-cache/      every source archive, resource and patch those formulae download
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
                                the modified libgstapplemedia.dylib
           gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in

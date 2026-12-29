@@ -119,9 +119,9 @@ RTX 5090, session `cc8d1323`) and `docs/evidence/ncr-21-2026-09-03.md` (zero-cop
      ships: the fix is not upstream, so a stock build is still 269 ms, and the client's own
      capability report is what makes the host offer the rung. The report enforces it (2026-11-25):
      on macOS, as on tvOS, `codecs.hevc` is advertised only when the loaded `vtdec_hw` carries
-     the patched plugin's marker (`capability::hevc_advertised`), so a stock release (the
-     packaging default, `PHOTON_PATCHED_APPLEMEDIA=0`) reports no HEVC; `PHOTON_ALLOW_STOCK_HEVC`
-     overrides that in debug builds only.
+     the patched plugin's marker (`capability::hevc_advertised`), so a build with the stock
+     plugin (`PHOTON_PATCHED_APPLEMEDIA=0`) reports no HEVC. Releases carry the patched one.
+     `PHOTON_ALLOW_STOCK_HEVC` overrides that in debug builds only.
   2. **AV1 segfaults the process** inside GStreamer's own `libgstapplemedia.dylib`
      (`create_format_description_from_codec_data` ← `gst_vtdec_handle_frame`, `EXC_BAD_ACCESS` at
      `0x2`) on the first frame handed to `vtdec`, on an M4 Pro whose

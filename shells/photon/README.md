@@ -591,8 +591,9 @@ AV1, Opus, the Metal tail) from the bundled runtime and fails the build if one d
 The default is a dev bundle: cargo profile `dev-app` (optimised, `debug_assertions` on, so the
 `.dev` Keychain services, `PHOTON_DEV_*` and `--forget-dev-keychain` are in it), bundle id
 `com.quasar.photon.gpui.dev`, the patched applemedia plugin (#116; built on demand, needs meson
-and ninja). `--release` is the plain release profile, `com.quasar.photon.gpui`, stock applemedia
-unless `PHOTON_PATCHED_APPLEMEDIA=1`, and refuses dev features. Neither is notarized.
+and ninja). `--release` is the plain release profile, `com.quasar.photon.gpui`, the
+same plugin (a failed build of it stops the script; `PHOTON_PATCHED_APPLEMEDIA=0` for the stock one),
+and refuses dev features. Neither is notarized.
 
 Signing: `PHOTON_SIGN_IDENTITY`, else an Apple Development / Developer ID identity, else the
 self-signed "Quasar Dev" (`scripts/dev/dev-cert.sh`), else ad hoc. Only an Apple-issued identity

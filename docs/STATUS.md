@@ -178,15 +178,12 @@ stated otherwise.
   runners are materially more expensive." Required PR/push CI still runs macOS runners
   (`runs-on: macos-latest` / `macos-14` / `macos-15` in the same file) — whether that spend is
   acceptable at the project's current CI volume is a maintainer call, not one recorded in-repo.
-- **Ship the patched `applemedia` plugin in signed releases, and submit the upstream MR.**
+- **Submit the `applemedia` patches upstream.**
   `docs/upstream/gst-plugins-bad-vtdec-hevc-dpb.md`: three of four patches are prepared and ready to
-  submit to `gitlab.freedesktop.org/gstreamer/gstreamer` but require a maintainer's GitLab account
-  ("written by an agent working in this repo... a maintainer submits them"). Separately,
-  `scripts/release/package-macos.sh` does not reference the patched plugin at all today — dev builds stage
-  it by default (`scripts/dev/dev-app.sh`) but signed releases currently ship stock `libgstapplemedia`,
-  meaning HEVC decodes ~267 ms late in a shipped build unless this is deliberately changed. Tracked
-  on [issue #116](https://github.com/accreleus/photon/issues/116)'s latest comment ("Still open:
-  submit the patch upstream... decide whether signed releases ship the patched plugin").
+  submit to `gitlab.freedesktop.org/gstreamer/gstreamer` but require a maintainer's GitLab account.
+  Releases carry the patched plugin without waiting for that: `scripts/release/package-macos.sh` stops
+  when the app has another one. Tracked on
+  [issue #116](https://github.com/accreleus/photon/issues/116).
 - **iOS: LGPL and App Store distribution.** No decision or research doc exists yet on whether the
   macOS shell's dynamically-linked LGPL GStreamer stack (`docs/licenses/gstreamer-macos.md`) is
   compatible with an App Store-distributed iOS binary, and the iOS shell currently has no media
