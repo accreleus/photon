@@ -54,6 +54,13 @@ date, and distribution regions. Because a GitHub Release is publicly downloadabl
 enforcement, the record must explicitly approve `public_worldwide` distribution and include the
 `worldwide` region.
 
+## OpenSSL's configuration
+
+OpenSSL reads `Photon.app/Contents/Resources/openssl.cnf` and no other configuration: the app sets
+`OPENSSL_CONF` to that place itself, over a value from your shell. The app has no file there, which means
+OpenSSL's defaults. To use your own, put it there and sign the app again. An OpenSSL that you build yourself and
+put into the app reads the same file, whatever folder is built into it.
+
 ## Modified LGPL binaries: the patched `applemedia` plugin
 
 Photon ships `libgstapplemedia.dylib` built from patched `gst-plugins-bad` sources instead of
