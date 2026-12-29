@@ -1,0 +1,16 @@
+Notice from: https://github.com/freetype/freetype@57617782464411201ce7bbc93b086c1b4d7d84a5:src/psaux/pshints.c, file header
+It is also the header of src/psaux/psintrp.c. These files have the same text under other years:
+
+src/psaux/psfixed.h, src/psaux/pshints.h, src/psaux/psstack.c:
+Copyright 2007-2013 Adobe Systems Incorporated.
+
+src/psaux/psblues.h:
+Copyright 2009-2013 Adobe Systems Incorporated.
+
+src/psaux/psblues.c:
+Copyright 2009-2014 Adobe Systems Incorporated.
+
+src/psaux/psft.c:
+Copyright 2013-2014 Adobe Systems Incorporated.
+
+LICENSE.TXT is the FreeType Project License, which has a section of its own.
