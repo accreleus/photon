@@ -26,7 +26,7 @@ xml/Value.xml
 xml/schemas/Types.xml
 
 src/bus.rs of atspi-proxies was made from org.a11y.Bus and org.a11y.Status, which are described in
-bus/at-spi-bus-launcher.c of at-spi2-core. Its header:
+bus/at-spi-bus-launcher.c of at-spi2-core. Its header begins:
 
 at-spi-bus-launcher: Manage the a11y bus as a child process
 
@@ -36,3 +36,51 @@ This library is free software; you can redistribute it and/or
 modify it under the terms of the GNU Lesser General Public
 License as published by the Free Software Foundation; either
 version 2.1 of the License, or (at your option) any later version.
+
+The descriptions in atspi-common and atspi-proxies are largely the same sentences as those in the files below, of
+at-spi2-core too, which also have the names and numbers of roles, states and relations. What they say of their licence
+and their holders:
+
+GNU Lesser General Public License, version 2.1 or later:
+
+atspi/atspi-constants.h:
+Copyright 2010, 2011 Novell, Inc.
+Copyright (c) 2012 SUSE LINUX Products GmbH, Nuernberg, Germany.
+
+atspi/atspi-accessible.c:
+Copyright 2001, 2002 Sun Microsystems Inc.,
+Copyright 2001, 2002 Ximian, Inc.
+Copyright 2010, 2011 Novell, Inc.
+
+atspi/atspi-component.c:
+Copyright 2001, 2002 Sun Microsystems Inc.,
+Copyright 2001, 2002 Ximian, Inc.
+
+atspi/atspi-collection.c:
+Copyright 2007 IBM Corp.
+Copyright 2010, 2011 Novell, Inc.
+
+atspi/atspi-types.h:
+Copyright 2002 Ximian, Inc.
+
+GNU Library General Public License, version 2 or later:
+
+atk/atkobject.h:
+Copyright 2001 Sun Microsystems Inc.
+
+atk/atkstate.h:
+Copyright 2001 Sun Microsystems Inc.
+
+atk/atkcomponent.h:
+Copyright 2001 Sun Microsystems Inc.
+
+atk/atkrelationtype.h:
+Copyright 2002 Sun Microsystems Inc.
+
+GNU Lesser General Public License, version 2 or later:
+
+atk/atkcomponent.c:
+Copyright 2001 Sun Microsystems Inc.
+
+atk/atkaction.c:
+Copyright 2001 Sun Microsystems Inc.

@@ -17,6 +17,14 @@ Mozilla Public License 2.0 (MPL-2.0): 1 crate(s)
 Unicode License v3 (Unicode-3.0): 1 crate(s)
 zlib License (Zlib): 1 crate(s)
 
+In code of other projects inside these crates, which has sections of its own at the end:
+BSD-2-Clause: 2 section(s)
+MIT: 2 section(s)
+SunPro: 2 section(s)
+LGPL-2.0-or-later: 1 section(s)
+Sun: 1 section(s)
+SunSoft: 1 section(s)
+
 ================================================================================
 Apache License 2.0 (Apache-2.0)
 
@@ -2618,3 +2626,30 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+LGPL-2.0-or-later: code of another project inside a crate
+
+Contained in:
+  * gstreamer-video 0.25.4: src/video_vbi.rs, two formulas from GStreamer
+
+Notice from: https://gitlab.freedesktop.org/gstreamer/gstreamer@1.24.0:subprojects/gst-plugins-base/gst-libs/gst/video/video-info.c, file header
+
+Copyright (C) <1999> Erik Walthinsen <omega@cse.ogi.edu>
+Library       <2002> Ronald Bultje <rbultje@ronald.bitfreak.net>
+Copyright (C) 2007 David A. Schleef <ds@schleef.org>
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Library General Public
+License as published by the Free Software Foundation; either
+version 2 of the License, or (at your option) any later version.
+
+This library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Library General Public License for more details.
+
+You should have received a copy of the GNU Library General Public
+License along with this library; if not, write to the
+Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
+Boston, MA 02110-1301, USA.
