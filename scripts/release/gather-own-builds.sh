@@ -85,6 +85,7 @@ rebuild() {
     cp -R "$folder/." "$copy/"
     if ! bash "$copy/$script" >"$copy/output" 2>&1; then
         tail -20 "$copy/output" >&2
+        rm -rf "$copy"
         echo "ERROR: $script does not run from $(basename "$folder")" >&2
         exit 1
     fi
@@ -92,6 +93,7 @@ rebuild() {
         || python3 -B "$REPO_ROOT/scripts/release/mach_o_same_code.py" "$copy/$built" "$REPO_ROOT/$built"; then
         echo "==> $(basename "$folder"): its script runs from there and makes the same $library"
     else
+        rm -rf "$copy"
         echo "ERROR: $(basename "$folder") does not make the $library that the app was built with" >&2
         exit 1
     fi
