@@ -1114,3 +1114,69 @@ fn the_decode_alerts_follow_the_banner() {
     assert_eq!(alerts[0].tone, Tone::Critical);
     assert!(!alerts[0].dismissable);
 }
+
+/// A mid-stream sign-in expiry or revocation shows one plain, dismissable warning banner — never a
+/// permanent critical "The server reported a problem / authentication failed" card. Other control
+/// problems keep their existing server banner.
+#[test]
+fn mid_stream_authentication_problem_shows_plain_dismissable_warning() {
+    use crate::device::Form;
+    use quasar_client_core::player::{PlayerProblem, ProblemKind};
+
+    let problem = |kind: ProblemKind, message: &str| PlayerProblem {
+        kind,
+        message: message.into(),
+        retryable: false,
+        launch_failure: None,
+        launch_refusal: None,
+        home_in_use_reason: None,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version: None,
+        latest_client_version: None,
+        server_failure: None,
+    };
+
+    let session = classified(ClientHealth::Smooth, Some(60.0));
+    let mut state = PlayerState {
+        problem: Some(problem(
+            ProblemKind::Authentication,
+            "authentication failed",
+        )),
+        ..PlayerState::default()
+    };
+    let readout = Readout::of(&state, &session);
+
+    let desktop = alerts(&state, &session, &readout, None, Form::Desktop);
+    assert_eq!(desktop.len(), 1, "{desktop:?}");
+    assert_eq!(desktop[0].kind, AlertKind::Server);
+    assert_eq!(desktop[0].tone, Tone::Warning);
+    assert_eq!(desktop[0].title, "Your sign-in has expired");
+    assert_eq!(
+        desktop[0].message,
+        "The game goes on; sign in again when you are done."
+    );
+    assert!(desktop[0].dismissable);
+    assert!(!desktop[0].message.contains("authentication failed"));
+
+    // On a TV the remote cannot focus the banner, so it clears itself on its timer instead.
+    let tv = alerts(&state, &session, &readout, None, Form::Tv);
+    assert_eq!(tv.len(), 1);
+    assert!(!tv[0].dismissable);
+
+    // At most one alert carries `dismissable: true` at once so `HUD_ALERT_DISMISS` stays unique.
+    let with_decode = alerts(&state, &session, &readout, DECODE, Form::Desktop);
+    assert_eq!(
+        with_decode.iter().filter(|alert| alert.dismissable).count(),
+        1,
+        "{with_decode:?}"
+    );
+
+    // Non-auth control problems keep the existing server banner.
+    state.problem = Some(problem(ProblemKind::Control, "unexpected server error"));
+    let other = alerts(&state, &session, &readout, None, Form::Desktop);
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].tone, Tone::Critical);
+    assert_eq!(other[0].title, "The server reported a problem");
+    assert!(!other[0].dismissable);
+}

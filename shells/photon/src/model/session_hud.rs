@@ -61,6 +61,11 @@ pub(super) struct HudState {
     fallback_note_shown: bool,
     /// The device-health banner: raised and cleared with hysteresis, and put away by a tap.
     health: hud::HealthBanner,
+    /// When the mid-stream sign-in-expired banner first showed (model clock, ms), and whether the
+    /// player put it away (or its display window ran out while captured / on TV). Reset per
+    /// session by [`AppModel::reset_hud`].
+    auth_notice_shown_at: Option<u64>,
+    auth_notice_dismissed: bool,
     /// This session has been on screen, and the focus was asked for its picture
     /// ([`AppModel::follow_hud`]).
     focus_asked: bool,
@@ -529,7 +534,9 @@ impl AppModel {
                 return Ok(());
             }
             elements::HUD_ALERT_DISMISS => {
-                self.hud.health.dismiss();
+                if !self.hud.health.dismiss() {
+                    self.hud.auth_notice_dismissed = true;
+                }
                 return Ok(());
             }
             elements::HUD_MENU => {
@@ -923,6 +930,32 @@ impl AppModel {
         if self.hud.health.expire(now) {
             changed = true;
         }
+        let has_auth_problem = state.problem.as_ref().is_some_and(|problem| {
+            problem.kind == quasar_client_core::player::ProblemKind::Authentication
+        });
+        if session.phase == PlaybackPhase::Playing {
+            if has_auth_problem {
+                if self.hud.auth_notice_shown_at.is_none() {
+                    self.hud.auth_notice_shown_at = Some(now);
+                    changed = true;
+                }
+            } else if self.hud.auth_notice_shown_at.is_some() || self.hud.auth_notice_dismissed {
+                // The auth problem cleared (e.g., a single spurious 401 recovered), so reset the
+                // per-episode state and allow a real expiry later in the session to show once.
+                self.hud.auth_notice_shown_at = None;
+                self.hud.auth_notice_dismissed = false;
+                changed = true;
+            }
+        }
+        if !self.hud.auth_notice_dismissed
+            && self
+                .hud
+                .auth_notice_shown_at
+                .is_some_and(|shown_at| now.saturating_sub(shown_at) >= hud::HEALTH_SHOWN_MS)
+        {
+            self.hud.auth_notice_dismissed = true;
+            changed = true;
+        }
         if self.hud.open.and_then(Open::tab) == Some(HudTab::Stats)
             && session.phase == PlaybackPhase::Playing
             && now >= self.hud.verdict_due_ms
@@ -1033,6 +1066,14 @@ impl AppModel {
                     self.hud.health.shown(),
                     self.form(),
                 ));
+                if self.hud.auth_notice_dismissed
+                    && session.phase == PlaybackPhase::Playing
+                    && state.problem.as_ref().is_some_and(|problem| {
+                        problem.kind == quasar_client_core::player::ProblemKind::Authentication
+                    })
+                {
+                    alerts.retain(|alert| alert.kind != hud::AlertKind::Server);
+                }
                 // The chosen output went mid-session (U12): said over the picture, as a toast
                 // is over the frame.
                 if let Some(reason) = session

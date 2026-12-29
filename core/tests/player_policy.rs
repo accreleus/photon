@@ -409,6 +409,10 @@ impl ControlPlane for FakeControl {
         }
     }
 
+    fn forget_token(&mut self) {
+        self.token = None;
+    }
+
     fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure> {
         if let Some(hang) = self.report_hang {
             let limit = *self.request_limit.lock().unwrap();
@@ -22570,4 +22574,772 @@ mod stall_clocks {
             assert_eq!(rig.phase(), expected, "up for {before} before the 4401");
         }
     }
+}
+
+/// Mid-stream token expiry (`401`): the stream stays `Playing`, per-session `GET /v1/sessions/{id}`
+/// polling latches off after the first confirmed `401`, and when the host ends the session with
+/// `CloseCode::Normal`, `await_end_reason` and `attempt_server_release` each stop after 1 attempt
+/// (no 4× read loop, no 28 s `Stopping` retry), the dead token is forgotten, and the player moves
+/// cleanly to `SignedOut` / `PlayerScreen::SignIn` without a release-leak error replacing the clean
+/// end.
+#[test]
+fn mid_stream_401_from_expiry_latches_polling_keeps_playing_and_signs_out_cleanly_on_bye() {
+    use quasar_client_core::player::{AuthenticationState, PlayerScreen, TokenExpiry};
+
+    let t0_unix_ms: i64 = 1_798_502_400_000;
+    let expires_at = t0_unix_ms + 6 * 60 * 1_000;
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(expires_at))));
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    assert!(rig.player.session_token().is_some());
+
+    rig.tick_at(100, t0_unix_ms);
+    rig.launch();
+    rig.tick_at(200, t0_unix_ms + 100);
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick_at(300, t0_unix_ms + 200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(rig.player.state().problem, None);
+
+    // Token reaches expires_at mid-stream: server returns 401 on every subsequent session read.
+    let expired_unix_ms = expires_at + 60_000;
+    armed.lock().unwrap().session_reads = [
+        Err(ControlFailure::Authentication),
+        Err(ControlFailure::Authentication),
+        Err(ControlFailure::Authentication),
+        Err(ControlFailure::Authentication),
+    ]
+    .into();
+    let reads_before = rig.control.lock().unwrap().session_reads;
+    rig.tick_at(1_000, expired_unix_ms);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 1,
+        "first heartbeat observes the 401"
+    );
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "stream keeps playing");
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+    assert!(matches!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedIn {
+            expiry: TokenExpiry::Expired,
+            ..
+        }
+    ));
+
+    // Subsequent heartbeats while live do not keep hammering GET /v1/sessions/{id}.
+    for step in 1..=5_u64 {
+        rig.tick_at(1_000 + step * 500, expired_unix_ms + (step * 500) as i64);
+    }
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 1,
+        "per-session poll stays latched after 401"
+    );
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    // Host sends normal bye: end-reason wait stops after 1 read, DELETE stops after 1 attempt,
+    // no 28 s `Stopping` wait, no release-leak error, dead token forgotten, cleanly SignedOut.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+    rig.tick_at(4_000, expired_unix_ms + 3_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopped,
+        "finished immediately on the first tick, not pinned in Stopping"
+    );
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 2,
+        "await_end_reason made exactly 1 read on 401, not 4"
+    );
+    assert_eq!(
+        rig.control.lock().unwrap().stops.len(),
+        1,
+        "attempt_server_release made exactly 1 DELETE on 401, not 10"
+    );
+    assert_eq!(
+        rig.control.lock().unwrap().sign_outs,
+        0,
+        "dead token is forgotten locally without a doomed logout request"
+    );
+    assert!(
+        rig.player.session_token().is_none(),
+        "dead token must be forgotten"
+    );
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    let problem = rig.player.state().problem.clone().expect("sign-in prompt");
+    assert_eq!(problem.kind, ProblemKind::Authentication);
+    assert_eq!(problem.message, "Your sign-in has expired. Sign in again.");
+    assert!(
+        !problem.message.contains("did not confirm"),
+        "host bye must not be replaced by a release error: {}",
+        problem.message
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Mid-stream token revocation while the token's local `expires_at` is still far in the future
+/// (`TokenExpiry::Fresh`): polling latches after 1 `401`, media keeps playing, and a reconnect
+/// that needs the control plane (signaling token mint) still hits the server, surfaces the
+/// failure, forgets the dead token, and signs out cleanly.
+#[test]
+fn mid_stream_401_from_revocation_latches_poll_and_surfaces_on_reconnect_mint() {
+    use quasar_client_core::player::{AuthenticationState, PlayerScreen, TokenExpiry};
+
+    let t0_unix_ms: i64 = 1_798_502_400_000;
+    let far_future = t0_unix_ms + 24 * 60 * 60 * 1_000;
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(far_future))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+
+    rig.tick_at(100, t0_unix_ms);
+    rig.launch();
+    rig.tick_at(200, t0_unix_ms + 100);
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick_at(300, t0_unix_ms + 200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    // Server revokes the token while it is still locally Fresh.
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    let reads_before = rig.control.lock().unwrap().session_reads;
+    rig.tick_at(1_000, t0_unix_ms + 900);
+    rig.tick_at(1_500, t0_unix_ms + 1_400);
+    rig.tick_at(2_000, t0_unix_ms + 1_900);
+    assert_eq!(rig.control.lock().unwrap().session_reads, reads_before + 1);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(matches!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedIn {
+            expiry: TokenExpiry::Fresh,
+            ..
+        }
+    ));
+
+    // A signaling drop forces a control-plane mint: must still attempt mint, fail on 401,
+    // forget the dead token, and sign out to the SignIn screen.
+    armed.lock().unwrap().mint = Some(ControlFailure::Authentication);
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4401 }]);
+    rig.tick_at(2_500, t0_unix_ms + 2_400);
+    // Advance past any reattach schedule so the mint runs.
+    let mut now = 2_500_u64;
+    while rig.control.lock().unwrap().mints == 0 && now < 20_000 {
+        now += 500;
+        rig.tick_at(now, t0_unix_ms + now as i64);
+    }
+    assert_eq!(
+        rig.control.lock().unwrap().mints,
+        1,
+        "reconnect still hits the control plane"
+    );
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    let problem = rig.player.state().problem.clone().expect("sign-in prompt");
+    assert_eq!(problem.kind, ProblemKind::Authentication);
+    assert_eq!(problem.message, "Your sign-in has expired. Sign in again.");
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// First `401` arrives during `await_end_reason` after a host `bye` (no prior mid-stream poll
+/// failure): stops after 1 end-reason read and 1 `DELETE`, forgets the token, and signs out
+/// cleanly without a release error replacing the clean end.
+#[test]
+fn a_401_at_end_reason_stops_after_one_read_and_one_release_attempt() {
+    use quasar_client_core::player::{AuthenticationState, PlayerScreen};
+
+    let mut control = running_control();
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    assert_eq!(rig.player.state().problem, None);
+
+    // Token dies right as the host sends normal bye: the same-tick poll succeeds or is skipped
+    // once we script the poll to succeed once and then fail on end-reason read.
+    armed.lock().unwrap().session_reads = [
+        Ok(record(ServerSessionState::Running)),
+        Err(ControlFailure::Authentication),
+    ]
+    .into();
+    let reads_before = rig.control.lock().unwrap().session_reads;
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+    rig.tick(2_000);
+
+    assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 2,
+        "1 live poll + 1 end-reason read (stopped on 401, not 4 reads)"
+    );
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    let problem = rig.player.state().problem.clone().expect("sign-in prompt");
+    assert_eq!(problem.kind, ProblemKind::Authentication);
+    assert_eq!(problem.message, "Your sign-in has expired. Sign in again.");
+    assert!(!problem.message.contains("did not confirm"));
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Client-initiated `Stop` and active-stream failure whose release `DELETE` receives `401`:
+/// stop after 1 `DELETE` (no 28 s retry), forget the dead token and sign out, AND keep the
+/// "may still hold this session" note (the host's own timeout must reclaim the session).
+#[test]
+fn a_401_at_release_stops_after_one_attempt_and_keeps_may_still_hold_session_note() {
+    use quasar_client_core::player::{AuthenticationState, PlayerScreen};
+
+    // Case 1: user-initiated Stop while token is rejected on DELETE.
+    let mut control = running_control();
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    let session_id = rig.player.state().session.as_ref().unwrap().id.unwrap();
+
+    rig.player.dispatch(PlayerAction::Stop);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopped,
+        "must not stay pinned in Stopping on 401"
+    );
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    let problem = rig.player.state().problem.clone().expect("release note");
+    assert!(
+        problem.message.contains("may still hold this session")
+            && problem.message.contains(&session_id.to_string())
+            && problem.message.contains("after 1 attempt"),
+        "must preserve unconfirmed-release note after 1 attempt: {}",
+        problem.message
+    );
+    // Further ticks must never retry DELETE.
+    rig.tick(10_000);
+    rig.tick(40_000);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Case 2: active-stream media failure whose release DELETE receives 401.
+    let mut control = running_control();
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    let session_id = rig.player.state().session.as_ref().unwrap().id.unwrap();
+
+    rig.media.emit([CandidateEvent::Failed {
+        message: "decoder lost".into(),
+        kind: FailureKind::Pipeline,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    let problem = rig
+        .player
+        .state()
+        .problem
+        .clone()
+        .expect("media + leak note");
+    assert_eq!(problem.kind, ProblemKind::Media);
+    assert!(
+        problem.message.contains("decoder lost")
+            && problem.message.contains("may still hold this session")
+            && problem.message.contains(&session_id.to_string()),
+        "must keep media failure and unconfirmed-release note: {}",
+        problem.message
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// The mid-stream poll latch and single-attempt short-circuits are strictly for `401`: `5xx` and
+/// network errors keep retrying on the session poll, across all 4 end-reason reads, and across the
+/// `DELETE` release backoff just as before.
+#[test]
+fn transient_5xx_and_network_errors_still_retry_poll_end_reason_and_release() {
+    use quasar_client_core::player::AuthenticationState;
+
+    // 1. Mid-stream session poll retries on 5xx and clears transient problem on recovery.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+
+    armed.lock().unwrap().session_reads = [
+        Err(ControlFailure::other("503 service unavailable", true)),
+        Err(ControlFailure::other("503 service unavailable", true)),
+        Err(ControlFailure::other("503 service unavailable", true)),
+    ]
+    .into();
+    let reads_before = rig.control.lock().unwrap().session_reads;
+    rig.tick(2_000);
+    rig.tick(2_500);
+    rig.tick(3_000);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 3,
+        "5xx must not latch the session poll"
+    );
+    assert!(rig.player.session_token().is_some());
+    assert!(matches!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedIn { .. }
+    ));
+    rig.tick(3_500);
+    assert_eq!(
+        rig.player.state().problem,
+        None,
+        "recovery after 5xx clears the transient problem"
+    );
+
+    // 2. End-reason wait still retries all 4 reads on a network / 5xx error.
+    let reads_before_bye = rig.control.lock().unwrap().session_reads;
+    armed.lock().unwrap().session_reads = [
+        Ok(record(ServerSessionState::Running)),
+        Err(ControlFailure::other("connection reset", true)),
+        Err(ControlFailure::other("connection reset", true)),
+        Err(ControlFailure::other("connection reset", true)),
+        Err(ControlFailure::other("connection reset", true)),
+    ]
+    .into();
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+    rig.tick(4_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopping,
+        "read 1 failed transiently; still waiting"
+    );
+    rig.tick(4_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping, "read 2");
+    rig.tick(5_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping, "read 3");
+    rig.tick(5_500);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopped,
+        "settled after all 4 reads"
+    );
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before_bye + 5,
+        "1 live poll + all 4 end-reason reads"
+    );
+    assert!(rig.player.session_token().is_some());
+
+    // 3. Release DELETE still retries with backoff on 5xx / network error.
+    let mut control = running_control();
+    control.stop_failures = 2;
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.player.dispatch(PlayerAction::Stop);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 2);
+    rig.tick(3_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert_eq!(rig.control.lock().unwrap().stops.len(), 3);
+    assert!(rig.player.session_token().is_some());
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 4. 429 rate-limit responses also keep retrying (not latched like 401).
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    let rate_limit = || ControlFailure::Other {
+        message: "rate limited".into(),
+        retryable: true,
+        retry_after_secs: Some(2),
+    };
+    armed.lock().unwrap().session_reads = [Err(rate_limit()), Err(rate_limit())].into();
+    let reads_before = rig.control.lock().unwrap().session_reads;
+    rig.tick(2_000);
+    rig.tick(2_500);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_before + 2,
+        "429 must not latch the session poll"
+    );
+    assert!(rig.player.session_token().is_some());
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Spurious single 401 (e.g., transient server DB error) on a still-valid token:
+/// - Any succeeding authenticated call (DELETE on Stop, end-reason read on Bye, SwapApp, or the
+///   30 s confirmation re-check) clears `session_auth_lost` and keeps the user signed in.
+/// - A swap that succeeds after a spurious 401 resumes polling and returns to `Playing`.
+/// - If the 30 s confirmation re-check also returns 401, the latch becomes permanent (0 further
+///   polls).
+#[test]
+fn spurious_single_401_clears_on_authenticated_success_and_slow_recheck_confirms_revocation() {
+    use quasar_client_core::player::{AuthenticationState, LibraryState, ProfilesState};
+
+    let t0_unix_ms: i64 = 1_798_502_400_000;
+    let far_future = t0_unix_ms + 24 * 60 * 60 * 1_000;
+
+    // Case 1: single 401 mid-stream, then user Stop where DELETE succeeds -> stays SignedIn.
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(far_future))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.tick_at(100, t0_unix_ms);
+    rig.play();
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick_at(2_000, t0_unix_ms + 1_900);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.player.dispatch(PlayerAction::Stop);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert!(
+        matches!(
+            rig.player.state().authentication,
+            AuthenticationState::SignedIn { .. }
+        ),
+        "a successful DELETE proves the token is still valid"
+    );
+    assert!(rig.player.session_token().is_some());
+    assert_eq!(rig.player.state().problem, None);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Case 2: single 401 mid-stream, then SwapApp succeeds -> clears latch so swap finishes.
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(far_future))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.tick_at(100, t0_unix_ms);
+    rig.play();
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick_at(2_000, t0_unix_ms + 1_900);
+    let reads_after_401 = rig.control.lock().unwrap().session_reads;
+
+    let other_app = Uuid::from_u128(0xdead_beef);
+    rig.player
+        .dispatch(PlayerAction::SwapApp { app_id: other_app });
+    assert_eq!(rig.phase(), PlaybackPhase::Swapping);
+    rig.tick_at(2_500, t0_unix_ms + 2_400);
+    assert!(
+        rig.control.lock().unwrap().session_reads > reads_after_401,
+        "successful SwapApp must resume polling"
+    );
+    assert_eq!(rig.player.state().problem, None);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Case 3: single 401 on locally fresh token -> slow 30 s re-check succeeds -> recovers.
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(far_future))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.tick_at(100, t0_unix_ms);
+    rig.play();
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick_at(2_000, t0_unix_ms + 1_900);
+    let reads_after_401 = rig.control.lock().unwrap().session_reads;
+    rig.tick_at(31_500, t0_unix_ms + 31_400);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_after_401,
+        "no re-check before 30 s"
+    );
+    rig.tick_at(32_000, t0_unix_ms + 31_900);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_after_401 + 1,
+        "slow re-check runs at 30 s"
+    );
+    assert_eq!(
+        rig.player.state().problem,
+        None,
+        "successful re-check clears the authentication banner"
+    );
+
+    // Case 4: second 401 at the 30 s re-check confirms revocation -> latched permanently (0 further
+    // polls even minutes later), and after sign-out library/profiles are cleared and a new sign-in
+    // starts a fresh session that polls normally.
+    let mut control = running_control();
+    control.sign_in = Some(Ok(sign_in_result(Some(far_future))));
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.tick_at(100, t0_unix_ms);
+    rig.play();
+    rig.player
+        .dispatch(PlayerAction::LoadLibrary { now_unix_ms: 0 });
+    rig.player.dispatch(PlayerAction::LoadProfiles);
+    assert!(matches!(
+        rig.player.state().library,
+        LibraryState::Ready { .. }
+    ));
+    assert!(matches!(
+        rig.player.state().profiles,
+        ProfilesState::Ready(_)
+    ));
+    armed.lock().unwrap().session_reads = [
+        Err(ControlFailure::Authentication),
+        Err(ControlFailure::Authentication),
+        Err(ControlFailure::Authentication),
+    ]
+    .into();
+    rig.tick_at(33_000, t0_unix_ms + 32_900);
+    let after_first = rig.control.lock().unwrap().session_reads;
+    rig.tick_at(63_000, t0_unix_ms + 62_900);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        after_first + 1,
+        "one confirmation poll at +30 s"
+    );
+    rig.tick_at(120_000, t0_unix_ms + 119_900);
+    rig.tick_at(300_000, t0_unix_ms + 299_900);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        after_first + 1,
+        "confirmed 401 stays latched permanently for the rest of the session"
+    );
+
+    // End session via host bye (401 on end-reason read + DELETE) -> signs out & clears caches.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+    rig.tick_at(301_000, t0_unix_ms + 300_900);
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().library, LibraryState::Unloaded);
+    assert_eq!(rig.player.state().profiles, ProfilesState::Unloaded);
+
+    // Sign in again and start a new session -> latch must have reset so polling works normally.
+    rig.player.dispatch(PlayerAction::SignIn {
+        email: "player@example.com".into(),
+        password: "pw".into(),
+    });
+    rig.play();
+    let reads_new = rig.control.lock().unwrap().session_reads;
+    rig.tick_at(310_000, t0_unix_ms + 309_900);
+    rig.tick_at(310_500, t0_unix_ms + 310_400);
+    assert_eq!(
+        rig.control.lock().unwrap().session_reads,
+        reads_new + 2,
+        "new session polls normally after prior 401 sign-out"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Every session-ending path after a mid-stream `401` signs out cleanly and satisfies
+/// `check_invariants()`: retried DELETE (`503` -> `401`), `TakenOver` (`4410`), `Detach`, and
+/// server-already-stopping (`game_exited`) + `401` on `DELETE` (no false leak note).
+#[test]
+fn all_session_endings_after_401_sign_out_cleanly_and_avoid_false_leak_note() {
+    use quasar_client_core::player::{AuthenticationState, PlayerScreen};
+
+    // 1. Active stream failure where first DELETE gets 503 (retrying) and retry gets 401 ->
+    // `retry_terminal_cleanup` finishes cleanup and `finish_dispatch` signs out.
+    let mut control = running_control();
+    control.stop_failures = 1;
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.media.emit([CandidateEvent::Failed {
+        message: "pipeline lost".into(),
+        kind: FailureKind::Pipeline,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    assert!(
+        matches!(
+            rig.player.state().authentication,
+            AuthenticationState::SignedIn { .. }
+        ),
+        "still signed in while 503 release retry is pending"
+    );
+    rig.tick(3_000);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 2. TakenOver (4410) after a mid-stream 401 signs out cleanly.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4410 }]);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::TakenOver);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 3. Detach after a mid-stream 401 preserves the latch across reset_media_runtime and signs out.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    rig.player.dispatch(PlayerAction::Detach);
+    assert!(rig.player.session_token().is_none());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    assert_eq!(rig.player.state().screen(), PlayerScreen::SignIn);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 4. Server poll already reported `Stopping` (`game_exited`), then DELETE gets 401 ->
+    // no false "may still hold this session" note, and signs out cleanly.
+    let mut control = running_control();
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    armed.lock().unwrap().session_reads = [Ok(SessionRecord {
+        state: ServerSessionState::Stopping,
+        end_reason: Some(SessionEndReason::GameExited),
+        ..record(ServerSessionState::Stopping)
+    })]
+    .into();
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    let problem = rig.player.state().problem.clone().expect("sign-in prompt");
+    assert_eq!(problem.message, "Your sign-in has expired. Sign in again.");
+    assert!(
+        !problem.message.contains("may still hold this session"),
+        "server already ending must not report a leak: {}",
+        problem.message
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 5. Launch watchdog failure after a 401 poll and 401 DELETE keeps friendly prompt +
+    // unconfirmed-release note (not overwritten with raw "authentication failed").
+    let mut control = running_control();
+    control.stop_reply = Some(ControlFailure::Authentication);
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal());
+    assert_eq!(
+        rig.player.state().authentication,
+        AuthenticationState::SignedOut
+    );
+    let problem = rig.player.state().problem.clone().expect("sign-in prompt");
+    assert_eq!(problem.kind, ProblemKind::Authentication);
+    assert!(
+        problem
+            .message
+            .starts_with("Your sign-in has expired. Sign in again."),
+        "must show friendly prompt: {}",
+        problem.message
+    );
+    assert!(
+        problem.message.contains("may still hold this session"),
+        "must preserve release note on 401 launch release: {}",
+        problem.message
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// A single spurious `401` before `Playing` (while `Queued` or `Connecting`) must not latch
+/// session polling: the queued launch recovers on the next poll and attaches, and a connecting
+/// session that reaches `Playing` and later detaches keeps the valid token and stays signed in.
+#[test]
+fn single_spurious_401_during_launch_does_not_stall_queue_or_falsely_sign_out_on_detach() {
+    use quasar_client_core::player::AuthenticationState;
+
+    // 1. 401 while Queued -> next poll sees Running and attaches.
+    let mut control = FakeControl::new();
+    control.launches.push_back(Ok(LaunchResult {
+        session: record(ServerSessionState::Pending),
+        signaling: signaling(),
+        webtransport: None,
+    }));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.launch();
+    assert_eq!(rig.phase(), PlaybackPhase::Queued);
+    armed.lock().unwrap().session_reads = [
+        Err(ControlFailure::Authentication),
+        Ok(record(ServerSessionState::Running)),
+    ]
+    .into();
+    rig.tick(500);
+    assert_eq!(rig.phase(), PlaybackPhase::Queued);
+    rig.tick(1_000);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Queued,
+        "next poll after spurious 401 must advance a queued launch"
+    );
+    assert!(
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::Attach { .. }))
+            >= 1
+    );
+    assert!(rig.player.session_token().is_some());
+    assert!(rig.player.check_invariants().is_empty());
+
+    // 2. 401 while Connecting, then FirstFrame -> Playing, then Detach -> stays SignedIn.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(800);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    rig.player.dispatch(PlayerAction::Detach);
+    assert!(
+        matches!(
+            rig.player.state().authentication,
+            AuthenticationState::SignedIn { .. }
+        ),
+        "single spurious 401 before Playing must not sign out a valid token on Detach"
+    );
+    assert!(rig.player.session_token().is_some());
+    assert!(rig.player.check_invariants().is_empty());
 }

@@ -246,7 +246,20 @@ enum ServerRelease {
     /// whether this very attempt published the update-required problem (the slot was free), as
     /// opposed to leaving a standing one in place.
     GaveUpGated { raised_problem: bool },
+    /// Authentication (`401`) refused the `DELETE`. Retrying with the same dead token cannot
+    /// succeed, so cleanup stops after this single attempt; if the host has not already ended the
+    /// session, the host's own peer-rejoin / idle timeout (`QUASAR_SESSION_GRACE_SECS`) ends it
+    /// on the server.
+    GaveUpAuth,
 }
+
+/// Player-facing sign-in prompt published once a session whose bearer token was refused (`401`)
+/// ends and the player returns to the sign-in screen.
+const SIGN_IN_EXPIRED_PROMPT: &str = "Your sign-in has expired. Sign in again.";
+/// How long to wait before one slow confirmation poll after a first mid-stream `401` on a token
+/// whose local `expires_at` has not passed (guards against a single spurious `401` from a server
+/// DB hiccup while cutting poll traffic 60x; a second `401` latches permanently for the session).
+const AUTH_RECHECK_INTERVAL_MS: u64 = 30_000;
 
 /// What a `configure` attempt left behind, which decides who owns the pending signaling token.
 ///
@@ -2459,6 +2472,10 @@ pub trait ControlPlane: Send {
     /// token and [`ControlPlane::session_token`] returns `None`, whether or not the revoke was
     /// delivered; the error only reports that the server may still accept it.
     fn sign_out(&mut self) -> Result<(), ControlFailure>;
+    /// Drop the locally held token without calling the server. Used after the server has already
+    /// rejected the token with `401`, so the dead credential is forgotten and
+    /// [`ControlPlane::session_token`] returns `None` without firing a doomed logout request.
+    fn forget_token(&mut self) {}
     /// `POST /v1/me/devices` — the native capability probe native profile lift resolves against.
     fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure>;
     fn load_library(&mut self) -> Result<Vec<LibraryItem>, ControlFailure>;
@@ -3398,6 +3415,19 @@ pub struct Player {
     /// invariants; no separate guard in `attempt_server_release` is reachable). Kept apart from `stop_attempts` so the attempt count
     /// stays true for any note that quotes it.
     release_gate_refused: bool,
+    /// Authentication (`401`) refused the release `DELETE`. Every retry would get the same answer,
+    /// so cleanup is no longer pending and no further `DELETE` goes out.
+    release_auth_refused: bool,
+    /// The control plane answered `401` (`ControlFailure::Authentication`) during the current
+    /// session. Latched for this session only: stops repeating 500 ms `GET /v1/sessions/{id}`
+    /// polls while the stream keeps playing, and causes the player to forget the dead token and
+    /// sign out cleanly once the session ends. Cleared if any later authenticated session call
+    /// succeeds. Never latched for `5xx`, `429`, or network failures.
+    session_auth_lost: bool,
+    /// When to run a single slow confirmation poll after a first `401` on a locally unexpired
+    /// token (`AUTH_RECHECK_INTERVAL_MS`). `None` once confirmed dead (or when already locally
+    /// expired, or when not latched).
+    auth_recheck_at_ms: Option<u64>,
     /// `end_active_stream` appended the "release is still being retried" suffix to a media
     /// problem. If the gate then refuses a retry, that suffix is false and the problem has nothing
     /// else to say, so the update-required problem replaces it.
@@ -3635,6 +3665,9 @@ impl Player {
             stop_attempts: 0,
             release_budget_ends: None,
             release_gate_refused: false,
+            release_auth_refused: false,
+            session_auth_lost: false,
+            auth_recheck_at_ms: None,
             release_retry_note: false,
             next_stop_attempt_at_ms: None,
             watchdog: LaunchWatchdog::default(),
@@ -4136,6 +4169,7 @@ impl Player {
     /// Reconcile, record and publish. The tail of every dispatch, including the ones that return
     /// early because they had nothing to do.
     fn finish_dispatch(&mut self) -> PlayerState {
+        self.finish_signed_out_session();
         self.report_capture_release_failure();
         // An engine let go holds nothing; the next attach says the hold again.
         if !self.media_attached {
@@ -4510,11 +4544,13 @@ impl Player {
         if self.server_cleanup_pending {
             if let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) {
                 self.next_stop_attempt_at_ms = None;
-                // A gated refusal is not a leak report: the 426 is the thing to tell the user.
+                // A gated or auth-refused release is already terminal: no duplicate leak note.
                 let outcome = self.attempt_server_release(session_id);
                 if !matches!(
                     outcome,
-                    ServerRelease::Released | ServerRelease::GaveUpGated { .. }
+                    ServerRelease::Released
+                        | ServerRelease::GaveUpGated { .. }
+                        | ServerRelease::GaveUpAuth
                 ) {
                     self.note_unconfirmed_release(
                         session_id,
@@ -4532,9 +4568,9 @@ impl Player {
         self.clear_signed_in_state();
     }
 
-    /// Drop every piece of account state, after the token is already gone: revoked by
-    /// [`Player::sign_out`], or by a password change that revoked every token (P06-097).
-    fn clear_signed_in_state(&mut self) {
+    /// Drop account-scoped state once the bearer token is gone: shared by [`Self::clear_signed_in_state`]
+    /// and [`Self::finish_signed_out_session`] so they never drift.
+    fn clear_account_state(&mut self) {
         self.profile_certifications.clear();
         self.certifications_dirty = false;
         // The next account's device row holds nothing this run posted.
@@ -4549,10 +4585,16 @@ impl Player {
         self.state.home_layout = HomeLayoutState::Unloaded;
         self.state.resumable_sessions.clear();
         self.state.sessions_list = SessionsList::Unread;
+        self.state.account = AccountState::default();
+    }
+
+    /// Drop every piece of account state, after the token is already gone: revoked by
+    /// [`Player::sign_out`], or by a password change that revoked every token (P06-097).
+    fn clear_signed_in_state(&mut self) {
+        self.clear_account_state();
         self.state.session = None;
         self.state.round_trip_ms = None;
         self.pending_health.clear();
-        self.state.account = AccountState::default();
         // The engine and the release bookkeeping belong to the session that just went away.
         // Leaving them set is what produced a cleanup pending against a session id the player no
         // longer had.
@@ -5554,6 +5596,7 @@ impl Player {
         }
         match self.control.swap_app(session_id, app_id) {
             Ok(()) => {
+                self.clear_session_auth_lost();
                 self.swap_from = self.state.session.as_ref().map(|session| session.app_id);
                 self.swapping_to = Some(app_id);
                 if let Some(session) = self.state.session.as_mut() {
@@ -5711,31 +5754,66 @@ impl Player {
             return;
         };
 
-        match self.timed(|control| control.session(session_id)) {
-            Ok(record) => {
-                // Only once the stream plays again: while a re-attach is still pending, an
-                // answered poll does not mean the next mint will work (#67).
-                if self.is_playing()
-                    && self
-                        .transient_problem
-                        .take()
-                        .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
-                {
-                    self.state.problem = None;
-                }
-                self.apply_server_record(record);
-            }
-            Err(error) => {
-                let transient = matches!(
-                    error,
-                    ControlFailure::Other {
-                        retryable: true,
-                        ..
+        let poll_due = !self.session_auth_lost
+            || self
+                .auth_recheck_at_ms
+                .is_some_and(|at| self.now_monotonic_ms >= at);
+        if poll_due {
+            let was_auth_lost = self.session_auth_lost;
+            match self.timed(|control| control.session(session_id)) {
+                Ok(record) => {
+                    self.clear_session_auth_lost();
+                    // Only once the stream plays again: while a re-attach is still pending, an
+                    // answered poll does not mean the next mint will work (#67).
+                    if self.is_playing()
+                        && self
+                            .transient_problem
+                            .take()
+                            .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
+                    {
+                        self.state.problem = None;
                     }
-                );
-                self.record_control_failure(error);
-                if transient {
-                    self.transient_problem = self.state.problem.clone();
+                    self.apply_server_record(record);
+                }
+                Err(error) => {
+                    // Latch only for a mid-stream 401 while `Playing`: before `Playing` (e.g.,
+                    // while `Queued` or `Connecting`), the launch needs normal polling to observe
+                    // `Running` and recover from a single spurious 401 (a permanent 401 during
+                    // launch still short-circuits on the release `DELETE`). While `Playing`, stop
+                    // 500 ms polling on 401; if the token is still locally unexpired, schedule one
+                    // slow confirmation poll (`AUTH_RECHECK_INTERVAL_MS`) so a single spurious 401
+                    // recovers, and latch permanently on a second 401 (or a locally expired token).
+                    // Transient/5xx/429/network failures keep polling as before.
+                    if matches!(error, ControlFailure::Authentication) && self.is_playing() {
+                        self.session_auth_lost = true;
+                        self.auth_recheck_at_ms =
+                            if !was_auth_lost && self.token_expiry() != TokenExpiry::Expired {
+                                Some(
+                                    self.now_monotonic_ms
+                                        .saturating_add(AUTH_RECHECK_INTERVAL_MS),
+                                )
+                            } else {
+                                None
+                            };
+                    } else if was_auth_lost {
+                        // The slow confirmation check hit a non-401 error (e.g., 5xx or timeout):
+                        // keep the latch and try confirming again after another interval.
+                        self.auth_recheck_at_ms = Some(
+                            self.now_monotonic_ms
+                                .saturating_add(AUTH_RECHECK_INTERVAL_MS),
+                        );
+                    }
+                    let transient = matches!(
+                        error,
+                        ControlFailure::Other {
+                            retryable: true,
+                            ..
+                        }
+                    );
+                    self.record_control_failure(error);
+                    if transient {
+                        self.transient_problem = self.state.problem.clone();
+                    }
                 }
             }
         }
@@ -7215,6 +7293,8 @@ impl Player {
             sign_in.launch_failure = failed.launch_failure.clone();
             if self.release_retry_note {
                 sign_in.message.push_str(RELEASE_RETRY_NOTE);
+            } else if let Some(idx) = failed.message.find("; the server did not confirm") {
+                sign_in.message.push_str(&failed.message[idx..]);
             }
             self.set_problem(sign_in);
         }
@@ -8133,6 +8213,7 @@ impl Player {
         // away the decoder and the presentation surface for a recoverable drop.
         match self.timed(|control| control.mint_signaling(session_id)) {
             Ok(signaling) => {
+                self.clear_session_auth_lost();
                 // Replacement coordinates for a session this same process already attached
                 // (CONNECT-SPEC step 8). Whether the new socket asks for offers is decided when
                 // the `Reattach` is issued; see `attach_if_possible`.
@@ -8570,6 +8651,7 @@ impl Player {
         let remaining_ms = wait.deadline_ms.saturating_sub(self.now_monotonic_ms);
         let settled = match self.control.session(session_id) {
             Ok(record) => {
+                self.clear_session_auth_lost();
                 crate::log_line!(
                     "player: end-reason wait read {}: state={:?} end_reason={:?} state_detail={:?} ({remaining_ms} ms left)",
                     wait.reads, record.state, record.end_reason, record.state_detail
@@ -8581,8 +8663,16 @@ impl Player {
                         || !matches!(record.state, ServerSessionState::Running)
                 }
             }
-            // The session is gone, or this build is refused: no later read can say more.
-            Err(error @ (ControlFailure::SessionGone | ControlFailure::Incompatible { .. })) => {
+            // The session is gone, the sign-in is rejected, or this build is refused: no later
+            // read can say more. Network failures and 5xx stay in the retry arm below.
+            Err(
+                error @ (ControlFailure::SessionGone
+                | ControlFailure::Authentication
+                | ControlFailure::Incompatible { .. }),
+            ) => {
+                if matches!(error, ControlFailure::Authentication) {
+                    self.session_auth_lost = true;
+                }
                 crate::log_line!("player: end-reason wait read {}: {error}", wait.reads);
                 true
             }
@@ -8972,11 +9062,31 @@ impl Player {
             ));
         }
 
-        // A gate-refused release is finished: nothing may still be owed, or a retry would send
-        // the DELETE the gate has already refused.
+        // A gate-refused or auth-refused release is finished: nothing may still be owed, or a
+        // retry would send a DELETE the server has already permanently refused.
         if self.release_gate_refused && self.server_cleanup_pending {
             violations
                 .push("a server cleanup is pending after the gate refused the release".into());
+        }
+        if self.release_auth_refused && self.server_cleanup_pending {
+            violations
+                .push("a server cleanup is pending after authentication failed on release".into());
+        }
+        let session_active = phase.is_some_and(|phase| !phase.is_terminal());
+        let update_required = self
+            .state
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.kind == ProblemKind::Compatibility);
+        if self.session_auth_lost
+            && !session_active
+            && !self.server_cleanup_pending
+            && !update_required
+            && self.state.authentication.is_signed_in()
+        {
+            violations.push(
+                "still signed in after a session with a rejected token finished cleanup".into(),
+            );
         }
 
         // The recovery budgets (#213). One budget applies at a time, and what its state says
@@ -9175,8 +9285,12 @@ impl Player {
         self.release_held_input();
         self.shutdown_media();
         // The release bookkeeping, the recovery ladder and a stale-resume fallback all belong to
-        // the session being left: none of it may send a `DELETE` or relaunch later.
+        // the session being left: none of it may send a `DELETE` or relaunch later. Keep a
+        // mid-session 401 latch across the reset so `finish_dispatch` signs out cleanly once the
+        // session is gone.
+        let auth_lost = self.session_auth_lost;
         self.reset_media_runtime();
+        self.session_auth_lost = auth_lost;
         self.state.session = None;
         self.settle_held_input();
         self.cancel.reset();
@@ -9225,6 +9339,12 @@ impl Player {
             self.start = session.progress.start;
         }
         self.stop();
+        self.finish_signed_out_session();
+        // If `stop()` saw a rejected token and signed out, do not launch into SignedOut (which
+        // would overwrite the sign-in prompt with `InvalidAction`).
+        if !self.state.authentication.is_signed_in() {
+            return;
+        }
         self.launch(intent);
     }
 
@@ -9261,6 +9381,7 @@ impl Player {
         }
         match attempt {
             Ok(record) => {
+                self.clear_session_auth_lost();
                 // A host-ended session (ACC-144) also takes its end reason from the `202` body,
                 // the session as the server holds it at the release. A user's own stop does not:
                 // they know why the session ended.
@@ -9333,6 +9454,53 @@ impl Player {
                         self.set_problem(compatibility_problem(&error));
                     }
                     return ServerRelease::GaveUpGated { raised_problem };
+                }
+                // A 401 on the release means this bearer token is expired or revoked. Retrying
+                // with the same token cannot succeed and would only pin the session in `Stopping`
+                // for ~28 s; stop after this single attempt. If the host has not already ended the
+                // session, the host's own peer-rejoin / idle timeout (`QUASAR_SESSION_GRACE_SECS`)
+                // ends it on the server.
+                if matches!(error, ControlFailure::Authentication) {
+                    self.session_auth_lost = true;
+                    self.auth_recheck_at_ms = None;
+                    self.release_auth_refused = true;
+                    self.server_cleanup_pending = false;
+                    self.next_stop_attempt_at_ms = None;
+                    self.release_retry_note = false;
+                    // On a session the server/host is already ending (`end_reason_wait` armed by
+                    // `CloseCode::Normal`, a known `session_end_reason`, or a `Stopping`/`Stopped`/
+                    // `Failed` server record), do not replace or clutter that clean end with a
+                    // release-leak error. On a client-initiated stop or active-stream failure of a
+                    // still-running server session, keep the "may still hold this session" note
+                    // (after 1 attempt) so callers and operators know the server did not confirm
+                    // teardown.
+                    let server_already_ending = self.end_reason_wait.is_some()
+                        || self.state.session_end_reason.is_some()
+                        || self.state.session.as_ref().is_some_and(|session| {
+                            matches!(
+                                session.server_state,
+                                Some(
+                                    ServerSessionState::Stopping
+                                        | ServerSessionState::Stopped
+                                        | ServerSessionState::Failed
+                                )
+                            )
+                        });
+                    if !server_already_ending {
+                        if let Some(problem) = self.state.problem.as_mut() {
+                            if problem.kind == ProblemKind::Authentication
+                                && problem.message == "authentication failed"
+                            {
+                                problem.message = SIGN_IN_EXPIRED_PROMPT.to_owned();
+                            }
+                        }
+                        self.note_unconfirmed_release(
+                            session_id,
+                            self.stop_attempts,
+                            &error.to_string(),
+                        );
+                    }
+                    return ServerRelease::GaveUpAuth;
                 }
                 if self.stop_attempts >= MAX_STOP_ATTEMPTS {
                     // Stop trying, and say plainly what may have been left behind. Naming the id
@@ -9452,6 +9620,81 @@ impl Player {
         self.cancel.reset();
     }
 
+    /// An authenticated session call succeeded after an earlier `401`: the token is still accepted
+    /// by the server (the earlier `401` was spurious), so clear the latch (and clear the standing
+    /// authentication problem when the stream is playing or stopping cleanly, while leaving
+    /// recovery's standing-problem contract intact).
+    fn clear_session_auth_lost(&mut self) {
+        if !self.session_auth_lost {
+            return;
+        }
+        self.session_auth_lost = false;
+        self.auth_recheck_at_ms = None;
+        let can_clear_problem = self.is_playing()
+            || self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase == PlaybackPhase::Stopping);
+        if can_clear_problem
+            && self
+                .state
+                .problem
+                .as_ref()
+                .is_some_and(|problem| problem.kind == ProblemKind::Authentication)
+        {
+            self.state.problem = None;
+        }
+    }
+
+    /// After a session that hit `401` finishes (and any pending server release cleanup settles),
+    /// forget the dead token locally and move out of `SignedIn` so shells route cleanly to Sign In
+    /// with a plain re-sign-in prompt. Enforced at the tail of every dispatch (`finish_dispatch`)
+    /// so every terminal path — `Stopped`, `Failed`, `TakenOver`, `Detach`, failed rejoin, and
+    /// `retry_terminal_cleanup` — follows the same rule. The terminal session record (and any
+    /// `session_end_reason` or pending engine `Stop` retry) stays intact.
+    fn finish_signed_out_session(&mut self) {
+        let session_active = self
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.phase.is_terminal());
+        let update_required = self
+            .state
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.kind == ProblemKind::Compatibility);
+        if !self.session_auth_lost
+            || session_active
+            || self.server_cleanup_pending
+            || update_required
+        {
+            return;
+        }
+        self.session_auth_lost = false;
+        self.auth_recheck_at_ms = None;
+        self.control.forget_token();
+        self.clear_account_state();
+        self.settle_held_input();
+        match self.state.problem.as_mut() {
+            None => {
+                self.set_problem(PlayerProblem::new(
+                    ProblemKind::Authentication,
+                    SIGN_IN_EXPIRED_PROMPT,
+                    false,
+                ));
+            }
+            Some(problem) if problem.kind == ProblemKind::Authentication => {
+                if problem.message == "authentication failed" {
+                    problem.message = SIGN_IN_EXPIRED_PROMPT.to_owned();
+                } else if let Some(rest) = problem.message.strip_prefix("authentication failed; ") {
+                    problem.message = format!("{SIGN_IN_EXPIRED_PROMPT}; {rest}");
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
     fn shutdown_media(&mut self) -> bool {
         let mut complete = true;
         if self.media_started {
@@ -9553,6 +9796,9 @@ impl Player {
         self.cleanup_attempts = 0;
         self.stop_attempts = 0;
         self.release_gate_refused = false;
+        self.release_auth_refused = false;
+        self.session_auth_lost = false;
+        self.auth_recheck_at_ms = None;
         self.release_retry_note = false;
         self.next_stop_attempt_at_ms = None;
         self.end_reason_wait = None;
@@ -9666,6 +9912,7 @@ impl Player {
     /// End the stream because the sign-in was refused mid-session, showing `problem` (the
     /// sign-in prompt). No release is attempted: the only token there is was just refused.
     fn end_stream_signed_out(&mut self, problem: PlayerProblem) {
+        self.session_auth_lost = true;
         self.release_held_input();
         self.shutdown_media();
         self.set_problem(problem);
@@ -9706,13 +9953,17 @@ impl Player {
         if !release_raised_update_required {
             self.set_problem(problem);
         }
-        if outcome == Some(ServerRelease::GaveUp) {
+        if matches!(
+            outcome,
+            Some(ServerRelease::GaveUp | ServerRelease::GaveUpAuth)
+        ) {
             if let Some(session_id) = session_id {
-                self.note_unconfirmed_release(
-                    session_id,
-                    self.stop_attempts,
-                    "the release was never acknowledged",
-                );
+                let reason = if outcome == Some(ServerRelease::GaveUpAuth) {
+                    "authentication failed"
+                } else {
+                    "the release was never acknowledged"
+                };
+                self.note_unconfirmed_release(session_id, self.stop_attempts, reason);
             }
         }
         self.apply_playback_event(PlaybackEvent::Failed);
@@ -10364,6 +10615,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         let revoked = self.logout().map_err(map_api_error);
         self.forget_token();
         revoked
+    }
+
+    fn forget_token(&mut self) {
+        ControlClient::forget_token(self);
     }
 
     fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure> {
