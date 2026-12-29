@@ -60,7 +60,7 @@ def old_output(*, web: bool = False) -> str:
         section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in bare], BARE_APACHE),
         section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in good], zed),
         section("ISC License (ISC)", [f"gpui-ui-kit 0.11.1 {KIT}"], ISC),
-        section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\r\n\r\nText\r\n"),
+        section("MIT License (MIT)", ["png 1.0.0"], "Copyright (c) 2020 Someone\r\n\r\nText\r\n"),
     )
 
 
@@ -208,7 +208,7 @@ class EmbeddedNoticesTest(unittest.TestCase):
         self.assertEqual(mod.find_missing(new), [])
 
     def test_standard_library_needs_the_notices_of_the_linked_version(self) -> None:
-        doc = document(section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"))
+        doc = document(section("MIT License (MIT)", ["png 1.0.0"], "Copyright (c) 2020 Someone\n"))
         version = next(r.version for r in self.rows if r.crate == "rust-std")
         linked = frozenset({("rust-std", version)})
         new = mod.apply_rows(doc, self.rows, linked)
@@ -308,16 +308,16 @@ class EmbeddedNoticesTest(unittest.TestCase):
     def test_licence_row_makes_its_own_section_when_none_has_the_text(self) -> None:
         doc = document(
             section("Apache License 2.0 (Apache-2.0)", [f"sotf-gpui_util 0.1.0 {FORK}"], BARE_APACHE),
-            section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"),
+            section("MIT License (MIT)", ["png 1.0.0"], "Copyright (c) 2020 Someone\n"),
         )
         new = mod.apply_rows(doc, self.rows)
         self.assertEqual(mod.find_missing(new), [])
         self.assertEqual(new.count(SEP), 2)
         self.assertNotIn("[yyyy]", new)
-        self.assertLess(new.index("sotf-gpui_util"), new.index("exr 1.0.0"))
+        self.assertLess(new.index("sotf-gpui_util"), new.index("png 1.0.0"))
 
     def test_rows_for_absent_crates_are_skipped(self) -> None:
-        doc = document(section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"))
+        doc = document(section("MIT License (MIT)", ["png 1.0.0"], "Copyright (c) 2020 Someone\n"))
         self.assertEqual(mod.apply_rows(doc, self.rows), doc)
         self.assertEqual(mod.find_missing(doc), [])
 

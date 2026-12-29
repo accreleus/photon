@@ -1,0 +1,39 @@
+Notice from: https://github.com/freetype/freetype@57617782464411201ce7bbc93b086c1b4d7d84a5:docs/FTL.TXT
+The files of FreeType that these crates name as what they follow, and the copyright lines in them:
+
+include/freetype/config/ftoption.h, include/freetype/internal/psaux.h, src/base/ftcalc.c, src/base/ftobjs.c,
+src/base/ftoutln.c, src/cff/cffgload.c, src/cff/cffobjs.c, src/cff/cffparse.c, src/cff/cfftoken.h,
+src/psaux/psobjs.c, src/psnames/psmodule.c, src/sfnt/sfobjs.c, src/truetype/ttdriver.c,
+src/truetype/ttgload.c, src/truetype/ttinterp.c, src/truetype/ttinterp.h, src/truetype/ttobjs.c,
+src/truetype/ttobjs.h, src/truetype/ttpload.c, src/type1/t1load.c, src/type1/t1parse.c:
+Copyright (C) 1996-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/autofit/afglobal.c, src/autofit/afglobal.h, src/autofit/afhints.c, src/autofit/afhints.h,
+src/autofit/aflatin.c, src/autofit/aflatin.h, src/autofit/afloader.c, src/autofit/aftypes.h:
+Copyright (C) 2003-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/autofit/afcjk.c, src/autofit/afcjk.h, src/psaux/psconv.c:
+Copyright (C) 2006-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/autofit/afblue.h, src/autofit/afshaper.c:
+Copyright (C) 2013-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/truetype/ttgxvar.c:
+Copyright (C) 2004-2023 by
+David Turner, Robert Wilhelm, Werner Lemberg, and George Williams.
+
+src/psnames/pstables.h:
+Copyright (C) 2005-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/base/ftadvanc.c:
+Copyright (C) 2008-2023 by
+David Turner, Robert Wilhelm, and Werner Lemberg.
+
+src/sfnt/ttcolr.c:
+Copyright (C) 2018-2023 by
+David Turner, Robert Wilhelm, Dominik Röttsches, and Werner Lemberg.
