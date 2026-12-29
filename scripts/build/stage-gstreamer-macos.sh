@@ -118,8 +118,8 @@ plugins=(
 
 # One plugin may come from Photon's own patched build instead of the bottle: applemedia, whose
 # vtdec holds a 16-frame reorder queue for every HEVC stream because it never reads the SPS
-# (accreleus/photon#116). Opt-in and loud, because a bundle built from a patched plugin has LGPL
-# obligations the stock one does not — see docs/licenses/gstreamer-macos.md. PATCHED_APPLEMEDIA
+# (accreleus/photon#116). A release always has it, and it is said aloud, because a bundle with a
+# patched plugin has LGPL obligations the stock one does not — see docs/licenses/gstreamer-macos.md. PATCHED_APPLEMEDIA
 # (its path) and the version check are above.
 
 mkdir -p "$PLUGIN_DEST" "$FRAMEWORK_DEST" "$HELPER_DEST"
