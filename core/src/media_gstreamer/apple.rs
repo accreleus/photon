@@ -592,17 +592,25 @@ pub(crate) fn set_microphone_device(source: &gst::Element, device_id: &str) {
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 pub(crate) fn configure_plugin_environment() {}
 
-/// Where the bundled OpenSSL looks for its configuration, below `Contents`.
+/// Where the bundled libraries look for modules and configuration, below `Contents`.
 ///
-/// OpenSSL has a folder of the machine that built it compiled in and reads `openssl.cnf` there at its
-/// first use. libnice signs its STUN messages with OpenSSL and ends the process if that fails, which
-/// a configuration that switches the algorithms off brings about. The bundle has no file at this
-/// place, which means OpenSSL's defaults; a player can put their own there
+/// Each has a folder of the machine that built it compiled in. OpenSSL reads `openssl.cnf` there at its
+/// first use: libnice signs its STUN messages with OpenSSL and ends the process if that fails, which
+/// a configuration that switches the algorithms off brings about. libgio has a folder for its modules.
+/// The bundle has nothing at these places, which means each library's defaults
 /// (`docs/licenses/gstreamer-macos.md`).
 ///
-/// `scripts/release/test_macos_stun_signing.py` reads this table and tries it on a built app.
+/// `scripts/release/test_macos_stun_signing.py` and `test_macos_runtime_paths.py` read this table and
+/// try it on the libraries of a built app.
 #[cfg(target_os = "macos")]
-const RUNTIME_PLACES: [(&str, &str); 1] = [("OPENSSL_CONF", "Resources/openssl.cnf")];
+const RUNTIME_PLACES: [(&str, &str); 2] = [
+    ("GIO_MODULE_DIR", "PlugIns/gio-modules"),
+    ("OPENSSL_CONF", "Resources/openssl.cnf"),
+];
+
+/// Variables that add a folder to those of [`RUNTIME_PLACES`]. They are removed.
+#[cfg(target_os = "macos")]
+const RUNTIME_REMOVED: [&str; 1] = ["GIO_EXTRA_MODULES"];
 
 /// The variables of [`RUNTIME_PLACES`] for the bundle with this `Contents`.
 #[cfg(target_os = "macos")]
@@ -634,6 +642,12 @@ pub(crate) fn configure_plugin_environment() {
     for (variable, place) in contents.into_iter().flat_map(runtime_places) {
         std::env::set_var(variable, &place);
         crate::log_line!("photon-gstreamer: {variable}={}", place.display());
+    }
+    for variable in RUNTIME_REMOVED {
+        if std::env::var_os(variable).is_some() {
+            std::env::remove_var(variable);
+            crate::log_line!("photon-gstreamer: {variable} removed");
+        }
     }
     let scanner = contents
         .map(|contents| contents.join("Helpers/gst-plugin-scanner"))
@@ -2014,42 +2028,65 @@ mod tests {
     use crate::media_gstreamer::tests::skip_without_hardware_decode;
     use crate::media_shared::present::PresentOutcome;
 
-    /// OpenSSL's configuration does not come from outside the bundle.
+    /// No library's modules or configuration come from outside the bundle.
     #[cfg(target_os = "macos")]
     #[test]
-    fn openssls_configuration_is_in_the_bundle() {
+    fn modules_and_configuration_are_in_the_bundle() {
         let contents = std::path::Path::new("/a folder/Photon.app/Contents");
         let places: Vec<_> = runtime_places(contents).collect();
         assert_eq!(
             places,
-            [("OPENSSL_CONF", contents.join("Resources/openssl.cnf"))]
+            [
+                ("GIO_MODULE_DIR", contents.join("PlugIns/gio-modules")),
+                ("OPENSSL_CONF", contents.join("Resources/openssl.cnf")),
+            ]
         );
+        // GStreamer scans that folder for plugins of its own.
+        let plugins = contents.join("PlugIns/gstreamer");
+        assert!(!places.iter().any(|(_, place)| place.starts_with(&plugins)));
         assert!(places.iter().all(|(_, place)| place.starts_with(contents)
             && !place
                 .components()
                 .any(|part| part == std::path::Component::ParentDir)));
     }
 
-    /// In a bundle the variable is set over the value that a shell exported, and without one it is left
-    /// alone. The environment belongs to the whole process, so each case is a process of its own: this
-    /// test again, started from the place of the program in a made-up bundle, with an empty home folder.
-    /// `scripts/release/test_macos_stun_signing.py --probe` tries the built app itself.
+    /// In a bundle each variable is set over the value that a shell exported, or removed, and without one
+    /// all are left alone. The environment belongs to the whole process, so each case is a process of its
+    /// own: this test again, started from the place of the program in a made-up bundle, with an empty home
+    /// folder. `scripts/release/test_macos_stun_signing.py --probe` tries the built app itself.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_bundle_sets_where_openssl_reads_its_configuration() {
-        const EXPECTED: &str = "PHOTON_TEST_EXPECTED_OPENSSL_CONF";
-        const EXPORTED: &str = "/nowhere/openssl.cnf";
-        if let Some(expected) = std::env::var_os(EXPECTED) {
+    fn a_bundle_sets_where_its_libraries_look() {
+        const CONTENTS: &str = "PHOTON_TEST_CONTENTS";
+        const EXPORTED: &str = "/nowhere";
+        let variables = || {
+            RUNTIME_PLACES
+                .iter()
+                .map(|(variable, _)| *variable)
+                .chain(RUNTIME_REMOVED)
+        };
+        if let Some(contents) = std::env::var_os(CONTENTS) {
             configure_plugin_environment();
-            assert_eq!(std::env::var_os("OPENSSL_CONF"), Some(expected));
+            let now: Vec<_> = variables().map(std::env::var_os).collect();
+            let expected: Vec<Option<std::ffi::OsString>> = if contents.is_empty() {
+                variables().map(|_| Some(EXPORTED.into())).collect()
+            } else {
+                let contents = std::path::Path::new(&contents);
+                vec![
+                    Some(contents.join("PlugIns/gio-modules").into()),
+                    Some(contents.join("Resources/openssl.cnf").into()),
+                    None,
+                ]
+            };
+            assert_eq!(now, expected);
             return;
         }
         let this_program = std::env::current_exe().unwrap();
         let module = module_path!().split_once("::").unwrap().1;
-        let this_test = format!("{module}::a_bundle_sets_where_openssl_reads_its_configuration");
+        let this_test = format!("{module}::a_bundle_sets_where_its_libraries_look");
         for bundled in [true, false] {
             let folder = std::env::temp_dir().join(format!(
-                "photon-openssl-place-{}-{bundled}",
+                "photon-runtime-places-{}-{bundled}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&folder);
@@ -2065,16 +2102,18 @@ mod tests {
             if std::fs::hard_link(&this_program, &program).is_err() {
                 std::fs::copy(&this_program, &program).unwrap();
             }
-            let expected = if bundled {
-                contents.join("Resources/openssl.cnf")
-            } else {
-                PathBuf::from(EXPORTED)
-            };
             let ran = std::process::Command::new(&program)
                 .args(["--exact", this_test.as_str(), "--nocapture"])
+                .envs(variables().map(|variable| (variable, EXPORTED)))
                 .env("HOME", contents.join("Home"))
-                .env("OPENSSL_CONF", EXPORTED)
-                .env(EXPECTED, &expected)
+                .env(
+                    CONTENTS,
+                    if bundled {
+                        contents.as_os_str()
+                    } else {
+                        "".as_ref()
+                    },
+                )
                 .output();
             let _ = std::fs::remove_dir_all(&folder);
             let ran = ran.unwrap();

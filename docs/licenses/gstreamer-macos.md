@@ -139,12 +139,20 @@ date, and distribution regions. Because a GitHub Release is publicly downloadabl
 enforcement, the record must explicitly approve `public_worldwide` distribution and include the
 `worldwide` region.
 
-## OpenSSL's configuration
+## Where the libraries look for modules and configuration
 
-OpenSSL reads `Photon.app/Contents/Resources/openssl.cnf` and no other configuration: the app sets
-`OPENSSL_CONF` to that place itself, over a value from your shell. The app has no file there, which means
-OpenSSL's defaults. To use your own, put it there and sign the app again. An OpenSSL that you build yourself and
-put into the app reads the same file, whatever folder is built into it.
+| Library | Variable | Place in `Photon.app/Contents` |
+|---|---|---|
+| GLib's `libgio` | `GIO_MODULE_DIR` | `PlugIns/gio-modules/` |
+| OpenSSL's `libcrypto` | `OPENSSL_CONF` | `Resources/openssl.cnf` |
+
+The app sets these variables itself, over a value from your shell, and removes `GIO_EXTRA_MODULES`. It has
+nothing at these places, which means each library's defaults. A library that you build yourself and put into the
+app looks in the same place, whatever folder is built into it.
+`scripts/release/test_macos_runtime_paths.py <Photon.app>` tries this on copies of the app's libraries.
+
+The translated messages of GLib, GStreamer and gettext are not in the app. The libraries look for them in the
+folder that they were built with. They are data, and no variable changes that folder.
 
 ## Source files checked
 
