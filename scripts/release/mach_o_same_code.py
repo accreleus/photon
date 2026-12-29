@@ -7,7 +7,8 @@ Ends with 0 when they have, with 3 when they have not and with 1 when it cannot 
 
 `generate-gstreamer-sbom.sh` asks this to tell Photon's own build of a plugin from Homebrew's. The whole
 files cannot be compared: staging rewrites the load commands of every library, and signing adds a
-signature. Neither changes a section.
+signature. Neither changes a section. The names of imported and exported symbols are in no section, so
+a change in those alone is not seen.
 """
 
 from __future__ import annotations

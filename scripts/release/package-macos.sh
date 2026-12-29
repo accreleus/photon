@@ -60,7 +60,7 @@
 # ──────────────────
 #   A release carries Photon's patched `libgstapplemedia.dylib` (issue #116), which decodes HEVC
 #   without the ~267 ms delay and AV1 at all; with Homebrew's the app offers neither codec. There is
-#   no switch: when the finished app has another plugin, this script stops before it signs.
+#   no switch: when the finished app has another plugin, this script stops before it notarizes.
 
 set -euo pipefail
 # Dev-only switches must never reach a release (ACC-135, ACC-71): the dev sign-in and the shell's

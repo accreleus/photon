@@ -112,8 +112,8 @@ RTX 5090, session `cc8d1323`) and `docs/evidence/ncr-21-2026-09-03.md` (zero-cop
      **0.88 ms** p50, and the first frame from 154 ms to 58 ms. H.264 is unaffected — the patch
      cannot reach its code path, and three control runs agree. The patch is in-tree
      (`third_party/patches/gst-plugins-bad/`) with a reproducible build
-     (`scripts/build/build-gstreamer-patched-macos.sh`), and staging it is opt-in via
-     `PHOTON_PATCHED_APPLEMEDIA=1`.
+     (`scripts/build/build-gstreamer-patched-macos.sh`), and
+     `scripts/build/photon-macos-app.sh` stages it by default.
 
      **HEVC still must not be promoted above H.264 in the ladder** until that plugin actually
      ships: the fix is not upstream, so a stock build is still 269 ms, and the client's own
