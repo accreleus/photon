@@ -2782,6 +2782,17 @@ extern "C" fn handle_volume_key(this: &Object, _: Sel, native_event: id) -> BOOL
     if handled { YES } else { NO }
 }
 
+/// Whether a key press types a character: it has one that is no control character, and no
+/// Control, Command or Function goes with it.
+fn types_text(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    keystroke
+        .key_char
+        .as_ref()
+        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+        && !(modifiers.control || modifiers.function || modifiers.platform)
+}
+
 extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -2818,6 +2829,28 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
 
             drop(lock);
 
+            // Photon delta 6: a key that types goes to macOS's text input before the app's own
+            // handlers (below), so it has to find the field that has the focus now, not the one
+            // the last frame was drawn for. An event that changes nothing has GPUI draw first if
+            // it is dirty, which installs that field's input handler. What was composed in the
+            // field that was left is discarded before the key, not a turn of the run loop later:
+            // until then the key's text would not be taken.
+            let types = types_text(&key_down_event.keystroke);
+            if types {
+                let modifiers = Modifiers {
+                    function: key_down_event.keystroke.modifiers.function,
+                    ..unsafe { crate::events::read_modifiers(native_event) }
+                };
+                let flags: NSEventModifierFlags = unsafe { msg_send![native_event, modifierFlags] };
+                run_callback(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                    modifiers,
+                    capslock: Capslock {
+                        on: flags.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
+                    },
+                }));
+                discard_marked_text_now(&window_state);
+            }
+
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
                     .flatten()
@@ -2833,21 +2866,18 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             // and keys with function, as the input handler swallows them.
             // and keys with platform (Cmd), so that Cmd+key events (e.g. Cmd+`) are not
             // consumed by the IME on non-QWERTY / dead-key layouts.
-            // We also send printable keys to the IME first when an IME input source (e.g. Japanese,
-            // Korean, Chinese) is active and the input handler accepts text input. This prevents
-            // multi-stroke keybindings like `jj` from intercepting keys that the IME should compose
-            // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
-            // it calls `doCommandBySelector:` which routes it back to keybinding matching.
+            // We also send printable keys to the system's text input first when the input handler
+            // accepts text input: with an IME input source (e.g. Japanese, Korean, Chinese), so
+            // that multi-stroke keybindings like `jj` don't intercept keys that the IME should
+            // compose (e.g. typing 'ji' should produce 'じ', not 'jい'); and with any other, so that
+            // a letter that is held opens the accent menu (Photon delta 6). With Option held only
+            // for an IME: the field has shortcuts on Option and a letter. If the system doesn't
+            // handle the key, it calls `doCommandBySelector:` which routes it back to keybinding
+            // matching.
             let is_ime_printable_key = !is_composing
-                && key_down_event
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-                && !key_down_event.keystroke.modifiers.control
-                && !key_down_event.keystroke.modifiers.function
-                && !key_down_event.keystroke.modifiers.platform
-                && unsafe { is_ime_input_source_active() }
+                && types
+                && (!key_down_event.keystroke.modifiers.alt
+                    || unsafe { is_ime_input_source_active() })
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
                 })
@@ -3311,7 +3341,7 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
 
     let executor = lock.foreground_executor.clone();
     // Photon delta 5: a discard that waited for the window to be key is due now.
-    if is_active && lock.composition.is_discarding() {
+    if is_active && lock.composition.is_due() {
         schedule_discard_marked_text(&window_state, &executor);
     }
     drop(lock);
@@ -3691,6 +3721,10 @@ fn schedule_discard_marked_text(
     executor
         .spawn(async move {
             let lock = window_state.lock();
+            // A key that came first had it discarded (`discard_marked_text_now`).
+            if !lock.composition.is_due() {
+                return;
+            }
             let closed = lock.closed.load(Ordering::Acquire);
             let (window, view) = (lock.native_window, lock.native_view.as_ptr());
             drop(lock);
@@ -3710,6 +3744,25 @@ fn schedule_discard_marked_text(
             window_state.lock().composition.discarded();
         })
         .detach();
+}
+
+/// Photon delta 6: the same at once, for a key that is about to go to the input context. A key
+/// comes only to a window that is key and open. Called with no window lock held.
+fn discard_marked_text_now(window_state: &Arc<Mutex<MacWindowState>>) {
+    let lock = window_state.lock();
+    if !lock.composition.is_due() {
+        return;
+    }
+    let view = lock.native_view.as_ptr();
+    drop(lock);
+    // SAFETY: the view is handling a key, so it is alive, and this is the main thread.
+    unsafe {
+        let context: id = msg_send![view, inputContext];
+        if context != nil {
+            let _: () = msg_send![context, discardMarkedText];
+        }
+    }
+    window_state.lock().composition.discarded();
 }
 
 extern "C" fn attributed_substring_for_proposed_range(

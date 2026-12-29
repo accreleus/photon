@@ -64,6 +64,32 @@ delta against the fork.
    third_party/gpui_macos/src/composition.rs -o /tmp/composition_tests &&
    /tmp/composition_tests`). PR #285 carries a fuller form of this; this
    item goes when that one lands.
+6. **`src/window.rs`, `src/composition.rs`, `src/events.rs`: a key that types goes to the
+   system first (2026-12-29).** While the focused input handler takes text
+   (`query_prefers_ime_for_printable_keys`), a key that types a character is given to the
+   view's input context before the app's own handlers. The fork did so only with an input
+   source like Japanese (`is_ime_input_source_active`). With any other keyboard the kit's
+   `Input` typed the letter in its own key handler, so the system never saw it: a letter that
+   was held repeated, and the accent menu never came. The character comes back through
+   `insertText:`.
+   - It is typed in the field that has the focus now, not in the one the last frame was drawn
+     for (Tab and a letter at once): before such a key an event that changes nothing has GPUI
+     draw if it is dirty. What was composed in the field that was left is discarded before the
+     key too (`discard_marked_text_now`), so the key's own text is taken.
+   - The input context is told `discardMarkedText` at every change of focus, also with no
+     marked text (item 5 did it only with some). It closes the accent menu of the field that
+     was left; the letter picked there would come to the next field.
+   - With Option held only an input source like Japanese goes first: the field has shortcuts
+     on Option and a letter. Keys with Control, Command or Function, and keys that type
+     nothing (Return, Escape, the arrows, Delete), are as before; so is every key while no text
+     field has the focus. A key without a binding does not reach the elements around the field,
+     as before.
+   - GPUI does not count such a key as keyboard use (`last_input_modality`): after a click with
+     the mouse, what is drawn for the keyboard only waits for Tab or an arrow.
+
+   Tests: `shells/photon/tests/text_keys.rs` (a real window, never shown) and the table in
+   `composition.rs`. The accent menu itself was tried by hand with real key events, across Tab
+   and a click too: it needs a window in front.
 
 ## Dropping it
 

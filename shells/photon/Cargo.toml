@@ -46,6 +46,12 @@ name = "video_layer"
 path = "tests/video_layer.rs"
 harness = false
 
+# A key that types goes to macOS first while a text field takes text: a real window, never shown.
+[[test]]
+name = "text_keys"
+path = "tests/text_keys.rs"
+harness = false
+
 [[test]]
 name = "keyboard"
 path = "tests/keyboard.rs"
