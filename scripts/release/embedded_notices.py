@@ -221,6 +221,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "gstreamer-video": (
         "Copyright (C) <1999> Erik Walthinsen",
         "Copyright (C) 2007 David A. Schleef",
+        "GNU LIBRARY GENERAL PUBLIC LICENSE",
     ),
     "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
     "harfrust": ("© 2025 Unicode®, Inc.", HARFBUZZ_LINE, "Copyright (c) Microsoft Corporation."),
