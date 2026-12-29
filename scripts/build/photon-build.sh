@@ -81,6 +81,7 @@ doctor_mobile() {
     local platform="$1" target sim
     doctor_apple
     have xcodegen && ok "xcodegen" || need "xcodegen" "brew install xcodegen"
+    have jq && ok "jq" || need "jq" "brew install jq"
     if [[ "$platform" == tvos ]]; then target=aarch64-apple-tvos; sim=aarch64-apple-tvos-sim
     else target=aarch64-apple-ios; sim=aarch64-apple-ios-sim; fi
     if have rustup; then

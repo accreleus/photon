@@ -27,6 +27,9 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `photon-macos-app.sh` | Builds `Photon.app` from the GPUI shell (`shells/photon`): dev bundle by default, `--release` for the release profile, `--run` to launch, `--install` to copy it to `~/Applications`. The last two use your own data: for a person, never for a script or an agent. `--run` with a folder of its own is in `shells/photon/README.md`, "Whose data a debug build uses". |
 | `photon-build.sh` | Builds Photon from source on macOS, Linux, tvOS, iOS or Android; `doctor` checks what a build needs first. |
 | `fetch-tvos-gstreamer.sh` | Downloads the pinned official GStreamer tvOS XCFramework (checksum-verified). |
+| `build-openssl.sh` | Builds the OpenSSL that `docs/licenses/openssl-lock.json` pins as static libraries, for the platform given as its target: Android, iOS and tvOS, the last two for devices and for simulators. |
+| `build-apple-media.sh` | Makes the libraries that the iOS and tvOS apps link for the media engine: the framework's archive without its OpenSSL, and the locked OpenSSL. `apple-mobile/build.sh` runs it. |
+| `check-apple-media.py` | Looks at those libraries before they are used: each member is a whole object, as many as there must be, and one build of the locked OpenSSL. `test_check_apple_media.py` makes wrong ones for each case. |
 | `build-gstreamer-patched-macos.sh` | Photon's patched `applemedia` plugin (fixes HEVC decode latency) for the pinned GStreamer (1.28.10). |
 | `build-gstreamer-patched-tvos.sh` | The same patched plugin cross-built for tvOS (device and simulator) as one static object with a renamed entry point, from the pinned tvOS framework's headers. Needs `meson`, `ninja`, `pkg-config` and `glib-mkenums`. `--force` rebuilds. |
 | `install-locked-gstreamer.sh` | Installs exactly the Homebrew media runtime of the release lock. Lists what it would replace; `--yes` does it, and leaves a clone of `homebrew/core` at the lock's commit (its header says how to go back). |
@@ -79,6 +82,11 @@ Android builds and fails a build without them (`test_mobile_backend_licences.py`
 `check_desktop_notice.py` stops a desktop release when gpui-mobile code may be in the binary and the
 notices do not name it (`docs/release-checklist.md`; `test_check_desktop_notice.py` tests it).
 
-**`lib/`: sourced by other scripts, not run directly**
+`check-apple-mobile-app.py` looks at a finished iOS or tvOS app: its program has the media engine and the text of one
+OpenSSL, the version in `docs/licenses/openssl-lock.json`. It finds many programs with parts of two OpenSSLs, not all; that
+the linker is offered only one is the work of `build-apple-media.sh`. `apple-mobile/build.sh` runs the check on every app with
+the engine. `test_check_apple_mobile_app.py` makes a wrong app for each case.
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock).
+**`lib/`: sourced or imported by other scripts, not run directly**
+
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app), `gstreamer-lock.sh` (the installed media runtime against the release lock), `locked-download.sh` (a download with its SHA-256), `gstreamer_android.py` (the texts by which a media library is recognised; the rest of it is for the Android app and not used on this branch), `openssl_lock.py` (the texts by which a finished app shows its OpenSSL, against the lock, and those of GnuTLS; for the Android and the iOS and tvOS checks), `elf.py` and `macho.py` (what a check reads from a native library of Android and of Apple's systems).
