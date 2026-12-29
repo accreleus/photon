@@ -134,7 +134,11 @@ brew fetch "${downloads[@]}"
 stage="replacing"
 if [[ ${#replace[@]} -gt 0 ]]; then
     echo "==> removing the other versions of: ${replace[*]}"
+    # Homebrew remembers whether it uses its own curl and git or the system's, and looks again only when
+    # one of those files changes. Its own need libraries that go here (openssl@4, pcre2): make it look.
+    cache="$(brew --cache)"
     brew uninstall --ignore-dependencies --force "${replace[@]}"
+    rm -rf "${cache:?}/tool-selection"
 fi
 brew install "${packages[@]}" "$@"
 # `stopped` says which package it is, if one is still not the locked one.
