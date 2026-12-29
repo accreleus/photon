@@ -56,10 +56,10 @@ enforcement, the record must explicitly approve `public_worldwide` distribution 
 
 ## Modified LGPL binaries: the patched `applemedia` plugin
 
-Photon can ship `libgstapplemedia.dylib` built from patched `gst-plugins-bad` sources instead of
-Homebrew's. It is **opt-in** — `PHOTON_PATCHED_APPLEMEDIA=1` when staging, which `photon-macos-app.sh` sets
-by default for dev bundles and `package-macos.sh` does not — and a bundle built without it contains the unmodified
-bottle. Four patches, all in `third_party/patches/gst-plugins-bad/`:
+Photon ships `libgstapplemedia.dylib` built from patched `gst-plugins-bad` sources instead of
+Homebrew's. `photon-macos-app.sh` stages it by default, and `package-macos.sh` makes no release without
+it. A local bundle built with `PHOTON_PATCHED_APPLEMEDIA=0` contains the unmodified bottle.
+Four patches, all in `third_party/patches/gst-plugins-bad/`:
 
 | patch | what it fixes | upstream? |
 |---|---|---|

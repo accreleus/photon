@@ -24,11 +24,10 @@
 #   --release      cargo profile `release`: none of the above, and no cargo features. Stages
 #                  with PHOTON_RELEASE_STAGING=1: the runtime must be exactly the pinned one
 #                  (docs/licenses/gstreamer-macos-runtime.tsv) and the SBOM is a release one.
-#                  Bundle id com.quasar.photon.gpui. Stock applemedia unless
-#                  PHOTON_PATCHED_APPLEMEDIA=1 (the #116 decision, same default as
-#                  scripts/release/package-macos.sh). Claims photon:// links, which a dev bundle
-#                  does not. Hardened runtime. Not notarized: that is
-#                  the release packaging step, not this script.
+#                  Bundle id com.quasar.photon.gpui. The patched applemedia plugin too, and a build
+#                  of it that fails stops the script. Claims photon:// links, which a dev bundle does
+#                  not. Hardened runtime. Not notarized: that is the release packaging step, not this
+#                  script.
 #
 # WHOSE DATA A DEV BUNDLE USES (shells/photon/src/platform/whose_data.rs)
 #   A dev bundle starts only when it is told: PHOTON_DATA=mine for the person's own servers and
@@ -115,7 +114,6 @@ if [[ "$MODE" == release ]]; then
     TARGET_SUBDIR=release
     BUNDLE_ID=com.quasar.photon.gpui
     BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/photon-macos}"
-    PATCHED_DEFAULT=0
     # Every cargo feature of the shell is a dev or test feature, so a release takes none.
     if [[ -n "$FEATURES" ]]; then
         echo "ERROR: --release takes no cargo features (got '$FEATURES')" >&2
@@ -129,7 +127,6 @@ else
     TARGET_SUBDIR=dev-app
     BUNDLE_ID=com.quasar.photon.gpui.dev
     BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/photon-macos-dev}"
-    PATCHED_DEFAULT=1
 fi
 APP_BUNDLE="$BUILD_DIR/Photon.app"
 EXECUTABLE="$APP_BUNDLE/Contents/MacOS/Photon"
@@ -239,18 +236,23 @@ if [[ "$MODE" == release ]]; then
 fi
 
 # The patched applemedia plugin, rebuilt when missing or built for another GStreamer (the stager
-# only uses one built for the installed version). A failed rebuild falls back to stock: a missing
-# optimisation should not stop a build.
+# only uses one built for the installed version). When that fails, a dev bundle takes the stock plugin,
+# because a missing optimisation should not stop a build, and a release stops.
 PATCHED_DIR="$REPO_ROOT/third_party/build/applemedia"
-if [[ "${PHOTON_PATCHED_APPLEMEDIA:-$PATCHED_DEFAULT}" == 1 ]]; then
+if [[ "${PHOTON_PATCHED_APPLEMEDIA:-1}" == 1 ]]; then
     installed_gst="$(PKG_CONFIG_PATH="$(brew --prefix gstreamer)/lib/pkgconfig" \
         pkg-config --modversion gstreamer-1.0 2>/dev/null || echo unknown)"
     patched_for="$(cat "$PATCHED_DIR/gstreamer-version" 2>/dev/null || true)"
     [[ -f "$PATCHED_DIR/libgstapplemedia.dylib" ]] || patched_for=""
     if [[ "$patched_for" != "$installed_gst" ]]; then
         echo "==> patched applemedia missing or built for ${patched_for:-nothing}; building for $installed_gst"
-        bash "$REPO_ROOT/scripts/build/build-gstreamer-patched-macos.sh" \
-            || echo "==> WARNING: patched applemedia build failed; staging the stock plugin" >&2
+        if ! bash "$REPO_ROOT/scripts/build/build-gstreamer-patched-macos.sh"; then
+            if [[ "$MODE" == release ]]; then
+                echo "ERROR: the patched applemedia build failed; a release bundle needs it" >&2
+                exit 1
+            fi
+            echo "==> WARNING: patched applemedia build failed; staging the stock plugin" >&2
+        fi
     fi
     if [[ -f "$PATCHED_DIR/libgstapplemedia.dylib" ]]; then
         export PHOTON_PATCHED_APPLEMEDIA=1

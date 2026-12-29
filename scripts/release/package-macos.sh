@@ -56,22 +56,11 @@
 #   VOLUME_NAME   DMG volume title (default: "Photon").
 #   ARCH          Target architecture. Only arm64 is currently supported (default: arm64).
 #
-#   PHOTON_PATCHED_APPLEMEDIA   0 or 1 (default: 0 for THIS script). Whether to stage Photon's
-#                          patched `libgstapplemedia.dylib` (fixes the HEVC ~267 ms decode
-#                          latency and the AV1 crash — docs/evidence/hevc-vtdec-patch-2026-09-03.md,
-#                          docs/evidence/av1-vtdec-patch-2026-09-03.md) instead of the stock
-#                          Homebrew build. `scripts/build/photon-macos-app.sh` defaults this to 1 for dev
-#                          bundles; this script defaults it to 0 because a signed,
-#                          notarized, publicly redistributed release is a different bar: the
-#                          patch has not been submitted upstream yet (docs/upstream/
-#                          gst-plugins-bad-vtdec-hevc-dpb.md — "prepared, not submitted"), and
-#                          shipping a modified system library to the public, ahead of upstream
-#                          review, is a maintainer call this repo does not make unilaterally
-#                          (issue #116's latest comment: "decide whether signed releases ship
-#                          the patched plugin"). Set PHOTON_PATCHED_APPLEMEDIA=1 explicitly to
-#                          override once that decision is made; the choice is echoed in the configuration
-#                          output either way, and recorded in the SBOM
-#                          (scripts/release/generate-gstreamer-sbom.sh already keys off this same var).
+# THE PATCHED PLUGIN
+# ──────────────────
+#   A release carries Photon's patched `libgstapplemedia.dylib` (issue #116), which decodes HEVC
+#   without the ~267 ms delay and AV1 at all; with Homebrew's the app offers neither codec. There is
+#   no switch: when the finished app has another plugin, this script stops before it signs.
 
 set -euo pipefail
 # Dev-only switches must never reach a release (ACC-135, ACC-71): the dev sign-in and the shell's
@@ -86,6 +75,7 @@ done
 # A release is strict everywhere: the stager and the SBOM generator both refuse any runtime that
 # differs from the pinned manifest when this is set, and only relax it for dev builds.
 export PHOTON_RELEASE_STAGING=1
+export PHOTON_PATCHED_APPLEMEDIA=1
 
 # -- Verification helpers (shared by --verify mode and, in future, a post-build self-check) --
 # A Mach-O binary loading anything outside @executable_path/@loader_path/@rpath or the system
@@ -213,7 +203,6 @@ echo "==> DMG:         $DMG_PATH"
 echo "==> Identity:    $DEVELOPER_ID"
 echo "==> Bundle ID:   $BUNDLE_ID"
 echo "==> Arch:        $ARCH"
-echo "==> Patched applemedia: ${PHOTON_PATCHED_APPLEMEDIA:-0} (default 0 -- see PHOTON_PATCHED_APPLEMEDIA in the header comment; issue #116 tracks the maintainer decision to ship it)"
 
 # ── STEP 1: Build Photon.app (GPUI shell, release profile) ───────────────────────────────
 # photon-macos-app.sh --release builds `shells/photon`, assembles and stamps the bundle (version
@@ -222,14 +211,16 @@ echo "==> Patched applemedia: ${PHOTON_PATCHED_APPLEMEDIA:-0} (default 0 -- see 
 # with PHOTON_SIGN_IDENTITY and runs the bundle's own media probe.
 echo ""
 echo "==> STEP 1: scripts/build/photon-macos-app.sh --release"
-PHOTON_SIGN_IDENTITY="$DEVELOPER_ID" PHOTON_PATCHED_APPLEMEDIA="${PHOTON_PATCHED_APPLEMEDIA:-0}" \
-    BUILD_DIR="$BUILD_DIR" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" --release
+PHOTON_SIGN_IDENTITY="$DEVELOPER_ID" BUILD_DIR="$BUILD_DIR" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" --release
 [[ -d "$APP_BUNDLE" ]] || { echo "ERROR: photon-macos-app.sh produced no $APP_BUNDLE" >&2; exit 1; }
 
 # ── STEP 2: Check the bundle (as the alpha workflow does) ────────────────────────────────
-# Licences first: no GPL-only library may ship, and the notices must be present.
+# The patched plugin first: photon-macos-app.sh refuses to go on without it, and this looks at the app.
+# Then the licences: no GPL-only library may ship, and the notices must be present.
 echo ""
-echo "==> STEP 2: bundle licence check and layout"
+echo "==> STEP 2: patched applemedia, bundle licence check and layout"
+grep -aq 'photon-patched' "$APP_BUNDLE/Contents/PlugIns/gstreamer/libgstapplemedia.dylib" \
+    || { echo "ERROR: $APP_BUNDLE does not carry the patched applemedia plugin" >&2; exit 1; }
 bash "$REPO_ROOT/scripts/release/check-macos-bundle-licences.sh" "$APP_BUNDLE"
 bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
 
@@ -239,9 +230,8 @@ bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
 # The Rust core is statically linked into the executable, so there is no separate core dylib to
 # sign. What needs signing here, again with a secure timestamp, is everything
 # stage-gstreamer-macos.sh staged: the GStreamer/libnice runtime under Frameworks/, the plugin
-# set under PlugIns/gstreamer (stock or, when PHOTON_PATCHED_APPLEMEDIA=1, Photon's patched
-# libgstapplemedia.dylib in that same set -- it is just another file this loop finds), and the
-# plugin scanner under Helpers/.
+# set under PlugIns/gstreamer (Photon's patched libgstapplemedia.dylib is in that same set, just
+# another file this loop finds), and the plugin scanner under Helpers/.
 echo ""
 echo "==> STEP 3: re-sign with a secure timestamp (hardened runtime, entitlements)"
 echo "    entitlements: $ENTITLEMENTS"
