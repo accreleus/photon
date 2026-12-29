@@ -99,6 +99,30 @@ refused "a file that is no library" libgstnice.dylib "the provenance of libgstni
 head -c 2000 "$TMP_DIR/other.dylib" > "$STAGED/libgstapplemedia.dylib"
 refused "a library cut off" libgstapplemedia.dylib "the provenance of libgstapplemedia.dylib is not established"
 
+# The two libraries that Photon builds itself. Its own folder of builds stands in for the repository's.
+SCRIPT_DIR="$TMP_DIR/repository/scripts/release"
+OWN="$TMP_DIR/repository/third_party/build/libintl" HOMEBREWS="$TMP_DIR/bottle/lib/libintl.8.dylib"
+mkdir -p "$SCRIPT_DIR" "$OWN"
+cp "$REPO_ROOT/scripts/release/mach_o_same_code.py" "$SCRIPT_DIR/"
+library 3 "$OWN/libintl.8.dylib"
+library 4 "$HOMEBREWS"
+intl_origin() { PHOTON_RELEASE_STAGING="$1" own_library_origin libintl gettext "$STAGED/libintl.8.dylib"; }
+stage "$OWN/libintl.8.dylib" libintl.8.dylib
+for release in 0 1; do
+    assert_eq "Photon's libintl, release $release" "Photon's build (scripts/build/build-libintl-macos.sh) of" \
+        "$(intl_origin "$release")"
+done
+stage "$HOMEBREWS" libintl.8.dylib
+assert_eq "Homebrew's libintl in a dev build" Homebrew "$(intl_origin 0)"
+if said="$(intl_origin 1 2>&1)"; then echo "ERROR: Homebrew's libintl in a release: accepted as $said" >&2; exit 1; fi
+stage "$TMP_DIR/other.dylib" libintl.8.dylib
+for release in 0 1; do
+    if said="$(intl_origin "$release" 2>&1)"; then echo "ERROR: another libintl: accepted as $said" >&2; exit 1; fi
+    [[ "$said" == *"libintl.8.dylib is not the one that scripts/build/build-libintl-macos.sh made"* ]] \
+        || { echo "ERROR: another libintl: refused with: $said" >&2; exit 1; }
+done
+SCRIPT_DIR="$REPO_ROOT/scripts/release"
+
 rm "$BOTTLE"/*
 refused "no bottle" libgstapplemedia.dylib "no bottle at"
 PHOTON_PATCHED_APPLEMEDIA=1
@@ -106,4 +130,4 @@ assert_eq "no bottle, patched staging" "$PATCHED_ORIGIN" \
     "$(plugin_origin libgstapplemedia.dylib "$STAGED/libgstapplemedia.dylib" 2>/dev/null)"
 refused "no bottle, patched staging, another plugin" libgstnice.dylib "no bottle at"
 
-echo "==> GStreamer SBOM licence finder and plugin origin checks PASSED"
+echo "==> GStreamer SBOM licence finder and library origin checks PASSED"

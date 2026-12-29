@@ -128,6 +128,9 @@ KNOWN = {
     ("scripts/release/check-macos-bundle-licences.sh", "start"): (1, CHECKED),
     ("scripts/release/package-macos.sh", "start"): (1, CHECKED),
     ("scripts/release/test-package-macos-layout.sh", "start"): (1, CHECKED),
+    ("scripts/release/test_macos_stun_signing.py", "start"): (
+        1, "the media probe, with --probe, in an empty home folder with a limit"
+    ),
 }
 
 

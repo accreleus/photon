@@ -5,10 +5,9 @@
 #   scripts/release/check-macos-bundle-licences.sh <Photon.app>
 #
 # Photon is MIT. The GStreamer runtime it bundles is LGPL (with MIT, BSD, Apache and MPL parts),
-# which an MIT app may ship as replaceable dynamic libraries. Several of the Homebrew packages in
-# that closure also contain GPL-only programs or libraries (gnutls's libgnutls-openssl and tools,
-# gettext's libgettextlib/libgettextsrc/libtextstyle, libidn2's idn2 tool); shipping one of those
-# would make the whole app a GPL work. This check:
+# which an MIT app may ship as replaceable dynamic libraries. One of the Homebrew packages in that
+# closure also has GPL-only programs and libraries (gettext's libgettextlib, libgettextsrc and
+# libtextstyle); shipping one of those would make the whole app a GPL work. This check:
 #
 #   1. requires the notices: THIRD-PARTY-NOTICES.txt (Rust crates), GStreamer-macOS.md, the SPDX
 #      SBOM and its licence texts; and the first of them for the Rust standard library that is in the
@@ -52,12 +51,7 @@ fi
 lgpl_library_for() {
     local package="$1" name="$2"
     case "$package" in
-        gnutls) [[ "$name" =~ ^libgnutls\.[0-9]+\.dylib$ ]] ;;
         gettext) [[ "$name" =~ ^libintl\.[0-9]+\.dylib$ ]] ;;
-        libidn2) [[ "$name" =~ ^libidn2\.[0-9]+\.dylib$ ]] ;;
-        gmp) [[ "$name" =~ ^libgmp\.[0-9]+\.dylib$ ]] ;;
-        nettle) [[ "$name" =~ ^lib(nettle|hogweed)\.[0-9]+\.dylib$ ]] ;;
-        libunistring) [[ "$name" =~ ^libunistring\.[0-9]+\.dylib$ ]] ;;
         *) return 1 ;;
     esac
 }
