@@ -1,0 +1,19 @@
+Notice from: https://github.com/xkbcommon/libxkbcommon@xkbcommon-1.8.1:LICENSE, the part for its software
+The crates name no version. Copyright lines of the files that they follow:
+
+include/xkbcommon/xkbcommon.h:
+Copyright 1985, 1987, 1990, 1998  The Open Group
+Copyright 2008  Dan Nicholson
+Copyright (c) 1993 by Silicon Graphics Computer Systems, Inc.
+Copyright © 2009-2012 Daniel Stone
+Copyright © 2012 Intel Corporation
+Copyright © 2012 Ran Benita
+
+include/xkbcommon/xkbcommon-compose.h:
+Copyright © 2013 Ran Benita
+
+include/xkbcommon/xkbcommon-x11.h:
+Copyright © 2013 Ran Benita
+
+test/keysym.c:
+Copyright © 2009 Dan Nicholson

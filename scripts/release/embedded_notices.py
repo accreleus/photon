@@ -80,6 +80,13 @@ RUST_LINE = "Copyright (c) The Rust Project Contributors"
 UNICODE_LINE = "Copyright © 1991-2024 Unicode, Inc."
 OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
+ATSPI_LINES = (
+    "Copyright 2010, 2011 Novell, Inc.",
+    "Copyright (c) 2012 SUSE LINUX Products GmbH, Nuernberg, Germany.",
+    "Copyright 2001, 2002 Sun Microsystems Inc.",
+    "Copyright 2001, 2002 Ximian, Inc.",
+    "Copyright 2007 IBM Corp.",
+)
 HARFBUZZ_LINE = "Copyright © 2010-2022  Google, Inc."
 # For a crate that follows FreeType, Adobe's code in it too.
 FREETYPE_LINES = (
@@ -101,8 +108,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "arrayvec": ("Copyright 2012-2016 The Rust Project Developers.",),
     "ash": ("Copyright 2015-2024 The Khronos Group Inc.",),
     "ashpd": ("Copyright (C) 2024-2025 GNOME Foundation",),
-    "atspi-common": ("GNU LESSER GENERAL PUBLIC LICENSE", "xml/Accessible.xml"),
-    "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE", "Copyright 2011-2018 Red Hat, Inc."),
+    "atspi-common": ("GNU LESSER GENERAL PUBLIC LICENSE", "xml/Accessible.xml", *ATSPI_LINES),
+    "atspi-proxies": ("GNU LESSER GENERAL PUBLIC LICENSE", "Copyright 2011-2018 Red Hat, Inc.", *ATSPI_LINES),
     "bumpalo": (
         "Copyright 2015 The Rust Project Developers.",
         "Copyright 2014 The Rust Project Developers.",
@@ -210,6 +217,10 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (C) 2023-2024 Tim-Philipp Müller",
         "Copyright (C) 2025 Sebastian Dröge",
         "Copyright (C) 2026 Edward Hervey",
+    ),
+    "gstreamer-video": (
+        "Copyright (C) <1999> Erik Walthinsen",
+        "Copyright (C) 2007 David A. Schleef",
     ),
     "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
     "harfrust": ("© 2025 Unicode®, Inc.", HARFBUZZ_LINE, "Copyright (c) Microsoft Corporation."),
@@ -377,8 +388,22 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     ),
     "wasm_thread": (RUST_LINE,),
     # notice_sweep.py also compares every protocol file in these four with the notices.
-    "wayland-client": ("Copyright © 2008-2011 Kristian Høgsberg",),
-    "wayland-protocols": ("Copyright © 2008-2013 Kristian Høgsberg", "Copyright © 2015, 2016 Jan Arne Petersen"),
+    "wayland-client": (
+        "Copyright © 2008-2011 Kristian Høgsberg",
+        "Copyright © 2008-2012 Kristian Høgsberg",
+        "Copyright © 2010-2012 Intel Corporation",
+        "Copyright © 2011 Benjamin Franzke",
+        "Copyright © 2012 Collabora, Ltd.",
+    ),
+    "wayland-protocols": (
+        "Copyright © 2008-2013 Kristian Høgsberg",
+        "Copyright © 2015, 2016 Jan Arne Petersen",
+        "Copyright 2018 Mike Blumenkrantz",
+        "Copyright 2018 Samsung Electronics Co., Ltd",
+        "Copyright 2018 Red Hat Inc.",
+        "Copyright © 2014      Jason Ekstrand",
+        "Copyright © 2014-2015 Collabora, Ltd.",
+    ),
     "wayland-protocols-plasma": (
         "GNU LESSER GENERAL PUBLIC LICENSE",
         "SPDX-FileCopyrightText: 2015 Marco Martin",
@@ -393,7 +418,10 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright © 2013 Keith Packard",
     ),
     "x11rb": ("Copyright © 2013 Michael Stapelberg", "Copyright © 2002 Keith Packard"),
-    "xkbcommon": ("Copyright 1987, 1994, 1998  The Open Group",),
+    "xcursor": ("Copyright © 2002 Keith Packard",),
+    "xkbcommon": ("Copyright 1987, 1994, 1998  The Open Group", "Copyright © 2012 Ran Benita"),
+    "xkeysym": ("Copyright 1987, 1994, 1998  The Open Group", "Copyright © 2009 Dan Nicholson"),
+    "yazi": ("Copyright 2016 Eric Biggers",),
     "zmij": ("Copyright (c) 2025 Victor Zverovich",),
 }
 
