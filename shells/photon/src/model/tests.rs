@@ -6370,6 +6370,104 @@ fn the_cannot_keep_up_banner_goes_when_pressed_and_by_itself() {
     assert!(!keeps_up_banner(&rig), "while reconnecting too");
 }
 
+/// A mid-stream sign-in expiry shows one plain dismissable notice while the stream plays, clears
+/// on click or after its display window, and routes straight to the Sign-In screen with the
+/// sign-in-again prompt once the session ends and core signs out.
+#[test]
+fn mid_stream_sign_in_expired_banner_dismisses_and_routes_to_sign_in_after_session() {
+    use quasar_client_core::player::{
+        AuthenticationState, PlaybackPhase, PlayerProblem, ProblemKind,
+    };
+
+    let auth_problem = |message: &str| PlayerProblem {
+        kind: ProblemKind::Authentication,
+        message: message.into(),
+        retryable: false,
+        launch_failure: None,
+        launch_refusal: None,
+        home_in_use_reason: None,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version: None,
+        latest_client_version: None,
+        server_failure: None,
+    };
+
+    let raised = |store: &Store| {
+        let (mut rig, runtime) = hud_rig(store);
+        let mut state = (*runtime.snapshot().state).clone();
+        state.problem = Some(auth_problem("authentication failed"));
+        runtime.publish(state);
+        rig.model.tick();
+        (rig, runtime)
+    };
+    fn auth_banner(rig: &Rig) -> bool {
+        hud_of(rig).alerts.iter().any(|alert| {
+            alert.title == "Your sign-in has expired"
+                && alert.message == "The game goes on; sign in again when you are done."
+                && alert.dismissable
+        })
+    }
+    let shown = Duration::from_millis(super::hud::HEALTH_SHOWN_MS);
+
+    // 1. Clicking dismiss removes it for the rest of the session.
+    let store = Store::new();
+    let (mut rig, runtime) = raised(&store);
+    assert!(auth_banner(&rig), "plain dismissable warning shown");
+    rig.model
+        .activate(crate::elements::HUD_ALERT_DISMISS)
+        .expect("pressed");
+    assert!(!auth_banner(&rig), "dismissed by click");
+
+    // Once the session ends and core signs out, the shell routes cleanly to Sign In with the prompt.
+    let mut ended = (*runtime.snapshot().state).clone();
+    ended.session.as_mut().expect("a session").phase = PlaybackPhase::Stopped;
+    ended.authentication = AuthenticationState::SignedOut;
+    ended.problem = Some(auth_problem("Your sign-in has expired. Sign in again."));
+    runtime.publish(ended);
+    rig.model.tick();
+    match rig.model.screen() {
+        Screen::SignIn(sign_in) => {
+            assert!(
+                sign_in
+                    .problems
+                    .iter()
+                    .any(|p| p == "Your sign-in has expired. Sign in again."),
+                "sign-in screen must show the prompt: {:?}",
+                sign_in.problems
+            );
+        }
+        other => panic!("expected SignIn screen after session ended, got {other:?}"),
+    }
+
+    // 2. Without a click (e.g. pointer captured), the banner clears itself after HEALTH_SHOWN_MS,
+    // and if the auth problem clears (spurious 401 recovered) and later reappears (real expiry),
+    // the banner shows again once.
+    let store = Store::new();
+    let (mut rig, runtime) = raised(&store);
+    assert!(auth_banner(&rig));
+    rig.clock.advance(shown - Duration::from_millis(1));
+    rig.model.tick();
+    assert!(auth_banner(&rig));
+    rig.clock.advance(Duration::from_millis(1));
+    assert!(rig.model.tick(), "the screen changed");
+    assert!(!auth_banner(&rig), "cleared on timer");
+
+    let mut recovered = (*runtime.snapshot().state).clone();
+    recovered.problem = None;
+    runtime.publish(recovered);
+    rig.model.tick();
+
+    let mut expired_later = (*runtime.snapshot().state).clone();
+    expired_later.problem = Some(auth_problem("authentication failed"));
+    runtime.publish(expired_later);
+    rig.model.tick();
+    assert!(
+        auth_banner(&rig),
+        "a real expiry after a recovered spurious 401 shows the banner again"
+    );
+}
+
 /// Two quick changes: only the answer to the latest counts.
 #[test]
 fn only_the_answer_to_the_latest_hud_change_counts() {

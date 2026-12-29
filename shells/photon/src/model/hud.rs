@@ -1464,18 +1464,32 @@ pub fn alerts(
         if !out.iter().any(|alert| alert.kind == AlertKind::Server)
             && session.phase == PlaybackPhase::Playing
         {
-            out.push(Alert {
-                kind: AlertKind::Server,
-                tone: if problem.retryable {
-                    Tone::Warning
-                } else {
-                    Tone::Critical
-                },
-                title: "The server reported a problem".into(),
-                message: problem.message.clone(),
-                figure: None,
-                dismissable: false,
-            });
+            if problem.kind == quasar_client_core::player::ProblemKind::Authentication {
+                // Mid-stream sign-in expiry or revocation: media keeps playing, so surface one
+                // plain, dismissable warning instead of a permanent critical raw-error banner.
+                // Keep at most one `dismissable: true` alert on screen (`HUD_ALERT_DISMISS`).
+                out.push(Alert {
+                    kind: AlertKind::Server,
+                    tone: Tone::Warning,
+                    title: "Your sign-in has expired".into(),
+                    message: "The game goes on; sign in again when you are done.".into(),
+                    figure: None,
+                    dismissable: dismissable && !out.iter().any(|alert| alert.dismissable),
+                });
+            } else {
+                out.push(Alert {
+                    kind: AlertKind::Server,
+                    tone: if problem.retryable {
+                        Tone::Warning
+                    } else {
+                        Tone::Critical
+                    },
+                    title: "The server reported a problem".into(),
+                    message: problem.message.clone(),
+                    figure: None,
+                    dismissable: false,
+                });
+            }
         }
     }
     out.sort_by_key(|alert| match alert.tone {
