@@ -586,8 +586,33 @@ pub(crate) fn set_microphone_device(source: &gst::Element, device_id: &str) {
 /// fallback once `Contents/PlugIns/gstreamer` exists, so the release claim of "no external
 /// runtime search paths" holds. An unpackaged developer build (no bundle) is left entirely
 /// alone and uses GStreamer's own defaults.
+///
+/// The variables are always set, over what the process was started with: a value that a shell
+/// exports for another program is not meant for Photon.
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 pub(crate) fn configure_plugin_environment() {}
+
+/// Where the bundled OpenSSL looks for its configuration, below `Contents`.
+///
+/// OpenSSL has a folder of the machine that built it compiled in and reads `openssl.cnf` there at its
+/// first use. libnice signs its STUN messages with OpenSSL and ends the process if that fails, which
+/// a configuration that switches the algorithms off brings about. The bundle has no file at this
+/// place, which means OpenSSL's defaults; a player can put their own there
+/// (`docs/licenses/gstreamer-macos.md`).
+///
+/// `scripts/release/test_macos_stun_signing.py` reads this table and tries it on a built app.
+#[cfg(target_os = "macos")]
+const RUNTIME_PLACES: [(&str, &str); 1] = [("OPENSSL_CONF", "Resources/openssl.cnf")];
+
+/// The variables of [`RUNTIME_PLACES`] for the bundle with this `Contents`.
+#[cfg(target_os = "macos")]
+fn runtime_places(
+    contents: &std::path::Path,
+) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
+    RUNTIME_PLACES
+        .iter()
+        .map(|(variable, place)| (*variable, contents.join(place)))
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn configure_plugin_environment() {
@@ -605,9 +630,12 @@ pub(crate) fn configure_plugin_environment() {
     if let Some(cache) = dirs_cache_path() {
         std::env::set_var("GST_REGISTRY_1_0", cache.join("registry-arm64.bin"));
     }
-    let scanner = path
-        .parent()
-        .and_then(std::path::Path::parent)
+    let contents = path.parent().and_then(std::path::Path::parent);
+    for (variable, place) in contents.into_iter().flat_map(runtime_places) {
+        std::env::set_var(variable, &place);
+        crate::log_line!("photon-gstreamer: {variable}={}", place.display());
+    }
+    let scanner = contents
         .map(|contents| contents.join("Helpers/gst-plugin-scanner"))
         .filter(|scanner| scanner.is_file());
     match scanner {
@@ -1985,6 +2013,79 @@ mod tests {
     use super::*;
     use crate::media_gstreamer::tests::skip_without_hardware_decode;
     use crate::media_shared::present::PresentOutcome;
+
+    /// OpenSSL's configuration does not come from outside the bundle.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn openssls_configuration_is_in_the_bundle() {
+        let contents = std::path::Path::new("/a folder/Photon.app/Contents");
+        let places: Vec<_> = runtime_places(contents).collect();
+        assert_eq!(
+            places,
+            [("OPENSSL_CONF", contents.join("Resources/openssl.cnf"))]
+        );
+        assert!(places.iter().all(|(_, place)| place.starts_with(contents)
+            && !place
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)));
+    }
+
+    /// In a bundle the variable is set over the value that a shell exported, and without one it is left
+    /// alone. The environment belongs to the whole process, so each case is a process of its own: this
+    /// test again, started from the place of the program in a made-up bundle, with an empty home folder.
+    /// `scripts/release/test_macos_stun_signing.py --probe` tries the built app itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_sets_where_openssl_reads_its_configuration() {
+        const EXPECTED: &str = "PHOTON_TEST_EXPECTED_OPENSSL_CONF";
+        const EXPORTED: &str = "/nowhere/openssl.cnf";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            configure_plugin_environment();
+            assert_eq!(std::env::var_os("OPENSSL_CONF"), Some(expected));
+            return;
+        }
+        let this_program = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let this_test = format!("{module}::a_bundle_sets_where_openssl_reads_its_configuration");
+        for bundled in [true, false] {
+            let folder = std::env::temp_dir().join(format!(
+                "photon-openssl-place-{}-{bundled}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&folder);
+            let contents = folder.join("Made up.app/Contents");
+            for made in ["MacOS", "Home"] {
+                std::fs::create_dir_all(contents.join(made)).unwrap();
+            }
+            if bundled {
+                std::fs::create_dir_all(contents.join("PlugIns/gstreamer")).unwrap();
+            }
+            let contents = contents.canonicalize().unwrap();
+            let program = contents.join("MacOS/program");
+            if std::fs::hard_link(&this_program, &program).is_err() {
+                std::fs::copy(&this_program, &program).unwrap();
+            }
+            let expected = if bundled {
+                contents.join("Resources/openssl.cnf")
+            } else {
+                PathBuf::from(EXPORTED)
+            };
+            let ran = std::process::Command::new(&program)
+                .args(["--exact", this_test.as_str(), "--nocapture"])
+                .env("HOME", contents.join("Home"))
+                .env("OPENSSL_CONF", EXPORTED)
+                .env(EXPECTED, &expected)
+                .output();
+            let _ = std::fs::remove_dir_all(&folder);
+            let ran = ran.unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && said.contains("1 passed"),
+                "bundled: {bundled}: {said}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+    }
 
     #[test]
     fn row_copy_removes_padding() {
