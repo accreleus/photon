@@ -179,6 +179,24 @@ rust() {
   flatpak run --user --command=/usr/lib/sdk/rust-stable/bin/rustc "org.freedesktop.Sdk//$branch" -vV
 }
 
+# The start files in LINUX-SYSTEM-NOTICES.txt come from the SDK's GCC and C library, which move with Flathub too. The
+# file names their versions; another one stops here.
+start_files() {
+  local branch have named
+  branch=$(sed -n 's/^runtime-version: "\(.*\)"$/\1/p' "$MANIFEST")
+  have=$(flatpak run --user --command=sh "org.freedesktop.Sdk//$branch" \
+    -c 'echo "GCC $(gcc -dumpfullversion), the GNU C Library $(ldd --version | sed -n "1s/.* //p")"' \
+    | sed -E 's/([0-9]+\.[0-9]+)\.[0-9]+/\1/g')
+  named=$(tr '\n' ' ' <"$HERE/LINUX-SYSTEM-NOTICES.txt" \
+    | sed -nE 's/.*are those of (GCC [0-9.]+[0-9]) and of (the GNU C Library [0-9]+\.[0-9]+).*/\1, \2/p')
+  if [[ -z "$named" || "$have" != "$named" ]]; then
+    echo "photon-flatpak: the SDK has $have; LINUX-SYSTEM-NOTICES.txt has the notices of ${named:-nothing}." >&2
+    echo "  Compare the headers of libgcc/crtstuff.c, sysdeps/x86_64/{start,crti,crtn}.S and csu/{abi-note,init}.c with it." >&2
+    return 1
+  fi
+  echo "==> start files: $have, as in LINUX-SYSTEM-NOTICES.txt"
+}
+
 # The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
 # the network and the host's cargo, so it runs here rather than inside the build), the bundled fonts'
 # OFL texts, and those of the system files in a program for Linux: start files and the kernel's headers.
@@ -190,6 +208,7 @@ notices() {
   root=$(cd "$HERE/../.." && pwd)
   rm -rf "$out"
   mkdir -p "$out"
+  start_files
   bash "$root/scripts/release/third-party-notices.sh" --flatpak "$out/THIRD-PARTY-NOTICES.txt"
   cp "$HERE/LINUX-SYSTEM-NOTICES.txt" "$out/"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"

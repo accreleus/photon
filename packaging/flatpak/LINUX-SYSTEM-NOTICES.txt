@@ -1,8 +1,8 @@
 Photon for Linux: notices of system files in the program
 
 This file is about code from GCC, the GNU C Library and the Linux kernel's headers that is in Photon's program in this
-Flatpak. The start files are also in the GStreamer and libnice libraries that are built with it. The notices of the
-other parts are in the files beside this one. Photon is under the MIT License.
+Flatpak. The start files are also in the GStreamer and libnice files that are built with it, Scrt1.o only in programs.
+The notices of the other parts are in the files beside this one. Photon is under the MIT License.
 
 Start files. When a program is linked on Linux, the compiler adds a few small object files that run before and after
 the program's own code. These come from the compiler and the C library of the freedesktop SDK:
@@ -10,25 +10,25 @@ the program's own code. These come from the compiler and the C library of the fr
 - crtbeginS.o and crtendS.o of GCC, made from libgcc/crtstuff.c. They are under the GNU General Public License,
   version 3 or later, with the GCC Runtime Library Exception, version 3.1. The exception's text below says when a
   program may be conveyed under terms of one's choice.
-- Scrt1.o, crti.o and crtn.o of the GNU C Library, made from start.S, crti.S and crtn.S. They are under the GNU Lesser
-  General Public License, version 2.1 or later, with a permission to link them with other programs and to distribute
-  those without any restriction that comes from these files.
+- Scrt1.o, crti.o and crtn.o of the GNU C Library. crti.o and crtn.o are made from crti.S and crtn.S, Scrt1.o from
+  start.S, abi-note.c and init.c. All are under the GNU Lesser General Public License, version 2.1 or later. All but
+  init.c, which has one constant, have a permission to link them with other programs and to distribute those without
+  any restriction that comes from these files.
 
-The program does not record which version of GCC and of the GNU C Library they are from. The notices below are those of
-GCC 15.2 and of the GNU C Library 2.42. After them come the text of the exception and that of the GNU General Public
-License, version 3, which it refers to.
+The notices below are those of GCC 16.2 and of the GNU C Library 2.44, the versions of the SDK that builds this Flatpak.
+After them come the text of the exception and that of the GNU General Public License, version 3, which it refers to.
 
 Kernel headers. The Rust crate linux-raw-sys 0.12.1 has constants and types that bindgen made from the headers which
 Linux 6.17 has for programs. Most of these headers are under "GPL-2.0 WITH Linux-syscall-note" or "GPL-2.0+ WITH
 Linux-syscall-note"; the kernel's note is below in its own words. linux/membarrier.h and linux/nl80211.h have notices of
-their own, also below.
+their own, also below, and so are the holders that other headers name.
 
 ================================================================================
 GCC, libgcc/crtstuff.c
 
 Specialized bits of code needed to support construction and
 destruction of file-scope objects in C++ code.
-Copyright (C) 1991-2025 Free Software Foundation, Inc.
+Copyright (C) 1991-2026 Free Software Foundation, Inc.
 Contributed by Ron Guilmette (rfg@monkeys.com).
 
 This file is part of GCC.
@@ -56,7 +56,7 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 The GNU C Library, sysdeps/x86_64/start.S
 
 Startup code compliant to the ELF x86-64 ABI.
-Copyright (C) 2001-2025 Free Software Foundation, Inc.
+Copyright (C) 2001-2026 Free Software Foundation, Inc.
 This file is part of the GNU C Library.
 
 The GNU C Library is free software; you can redistribute it and/or
@@ -94,7 +94,7 @@ License along with the GNU C Library; if not, see
 The GNU C Library, sysdeps/x86_64/crti.S and crtn.S
 
 Special .init and .fini section support for x86-64.
-Copyright (C) 2012-2025 Free Software Foundation, Inc.
+Copyright (C) 2012-2026 Free Software Foundation, Inc.
 This file is part of the GNU C Library.
 
 The GNU C Library is free software; you can redistribute it and/or
@@ -118,6 +118,57 @@ General Public License gives permission to release a modified
 version without this exception; this exception also makes it
 possible to release a modified version which carries forward this
 exception.
+
+The GNU C Library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with the GNU C Library; if not, see
+<https://www.gnu.org/licenses/>.
+
+================================================================================
+The GNU C Library, csu/abi-note.c
+
+Special .init and .fini section support.
+Copyright (C) 1997-2026 Free Software Foundation, Inc.
+This file is part of the GNU C Library.
+
+The GNU C Library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+In addition to the permissions in the GNU Lesser General Public
+License, the Free Software Foundation gives you unlimited
+permission to link the compiled version of this file with other
+programs, and to distribute those programs without any restriction
+coming from the use of this file.  (The Lesser General Public
+License restrictions do apply in other respects; for example, they
+cover modification of the file, and distribution when not linked
+into another program.)
+
+The GNU C Library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with the GNU C Library; if not, see
+<https://www.gnu.org/licenses/>.
+
+================================================================================
+The GNU C Library, csu/init.c
+
+Special startup support.
+Copyright (C) 1997-2026 Free Software Foundation, Inc.
+This file is part of the GNU C Library.
+
+The GNU C Library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
 
 The GNU C Library is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -911,6 +962,43 @@ License-Text:
 
 			Linus Torvalds
 
+
+================================================================================
+Linux, holders in other headers of include/uapi/linux
+
+Copyright lines of headers that name their licence by its SPDX identifier, the one above with the note:
+
+linux/eventpoll.h:
+Copyright (C) 2001,...,2006	 Davide Libenzi
+
+linux/if_xdp.h:
+Copyright(c) 2018 Intel Corporation.
+
+linux/inotify.h:
+Copyright (C) 2005 John McCutchan
+
+linux/net_tstamp.h:
+Copyright (C) 2008,2009 Intel Corporation
+
+linux/netfilter_ipv4.h:
+(C)1998 Rusty Russell -- This code is GPL.
+
+linux/netfilter_ipv6.h:
+(C)1998 Rusty Russell -- This code is GPL.
+(C)1999 David Jeffery
+
+linux/timerfd.h:
+Copyright (C) 2007  Davide Libenzi <davidel@xmailserver.org>
+
+linux/userfaultfd.h:
+Copyright (C) 2007  Davide Libenzi <davidel@xmailserver.org>
+Copyright (C) 2015  Red Hat, Inc.
+
+linux/xattr.h:
+Copyright (C) 2001 by Andreas Gruenbacher <a.gruenbacher@computer.org>
+Copyright (c) 2001-2002 Silicon Graphics, Inc.  All Rights Reserved.
+Copyright (c) 2004 Red Hat, Inc., James Morris <jmorris@redhat.com>
+Copyright (c) 2020 Jan (janneke) Nieuwenhuizen <janneke@gnu.org>
 
 ================================================================================
 Linux, include/uapi/linux/membarrier.h
