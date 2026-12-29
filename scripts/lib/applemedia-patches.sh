@@ -15,6 +15,9 @@ APPLEMEDIA_PATCHES=(
     # Local only, never for upstream: it is how the engine tells this build from a stock one.
     "0003-vtdec-mark-photon-patched-build.patch b7bb7a8dfdca84d8924dc95f824d7c9a34e9c29533230f2e6964282a78952db8"
     "0004-vtdec-av1-reorder-queue-depth.patch 55e9d06f4d3948de7503670aa532498f40340d0eaa0fa06cab8c7b480c0dddec"
+    # Local only, and last: the changed files say so in their headers. It moves no line, because GStreamer's
+    # log macros compile line numbers in.
+    "0005-vtdec-say-that-the-files-were-modified.patch 7f336e1734ddd044d23b848ea6d6ae932853c21275cbfd4f1a6d2ecec5e7718d"
 )
 
 # Apply APPLEMEDIA_PATCHES to an extracted source tree, verifying each patch's hash first.

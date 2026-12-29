@@ -10,7 +10,7 @@ Component: `sys/applemedia/vtdec.c`. Written against the **1.28.6** release tarb
 
 ## What to submit
 
-Three of the four patches in `third_party/patches/gst-plugins-bad/`, in this order:
+Three of the five patches in `third_party/patches/gst-plugins-bad/`, in this order:
 
 | file | subject |
 |---|---|

@@ -57,9 +57,11 @@ enforcement, the record must explicitly approve `public_worldwide` distribution 
 ## Modified LGPL binaries: the patched `applemedia` plugin
 
 Photon ships `libgstapplemedia.dylib` built from patched `gst-plugins-bad` sources instead of
-Homebrew's. `photon-macos-app.sh` stages it by default, and `package-macos.sh` makes no release without
+Homebrew's. **That plugin is modified:** Photon changed `sys/applemedia/vtdec.c` and
+`sys/applemedia/vtdec.h` on 2026-09-03, with the patches below, and both files say so.
+`photon-macos-app.sh` stages it by default, and `package-macos.sh` makes no release without
 it. A local bundle built with `PHOTON_PATCHED_APPLEMEDIA=0` contains the unmodified bottle.
-Four patches, all in `third_party/patches/gst-plugins-bad/`:
+Five patches, all in `third_party/patches/gst-plugins-bad/`:
 
 | patch | what it fixes | upstream? |
 |---|---|---|
@@ -67,6 +69,7 @@ Four patches, all in `third_party/patches/gst-plugins-bad/`:
 | 0002 | `vtdec` dereferences NULL when an AV1 stream has no `codec_data`, which every WebRTC AV1 stream lacks; builds the `av1C` record from the sequence header instead (accreleus/photon#125) | yes |
 | 0003 | marks the build so the engine can tell it from a stock plugin at runtime | **no — local only** |
 | 0004 | `vtdec` uses AV1's reference-frame count as its reorder depth, delaying every frame by 8 frame durations (133 ms at 60 fps) | yes |
+| 0005 | says in the header of `vtdec.c` and `vtdec.h` that Photon modified them on 2026-09-03; the compiled plugin stays the same | **no — local only** |
 
 0003 exists because "which applemedia am I loaded against" is not otherwise answerable — file
 name, plugin version and element API are identical — and the engine has to know: it is what lets

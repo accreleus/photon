@@ -179,7 +179,7 @@ stated otherwise.
   (`runs-on: macos-latest` / `macos-14` / `macos-15` in the same file) — whether that spend is
   acceptable at the project's current CI volume is a maintainer call, not one recorded in-repo.
 - **Submit the `applemedia` patches upstream.**
-  `docs/upstream/gst-plugins-bad-vtdec-hevc-dpb.md`: three of four patches are prepared and ready to
+  `docs/upstream/gst-plugins-bad-vtdec-hevc-dpb.md`: three of five patches are prepared and ready to
   submit to `gitlab.freedesktop.org/gstreamer/gstreamer` but require a maintainer's GitLab account.
   Releases carry the patched plugin without waiting for that: `scripts/release/package-macos.sh` stops
   when the app has another one. Tracked on
