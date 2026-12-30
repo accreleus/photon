@@ -81,8 +81,7 @@ jobs:
       # ── 2. Verify tag matches Cargo crate version ────────────────────────────────────────
       # The tag MUST equal v{CARGO_PKG_VERSION} so that:
       #   • CFBundleShortVersionString (stamped from Cargo) == the GitHub release tag
-      # The P9-08 handshake value (CLIENT_VERSION in core/src/lib.rs) is a constant of its own; core's
-      # tests hold it at or above this version.
+      # The P9-08 handshake value (CLIENT_VERSION in core/src/lib.rs) is this version without its label.
       - name: Verify tag matches crate version
         run: |
           set -euo pipefail

@@ -4,8 +4,8 @@ name: alpha-release
 # and a Linux Flatpak bundle (x86_64), left as a draft GitHub pre-release. A person checks the draft
 # and then publishes it or throws it away (README.md, "Publishing an alpha").
 #
-#   push a tag v0.6.0-alpha.1      build both, then leave the draft pre-release (tag must
-#                                  equal core/Cargo.toml's version)
+#   push a tag v2027.1.0-alpha     build both, then leave the draft pre-release (tag must
+#                                  equal core/Cargo.toml's version; the form: docs/versioning.md)
 #   run it from the Actions tab    build both and keep them as workflow artifacts; no release
 #
 # The draft is not public. The tag and the run are, and either way any signed-in GitHub user can
@@ -24,7 +24,7 @@ name: alpha-release
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha'
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,8 @@ env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.0
   CARGO_ABOUT_VERSION: 0.9.3
+  # The oldest Quasar that this release is for; the notes say it.
+  QUASAR_NEEDED: 0.6.9
 
 jobs:
   version:
@@ -395,6 +397,8 @@ jobs:
           {
             echo "**Alpha.** Expect rough edges; please file issues."
             echo
+            echo "**Needs Quasar $QUASAR_NEEDED or newer on the server.**"
+            echo
             echo "## Downloads"
             echo
             echo "| Platform | File |"
@@ -418,6 +422,14 @@ jobs:
             echo '```'
             echo
             echo "Needs a Wayland session and VA-API H.264 decode (Intel, or AMD through Mesa)."
+            echo
+            echo "### For server operators"
+            echo
+            echo "Photon's versions are now year, month and patch number. This build reports client version"
+            echo "${VERSION%%-*}, which is newer than every 0.6 version. An empty \`QUASAR_MIN_CLIENT_VERSION\`, or one"
+            echo "from the 0.6 series, lets it in. If you raise that setting to ${VERSION%%-*}, nobody can sign in with an"
+            echo "older Photon any more: not with a 0.6 app, and not with the browser player at \`/play\` if its bundle"
+            echo "was built from an older version."
             echo
             echo "## Licences and source"
             echo

@@ -1,6 +1,7 @@
 [package]
 name = "quasar-client-core"
-version = "0.6.0-alpha.2"
+# YEAR.MONTH.PATCH and a label: docs/versioning.md
+version = "2027.1.0-alpha"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

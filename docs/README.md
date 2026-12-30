@@ -11,6 +11,7 @@ and hard-to-reverse choices are recorded under [`adr/`](adr/).
 ## Releases
 
 [`release-checklist.md`](release-checklist.md) says what has to be true before a release, and what to do when a check stops one.
+[`versioning.md`](versioning.md) is the rule for version numbers and for releases that only fix something.
 
 ## phase9/ — historical Phase 9 design-of-record (mirror)
 

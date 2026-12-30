@@ -1450,8 +1450,8 @@ fn a_login_naming_a_minimum_above_this_build_is_treated_as_incompatible() {
     // build is under, independent of any `426`. It must reach the problem the same way.
     let mut rig = Rig::new(FakeControl {
         sign_in: Some(Ok(SignInResult {
-            minimum_client_version: Some("999.0.0".into()),
-            latest_client_version: Some("999.1.0".into()),
+            minimum_client_version: Some("9999.0.0".into()),
+            latest_client_version: Some("9999.1.0".into()),
             ..sign_in_result(None)
         })),
         ..FakeControl::new()
@@ -1464,8 +1464,8 @@ fn a_login_naming_a_minimum_above_this_build_is_treated_as_incompatible() {
     assert!(matches!(state.authentication, AuthenticationState::Failed));
     let problem = state.problem.expect("a problem");
     assert_eq!(problem.kind, ProblemKind::Compatibility);
-    assert_eq!(problem.min_client_version.as_deref(), Some("999.0.0"));
-    assert_eq!(problem.latest_client_version.as_deref(), Some("999.1.0"));
+    assert_eq!(problem.min_client_version.as_deref(), Some("9999.0.0"));
+    assert_eq!(problem.latest_client_version.as_deref(), Some("9999.1.0"));
 }
 
 #[test]

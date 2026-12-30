@@ -206,6 +206,9 @@ cargo test --workspace                   # the core (needs the protocol/ submodu
 
 ## Publishing an alpha
 
+[`docs/versioning.md`](docs/versioning.md) says which number a release gets, where to set it, and what a release that
+only fixes something needs.
+
 Pushing a tag `v<version>` runs
 [`.github/workflows/alpha-release.yml`](.github/workflows/alpha-release.yml), which leaves a draft
 pre-release with all files and the notes. The draft is not public until a person publishes it. The
@@ -226,8 +229,11 @@ gh release edit v<version> --draft=false   # publish the draft
 gh release delete v<version>               # throw the draft away (the tag stays)
 ```
 
-The second command also deletes a release that is already public, so use it only on a draft. After it,
-**Re-run failed jobs** on the failed run makes a new draft.
+The second command also deletes a release that is already public, so use it only on a draft.
+
+- **Only the run failed** (a runner, the network): after the second command, **Re-run failed jobs** makes a new draft for
+  the same tag.
+- **What was built is wrong:** its number is given up, and the repaired release takes the next one.
 
 ## Licence
 
