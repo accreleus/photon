@@ -33,6 +33,10 @@ Tests in `core/src/lib.rs` hold the form, and that a version is above every rele
 
 It is made from a branch at the tag of the release that it fixes, and has only the fix.
 
+That branch does not know what was published after its tag. Copy the `<release>` entries of everything newer into its
+metadata first and look at the tags, so that the fix gets a free number. Afterwards carry the fix's own entry back to the
+integration branch.
+
 - **When no bundled library changes**, there is no rehearsal: the draft is the rehearsal, because nothing is public until
   the draft is published. A bad draft gives up its number.
 - **When a bundled library changes**, it goes the whole way of a release, with the rehearsal.

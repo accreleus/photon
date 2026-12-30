@@ -428,8 +428,8 @@ jobs:
             echo "Photon's versions are now year, month and patch number. This build reports client version"
             echo "${VERSION%%-*}, which is newer than every 0.6 version. An empty \`QUASAR_MIN_CLIENT_VERSION\`, or one"
             echo "from the 0.6 series, lets it in. If you raise that setting to ${VERSION%%-*}, nobody can sign in with an"
-            echo "older Photon any more: not with a 0.6 app, and not with the browser player at \`/play\` if its bundle"
-            echo "was built from an older version."
+            echo "older Photon app any more, a 0.6 app for example, and the browser player at \`/play\` stops working if"
+            echo "its bundle was built from an older version."
             echo
             echo "## Licences and source"
             echo
