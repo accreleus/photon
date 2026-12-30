@@ -117,11 +117,11 @@ core/Cargo.toml          version = "1.2.3"
         │
         │  (env! macro at compile time)
         ▼
-core/src/lib.rs          CLIENT_VERSION = env!("CARGO_PKG_VERSION")  → "1.2.3"
+core/src/lib.rs          CLIENT_VERSION = that without its label  → "1.2.3"
         │
         │  (P9-08 login handshake, runtime)
         ▼
-server                   validates client_version == "1.2.3"
+server                   compares client_version with the operator's minimum, if one is set
 
         │  (cargo metadata at packaging time)
         ▼
@@ -138,13 +138,12 @@ Photon.app/Contents/Info.plist
 
 **To cut a release:**
 
-1. Bump `version` in `core/Cargo.toml` (e.g. `"0.1.0"`).
-2. Commit: `git commit -am "chore: bump version to 0.1.0"`.
-3. Tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. The release workflow fires, asserts the tag matches the crate, and publishes the DMG.
+1. Set the version in every place that [`versioning.md`](versioning.md) names, and commit.
+2. Tag that commit `v<version>` and push the tag.
+3. The release workflow fires, asserts that the tag matches both crates, and publishes the DMG.
 
-The server's P9-08 acceptance check will see `client_version = "0.1.0"` in the handshake,
-and `CFBundleShortVersionString` in the DMG will also be `"0.1.0"`.
+The server's P9-08 check sees the version without its label as `client_version`, and
+`CFBundleShortVersionString` in the DMG is the same.
 
 ---
 

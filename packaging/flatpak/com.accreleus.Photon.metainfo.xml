@@ -25,6 +25,17 @@
     <internet>always</internet>
   </requires>
   <releases>
+    <!-- The date is the day of the tag: docs/versioning.md. -->
+    <release version="2027.1.0-alpha" date="2027-01-01" type="development">
+      <description>
+        <p>First release with a version of year, month and patch number. A game goes on when your sign-in runs out, Home follows the layout of your server, a click puts the text cursor where you clicked, and Photon can work through relays over TCP.</p>
+      </description>
+    </release>
+    <release version="0.6.0-alpha.3" date="2026-12-30" type="development">
+      <description>
+        <p>Third public alpha, for macOS only: a newer bundled media runtime with upstream fixes, and clearer words when this device cannot play what a host offers.</p>
+      </description>
+    </release>
     <release version="0.6.0-alpha.2" date="2026-12-15" type="development">
       <description>
         <p>Second public alpha: sessions recover from network loss instead of ending, end summaries say why a session ended, and microphone or audio trouble no longer ends a session.</p>

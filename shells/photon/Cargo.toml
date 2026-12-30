@@ -16,7 +16,8 @@ resolver = "2"
 
 [package]
 name = "photon"
-version = "0.6.0-alpha.2"
+# YEAR.MONTH.PATCH and a label: docs/versioning.md
+version = "2027.1.0-alpha"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/accreleus/photon"

@@ -3492,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "photon"
-version = "0.6.0-alpha.2"
+version = "2027.1.0-alpha"
 dependencies = [
  "chrono",
  "core-foundation 0.10.1",
@@ -3730,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-client-core"
-version = "0.6.0-alpha.2"
+version = "2027.1.0-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

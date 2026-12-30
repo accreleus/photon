@@ -175,21 +175,21 @@ pub const CONTRACT_VERSION: &str = "git-597b704";
 /// `MAJOR.MINOR.PATCH`, with no pre-release or build suffix. A login carrying a malformed value is
 /// refused with `426` by a server that sets a version floor.
 ///
-/// It is stated here, not derived from the crate version, because a server and its operator can
-/// only tell builds apart by this value (`QUASAR_MIN_CLIENT_VERSION` is compared with it), and a
-/// pre-release series (`0.6.0-alpha.N`) would otherwise present one value for every build in it.
-/// Two rules, both held by tests below:
-///
-/// - It only moves up. Every later build presents this value or a higher one, so a floor an
-///   operator sets keeps meaning "this build or newer".
-/// - It is never below the crate's own release core (`MAJOR.MINOR.PATCH` of
-///   [`CLIENT_BUILD_VERSION`]): raise it with the crate version, or ahead of it, never behind.
+/// It is the crate version without its label. Every release has a number of its own (`docs/versioning.md`), so a server and
+/// its operator can tell builds apart by it: `QUASAR_MIN_CLIENT_VERSION` is compared with this value. It only moves up, so a
+/// floor that an operator sets keeps meaning "this build or newer".
 ///
 /// The browser build (`shells/photon-web`) presents the same value. The full build string, for
 /// people, is [`CLIENT_BUILD_VERSION`].
-pub const CLIENT_VERSION: &str = "0.6.1";
+pub const CLIENT_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH")
+);
 
-/// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
+/// The crate version as built, label included (`2027.1.0-alpha`). For people
 /// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
 pub const CLIENT_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -223,17 +223,74 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_wire_version_is_never_below_the_crates_release_core() {
-        assert!(
-            release_core(CLIENT_VERSION) >= release_core(CLIENT_BUILD_VERSION),
-            "the wire version {CLIENT_VERSION} is below the build {CLIENT_BUILD_VERSION}"
-        );
+    /// The rule of `docs/versioning.md` for the form of a version.
+    fn follows_the_scheme(version: &str) -> bool {
+        let (number, label) = match version.split_once('-') {
+            Some((number, label)) => (number, Some(label)),
+            None => (version, None),
+        };
+        let parts: Vec<Option<u32>> = number
+            .split('.')
+            .map(|p| p.parse().ok().filter(|n: &u32| n.to_string() == p))
+            .collect();
+        matches!(parts[..], [Some(2027..), Some(1..=12), Some(_)])
+            && matches!(label, None | Some("alpha") | Some("beta"))
     }
 
-    /// The value only moves up: this floor is raised with it and never lowered.
     #[test]
-    fn the_wire_version_has_not_moved_down() {
-        assert!(release_core(CLIENT_VERSION) >= [0, 6, 1]);
+    fn the_build_version_is_year_month_patch_with_a_plain_label() {
+        assert!(
+            follows_the_scheme(CLIENT_BUILD_VERSION),
+            "{CLIENT_BUILD_VERSION} is not a version as docs/versioning.md has it"
+        );
+        for good in [
+            "2027.1.0-alpha",
+            "2027.1.1-alpha",
+            "2027.12.10-beta",
+            "2028.2.0",
+        ] {
+            assert!(follows_the_scheme(good), "{good}");
+        }
+        for bad in [
+            "0.6.0-alpha.3",
+            "2027.01.0-alpha",
+            "2027.0.0",
+            "2027.13.0",
+            "2027.1-alpha",
+            "2027.1.0-alpha.1",
+            "2027.1.0-",
+            "2027.1.0+7",
+            "v2027.1.0",
+        ] {
+            assert!(!follows_the_scheme(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_wire_version_is_the_build_version_without_its_label() {
+        assert_eq!(CLIENT_BUILD_VERSION.split('-').next(), Some(CLIENT_VERSION));
+    }
+
+    /// The Flatpak's metadata lists the releases, newest first, and the release workflow refuses a version that is not in
+    /// it. This build has to stand first there, and above every other one.
+    #[test]
+    fn the_version_only_moves_up() {
+        let releases: Vec<&str> =
+            include_str!("../../packaging/flatpak/com.accreleus.Photon.metainfo.xml")
+                .split("<release version=\"")
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .collect();
+        assert_eq!(releases.first(), Some(&CLIENT_BUILD_VERSION));
+        assert!(
+            releases.len() > 3,
+            "the older releases are gone: {releases:?}"
+        );
+        for older in &releases[1..] {
+            assert!(
+                release_core(CLIENT_VERSION) > release_core(older),
+                "{CLIENT_BUILD_VERSION} is not above {older}"
+            );
+        }
     }
 }
